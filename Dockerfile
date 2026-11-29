@@ -79,7 +79,7 @@ FROM docker.io/node:24-bookworm-slim@sha256:2fe369e969550cde8e867afc3fe370b26014
 # py-build: compiles the Python venv (#1842). Compilers and -dev headers stay
 # here; only the finished venv is copied into `runtime`.
 # ---------------------------------------------------------------------------
-FROM ghcr.io/olafkfreund/aifactory-base:py-build-20261124-fc45d57-45347288086-1@sha256:c1ab074f6d15f1529ef8d2af349bf8c1481520ee667d47e7aad72f405c34af5c AS py-build
+FROM ghcr.io/olafkfreund/aifactory-base:py-build-20261129-8b06da5-46272749071-1@sha256:a540e4d2c0d4bdad5bd0c7800823498bcd3b0d1477bd0c96564dce431268b679 AS py-build
 
 USER root
 
@@ -136,7 +136,7 @@ RUN set -e; pip=/home/projects/MagesticAI/.venv/bin/pip; cd /tmp; \
     grep -vxFf run.names build.names | xargs -r $pip uninstall -y; \
     $pip uninstall -y pip
 
-FROM ghcr.io/olafkfreund/aifactory-base:runtime-20261124-fc45d57-45347288086-1@sha256:4163ef38cc3c461b5762acf781f453c0d05d6993124b8ec571c2d71bc3c8ebfa AS runtime
+FROM ghcr.io/olafkfreund/aifactory-base:runtime-20261129-8b06da5-46272749071-1@sha256:92ade3d638958ad3349c6982306de33ad64cd39dbd6e817ac60f71d2bd53e942 AS runtime
 
 USER root
 
@@ -467,7 +467,7 @@ CMD ["/home/projects/MagesticAI/.venv/bin/python", "-m", "server.main"]
 # ---------------------------------------------------------------------------
 # Stdlib-only model gateway: one file, no venv, no app code. Built with
 # ``--target gateway``; its base is refreshed by the weekly base workflow.
-FROM ghcr.io/olafkfreund/aifactory-base:gateway-20261124-fc45d57-45347288086-1@sha256:63b85f821df47756412d42e83bee8c0b70aa4df853f3456756fd9f62f042d229 AS gateway
+FROM ghcr.io/olafkfreund/aifactory-base:gateway-20261129-8b06da5-46272749071-1@sha256:98b11ed86319db3cb9522f02ff0dd95433f8d0af266cc3cf067365bde3eb6d3a AS gateway
 
 USER root
 
@@ -497,7 +497,7 @@ ENTRYPOINT ["python", "/app/gateway.py"]
 # Only the ``:vX-nix`` tag is built from this stage (CI passes target=runtime
 # for the default + rmux images, target=build-runtime here). The default
 # bank-pilot / rmux images are byte-for-byte unchanged — no nix, no size bump.
-FROM ghcr.io/olafkfreund/aifactory-base:build-runtime-20261124-fc45d57-45347288086-1@sha256:1dd1e6a16d2243036702d4a5368a30f6054cf8f9254d0da37a6bae28a83b4eab AS build-runtime
+FROM ghcr.io/olafkfreund/aifactory-base:build-runtime-20261129-8b06da5-46272749071-1@sha256:14771d63d362e91e09929a6578525c0d03906e44ccdfb45c8d71798bbdbb149e AS build-runtime
 
 USER root
 
