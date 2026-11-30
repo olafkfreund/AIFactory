@@ -1,11 +1,11 @@
 ---
-status: draft
+status: approved
 issue: 2275
 spec: spec/2026-11-30-2275-reviewer-contract.md
 files:
   - apps/backend/prompts/reviewer_contract.md
   - apps/backend/prompts_pkg/prompts.py
-  - apps/backend/prompts_pkg/test_reviewer_contract.py
+  - tests/test_reviewer_contract.py
   - apps/backend/runners/github/services/specialist_reviewer.py
   - apps/backend/runners/github/services/parallel_orchestrator_reviewer.py
   - apps/backend/runners/github/services/parallel_followup_reviewer.py
