@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 2275
 intent: intent/2026-11-30-2275-reviewer-contract.md
 ---
