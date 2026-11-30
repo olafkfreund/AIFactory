@@ -45,10 +45,12 @@ try:
     from .specialist_reviewer import (
         FOLLOWUP_SPECIALISTS,
         build_specialist_agents,
+        contract_verdict,
         deduplicate_findings,
         generate_finding_id,
         load_github_prompt,
         map_severity,
+        with_reviewer_contract,
     )
 except (ImportError, ValueError, SystemError):
     from core.client import create_client
@@ -67,10 +69,12 @@ except (ImportError, ValueError, SystemError):
     from services.specialist_reviewer import (
         FOLLOWUP_SPECIALISTS,
         build_specialist_agents,
+        contract_verdict,
         deduplicate_findings,
         generate_finding_id,
         load_github_prompt,
         map_severity,
+        with_reviewer_contract,
     )
 
 
@@ -83,6 +87,14 @@ DEBUG_MODE = os.environ.get("DEBUG", "").lower() in ("true", "1", "yes")
 def _map_severity(severity_str: str) -> ReviewSeverity:
     """Map severity string to ReviewSeverity enum (delegates to shared helper)."""
     return map_severity(severity_str)
+
+
+FOLLOWUP_CONTRACT_MAPPING = (
+    "Report the contract's verdict through the structured `verdict` field: "
+    "NOT READY means NEEDS_REVISION (BLOCKED for a critical issue); READY means "
+    "READY_TO_MERGE (MERGE_WITH_CHANGES when only low findings remain). Put the "
+    "claims checked and what you did not check in `verdict_reasoning`."
+)
 
 
 class ParallelFollowupReviewer:
@@ -217,6 +229,7 @@ class ParallelFollowupReviewer:
         base_prompt = self._load_prompt("pr_followup_orchestrator.md")
         if not base_prompt:
             base_prompt = "You are a follow-up PR reviewer. Verify resolutions and find new issues."
+        base_prompt = with_reviewer_contract(base_prompt, FOLLOWUP_CONTRACT_MAPPING)
 
         # Build context sections
         previous_findings = self._format_previous_findings(context)
@@ -727,6 +740,13 @@ The SDK will run invoked agents in parallel automatically.
             verdict = MergeVerdict.NEEDS_REVISION
         else:
             verdict = MergeVerdict.MERGE_WITH_CHANGES
+        # Reviewer contract: an explicit "Verdict: NOT READY" line is never a
+        # merge verdict ("not ready to merge" matches "ready to merge" above).
+        if contract_verdict(text) == "NOT READY" and verdict in (
+            MergeVerdict.READY_TO_MERGE,
+            MergeVerdict.MERGE_WITH_CHANGES,
+        ):
+            verdict = MergeVerdict.NEEDS_REVISION
 
         return {
             "findings": findings,

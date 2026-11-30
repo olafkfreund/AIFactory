@@ -97,3 +97,31 @@ marked refuted in `qa_report.md`.
 ## Rollback
 
 Revert the squash commit.
+
+## Deviations
+
+- Step 3: the test lives at `tests/test_reviewer_contract.py`, not
+  `apps/backend/prompts_pkg/`. `apps/backend/__init__.py` makes pytest import
+  a `prompts_pkg` test as `backend.prompts_pkg…`, which only finds `core`
+  when an earlier test has put `apps/backend` on `sys.path`
+  (`test_ponytail_prompt.py` fails alone for that reason); `tests/conftest.py`
+  sets that path. In the full root suite another top-level `services`
+  package is already imported, so the test imports the GitHub reviewers
+  runner-style in isolation (pops the flat `services*`, `models`,
+  `gh_client`, `context_gatherer` modules, imports with `runners/github`
+  first, restores them) and takes `MergeVerdict`/`ReviewSeverity` from the
+  reviewer module. `files:` updated to the new path.
+- Step 2, after the diff reviews (Codex, two rounds):
+  - The orchestrator safeguard takes the reviewer's verdict from the source
+    that supplied the findings: the structured dict only when it validated,
+    otherwise the text's `Verdict:` line (a rejected dict said `APPROVE`
+    while the text said NOT READY).
+  - The safeguard runs on deduplicated findings
+    (`_extract_structured_output` now deduplicates first; the later
+    deduplication is idempotent), because deduplication keeps the first of
+    a LOW/MEDIUM pair at the same spot and could leave a not-ready review
+    with no blocking finding.
+  - `contract_verdict` accepts only an optional heading or bold around
+    `Verdict:`; quoted (`>`), listed (`-`, `*`) and fenced-code `Verdict:`
+    lines are ignored.
+  Tests added for each.

@@ -26,6 +26,7 @@ from __future__ import annotations
 import hashlib
 import importlib
 import logging
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -91,6 +92,42 @@ def load_github_prompt(filename: str) -> str:
         return prompt_file.read_text(encoding="utf-8")
     logger.warning("Prompt file not found: %s", prompt_file)
     return ""
+
+
+def with_reviewer_contract(prompt: str, mapping: str) -> str:
+    """Prepend the Factory reviewer contract (AIFactory#2275).
+
+    ``prompts/reviewer_contract.md`` is a verbatim copy of Factory
+    ``standards/reviewer-contract.md`` at e3364f9; ``mapping`` says how this
+    reviewer reports the contract's verdict through its existing output.
+    """
+    contract = (_PROMPTS_GITHUB_DIR.parent / "reviewer_contract.md").read_text(
+        encoding="utf-8"
+    )
+    return (
+        f"{contract}\n## How this review reports the contract\n\n{mapping}\n\n"
+        f"---\n\n{prompt}"
+    )
+
+
+_CONTRACT_VERDICT = re.compile(
+    # Optional heading or bold only: a quoted, listed or code "Verdict:" is
+    # evidence, not the reviewer's verdict.
+    r"^[ \t]*(?:#+[ \t]*)?(?:\*\*|__)?verdict(?:\*\*|__)?[ \t]*:"
+    r"[ \t]*(?:\*\*|__)?[ \t]*(not ready|ready)\b",
+    re.IGNORECASE | re.MULTILINE,
+)
+_FENCED_CODE = re.compile(r"^[ \t]*(```|~~~).*?^[ \t]*\1", re.MULTILINE | re.DOTALL)
+
+
+def contract_verdict(text: str) -> str | None:
+    """The contract's ``Verdict:`` line in free text: "NOT READY", "READY" or None.
+
+    Only a line that starts with ``Verdict:`` (optionally bold or a heading)
+    counts, so a quoted or listed verdict or "not ready" is not the verdict.
+    """
+    match = _CONTRACT_VERDICT.search(_FENCED_CODE.sub("", text or ""))
+    return match.group(1).upper() if match else None
 
 
 # ---------------------------------------------------------------------------
