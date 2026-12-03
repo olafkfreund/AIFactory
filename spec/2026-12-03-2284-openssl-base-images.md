@@ -1,5 +1,7 @@
 ---
-status: draft
+status: approved
+approved_digest: 097c7ff2d045cdda
+intent_digest: e2b088083db945ab
 issue: 2284
 intent: intent/2026-12-03-2284-openssl-base-images.md
 ---
