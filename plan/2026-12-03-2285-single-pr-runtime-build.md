@@ -82,6 +82,9 @@ None.
 
 - 3 red: `audit source and Actions runs 46370229731 and 46419033502` → two separate runtime builds and a measured 24-minute standalone build or 32-minute cold P0 build.
 
+- 2 red: `count target:runtime across PR workflows on origin/dev` → two.
+- 2: `bash aifactory-2285-checks.sh` → the exact commands in Tests found one PR runtime build and unchanged gateway triggers and job. Read-only branch protection and effective ruleset checks passed. CI lint had only the pre-existing Keycloak SC2034 warning.
+
 ## Review triage
 
 - claude-plan r1: 7 findings
