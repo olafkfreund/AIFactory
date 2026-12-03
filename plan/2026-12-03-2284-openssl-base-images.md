@@ -1,5 +1,7 @@
 ---
-status: draft
+status: approved
+approved_digest: fa7bd447e1109453
+spec_digest: 097c7ff2d045cdda
 issue: 2284
 spec: spec/2026-12-03-2284-openssl-base-images.md
 coders:
