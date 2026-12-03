@@ -38,11 +38,11 @@ Run the following locally from the repository root. The canonical approval check
 set -euo pipefail
 for branch in dev main; do
   gh api "repos/olafkfreund/AIFactory/branches/$branch/protection/required_status_checks" \
-    --jq '{strict, contexts}'
+    --jq '{strict, contexts, checks}'
   gh api "repos/olafkfreund/AIFactory/rules/branches/$branch" \
-    --jq '[.[] | select(.type == "required_status_checks") | .parameters.required_status_checks[]?.context]'
+    --jq '[.[] | select(.type == "required_status_checks") | .parameters.required_status_checks[]?]'
 done
-# Run the raw lint first. The only baseline warning is SC2034 on the unchanged OIDC/Keycloak step (old ci.yml line 380).
+# The ci.yml lint exception is limited to the baseline SC2034 message in the unchanged OIDC/Keycloak step (old line 380).
 actionlint .github/workflows/image-build.yml .github/workflows/runtime-image.yml
 actionlint -ignore 'shellcheck reported issue in this script: SC2034:warning:9:1: i appears unused' .github/workflows/ci.yml
 runtime=.github/workflows/runtime-image.yml
@@ -63,7 +63,7 @@ diff -u <(git show "origin/dev:$gateway" | yq '.on, .jobs.gateway') <(yq '.on, .
 git diff --check
 ```
 
-The raw lint's only allowed finding is the unchanged Keycloak block's unused loop variable. Run the parsed count against the base as well and confirm it is two. Confirm both target events in GitHub at the publication checkpoints described in Step 3. Verify the unfiltered P0 smoke and tests from actual jobs before merge.
+Run the raw lint separately to verify the unchanged Keycloak block’s unused loop variable is the only baseline exception. Run the parsed count against the base as well and confirm it is two. Confirm both target events in GitHub at the publication checkpoints described in Step 3. Verify the unfiltered P0 smoke and tests from actual jobs before merge.
 
 ## Rollback
 
