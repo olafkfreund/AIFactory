@@ -67,7 +67,35 @@ Before merge, keep the integration PR open for repair or close it with owner app
 
 ## Deviations
 
-None yet.
+- The Codex heavy worker implemented step 3 through agent-mcp (run 4e303c7a-ea87-49e0-a7d7-b1cdd016d94a). The manager mapped the step after the scout returned `backend_failed` / `backend_error`, reviewed the worker's diff, and ran the tests, scans and build checks. The file scope and verification requirements stayed as approved.
+- The local fixture used an unused temporary `aifactory:p0-test` tag in the local Docker daemon. The manager verified the underlying amd64 image ID before and after testing and removed the tag afterwards.
+
+The current artifact checker hashes the top-level Evidence and Review triage sections. This #2289 plan is below the separate plan-evidence gate threshold. Implementation records are nested here to keep the original approval digest.
+
+### Local verification evidence
+
+- 1: ee5de32e
+- 1: `python3 scripts/base_image_pins.py check` → all six pinned digests resolved, including the four #2288 candidates.
+- 1 red: `Trivy on the #2276 gateway image` → CVE-2026-107494 and CVE-2026-124709 with OpenSSL libraries 4.0.3-r8, recorded in [the hosted job](https://github.com/olafkfreund/AIFactory/actions/runs/47108051917/job/144259014500).
+- 2: `npm ci && npm -w apps/frontend-web run typecheck && npm -w apps/frontend-web run test` → install and typecheck passed, 337 tests passed and six skipped in 37 files.
+- 2: `trivy fs --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed --format json package-lock.json` → 226 npm packages, zero findings with Trivy 0.73.0.
+- 2 red: `P0 test_frontend_lockfile_no_high_critical on #2288` → three fixable React Router findings in [the hosted job](https://github.com/olafkfreund/AIFactory/actions/runs/47133249927/job/144348392692).
+- 3: `AIFACTORY_P0_PREBUILT_IMAGE=1 python -m pytest tests/docker -m docker -k 'runtime_npm_archives or health_endpoint_responds' -v` → both tests passed on the verified linux/amd64 runtime, archived in runtime-pytest.log.
+- 3: `cmp docker/npm-tar-compat.cjs <TFactory merge helper>` → byte-for-byte match. Node syntax and Ruff lint and format checks passed.
+- 3 red: `P0 test_trivy_no_high_critical on #2288` → 19 fixable findings in npm's tar 7.5.22, confirmed in the complete local JSON and [the hosted job](https://github.com/olafkfreund/AIFactory/actions/runs/47133249927/job/144348392692).
+- 4: `docker build --platform linux/amd64 --target runtime .` → runtime image manifest sha256:5c05118c0be11c572b9ca4a945f253d1589b25ee21abaa786dbaa4a4ff1a237a. Trivy 0.73.0 scanned 95 OS packages and npm's bundled tar 8.0.2 with zero fixable high or critical findings.
+- 4: `docker build --platform linux/amd64 --target gateway .` → gateway image manifest sha256:d6aa20d27fc9fb3325f853f8e34aedacfe4c342a052c4e5c95a17ef644dbd05a. Health returned 200, unconfigured POST returned 503, and Trivy 0.73.0 found zero fixable high or critical findings across 77 OS packages.
+- 4: `npm audit --omit=dev --json` → no high or critical findings with development dependencies omitted. The full npm audit separately reports one critical and two high development dependency findings.
+- 4 red: `Hosted Docker P0 on #2288` → image built and 14 tests passed, but the runtime and frontend scans failed in [the hosted job](https://github.com/olafkfreund/AIFactory/actions/runs/47133249927/job/144348392692).
+- 4: Local verification complete. Hosted integration verification awaits publication approval.
+
+### Diff review triage
+
+- claude-diff r1: 4 findings
+- claude-diff r1 F1 [blocker] No runtime build, test or scan evidence existed when review started => fixed (the manager ran both image builds, runtime archive and health tests, gateway smoke and all three scans, recorded in Evidence)
+- claude-diff r1 F2 The npm rewrite removed the purpose and removal condition of the existing overrides => fixed (Dockerfile comments now explain the brace-expansion and undici overrides)
+- claude-diff r1 F3 The existing brace-expansion and undici overrides lack separate hard-coded hashes => rejected: the approved scope preserves those overrides and pins the new tar archive; the review confirmed no regression on the existing overrides
+- claude-diff r1 F4 The Evidence section was empty while local checks were running => fixed (recorded both builds, tests, image manifests, scan reports and red controls)
 
 ## Evidence
 

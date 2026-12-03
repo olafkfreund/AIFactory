@@ -147,39 +147,41 @@ USER root
 # official binary needs GLIBC_2.28 and only libc/libm/libdl/libpthread/
 # libstdc++/libgcc_s/libatomic (all in the base); libuv/OpenSSL/ICU are bundled.
 COPY --from=node-runtime /usr/local/bin/node /usr/local/bin/node
-COPY --from=node-runtime /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/npm
-RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
- && ln -s ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx
-# Every node:24 image to date bundles an npm whose own vendored deps carry HIGH
-# CVEs the P0 Trivy gate rejects. npm 11.19.1 fixed ip-address and tar, but NOT
-# brace-expansion: measured against the registry, 11.19.1, 11.21.0 and 12.2.0
-# all still bundle brace-expansion 5.0.9 and undici 6.28.0. So no npm release
-# clears these two, and no lockfile of ours can either — Trivy attributes them
-# to usr/local/lib/node_modules/npm/node_modules/*, which is npm's own bundle,
-# not a dependency of this application.
-#
-# Patched upstream versions of the PACKAGES do exist (brace-expansion 5.0.10+,
-# undici 6.29.1 for CVE-2026-109869), they are simply not in any npm tarball. So we replace npm's
-# vendored copies with the patched ones rather than allow-listing the CVEs: the
-# .trivyignore precedent is for "no known patched version exists", which is not
-# true here, and silencing a report leaves the vulnerable code in an image that
-# runs npm against untrusted repository content.
-#
-# Both bumps are same-major/same-minor patch releases. The trailing `npm
-# --version` is the check: it runs npm after the surgery, so a broken bundle
-# fails the build here rather than in a lane. REMOVE a line once a shipped npm
-# bundles that version or later (Factory#1710, #1634).
-RUN npm install -g npm@11.19.1 \
- && M=/usr/local/lib/node_modules/npm/node_modules \
- && for p in brace-expansion@5.0.12 undici@6.29.1; do \
-      n="${p%@*}"; \
-      npm pack "$p" --pack-destination /tmp >/dev/null \
-   && rm -rf "$M/$n" && mkdir -p "$M/$n" \
-   && tar xzf /tmp/"$n"-*.tgz -C "$M/$n" --strip-components=1 \
-   && rm -f /tmp/"$n"-*.tgz; \
-    done \
- && node -e "const want={'brace-expansion':'5.0.12','undici':'6.29.1'}; let bad=0; for (const [n,v] of Object.entries(want)) { const got=require('/usr/local/lib/node_modules/npm/node_modules/'+n+'/package.json').version; console.log(n, got, got===v?'ok':'EXPECTED '+v); if (got!==v) bad=1; } process.exit(bad)" \
- && npm --version
+# Keep the original npm and its vulnerable bundled dependencies out of lower layers.
+# The compatibility helper verifies the original tar callers before migrating them.
+# The bundled brace-expansion and undici versions also fail the Trivy gate
+# (Factory#1710, #1634). Drop each override once npm bundles its fixed version.
+RUN --mount=type=bind,from=node-runtime,source=/usr/local/lib/node_modules/npm,target=/tmp/npm-original \
+    --mount=type=bind,source=docker/npm-tar-compat.cjs,target=/tmp/npm-tar-compat.cjs \
+    set -eu; \
+    root=/usr/local/lib/node_modules/npm; \
+    work=$(mktemp -d); \
+    export npm_config_cache="$work/cache"; \
+    mkdir -p "$root"; \
+    cp -a /tmp/npm-original/. "$root/"; \
+    ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm; \
+    ln -s ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx; \
+    npm install -g npm@11.19.1; \
+    for p in brace-expansion@5.0.12 undici@6.29.1; do \
+        dest="$root/node_modules/${p%@*}"; \
+        npm pack "$p" --ignore-scripts --pack-destination "$work" >/dev/null; \
+        rm -rf "$dest"; \
+        mkdir "$dest"; \
+        tar xzf "$work/${p%@*}-${p#*@}.tgz" -C "$dest" --strip-components=1; \
+    done; \
+    npm pack tar@8.0.2 --ignore-scripts --pack-destination "$work" >/dev/null; \
+    node -e "const hash = require('node:crypto').createHash('sha512').update(require('node:fs').readFileSync(process.argv[1])); \
+        require('node:assert/strict').equal(hash.digest('base64'), '1keL/dBVXwzliTinVjILeV/qZ2K3NNVFpg4JM1h3REOUJFamSLZmzVbCJXS6mF91//NwSaCbQ0gqmNwzE+ExCA==')" "$work/tar-8.0.2.tgz"; \
+    node /tmp/npm-tar-compat.cjs "$root"; \
+    rm -rf "$root/node_modules/tar"; \
+    mkdir "$root/node_modules/tar"; \
+    tar xzf "$work/tar-8.0.2.tgz" -C "$root/node_modules/tar" --strip-components=1; \
+    for p in brace-expansion@5.0.12 undici@6.29.1 tar@8.0.2; do \
+        node -e "require('node:assert/strict').equal(require(process.argv[1]).version, process.argv[2])" \
+            "$root/node_modules/${p%@*}/package.json" "${p#*@}"; \
+    done; \
+    npm --version; \
+    rm -rf "$work"
 # .nvmrc is the one declaration of the Node major: fail the build on drift.
 COPY .nvmrc /tmp/.nvmrc
 RUN want="$(tr -dc '0-9.' < /tmp/.nvmrc | cut -d. -f1)" \
