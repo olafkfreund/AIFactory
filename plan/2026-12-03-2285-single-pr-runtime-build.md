@@ -77,6 +77,9 @@ None.
 
 ## Evidence
 
+- 1 red: `git cat-file -e e69dd3f7:.github/workflows/runtime-image.yml` → dedicated workflow absent on the approved baseline.
+- 1: `actionlint .github/workflows/runtime-image.yml` → passes. Parsed comparison confirms the original P0 job plus the Node guard, smoke, unfiltered PR trigger and explicit amd64.
+
 - 3 red: `audit source and Actions runs 46370229731 and 46419033502` → two separate runtime builds and a measured 24-minute standalone build or 32-minute cold P0 build.
 
 ## Review triage
