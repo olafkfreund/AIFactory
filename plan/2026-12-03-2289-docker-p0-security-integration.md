@@ -1,5 +1,7 @@
 ---
-status: draft
+status: approved
+approved_digest: 655a70f443900692
+spec_digest: d748737332ec04c2
 issue: 2289
 spec: spec/2026-12-03-2289-docker-p0-security-integration.md
 tiers:
