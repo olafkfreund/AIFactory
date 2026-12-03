@@ -1,5 +1,7 @@
 ---
-status: draft
+status: approved
+approved_digest: a9f64307a2546d62
+intent_digest: 77067d8c13ca5aa2
 issue: 2285
 intent: intent/2026-12-03-2285-single-pr-runtime-build.md
 ---
