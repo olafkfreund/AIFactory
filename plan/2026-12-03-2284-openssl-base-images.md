@@ -133,7 +133,8 @@ Before merge, restore the original recipe and all four original references toget
 
 ## Deviations
 
-None.
+- Step 3: The XML smoke uses the first installed `/usr/lib/libxmlsec1-openssl.so.*` library, following the application Dockerfile's existing lookup. The literal `.so.1` filename was absent. The verified image loaded `libxmlsec1-openssl.so.10313` along with libxml2 and libxslt.
+- Step 3: The Chromium `--dump-dom` probe stalled in the network-isolated test container. A bounded headless startup probe on the same build-runtime image confirmed that Chromium 149.0.7827.53 answered the local DevTools `/json/version` endpoint. Repeat this readiness check on the published build-runtime digest. The scripts and outputs are in the local implementation evidence.
 
 ## Evidence
 
