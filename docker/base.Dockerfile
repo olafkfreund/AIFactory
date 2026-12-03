@@ -1,6 +1,6 @@
 # AIFactory's Wolfi package layers, published before the main Dockerfile consumes them.
 # The OpenSSL 4 floors address CVE-2026-107494 and CVE-2026-124709.
-FROM cgr.dev/chainguard/python:latest-dev@sha256:b73b9e61fa9e0c6ec59c68ee2db1a08a4a61b969dbe03a39c309033749ef7f78 AS py-build
+FROM cgr.dev/chainguard/python:latest-dev@sha256:79cf63d11b9c9b0858e6b73eeff5a80d258ee590b99407cb4dd4690a90b257fc AS py-build
 LABEL org.opencontainers.image.source="https://github.com/olafkfreund/AIFactory"
 USER root
 ARG SECURITY_REFRESH=0
@@ -9,7 +9,7 @@ RUN echo "security refresh: ${SECURITY_REFRESH}" \
         libxml2-dev libxslt-dev pkgconf openssl-dev libtool \
         "openssl-4.0-libcrypto>=4.0.4-r0" "openssl-4.0-libssl>=4.0.4-r0"
 
-FROM cgr.dev/chainguard/python:latest-dev@sha256:b73b9e61fa9e0c6ec59c68ee2db1a08a4a61b969dbe03a39c309033749ef7f78 AS runtime
+FROM cgr.dev/chainguard/python:latest-dev@sha256:79cf63d11b9c9b0858e6b73eeff5a80d258ee590b99407cb4dd4690a90b257fc AS runtime
 LABEL org.opencontainers.image.source="https://github.com/olafkfreund/AIFactory"
 USER root
 ARG SECURITY_REFRESH=0
@@ -95,7 +95,7 @@ RUN git lfs uninstall --system
 FROM runtime AS build-runtime
 RUN apk add --no-cache chromium
 
-FROM cgr.dev/chainguard/python:latest-dev@sha256:b73b9e61fa9e0c6ec59c68ee2db1a08a4a61b969dbe03a39c309033749ef7f78 AS gateway
+FROM cgr.dev/chainguard/python:latest-dev@sha256:79cf63d11b9c9b0858e6b73eeff5a80d258ee590b99407cb4dd4690a90b257fc AS gateway
 LABEL org.opencontainers.image.source="https://github.com/olafkfreund/AIFactory"
 USER root
 ARG SECURITY_REFRESH=0
