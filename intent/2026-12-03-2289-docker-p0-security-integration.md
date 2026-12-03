@@ -1,5 +1,6 @@
 ---
-status: draft
+status: approved
+approved_digest: 9748d8c4f31e61f2
 issue: 2289
 author: Olaf Krasicki-Freund
 ---
