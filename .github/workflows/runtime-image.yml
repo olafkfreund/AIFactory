@@ -1,5 +1,7 @@
 name: Runtime image
 
+# A required check must report on every PR; path filters would leave it pending.
+# Pushes to dev keep the existing P0 layer cache warm.
 on:
   pull_request: {}
   push:
