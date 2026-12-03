@@ -1,5 +1,7 @@
 ---
-status: draft
+status: approved
+approved_digest: 57d1dd1497923a5b
+spec_digest: a9f64307a2546d62
 issue: 2285
 spec: spec/2026-12-03-2285-single-pr-runtime-build.md
 coders:
