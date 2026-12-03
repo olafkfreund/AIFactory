@@ -3,36 +3,40 @@ status: draft
 issue: 2284
 spec: spec/2026-12-03-2284-openssl-base-images.md
 coders:
-  1: codex # Manager records the red baseline.
-  2: codex # Manager makes the change in the single recipe file.
-  3: codex # Manager records the build evidence and review findings.
+  1: codex # Manager records the red control.
+  2: codex # Worker changes the base recipe under the approved plan.
+  3: codex # Manager verifies the recipe and handles the authorized registry operation.
+  4: codex # Worker updates the four application pins from verified registry evidence.
+  5: codex # Manager records review and CI evidence.
 tiers:
-  1: "heavy — baseline evidence for a security-sensitive dependency change"
+  1: "heavy — document the vulnerable package versions before changing the recipe"
   2: "heavy — package resolution affects four published base images"
-  3: "heavy — smoke checks and review of the package publishing boundary"
+  3: "heavy — publishes security-sensitive images by digest"
+  4: "heavy — application images consume the candidate digests"
+  5: "heavy — verify required supply-chain checks on the exact PR head"
 reviewers:
-  - claude (plan) # Cross-provider review of scope and CI sequencing. The agy guard probe failed.
-  - claude (diff) # Fresh read-only review of the recipe and local build evidence.
+  - claude (plan) # Cross-provider review of candidate publishing and CI sequencing. The agy guard probe failed.
+  - claude (diff) # Fresh read-only review of the recipe, pin changes, and evidence.
 files:
   - docker/base.Dockerfile
+  - Dockerfile
   - plan/2026-12-03-2284-openssl-base-images.md
 dependencies:
   - docker/base.Dockerfile
+  - Dockerfile
 ---
 
-# Plan: Require patched OpenSSL in AIFactory base images
+# Plan: Verify patched AIFactory bases before merging
 
-Require OpenSSL 4.0.4 or a compatible newer revision in the existing signed Chainguard package installs. Cover the three independent base stages and verify the fourth stage after its inherited packages and Chromium install. Keep the upstream and application digests pinned and use the existing publisher.
-
-## Blocking sequencing decision
-
-The current recipe-only PR still builds and scans the old application image digests. The required P0 check therefore blocks the merge that would trigger publication. The separate gateway job fails on the same OpenSSL version. Resolve the publishing order in the spec before approving this plan.
+Require OpenSSL 4.0.4 or a compatible newer revision in the existing signed Chainguard package installs. Build and test all four amd64 targets locally. Publish candidates from the verified recipe only after the owner authorizes that operation. Pin the four verified digests alongside the recipe change so the PR scans the candidate images under the current gates.
 
 ## Steps
 
-1. Record the failing baseline from [#2276 gateway Trivy](https://github.com/olafkfreund/AIFactory/actions/runs/47108051917/job/144259014500) and the local rebuild of `gateway`. Both packages were `4.0.3-r8` and the required minimum is `4.0.4-r0`. If reproducing locally, use the command below with the unmodified recipe and require the installed-version check to fail before the fix.
-2. Update `docker/base.Dockerfile:7,60,100`. Add `openssl-4.0-libcrypto>=4.0.4-r0` and `openssl-4.0-libssl>=4.0.4-r0` to the existing `apk add` invocations for `py-build`, `runtime`, and `gateway`. Note CVE-2026-107494 and CVE-2026-124709 next to the floors. Preserve the existing OpenSSL 3 floors and repository configuration. `build-runtime` gets the floors from `runtime`. Check `git diff --check` and confirm the recipe is the only implementation file changed. Traps: the earlier `apk upgrade` kept the vulnerable packages installed; both libraries need explicit constraints.
-3. Build and check all four amd64 stages locally using the tests below. Request the independent recipe review against the approved plan and record the build evidence. Before requesting permission to merge the recipe PR to `dev`, verify the current required checks and the recipe PR results. [The current P0 job](https://github.com/olafkfreund/AIFactory/actions/runs/47108051747/job/144259014946) builds from the application `Dockerfile`, which pins the old base images during this recipe-only change. `docker (P0 acceptance)` is required on `dev`. The separate `Build gateway image` check is also red for the old pins. It is optional under the current branch protection. Resolve this sequencing in the spec before further publication work.
+1. Record the red baseline from [#2276 gateway Trivy](https://github.com/olafkfreund/AIFactory/actions/runs/47108051917/job/144259014500) and the local gateway rebuild. Both packages were installed at `4.0.3-r8`. If reproducing, run the gateway portion of Tests on the original recipe and record the version check rejecting the baseline.
+2. In `docker/base.Dockerfile:7,60,100`, add the minimum versions `openssl-4.0-libcrypto>=4.0.4-r0` and `openssl-4.0-libssl>=4.0.4-r0` to the existing `apk add` lists for `py-build`, `runtime`, and `gateway`. Comment the two advisory IDs, CVE-2026-107494 and CVE-2026-124709. Preserve the OpenSSL 3 floors and signed Chainguard repository. Verify `git diff --check`. Trap: `build-runtime` inherits `runtime` and the final Chromium layer must preserve both constraints.
+3. Run Tests on all four targets. The manager captures the results, reviews the recipe diff and commits the verified recipe. Obtain separate owner authorization for candidate GHCR publication before running Candidate publication. Pull each published candidate by digest on amd64 and repeat the package and base smoke checks against those exact references. Record the recipe SHA, refresh value, target, candidate tag, index or manifest digest, and amd64 resolution. A failed publish or verification stops pin updates until all four candidates are verified.
+4. In `Dockerfile:82,139,470,500`, update only the `FROM` image references for `py-build`, `runtime`, `gateway`, and `build-runtime`. Use the corresponding verified candidate tag and immutable digest from step 3. Record the original pins for rollback. Verify the changed references with `python3 scripts/base_image_pins.py check` and check their digests against the step 3 metadata. The base recipe and all four application pins must be present on the same PR head.
+5. Run `git diff --check`, the artifact approval checker, and the fresh independent diff review. Obtain permission for branch publication and the PR under the normal repo workflow. Verify `every pinned base-image digest still resolves`, gateway startup/health/unconfigured-POST smoke and Trivy, runtime image smoke and `docker (P0 acceptance)` on the exact PR head. Save Trivy evidence for both application targets and check that both OpenSSL advisory IDs are absent. Require all required checks to pass before seeking merge approval, which triggers the existing publisher. If npm and frontend PRs block each other, bring the separate reviewed changes and remaining scan results to the owner for an integration decision.
 
 ## Tests
 
@@ -74,17 +78,47 @@ printf '%s\n' "$page" | grep -F '<p>openssl-probe</p>'
 git diff --check
 ```
 
-Capture each image ID and installed package version. Check the scope and run `python3 -I /tmp/factory-history-audit.Dt1lPmEG/code/scripts/check_artifact_approvals.py --root . --slug 2026-12-03-2284-openssl-base-images`. Remove only the locally created probe tags after capturing evidence.
+Capture each image ID and installed package version. For step 3, replace the local tag assignments with the four verified candidate references and rerun the check containers without rebuilding. Check the scope and run `python3 -I /tmp/factory-history-audit.Dt1lPmEG/code/scripts/check_artifact_approvals.py --root . --slug 2026-12-03-2284-openssl-base-images`. Remove only the locally created probe tags after capturing evidence.
+
+## Candidate publication
+
+Run after the owner authorizes publication, from the clean, verified recipe commit, using the existing GHCR account and package access. Preserve the metadata in a private local evidence directory. Each candidate is identified by digest even though the unique tag also describes the build.
+
+```sh
+set -eu
+test -z "$(git status --porcelain)"
+recipe_sha=$(git rev-parse HEAD)
+refresh=$(date -u +%F)
+candidate_dir=$(mktemp -d)
+stamp="$(date -u +%Y%m%dT%H%M%SZ)-$(git rev-parse --short HEAD)-$(basename "$candidate_dir" | sed 's/.*\.//' | tr '[:upper:]' '[:lower:]')"
+image=ghcr.io/olafkfreund/aifactory-base
+printf 'recipe=%s\nrefresh=%s\n' "$recipe_sha" "$refresh" | tee "$candidate_dir/source.txt"
+for target in py-build runtime build-runtime gateway; do
+  tag="$image:$target-candidate-$stamp"
+  docker buildx build --platform linux/amd64 --push --provenance=mode=min \
+    -f docker/base.Dockerfile --target "$target" \
+    --build-arg "SECURITY_REFRESH=$refresh" \
+    --metadata-file "$candidate_dir/$target.json" -t "$tag" .
+  digest=$(jq -er '."containerimage.digest" | select(test("^sha256:[0-9a-f]{64}$"))' "$candidate_dir/$target.json")
+  ref="$tag@$digest"
+  docker buildx imagetools inspect "$ref"
+  docker pull --platform linux/amd64 "$ref"
+  printf '%s %s\n' "$target" "$ref" | tee -a "$candidate_dir/candidates.txt"
+done
+printf 'candidate evidence: %s\n' "$candidate_dir"
+```
+
+Use the exact references from the candidate list when rerunning Tests. With candidate tags published and local base smoke tests passed, the hosted PR still needs to verify the application-level checks. A newer candidate after any recipe change needs fresh verification and a corresponding pin update.
 
 ## Post-merge
 
-1. A separately authorized green recipe merge triggers [.github/workflows/base-image.yml](../.github/workflows/base-image.yml) on `dev`. Confirm the push-triggered run's head SHA is the recipe merge commit and watch it through completion. Record the four published targets and their AMD64 image digest references. Identify the generated digest-update PR through the publisher run ID and attempt in its branch name.
-2. On the digest-update PR, compare the four `Dockerfile` pins to the publisher output and confirm the pinned manifests resolve. Inspect each image by digest and verify both package versions. Watch the existing gateway startup, health and unconfigured-request smoke, runtime smoke and Docker P0 acceptance. Save the gateway and runtime Trivy reports for the verified image digests and check that both OpenSSL advisory IDs are absent from each report, even if other advisories fail the job. A red digest-update PR stays open for owner review with the remaining findings reported.
-3. Once the remediation reaches the base of #2287, refresh that PR and run its existing checks again.
+1. Verify the existing publisher run on `dev` matches the authorized merge SHA. Compare its four resulting images to the candidate evidence.
+2. If the publisher creates a digest-update PR, verify its four pins against that run's metadata, confirm the minimum package versions, and run the gateway and runtime checks again. Review it as a separate merge decision with its own CI.
+3. Refresh #2287 and recheck its existing gates after its base includes the relevant remediation.
 
 ## Rollback
 
-Before the recipe merge, revert the local recipe change. After publication, restore the captured previous pins via an owner-reviewed PR if a rollout fails. If the recipe itself needs reverting, treat that merge to `dev` as another publishing action and verify its generated digest PR separately.
+Before merge, restore the original recipe and all four original references together. After merge, use an owner-reviewed rollback PR with the captured previous pins if a rollout needs recovery. Treat any recipe rollback on `dev` as another publishing action and verify the resulting digest PR separately.
 
 ## Deviations
 
@@ -93,14 +127,8 @@ None.
 ## Evidence
 
 - 1 red: `#2276 gateway Trivy job 144259014500 and local baseline gateway rebuild` → both installed OpenSSL 4 packages remained at 4.0.3-r8.
+- The first draft's recipe-only merge could not pass required P0 while the app consumed the old pins. The approved spec now puts candidate digests in the recipe PR.
 
 ## Review triage
 
-- claude-plan r1: 7 findings
-- claude-plan r1 F1 [blocker] Recipe merge requires P0, which still scans the old application digests => spec revision required before plan approval.
-- claude-plan r1 F2 Gateway scan and branch-protection status were missing => fixed (step 3)
-- claude-plan r1 F3 Digest-update PR needs separate CVE evidence and an explicit stop on red => fixed (post-merge step 2)
-- claude-plan r1 F4 Recipe anchors included unrelated FROM instructions => fixed (step 2)
-- claude-plan r1 F5 Evidence owners and independent reviewer fallback were unclear => fixed (frontmatter)
-- claude-plan r1 F6 Approval check and rollback procedure were underspecified => fixed (Tests and Rollback)
-- claude-plan r1 F7 Publisher run must match the recipe merge SHA => fixed (post-merge step 1)
+Pending revised-plan review.
