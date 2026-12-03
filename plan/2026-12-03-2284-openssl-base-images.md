@@ -36,7 +36,7 @@ Require OpenSSL 4.0.4 or a compatible newer revision in the existing signed Chai
 2. In `docker/base.Dockerfile:7,60,100`, add the minimum versions `openssl-4.0-libcrypto>=4.0.4-r0` and `openssl-4.0-libssl>=4.0.4-r0` to the existing `apk add` lists for `py-build`, `runtime`, and `gateway`. Comment the two advisory IDs, CVE-2026-107494 and CVE-2026-124709. Preserve the OpenSSL 3 floors and signed Chainguard repository. Verify `git diff --check`. Trap: `build-runtime` inherits `runtime` and the final Chromium layer must preserve both constraints.
 3. Run Tests on all four targets. The manager captures the results, reviews the recipe diff and commits the verified recipe. Obtain separate owner authorization for candidate GHCR publication before running Candidate publication. Pull each published candidate by digest on amd64 and repeat the package and base smoke checks against those exact references. Record the recipe SHA, refresh value, target, candidate tag, index or manifest digest, and amd64 resolution. A failed publish or verification stops pin updates until all four candidates are verified.
 4. In `Dockerfile:82,139,470,500`, update only the `FROM` image references for `py-build`, `runtime`, `gateway`, and `build-runtime`. Use the corresponding verified candidate tag and immutable digest from step 3. Record the original pins for rollback. Verify the changed references with `python3 scripts/base_image_pins.py check` and check their digests against the step 3 metadata. The base recipe and all four application pins must be present on the same PR head.
-5. Run `git diff --check`, the artifact approval checker, and the fresh independent diff review. Obtain permission for branch publication and the PR under the normal repo workflow. Verify `every pinned base-image digest still resolves`, gateway startup/health/unconfigured-POST smoke and Trivy, runtime image smoke and `docker (P0 acceptance)` on the exact PR head. Save Trivy evidence for both application targets and check that both OpenSSL advisory IDs are absent. Require all required checks to pass before seeking merge approval, which triggers the existing publisher. If npm and frontend PRs block each other, bring the separate reviewed changes and remaining scan results to the owner for an integration decision.
+5. Run `git diff --check`, the artifact approval checker, and the fresh independent diff review. Obtain permission for branch publication and the PR under the normal repo workflow. Verify `every pinned base-image digest still resolves`, gateway startup/health/unconfigured-POST smoke and Trivy, runtime image smoke and `docker (P0 acceptance)` on the exact PR head. Save Trivy evidence for both application targets and check that both OpenSSL advisory IDs are absent. If CI gives only a truncated findings list, collect complete Trivy JSON using the same scanner version and filters on images built from the exact PR head and pins. Record their image IDs and leave CI as the required gate. Require all required checks to pass before seeking merge approval, which triggers the existing publisher. If npm and frontend PRs block each other, bring the separate reviewed changes and remaining scan results to the owner for an integration decision.
 
 ## Tests
 
@@ -78,11 +78,19 @@ printf '%s\n' "$page" | grep -F '<p>openssl-probe</p>'
 git diff --check
 ```
 
-Capture each image ID and installed package version. For step 3, replace the local tag assignments with the four verified candidate references and rerun the check containers without rebuilding. Check the scope and run `python3 -I /tmp/factory-history-audit.Dt1lPmEG/code/scripts/check_artifact_approvals.py --root . --slug 2026-12-03-2284-openssl-base-images`. Remove only the locally created probe tags after capturing evidence.
+Capture each image ID and installed package version. For step 3, replace the local tag assignments with the four verified candidate references and rerun the check containers without rebuilding. Check the scope and run the canonical checker from the Factory hub:
+
+```sh
+checker_dir=$(mktemp -d)
+git -C /mnt/code/Source-home/GitHub/Factory archive origin/main \
+  scripts/check_artifact_approvals.py scripts/selftest_report.py | tar -x -C "$checker_dir"
+python3 -I "$checker_dir/scripts/check_artifact_approvals.py" --root . \
+  --slug 2026-12-03-2284-openssl-base-images
+``` Remove only the locally created probe tags after capturing evidence.
 
 ## Candidate publication
 
-Run after the owner authorizes publication, from the clean, verified recipe commit, using the existing GHCR account and package access. Preserve the metadata in a private local evidence directory. Each candidate is identified by digest even though the unique tag also describes the build.
+Run after the owner authorizes publication, from the clean, verified recipe commit, using the existing GHCR account and package access. Preserve the metadata in a private local evidence directory. Each candidate is identified by digest even though the unique tag also describes the build. Use and record a native amd64 Buildx builder with provenance support, such as a `docker-container` builder or a `docker` builder backed by the containerd image store. Check its driver and amd64 support with `docker buildx inspect --bootstrap` before publishing.
 
 ```sh
 set -eu
@@ -103,12 +111,13 @@ for target in py-build runtime build-runtime gateway; do
   ref="$tag@$digest"
   docker buildx imagetools inspect "$ref"
   docker pull --platform linux/amd64 "$ref"
+  test "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$ref")" = linux/amd64
   printf '%s %s\n' "$target" "$ref" | tee -a "$candidate_dir/candidates.txt"
 done
 printf 'candidate evidence: %s\n' "$candidate_dir"
 ```
 
-Use the exact references from the candidate list when rerunning Tests. With candidate tags published and local base smoke tests passed, the hosted PR still needs to verify the application-level checks. A newer candidate after any recipe change needs fresh verification and a corresponding pin update.
+Use the exact references from the candidate list when rerunning Tests. Confirm the hosted digest liveness, gateway, and P0 jobs pull the candidates using their existing GHCR logins. A successful pull under the publisher's account alone does not establish hosted access. Use the existing package visibility and credentials. A newer candidate after any recipe change needs fresh verification and a corresponding pin update.
 
 ## Post-merge
 
@@ -118,7 +127,7 @@ Use the exact references from the candidate list when rerunning Tests. With cand
 
 ## Rollback
 
-Before merge, restore the original recipe and all four original references together. After merge, use an owner-reviewed rollback PR with the captured previous pins if a rollout needs recovery. Treat any recipe rollback on `dev` as another publishing action and verify the resulting digest PR separately.
+Before merge, restore the original recipe and all four original references together. After merge, use an owner-reviewed rollback PR with the captured previous pins if a rollout needs recovery. Treat any recipe rollback on `dev` as another publishing action and verify the resulting digest PR separately. Record candidate digests as superseded when they are replaced or the PR is abandoned. Keep tags while any PR, merged revision, or rollback still references them; use normal registry retention for retired candidates.
 
 ## Deviations
 
@@ -131,4 +140,9 @@ None.
 
 ## Review triage
 
-Pending revised-plan review.
+- claude-plan r2: 5 findings
+- claude-plan r2 F1 The builder must support amd64 and provenance => fixed (Candidate publication)
+- claude-plan r2 F2 Publisher credentials alone do not establish hosted pull access => fixed (hosted GHCR verification). Gateway already logs in at `.github/workflows/image-build.yml:175–179`.
+- claude-plan r2 F3 Approval checker referenced a session-specific path => fixed (canonical Factory checker in Tests)
+- claude-plan r2 F4 Candidate digest retirement was undefined => fixed (Rollback)
+- claude-plan r2 F5 Candidate tag collision risk is negligible and digests are authoritative => rejected: no change required.
