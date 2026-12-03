@@ -1,5 +1,7 @@
 ---
-status: draft
+status: approved
+approved_digest: d748737332ec04c2
+intent_digest: 9748d8c4f31e61f2
 issue: 2289
 intent: intent/2026-12-03-2289-docker-p0-security-integration.md
 ---
