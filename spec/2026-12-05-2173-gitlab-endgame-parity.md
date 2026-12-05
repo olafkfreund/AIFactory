@@ -1,5 +1,5 @@
 ---
-status: approved
+status: draft
 issue: 2173
 intent: intent/2026-12-05-2173-gitlab-endgame-parity.md
 ---
@@ -44,8 +44,9 @@ vendored file:
 | ---- | ---- |
 | MR head SHA, draft flag, pipeline | `api_get("/api/v4/projects/<id>/merge_requests/<iid>")`: fields `sha`, `draft` / `work_in_progress`, `head_pipeline` |
 | open a draft MR | `create_pr(source_branch, target_branch, title, body, draft=True)` (`gitlab_provider.py:263`, the call `routes/pr.py:420` makes) |
-| find the MR after a failed create (already exists) | `api_get(".../merge_requests", {"source_branch": ..., "state": "opened"})` |
+| find the MR after a failed create (already exists) | `api_get(".../merge_requests", {"source_branch": ..., "target_branch": ..., "state": "opened"})`; accepted only when exactly one MR matches the branch, the base and the same project (not a fork) |
 | mark ready | `api_post(".../merge_requests/<iid>/notes", {"body": "/ready"})` (quick action) |
+| put back to draft | `api_post(".../merge_requests/<iid>/notes", {"body": "/draft"})` (quick action) |
 | evidence | `api_post(".../merge_requests/<iid>/notes", {"body": <block>})` |
 | issue labels | `api_post(".../issues/<iid>/notes", {"body": "/unlabel ...\n/label ..."})` (quick action) |
 
@@ -71,9 +72,13 @@ For GitLab:
   pipeline evidence. Any error returns `None` (fail closed).
 - `ready(head)` posts the `/ready` note, then reads the MR again and returns
   true only when the MR is not a draft AND `sha` is still the verified head.
-  An error from the note is ignored; the read-back decides. This is stricter
-  than the GitHub path, which accepts that the head may move after its last
-  read.
+  An error from the note is ignored; the read-back decides. GitLab has no
+  "mark ready only if the head is X" call, so a push that lands between the
+  last head read and the note can make an unverified head ready. When the
+  read-back shows a not-draft MR on another head, a `/draft` note puts it
+  back (best-effort) and the result is not ready, `factory:needs-human`. The
+  remaining window (seconds, and only if `/draft` also fails) is accepted, as
+  it is on the GitHub path (`shortcut:` comment at L2324).
 - `label(name)` posts the quick-action note on the ISSUE endpoint. It does not
   use the provider's `apply_labels` / `remove_labels`, because those try the
   merge request with the same number first, and on GitLab issue 12 and MR 12
@@ -90,6 +95,13 @@ keyword arguments are added:
   `required_checks_green` (both `gh`) runs.
 - `write_evidence: Callable[[str], bool]`: when given, it replaces
   `write_verify_evidence` (`gh pr edit`).
+
+The two travel together as one keyword argument,
+`evidence_host: tuple[host_ci, write_evidence] | None`. When it is set the
+gate also skips `writeback_base` (`tf_writeback.py:92`, which shells out to
+`git` and `gh` to map a TFactory test write-back commit to its parent): the
+verdict is asked for the exact MR head. Write-back mapping for GitLab belongs
+to the TFactory follow-up.
 
 GitLab passes `host_ci` = "the MR's `head_pipeline` is for this head and its
 status is `success`" (`None` when there is no pipeline), and `write_evidence`
@@ -115,6 +127,16 @@ are GitHub-shaped.
 `send_pr_attach` is called with the qualified reference `gitlab:<path>`, never
 the bare path, so TFactory cannot take it for a GitHub repository of the same
 name.
+
+### D5a. The completion preflight reads the adopted MR head from GitLab
+
+Before `run_pr_endgame`, `completion_orchestration.py:369-389` (`_check_gate`)
+reads the adopted PR head with `_split_repo` + `_pr_head` (`gh api`) and
+refuses the endgame when `qa_gate.check` does not approve that head. For an
+adopted GitLab MR the head comes from a new
+`pr_endgame.gitlab_mr_head(project_id, repo, iid)` (provider client, never
+raises, `None` on any error) instead. The QA check itself is unchanged, and an
+unreadable head still skips the endgame (`head_unavailable`).
 
 ### D6. Exact-member lookup (hub first)
 
@@ -180,7 +202,17 @@ parts are independent.
   (c) Azure DevOps and Bitbucket -> `provider_not_github`, no command;
   (d) head moves between the gate and the re-read -> no `/ready` note, not
   ready, `factory:needs-human`;
-  (e) `/ready` posted but the MR is still a draft -> not ready.
+  (e) `/ready` posted but the MR is still a draft -> not ready;
+  (f) head moves during the `/ready` request -> `/draft` posted, not ready;
+  (g) verdict not available with a green pipeline -> hold evidence, still a
+  draft, `factory:needs-human`;
+  (h) verdict pass with a failed or missing pipeline -> ready (pipeline is
+  evidence only);
+  (i) write-back metadata present -> the verdict is still asked for the exact
+  MR head;
+  (j) create fails and two open MRs match the branch -> `create_pr_error`;
+  (k) completion path: an adopted GitLab MR reaches `run_pr_endgame` without
+  `_pr_head` (`gh`) being called.
 - Unchanged and green: `test_w2_approved_branch_handoff.py`,
   `test_pr_endgame.py`, `test_pr_verify_evidence.py`,
   `test_trusted_contract_merge.py`, `test_fleet_provider_propagation.py`
