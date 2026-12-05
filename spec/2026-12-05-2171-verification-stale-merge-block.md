@@ -1,5 +1,5 @@
 ---
-status: approved
+status: draft
 issue: 2171
 intent: intent/2026-12-05-2171-verification-stale-merge-block.md
 ---
@@ -24,15 +24,15 @@ All changes are in AIFactory, base `dev`. No new module, no database change, no 
 
 ### D2. Tree comparison through the GitHub API
 
-`apps/web-server/server/services/pr_endgame.py`: add `_same_tree(owner, repo, a, b, runner, cwd=None) -> bool`. Both inputs must be full 40-character hex SHAs. It reads `gh api /repos/{owner}/{repo}/git/commits/{sha} --jq .tree.sha` for each through the injectable `runner` and returns true only when both answers are 40-character hex strings and equal. Anything else, including an exception, is `False`.
+`apps/web-server/server/services/pr_endgame.py`: add `_same_tree(owner, repo, a, b, runner, cwd=None) -> bool | None`. Both inputs must be full 40-character hex SHAs and are checked before any request. It reads `gh api /repos/{owner}/{repo}/git/commits/{sha} --jq .tree.sha` for each through the injectable `runner`. `True`: both answers are 40-character hex strings and equal. `False`: both are valid and differ (a measured difference). `None`: anything else, including an invalid input, a failed request or an exception (unknown). Only `True` allows reuse and only `False` counts as stale.
 
 The API is used instead of a local `git rev-parse <sha>^{tree}` because under the kubejob backend the control plane may not hold either commit. `tf_writeback.py` reads commits the same way.
 
 ### D3. One staleness function
 
-`pr_endgame.stale_verification(spec_dir, spec_id, head, owner, repo, runner, cwd=None) -> dict[str, str] | None` returns `{"verified_sha": V, "head_sha": H}` when the head is stale by the definition above, else `None`. It never raises; when TFactory cannot be read there is no verified commit and the answer is `None`. That is safe on the automatic path, where the gate's own verdict read still fails closed. For the manual path see D6.
+`pr_endgame.stale_verification(spec_dir, spec_id, head, owner, repo, runner, cwd=None) -> dict[str, str] | None` returns `None` when the head is covered (it is V, the write-back on V, or has V's tree) or when no triaged result can be read. Otherwise it returns `{"verified_sha": V, "head_sha": H, "compared": "different" | "unknown"}`: `"different"` is measured staleness; `"unknown"` means V is another commit and the trees could not be compared (a failed request, or a head that is not a full SHA). It never raises. An unreadable TFactory gives `None`; that is safe on the automatic path, where the gate's own verdict read still fails closed. For the manual path see D6.
 
-`pr_endgame._reverify_path(spec_dir, spec_id, project_id, head) -> str | None` returns `/api/tasks/{project_id}:{spec_id}/handoff-tfactory` only when `_locate_build_commit(spec_dir, spec_id)` reports the head as AIFactory's build commit. Otherwise `None`: the route would force-push the older local commit over the head, so it is not offered.
+`pr_endgame._reverify_path(spec_dir, spec_id, project_id, head) -> str | None` returns `/api/tasks/{project_id}:{spec_id}/handoff-tfactory` only when `_locate_build_commit(spec_dir, spec_id)` reports the head as AIFactory's build commit. Otherwise `None`: the route would force-push the older local commit over the head, so it is not offered. This is a check at the time the link is issued. The route itself is not changed, so its existing behaviour remains: if the head moves on GitHub after the link was issued, using the route still force-pushes the local build commit. That exposure exists today for every use of the route and is a listed follow-up.
 
 ### D4. The merge gate reuses a pass on an identical tree
 
@@ -40,19 +40,20 @@ In `_build_merge_gate`'s `fetch()` closure, after the existing verdict read at t
 
 - trees equal (`_same_tree(verified, head)`) and `tfactory_verdict(head=verified)` is `"pass"`: the fetched verdict becomes `"pass"` and the evidence is recorded at the verified SHA;
 - trees equal and the verdict there is anything else: unchanged, the gate holds as not passed. A fail is never turned into a result for the new head, and never into a pass;
-- trees differ: the gate notes the two SHAs for the evidence line (D5). The verdict stays `None`, so the gate holds exactly as today.
+- trees measured different: the gate notes the two SHAs for the evidence line (D5). The verdict stays `None`, so the gate holds exactly as today;
+- comparison unknown: nothing is noted and the gate holds as today.
 
 The reused pass is only the TFactory signal. Host CI and required checks are still read for the head itself, `merge_pr` still merges with `--match-head-commit <head>`, the handback veto is unchanged, and **the QA gate is unchanged**: it still requires its own approval of the head. An identical-tree head therefore merges automatically only after QA has approved that head; what is saved is the TFactory run.
 
 ### D5. The watcher reports `verification_stale`; one fixed evidence line
 
-`watch_and_finish` gains `stale_fn: Callable[[], Mapping[str, object] | None] | None = None`. At the final timeout return, when the gate was held, it calls `stale_fn` once in a worker thread. A non-empty answer makes the result `reason: "verification_stale"` plus `verified_sha`, `head_sha` and `reverify` (a path or `None`), and one log line with the two validated SHAs. Otherwise the result is unchanged (`merge_gate_timeout`).
+`watch_and_finish` gains `stale_fn: Callable[[], Mapping[str, object] | None] | None = None`. At the final timeout return, when the gate was held, it calls `stale_fn` once in a worker thread. An answer with `compared == "different"` makes the result `reason: "verification_stale"` plus `verified_sha`, `head_sha` and `reverify` (a path or `None`), and one log line with the two validated SHAs. Otherwise the result is unchanged (`merge_gate_timeout`).
 
 It is evaluated at the timeout, for the head the pull request has then, and not remembered from an earlier poll. It is also independent of the QA gate, which usually holds first when the head has moved.
 
 `run_pr_endgame` supplies `stale_fn`: read the pull request head (`_pr_head`), call `stale_verification`, add `_reverify_path`. It never raises.
 
-`verify_evidence_block` gains `stale: Mapping[str, object] | None = None` and appends, only when both SHAs are valid hex:
+`verify_evidence_block` gains `stale: Mapping[str, object] | None = None` and appends, only when both SHAs are full 40-character hex:
 
 `- Verification: stale (verified `<12 hex>`, head `<12 hex>`)`
 
@@ -64,12 +65,13 @@ The watcher does not re-handoff by itself and keeps polling to its normal deadli
 
 `approval._open_pr` returns `(number, state, head_sha)` from the single `find_pr` lookup. In `merge_pull_request`, for an open pull request with a known head and a `spec_dir`:
 
-- `stale_verification(...)` (repository from `tf_writeback._github_repo(project_path)`) non-empty: return `(False, <fixed sentence>)` and copy the two SHAs into the caller's optional `stale` out-parameter. Nothing is merged.
+- `stale_verification(...)` (repository from `tf_writeback._github_repo(project_path)`) says `"different"`: return `(False, <fixed sentence>)` and copy the two SHAs into the caller's optional `stale` out-parameter. Nothing is merged.
+- it says `"unknown"`: return `(False, <another fixed sentence: the head could not be confirmed, try again>)` without filling `stale`. Nothing is merged and nothing is called stale.
 - otherwise merge with `--match-head-commit <head>`, so the head that was checked is the head that merges. This binding applies to every manual merge of an open pull request, also for tasks without TFactory.
 
 `merge_worktree` passes a dict and, when it comes back filled, returns `{"success": False, "error": ..., "reason": "verification_stale", "verified_sha", "head_sha", "reverify"}`; the existing `@honest_status` decorator makes that HTTP 409. `reverify` comes from `_reverify_path` and may be `null`.
 
-The manual path refuses only measured staleness. A task with no triaged TFactory result, or a TFactory that cannot be reached, merges as it does today. It also does not start requiring a pass: an admin merging a build that TFactory failed at this exact head is a human decision today and stays one.
+The manual path refuses when TFactory verified another commit and the head is not proven to carry the same tree. A task with no triaged TFactory result, or a TFactory that cannot be reached, merges as it does today. It also does not start requiring a pass: an admin merging a build that TFactory failed at this exact head is a human decision today and stays one.
 
 ## Alternatives rejected
 
@@ -89,7 +91,8 @@ The manual path refuses only measured staleness. A task with no triaged TFactory
 
 - **Reuse loosens the TFactory signal by one case.** A pass is accepted for a head TFactory did not run when the tree is identical. Identical tree means identical files. The comparison fails closed, applies to `"pass"` only, and QA, CI and required checks are still read for the head.
 - **No re-verify link when the head moved on GitHub.** After update-branch or a human commit, AIFactory does not hold the head, so `reverify` is `null`. The merge is still blocked with the reason and both SHAs. The operator has to rebuild or bring the commit into the build branch. This is the known gap against "re-verify link" in the issue.
-- **Manual merges that worked now return 409** when the head is stale; that is the requested behaviour. An admin can still merge on GitHub.
+- **Manual merges that worked now return 409** when the head is stale, or when GitHub cannot be read to compare the trees; an admin can retry or merge on GitHub.
+- **The re-handoff route still force-pushes** (existing behaviour, not changed here). The link is only issued when AIFactory holds the head, but a head that moves afterwards can still be overwritten by using the route, exactly as today. Binding the handoff push to an expected head is a follow-up.
 - **`--match-head-commit` on every manual merge**: GitHub refuses if the head moves between lookup and merge. The existing "GitHub refused it" message covers it.
 - **Manual path is not fail-closed on an unreachable TFactory** (D6), by decision.
 - **Extra requests**: one TFactory and up to two GitHub requests per poll while the verdict is missing and a triaged result exists; the same once at the timeout and once per manual merge.
@@ -106,7 +109,9 @@ Commands run from the repository root, as CI does (`.github/workflows/ci.yml`, t
   - different commit, same tree, pass, QA approving the head: merges that head;
   - same tree, pass, QA not approving the head: no merge;
   - same tree, fail: no merge;
-  - `_same_tree` is false on a failed or malformed answer and on a short SHA;
-  - the evidence line appears only with two valid SHAs;
-  - manual merge: 409 with reason, SHAs and link when stale and nothing merged; otherwise the merge carries `--match-head-commit`.
+  - `_same_tree` is `None` on a failed or malformed answer and on a short SHA (with no request made), `False` only for two valid different trees;
+  - a failed tree lookup is never reported as stale and never reused;
+  - the evidence line appears only with two full SHAs;
+  - the reason follows the head the pull request has at the timeout, and a handback that appears after a stale poll does not merge;
+  - manual merge: 409 with reason, SHAs and link when stale; 409 without the stale reason when the comparison is unknown; nothing merged in both; otherwise the merge carries `--match-head-commit`.
 - `ruff check` and `ruff format --check` on the changed files; the pre-commit hook runs on commit.
