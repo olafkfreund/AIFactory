@@ -334,7 +334,11 @@ re-reviewed.
 
 ## Deviations
 
-None yet.
+- Step 1: the loop is `for (;;) { request; await fetchTasks; if (!rerun || superseded) break; rerun = false; }`
+  instead of the plan's `do { rerun = false; … } while (rerun && current)`. Same behaviour (the
+  flag is reset in the same synchronous step that decides to rerun, before the next GET starts).
+  Reason: with the `do/while` shape TypeScript narrows `load.rerun` to `false` across the
+  `await`, and eslint `no-unnecessary-condition` added a warning; the plan allows none.
 
 ## Evidence
 

@@ -116,11 +116,11 @@ describe('loadTasks coalescing', () => {
     resolve(0, [task('alpha')]);
     await flush(k);
     const before = getTasks.mock.calls.length;
-    let settled = false;
-    const late = loadTasks('alpha').then(() => { settled = true; });
-    for (let next = 1; !settled && next < 10; next += 1) {
+    const state = { settled: false };
+    const late = loadTasks('alpha').then(() => { state.settled = true; });
+    for (let next = 1; !state.settled && next < 10; next += 1) {
       await flush();
-      if (getTasks.mock.calls.length > next) resolve(next, [titled(`list ${next}`)]);
+      if (getTasks.mock.calls.length > next) resolve(next, [titled(`list ${String(next)}`)]);
     }
     await Promise.all([first, late]);
     expect(getTasks.mock.calls.length).toBeGreaterThan(before);

@@ -492,11 +492,12 @@ export function loadTasks(projectId: string): Promise<void> {
   const load = { projectId, request: 0, rerun: false, promise: Promise.resolve() };
   runningTasksLoad = load;
   load.promise = (async () => {
-    do {
-      load.rerun = false;
+    for (;;) {
       load.request = ++latestTasksRequest;
       await fetchTasks(projectId, load.request);
-    } while (load.rerun && load.request === latestTasksRequest);
+      if (!load.rerun || load.request !== latestTasksRequest) break;
+      load.rerun = false;
+    }
     // Clear here, in the same synchronous step as the loop exit, not in .finally():
     // a caller arriving after the last GET must start a new load, not join a finished one.
     if (runningTasksLoad === load) runningTasksLoad = null;
