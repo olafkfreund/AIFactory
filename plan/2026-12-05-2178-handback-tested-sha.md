@@ -352,6 +352,7 @@ were not reviewed again; the diff review covers them.
   order of the tests (receipt, marker, git) is unchanged.
 - Step 1: the test cases are grouped into four tests (refused, accepted, replay, marker)
   instead of one test per case; every planned case is present.
+- Step 3: the five ready-race cases are one parametrized test; every planned case is present.
 
 ## Evidence
 
