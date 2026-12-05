@@ -626,3 +626,52 @@ def test_read_breakdown_ignores_malformed_readback(tmp_path):
     out = read_breakdown(tmp_path)
     assert out["phaseModels"] == {}
     assert out["qaEvidence"] is None
+
+
+# -- #2234: the session carries the latest main-thread call's input ----------
+
+
+async def test_session_payload_carries_last_main_thread_context(tmp_path, monkeypatch):
+    """Drives the real session loop: last main-thread call wins, a subagent
+    call and unusable usage are ignored, and nothing ends the session."""
+    import agents.session as session  # noqa: PLC0415
+
+    def usage(tokens):
+        return {"input_tokens": tokens}
+
+    messages = [
+        _FakeAssistant(usage(1_000)),
+        _FakeAssistant(usage(150_000)),
+        _FakeAssistant(usage(9_000), parent_tool_use_id="t1"),
+        _FakeAssistant(None),
+        _FakeAssistant(usage("unavailable")),
+        _FakeResult(
+            {
+                "input_tokens": 40,
+                "output_tokens": 5,
+                "cache_read_input_tokens": 958_000,
+                "cache_creation_input_tokens": 30_000,
+            }
+        ),
+    ]
+
+    async def fake(_client, *, caller):  # noqa: ARG001
+        for msg in messages:
+            yield msg
+
+    class _Client:
+        async def query(self, _msg):
+            return None
+
+    monkeypatch.setattr(session, "safe_receive_messages", fake)
+    status, _text, info = await session.run_agent_session(_Client(), "m", tmp_path)
+    assert status != "error"
+    assert info["usage"]["context_tokens"] == 150_000
+    assert info["usage"]["cache_read_tokens"] == 958_000
+
+
+def test_producers_pass_context_tokens():
+    """Both record_turn producers hand the session's context_tokens on."""
+    for name in ("coder.py", "parallel_integration.py"):
+        src = (_BACKEND / "agents" / name).read_text(encoding="utf-8")
+        assert '.get("context_tokens", 0)' in src, name
