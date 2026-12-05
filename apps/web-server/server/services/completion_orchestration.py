@@ -324,9 +324,11 @@ async def run_terminal_completion(
                 from .merger import resolve_task_head  # noqa: PLC0415
                 from .pr_endgame import (
                     _default_runner,
+                    _is_gitlab,
                     _pr_head,
                     _split_repo,
                     gather_pr_context,
+                    gitlab_mr_head,
                     is_auto_merge_enabled,
                     is_auto_pr_enabled,
                     resolve_pr_reviewer,
@@ -364,13 +366,28 @@ async def run_terminal_completion(
                             else:
                                 os.close(fd)
 
+                        gitlab_head = None
+                        if (
+                            ctx
+                            and ctx.get("adopted_pr")
+                            and _is_gitlab(ctx.get("provider", "github"))
+                        ):
+                            gitlab_head = await gitlab_mr_head(
+                                task_id.split(":", 1)[0] if ":" in task_id else "",
+                                ctx["repo"],
+                                ctx["adopted_pr"],
+                            )
                         if ctx:
 
                             def _check_gate(
                                 context: dict[str, Any],
                             ) -> tuple[str | None, str | None]:
                                 adopted_pr = context.get("adopted_pr")
-                                if adopted_pr:
+                                if adopted_pr and _is_gitlab(
+                                    context.get("provider", "github")
+                                ):
+                                    head = gitlab_head
+                                elif adopted_pr:
                                     parts = _split_repo(context.get("repo", ""))
                                     head = (
                                         _pr_head(
@@ -648,8 +665,8 @@ async def run_terminal_completion(
                                 base=ctx["base"],
                                 repo=ctx["repo"],
                                 # RFC-0020 3.5: the tenant's declared host. The
-                                # endgame refuses off GitHub rather than running
-                                # `gh` against a repo that is not there.
+                                # endgame: GitLab gets its own draft-MR path;
+                                # other hosts are refused.
                                 provider=ctx.get("provider", "github"),
                                 auto_merge=is_auto_merge_enabled(project_path),
                                 # RFC-0011 tier (#1158) — read by

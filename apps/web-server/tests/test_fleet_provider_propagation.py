@@ -15,8 +15,8 @@ Covered here:
 * ``gather_pr_context`` reports the declared provider and a BARE repo path;
 * the GitHub-shaped auto-PR endgame REFUSES off GitHub, loudly.
 
-**Mutation guard (b).** ``test_a_gitlab_tenant_cannot_reach_the_github_auto_pr_path``
-is the one that fails if a GitLab tenant is allowed down the auto-PR path:
+**Mutation guard (b).** ``test_an_unsupported_host_cannot_reach_the_github_auto_pr_path``
+is the one that fails if an unsupported host is allowed down the auto-PR path:
 delete the ``_is_github`` guard in ``run_pr_endgame`` and it goes red, having
 watched ``gh pr create`` run against a GitLab project.
 """
@@ -145,14 +145,13 @@ def test_gather_pr_context_is_unchanged_for_a_github_tenant(tmp_path):
     assert ctx["repo"] == _GH_REF
 
 
-@pytest.mark.parametrize("provider", ["gitlab", "azure_devops"])
-def test_a_gitlab_tenant_cannot_reach_the_github_auto_pr_path(provider):
+@pytest.mark.parametrize("provider", ["azure_devops", "bitbucket"])
+def test_an_unsupported_host_cannot_reach_the_github_auto_pr_path(provider):
     """MUTATION GUARD (b): the reported bug, asserted.
 
     The endgame is gh-CLI-driven end to end — create, request a Copilot review,
-    merge — and the canonical GitLab/Azure DevOps providers raise
-    NotImplementedError for enable_auto_merge anyway. A non-GitHub tenant must be
-    refused BEFORE any of it runs.
+    merge. GitLab has its own path (#2173, ``test_gitlab_pr_endgame.py``); any
+    other non-GitHub tenant must be refused BEFORE any of it runs.
 
     The runner is armed to succeed at everything. So if the guard is removed,
     this does not merely fail: it observes `gh pr create` being run against a
@@ -193,6 +192,7 @@ def test_a_gitlab_tenant_cannot_reach_the_github_auto_pr_path(provider):
     assert not runner.saw("pr create")
     assert not runner.saw("pr merge")
     assert not runner.saw("git push")
+    assert runner.calls == []
 
 
 def test_a_github_tenant_still_gets_its_auto_pr():
