@@ -1,5 +1,5 @@
 ---
-status: approved
+status: draft
 issue: 3873
 intent: intent/2026-12-05-3873-tasks-poll-settings-put.md
 ---
@@ -35,15 +35,25 @@ its `latestTasksRequest` number, its promise and a `rerun` flag.
 - A call for the same project while that load is current (its request number is still
   `latestTasksRequest`) sets `rerun` and returns the same promise. It sends nothing.
 - When the running GET settles and `rerun` is set and the load is still current, it sends one
-  more GET and clears the flag. The shared promise resolves after that follow-up, so every
-  caller gets an answer that was requested after its own call. This matters for
-  `investigation-store.ts:117`, which reloads right after creating a task.
+  more GET and clears the flag. A call that arrives during that follow-up sets the flag again,
+  so another follow-up runs after it. The shared promise resolves when a GET settles with the
+  flag clear, so every caller gets an answer that was requested after its own call. This
+  matters for `investigation-store.ts:117`, which reloads right after creating a task.
+- The record is cleared in the same synchronous step that ends the loop, so a call arriving
+  right after the last GET starts a new load instead of joining a finished one.
 - A call for another project, `loadFleetTasks` and `clearLoadedTasks` bump
   `latestTasksRequest` as today. The old load then stops being current: its answer is dropped
   (existing guard), it does not rerun, and a later call for its project starts fresh.
 - `loadTasks` still never rejects and still calls `clearSwitchingState()` when it finishes.
 
-A burst of N calls therefore sends at most 2 requests instead of N.
+So the current load never has more than one task-list GET in flight. N calls made before
+the first answer send 2 requests instead of N. A steady stream of calls sends requests back to
+back, one at a time.
+
+The bound covers the current load only. A request that was superseded (project switch,
+`clearLoadedTasks`, `loadFleetTasks`) cannot be cancelled and may still be in flight when a new
+load for the same project starts (alpha → beta → alpha before any answer); its answer is
+dropped as today. `loadFleetTasks` calls `getTasks` directly and is not coalesced.
 
 **B. Narrow the App effect.** Split `App.tsx:431-442` into two effects:
 
@@ -77,8 +87,12 @@ Findings:
 
 Three changes:
 
-- `App.tsx` onboarding effect: read `isLoading` from the settings store and return while it is
-  true; add it to the deps. The effect then acts on the loaded value only.
+- `App.tsx` onboarding effect: return while the settings store is loading, and add the
+  subscribed `isLoading` to the deps. The guard also reads `useSettingsStore.getState().isLoading`
+  directly: when the app remounts with a cached, already-loaded store, the `loadSettings` effect
+  (declared just above, so it runs first) sets `isLoading` to true in the same commit, and the
+  subscribed value in this render is still the old `false`. The effect then acts on a freshly
+  loaded value only.
 - `settings-store.ts` `migrateOnboardingCompleted`: treat `null` like `undefined` (`!= null`
   check), so an unset server value becomes `true` (token or `autoBuildPath` present) or `false`.
 - `settings-store.ts` `loadSettings`: delete the save-on-load block (`:338-343`). The migrated
@@ -116,6 +130,10 @@ Resulting behaviour:
 - A view that relied on the route effect to refresh the list on each view change now shows the
   list loaded at project entry plus WebSocket updates. Reconnect and tab-visible refetches
   remain. `ConsoleGridPage`, `Insights` and the changelog hook still load explicitly.
+- A task that keeps sending `task:*` events but is never in the list keeps the WebSocket
+  refetch going. Before: one GET per event, in parallel. Now: one at a time.
+- Fast switching alpha → beta → alpha can still leave two alpha GETs in flight (one
+  superseded). Same as today, rare, and the stale-answer guard keeps the result right.
 - If `GET /api/settings` fails, the store keeps the default `false` after loading; the App
   effect then runs the CLI/token check as it does today. No new behaviour.
 - A user with an unset value and a token no longer gets `true` written to the server by
@@ -126,11 +144,15 @@ Resulting behaviour:
 
 - New vitest cases in `stores/task-store.shell.test.ts`: 5 concurrent `loadTasks('alpha')`
   → `getTasks` called once while pending and twice in total, final tasks from the second answer;
-  a `loadTasks('beta')` during a pending alpha load → beta's tasks stay, no alpha rerun.
+  a call during the follow-up → a third request, and its promise resolves only after that one;
+  a call right after a load settles → a new request;
+  a `loadTasks('beta')` during a pending alpha load → beta's tasks stay, no alpha rerun;
+  alpha → beta → alpha before any answer → the store ends with the newest alpha answer.
 - New `stores/settings-store.test.ts`: `loadSettings()` with `onboardingCompleted` `null`,
   `undefined`, `true`, `false` never calls `saveSettings`; `null` + token → store `true`;
   `null` without token → store `false`.
 - `__tests__/project-routing.test.tsx`: rendering `/p/alpha` calls `getTasks` once; navigating
   to another view of alpha adds none; an onboarded user's page load calls `saveSettings` zero
-  times even with CLI and token present.
+  times even with CLI and token present, also on a remount with a cached `false`; a new user
+  (unset value, no CLI or token) gets the wizard opened, and only after the GET answered.
 - `npm -w apps/frontend-web run test`, `typecheck`, `lint`, `format:check` all pass.

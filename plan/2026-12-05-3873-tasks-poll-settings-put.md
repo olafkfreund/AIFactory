@@ -42,13 +42,21 @@ page load sends `PUT /api/settings`.
 
 - `loadTasks(projectId)` coalesces: while a load for the same project is running and still
   current, further calls send nothing, set a `rerun` flag and get the same promise. When the
-  running GET settles with `rerun` set, one follow-up GET is sent; the shared promise resolves
-  after it. N concurrent calls → at most 2 requests, and no caller gets an answer requested
-  before its own call (needed by `stores/github/investigation-store.ts:117`, which reloads right
-  after creating a task).
+  running GET settles with `rerun` set, one follow-up GET is sent. A call during the follow-up
+  sets the flag again, so another follow-up runs after it. The shared promise resolves when a
+  GET settles with the flag clear. So: the current load never has more than one task-list GET
+  in flight; N calls before the first answer → 2 requests; a steady stream → back-to-back
+  requests; and no caller gets an answer requested before its own call (needed
+  by `stores/github/investigation-store.ts:117`, which reloads right after creating a task).
+- The running record is cleared in the same synchronous step that ends the loop (not in a
+  `.finally()`), so a call arriving right after the last GET starts a new load.
 - "Current" means the load's request number equals `latestTasksRequest`. A call for another
   project, `loadFleetTasks` and `clearLoadedTasks` bump that counter as today; the old load's
   answer is dropped, it does not rerun, and a later call for its project starts fresh.
+- The bound covers the current load only. A superseded request cannot be cancelled and may
+  still be in flight when a new load for the same project starts (alpha → beta → alpha before
+  any answer, or alpha → clear → alpha); its answer is dropped as today. `loadFleetTasks` calls
+  `getTasks` directly and is not coalesced. Neither is changed by this plan.
 - `loadTasks` still never rejects and still calls `useProjectStore.getState().clearSwitchingState()`
   after each GET.
 - The App route effect is split: the project task load depends only on `[urlProjectId, inSync]`.
@@ -61,7 +69,10 @@ page load sends `PUT /api/settings`.
   (`shared/constants/config.ts:27`) and `isLoading: true`; the App onboarding effect
   (`App.tsx:395-421`) runs before `GET /api/settings` answers, and for a user with CLI and token
   sends `PUT {onboardingCompleted: true}` on every page load.
-- The App onboarding effect waits until the settings store's `isLoading` is false.
+- The App onboarding effect waits until the settings store's `isLoading` is false. It checks
+  both the subscribed value and `useSettingsStore.getState().isLoading`: on a remount with a
+  cached, loaded store the `loadSettings` effect (declared above it, so it runs first) has just
+  set `isLoading` to true, but this render's subscribed value is still `false`.
 - `migrateOnboardingCompleted` treats `null` like `undefined` (the backend returns `null` for an
   unset value).
 - `loadSettings()` no longer saves. The migrated value lives in the store only. Writes stay in
@@ -94,16 +105,30 @@ version from `.nvmrc`). Do not commit anything it changes. Single test file:
        Resolve call 2 with a list whose task has a different title; `await Promise.all` of the 5
        promises; expect exactly 2 calls and the store to hold the second list.
      - **no rerun without a second caller:** one `loadTasks('alpha')`, resolve → 1 call.
+     - **caller during the follow-up:** two calls (1 request), resolve it (2 requests), call
+       `loadTasks('alpha')` again while request 2 is pending and keep its promise; resolve
+       request 2 → a 3rd request is sent and that promise is still pending (track with a
+       `settled` flag); resolve request 3 → it settles; exactly 3 calls, store holds list 3.
+     - **caller right after the last GET (every timing):** for `k` from 0 to 6: start one
+       `loadTasks('alpha')`, resolve its GET, flush `k` microtasks (`await Promise.resolve()`
+       `k` times), note `before = getTasks.mock.calls.length`, call `late = loadTasks('alpha')`,
+       then resolve every pending GET until `late` settles. Expect
+       `getTasks.mock.calls.length > before` for every `k`: no call may return without a request
+       made at or after it. (With a `.finally()` clear this fails for some `k`.)
      - **project switch wins:** `loadTasks('alpha')` twice (pending, `rerun` set), then
        `await loadTasks('beta')` (beta resolves at once), then resolve alpha. Expect the store to
        hold beta's tasks and `getTasks` not called a second time for `'alpha'`.
+     - **return to alpha:** `loadTasks('alpha')`, `loadTasks('beta')`, `loadTasks('alpha')`
+       with all three GETs pending (3 requests: the first alpha one is superseded, this is
+       expected). Resolve the first alpha GET with list A1, beta with B, the last alpha GET
+       with A2, in that order; await all. Expect the store to hold A2 and `isLoading` false.
      - **fresh after settle:** after a load fully settles, a new `loadTasks('alpha')` sends a
        new request.
    - Then change the code. Shape (adapt names, keep the behaviour):
      ```ts
      let latestTasksRequest = 0;
      // The running load. Calls for the same project join it and ask for one follow-up GET,
-     // so a burst sends at most two requests and no caller gets an answer older than its call.
+     // so calls made during one GET share one follow-up and no caller gets an answer older than its call.
      let runningTasksLoad: { projectId: string; request: number; rerun: boolean; promise: Promise<void> } | null = null;
 
      export function loadTasks(projectId: string): Promise<void> {
@@ -120,9 +145,10 @@ version from `.nvmrc`). Do not commit anything it changes. Single test file:
            load.request = ++latestTasksRequest;
            await fetchTasks(projectId, load.request);
          } while (load.rerun && load.request === latestTasksRequest);
-       })().finally(() => {
+         // Clear here, in the same synchronous step as the loop exit, not in .finally():
+         // a caller arriving after the last GET must start a new load, not join a finished one.
          if (runningTasksLoad === load) runningTasksLoad = null;
-       });
+       })();
        return load.promise;
      }
      ```
@@ -132,9 +158,10 @@ version from `.nvmrc`). Do not commit anything it changes. Single test file:
    - Do not touch `loadFleetTasks` or `clearLoadedTasks`.
    Deps: none
    Traps: `fetchTasks` must never throw (keep its try/catch/finally), or the loop and the shared
-   promise reject for every joined caller. `runningTasksLoad = load` must be assigned before the
-   async body runs (as in the shape), because the body runs synchronously up to its first
-   `await`. The `load.request === latestTasksRequest` check in the `while` is what stops a
+   promise reject for every joined caller, and the record is never cleared. `runningTasksLoad = load`
+   must be assigned before the async body runs (as in the shape), because the body runs
+   synchronously up to its first `await`. Nothing may `await` between the `while` test and the
+   line that clears `runningTasksLoad`. The `load.request === latestTasksRequest` check in the `while` is what stops a
    rerun after a project switch; do not drop it. `__tests__/project-routing.test.tsx:443-453`
    ("an old response for project A cannot overwrite project B tasks") must stay green
    unchanged. Module state leaks between tests: each new test must leave no pending load
@@ -193,10 +220,28 @@ version from `.nvmrc`). Do not commit anything it changes. Single test file:
        `{ success: true, data: { onboardingCompleted: null, theme: 'dark' } }`; expect
        `saveSettings` called exactly once with `{ onboardingCompleted: true }`. (No token in the
        settings data, so the migration gives `false` and the CLI/token check runs.)
+     - **remount with a cached `false`:** set
+       `useSettingsStore.setState({ settings: { ...DEFAULT_APP_SETTINGS, onboardingCompleted: false }, isLoading: false })`;
+       `getSettings` returns a promise you resolve by hand; `checkClaudeCodeVersion` and
+       `getAuthStatus` are `vi.fn`s returning installed / hasToken. `renderAt('/p/alpha')`, flush;
+       expect `checkClaudeCodeVersion` not called yet. Resolve the GET with
+       `onboardingCompleted: true`, flush; expect `checkClaudeCodeVersion` and `saveSettings`
+       never called.
+     - **new user sees the wizard:** first change the wizard mock at `:42` to expose `open`
+       and keep the button (the test at `:367` clicks it):
+       `OnboardingWizard: (p: { open: boolean; onOpenSettings: () => void }) => <button data-open={String(p.open)} onClick={p.onOpenSettings}>Onboarding settings</button>`.
+       Store reset to defaults with `isLoading: true`; `getSettings` is a hand-resolved promise;
+       `checkClaudeCodeVersion` / `getAuthStatus` return `{ success: false }` (the Proxy
+       default). Render, flush; the button has `data-open="false"`. Resolve the GET with
+       `{ onboardingCompleted: null, theme: 'dark' }`; `await waitFor` the button has
+       `data-open="true"`; `saveSettings` not called.
    - `:109-110`: add `const settingsLoading = useSettingsStore((state) => state.isLoading);`.
    - `:395-396`: first line of the onboarding effect becomes
-     `if (settingsLoading || settings.onboardingCompleted !== false) return;`; deps (`:421`)
-     become `[settingsLoading, settings.onboardingCompleted]`. Nothing else in the effect changes.
+     `if (settingsLoading || useSettingsStore.getState().isLoading || settings.onboardingCompleted !== false) return;`
+     with a one-line comment: "getState: on a remount loadSettings() above has just set
+     isLoading, this render's value is stale". Deps (`:421`) become
+     `[settingsLoading, settings.onboardingCompleted]`. Nothing else in the effect changes.
+     The `loadSettings` effect (`:391-393`) must stay declared above this one.
    - `:430-442`: replace the one effect by two:
      ```tsx
      // Selection follows the URL; without a project, load the fleet list or clear.
@@ -235,8 +280,8 @@ version from `.nvmrc`). Do not commit anything it changes. Single test file:
 ## Post-merge
 
 1. After the next AIFactory release reaches prod (owner or release lead deploys; this plan does
-   not): open `/p/<slug>` with the browser network panel. Expect 1 `GET …/tasks` (2 at most) on
-   load, none on switching to `/p/<slug>/agent-tools`, and no `PUT /api/settings`. Then tick the
+   not): open `/p/<slug>` with the browser network panel. On a quiet page load (no task
+   events, no project switch) expect 1 or 2 `GET …/tasks`, not overlapping, none on switching to `/p/<slug>/agent-tools`, and no `PUT /api/settings`. Then tick the
    two findings in the Factory#3873 follow-up comment. Leave #3873 open.
 
 ## Tests
@@ -245,7 +290,9 @@ version from `.nvmrc`). Do not commit anything it changes. Single test file:
   `task-store.shell.test.ts`, `settings-store.test.ts` and `project-routing.test.tsx`.
 - `npm -w apps/frontend-web run typecheck`, `run lint`, `run format:check` → exit 0.
 - Red before the fix: the coalesce case (5 calls → 5 requests), the `loadSettings` `undefined`
-  case (save called), the "no settings write for an onboarded user" case.
+  case (save called), the "no settings write for an onboarded user" and "remount" cases.
+- The 9-requests-in-2-s figure is from the owner's prod session and is not reproduced here; the
+  tests prove the request paths, the post-merge step proves the count.
 
 ## Rollback
 
@@ -254,7 +301,36 @@ on the server stays valid.
 
 ## Draft review
 
-Pending.
+Codex plan review (`codex exec --sandbox read-only`, reviewer contract), 2 rounds, 2026-12-05.
+Review output is advice, not approval. Approved unseen under the owner's rule for this wave.
+
+Round 1: NOT READY, 4 findings, all confirmed and fixed in this plan (and the spec):
+
+1. A caller arriving between the loop exit and the `.finally()` clear joined a finished load
+   and got no request. Fixed: the record is cleared in the same synchronous step as the loop
+   exit; test "caller right after the last GET (every timing)".
+2. "At most 2 requests" was not true for a caller arriving during the follow-up. Fixed: the
+   rule is now "one GET in flight for the current load, callers during a GET share one
+   follow-up"; test "caller during the follow-up".
+3. On a remount with a cached, loaded store the onboarding effect saw a stale `isLoading`.
+   Fixed: the guard also reads `useSettingsStore.getState().isLoading`; test "remount with a
+   cached `false`".
+4. No check that a new user still sees the wizard (the test mock ignored `open`). Fixed: the
+   mock exposes `open`; test "new user sees the wizard".
+
+Round 2: NOT READY, findings 1, 3 and 4 confirmed fixed; 1 new finding and 1 wording point,
+both confirmed and fixed here without a third round (2-round cap):
+
+5. alpha → beta → alpha (or alpha → clear → alpha) before any answer leaves two alpha GETs in
+   flight, and `loadFleetTasks` is not coalesced, so "never more than one GET per project" was
+   too strong. Decision: coalescing covers the current load only; superseded requests are not
+   cancelled (same as today). Wording aligned in the decisions, the code comment and the
+   post-merge check; test "return to alpha" asserts the result, not a request count.
+6. The code comment and the post-merge check still said "at most two". Fixed.
+
+Unverified by the reviewer and by the planner: the 9-requests-in-2-s figure from prod, and the
+vitest results (no `node_modules` in the read-only worktree). The fix after round 2 was not
+re-reviewed.
 
 ## Deviations
 
