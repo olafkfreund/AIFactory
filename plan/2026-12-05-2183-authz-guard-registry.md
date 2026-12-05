@@ -331,7 +331,7 @@ Baseline on `dev` (34e19b4b), run by the designer on 2026-12-05 with the main cl
 - `apps/backend/.venv/bin/pytest tests/test_project_registry_containment.py tests/test_from_issue_project_access.py -q` → all pass.
 - `grep -n "import ast\|import inspect\|import textwrap\|PROJECT_AUTHZ_PRIMITIVES" apps/web-server/tests/test_project_authz_route_table.py; grep -rn "project_guard = True" apps/web-server/server` → no output.
 - `apps/backend/.venv/bin/ruff check $(git diff --name-only origin/dev -- '*.py') && apps/backend/.venv/bin/ruff format --check $(git diff --name-only origin/dev -- '*.py')` → clean.
-- `python3 scripts/cq_ratchet.py` if the script exists → no regression.
+- `python3 scripts/cq_ratchet.py --config standards/ruff.toml` (CI form; the script requires `--config`) → no regression.
 
 ## Rollback
 

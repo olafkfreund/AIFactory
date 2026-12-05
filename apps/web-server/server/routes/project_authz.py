@@ -43,7 +43,7 @@ class ProjectAccess:
 _T = TypeVar("_T")
 
 # Registry read by the route-table authz test (#2183); nothing here runs on a request.
-_PROJECT_GUARDS: weakref.WeakSet = weakref.WeakSet()
+_PROJECT_GUARDS: weakref.WeakSet[object] = weakref.WeakSet()
 ENDPOINT_GUARDS: dict[object, tuple[object, ...]] = {}
 
 

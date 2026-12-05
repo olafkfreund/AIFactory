@@ -41,11 +41,11 @@ _NON_PROJECT_GROUPS: dict[str, tuple[tuple[str, str], ...]] = {
     "host utility: reports whether the gh binary is installed; reads no project data": (
         ("GET", "/api/github/cli/check"),
     ),
-    "MCP transport: authenticates the acw key and carries no project; authorization is per tool call in mcp_remote.tools": (
+    "MCP transport: authenticates the acw key; authorization is per tool call": (
         ("GET", "/api/mcp-remote/sse"),
         ("POST", "/api/mcp-remote/messages/"),
     ),
-    "public or pre-login: served without a session (login, token refresh, health, metrics, manifest, frontend error log intake)": (
+    "public or pre-login: served without a session (login, refresh, health, metrics)": (
         ("GET", "/"),
         ("GET", "/.well-known/agent-skills/index.json"),
         ("GET", "/api/auth/identity-providers"),
@@ -72,7 +72,6 @@ _NON_PROJECT_GROUPS: dict[str, tuple[tuple[str, str], ...]] = {
         ("GET", "/api/email/auth/gmail/start"),
         ("GET", "/api/email/auth/outlook/callback"),
         ("GET", "/api/email/auth/outlook/start"),
-        ("GET", "/api/email/credentials-status"),
         ("GET", "/api/keys"),
         ("GET", "/api/llm-endpoints"),
         ("GET", "/api/llm-endpoints/{endpoint_id}"),
@@ -81,13 +80,12 @@ _NON_PROJECT_GROUPS: dict[str, tuple[tuple[str, str], ...]] = {
         ("POST", "/api/email/test/{account_id}"),
         ("POST", "/api/keys"),
         ("POST", "/api/llm-endpoints"),
-        ("POST", "/api/llm-endpoints/test"),
         ("POST", "/api/llm-endpoints/{endpoint_id}/test"),
         ("POST", "/api/notifications/read-all"),
         ("POST", "/api/notifications/{notification_id}/read"),
         ("PUT", "/api/llm-endpoints/{endpoint_id}"),
     ),
-    "org-scoped: the handler works on the caller's own org memberships or checks an org role; no project is named": (
+    "org-scoped: uses the caller's org memberships or an org role; no project named": (
         ("DELETE", "/api/git-credentials/{cred_id}"),
         ("DELETE", "/api/orgs/{org_id}"),
         ("DELETE", "/api/orgs/{org_id}/members/{user_id}"),
@@ -104,10 +102,10 @@ _NON_PROJECT_GROUPS: dict[str, tuple[tuple[str, str], ...]] = {
         ("PUT", "/api/orgs/{org_id}"),
         ("PUT", "/api/orgs/{org_id}/members/{user_id}"),
     ),
-    "erases one user's personal data; the handler requires an authenticated user and names no project": (
+    "erases one user's personal data; requires a user; names no project": (
         ("POST", "/api/users/{user_id}/gdpr-erasure"),
     ),
-    "proxy to the CFactory cockpit using the deployment's read key; requires an authenticated user and does not filter by project": (
+    "CFactory cockpit proxy using the deployment's read key; requires a user; no project filter": (
         ("GET", "/api/needs-you/count"),
         ("GET", "/api/search"),
     ),
@@ -193,7 +191,11 @@ _NON_PROJECT_GROUPS: dict[str, tuple[tuple[str, str], ...]] = {
         ("PUT", "/api/settings/api-profiles/{profile_id}"),
         ("PUT", "/api/settings/tab-state"),
     ),
-    "host utility: inspects or installs tools on the server (including the server's gh login) or returns static catalog data; reads no project data": (
+    "reports deployment config or probes a URL given in the request; reads no stored row": (
+        ("GET", "/api/email/credentials-status"),
+        ("POST", "/api/llm-endpoints/test"),
+    ),
+    "host utility: server tools or static catalog data; no project data": (
         ("GET", "/api/capabilities"),
         ("GET", "/api/claude-code/version"),
         ("GET", "/api/github/auth/check"),
@@ -267,7 +269,7 @@ def test_handlers_without_a_registered_guard_are_unguarded() -> None:
     @app.get("/comment")
     async def comment_only():
         """Mentions ProjectAccessChecker without using it."""
-        # require_project_role(...)
+        # mentions the guard name in a comment only
         return {}
 
     @app.get("/reference")
@@ -296,7 +298,7 @@ def test_declaration_is_not_enough_for_a_path_parameter_rest_route() -> None:
     @app.get("/tasks/{task_id}/x")
     @project_authz.guarded_by(project_authz.require_project_role)
     async def declared(task_id: str):
-        return {}
+        return {"id": task_id}
 
     try:
         route = _route_for(app, "/tasks/{task_id}/x")
