@@ -6,8 +6,28 @@ intent: intent/2026-11-23-2194-project-repositories.md
 
 # Spec: projects hold many repos; service registry read
 
-Paths are relative to `apps/web-server/server/` unless stated, read on
-`origin/dev` on 2026-11-23. The Alembic head is `9c4e2a6d1b83`.
+Paths are relative to `apps/web-server/server/` unless stated, re-read on
+`origin/dev` at `34e19b4b` on 2026-12-05 (after #2200 and #2262). The
+Alembic head is `6d2f0a9b8c41`. The intent keeps its 2026-11-23 slug and
+approval; its line references are from that date and are superseded by the
+ones here.
+
+## Decisions taken from the intent's open questions
+
+The owner approved this wave unseen, so the three open questions take their
+written defaults:
+
+1. Uniqueness is per org: `(org_id, match_key)`.
+2. Only service keys may call the registry read. Users keep
+   `GET /api/projects`.
+3. On a duplicate, the oldest project keeps the link and the others are
+   flagged `conflict`.
+
+## Delivery
+
+Two pull requests. The first holds D1 to D7 (backend), which is all
+CFactory#574 needs. The second holds D8 (frontend) under its own plan. The
+first pull request says "Part of #2194", so the issue stays open for D8.
 
 ## Design
 
@@ -49,8 +69,9 @@ stays byte-identical for current readers.
 
 ### D2. Table `project_repositories`
 
-Migration `20261123_<rev>_project_repositories.py`, with `down_revision`
-`9c4e2a6d1b83`. It follows the project_identity migration style:
+Migration `20261205_a4c7e19d2b60_project_repositories.py`, with
+`down_revision` `6d2f0a9b8c41`. If another migration lands on `dev` first,
+`down_revision` moves to that new head before the pull request opens. It follows the project_identity migration style:
 `batch_alter_table`, named constraints, nullable additions.
 
 Columns:
@@ -117,11 +138,29 @@ There is no data migration; this follows the repo's runtime-fill pattern
 - **Report:** `GET /api/orgs/{org_id}/registry/conflicts` (org admin)
   lists conflicts and unresolved rows.
 - **Repeat runs:** a project already holding repo rows is skipped.
+- **One bad row** is logged and skipped; it never stops startup.
 
-From now on, `POST /api/projects` (`routes/projects.py:716-872`) creates
-the primary row in the same save. A claim conflict there gives
-`409 {"detail": "Repository already belongs to another project in this organization"}`.
-Only same-org projects are ever compared.
+From now on, every project insert in `project_store._upsert` (312-370)
+creates the primary row in the same transaction.
+
+- `POST /api/projects` (`routes/projects.py:742-898`) saves in strict
+  mode. A claim conflict there creates nothing and gives
+  `409 {"detail": "Repository already belongs to another project in this organization"}`.
+  The same check also runs before a clone starts, so a duplicate fails
+  before any git work.
+- Every other creator (the `projects.json` import, MCP project create)
+  saves in the default mode: the project is created and the repo row is
+  flagged `conflict`, as in the backfill.
+- Only same-org projects are ever compared.
+- `_save` (373-407) retries on `IntegrityError` to re-derive a slug. A
+  claim conflict must not enter that retry: it is found by a query, and the
+  insert runs in a savepoint whose `IntegrityError` is turned into the
+  claim conflict.
+
+The store returns the repos with each project: `_to_dict` (215-225) adds
+`repositories`. That key is never written to `settings_json`. It is
+included in `export_projects_json`, which is the rollback export the intent
+asks for.
 
 ### D4. Repository routes
 
@@ -140,9 +179,16 @@ role gets 403. Repo lookups run only after the project is authorized.
 
 A `repo_id` that is not under that project returns 404.
 
-`project_to_response` gains `repositories: [{id, provider, instance,
-namespace, defaultBranch, role, primary, status}]`. `repoIdentity` stays
-as it is.
+`project_to_response` (`routes/projects.py:387-433`) gains
+`repositories: [{id, provider, instance, namespace, defaultBranch, role,
+primary, status}]`.
+
+`repoIdentity` keeps its format and stays the primary repo's identity:
+- the backfill never changes `projects.repo_identity`;
+- when the primary changes (first repo added, `:primary`), the store sets
+  `repo_identity` to `normalize_repo_identity("https://" + instance + "/" +
+  namespace)`;
+- when the last repo is removed, `repo_identity` becomes NULL.
 
 ### D5. Service keys
 
@@ -171,20 +217,35 @@ as it is.
   `api` rule in `authenticate_rest`. Two additions make sure a
   `registry:read` key reaches nothing else:
   1. `routes/project_authz._team_grant`: the scoped-service branch
-     (96-101) applies only when the key's scopes reach a project role
+     (99-104) applies only when the key's scopes reach a project role
      (`scope_ceiling(scopes) is not None`). `registry:read` gives `None`,
      so there is no default-team admin grant.
-  2. A test sweeps every route in the app table
+  2. `auth.py` `TokenAuthMiddleware.dispatch`, in the `acw_` branch
+     (390-399): an ownerless key whose scopes are a non-empty subset of
+     `SERVICE_SCOPES` may call only `GET /api/orgs/{org_id}/registry`.
+     Any other path or method gets `403 {"error": "Forbidden"}` before
+     the route runs. Many routes only need an authenticated caller
+     (`GET /api/projects` returns an empty list, for example), so the
+     limit has to sit in one place. Ownerless keys with other scopes
+     behave as before.
+  3. A test sweeps every route in the app table
      (`test_project_authz_route_table.py` pattern). A `registry:read` key
-     must get 401, 403 or 404 everywhere except the registry read.
-- **Last used.** `last_used_at` is updated on successful service-key
-  use, throttled to at most once a minute.
+     must get 401, 403 or 404 everywhere except the registry read. The
+     sweep includes the `/api/mcp-remote/` and `/api/mcp-stdio/` prefixes,
+     which bypass the middleware and check keys themselves, and the
+     WebSocket path, which already refuses ownerless keys
+     (`auth.py:233-236`).
+- **Last used.** The registry read updates `last_used_at` on the key, at
+  most once a minute, with one conditional `UPDATE`. Nothing updates it
+  today, and the registry read is the only thing a service key can call.
 
 ### D6. Registry read
 
 `GET /api/orgs/{org_id}/registry?include_archived=false`, in
-`routes/organizations.py` (or a new `routes/registry.py` mounted at the
-same prefix).
+`routes/organizations.py`. It reads `request.state.user` itself and does
+not use `get_current_user` or `require_org_role`, which need a user row.
+A request with no credentials gets the middleware's 401, as on every
+route.
 
 - **Allowed caller:** an ownerless key with `registry:read` whose `org_id`
   equals the path org. Every other caller gets the identical
@@ -193,7 +254,10 @@ same prefix).
   different org, or an unknown org. This is unlike `require_org_role`'s
   403.
 - **Multi-tenant.** When it is on, results are limited to projects whose
-  `settings.tenant_id` equals the key's `tenant_id`. A key with no
+  stamp equals the key's stored `tenant_id`. The stamp is the registry
+  entry's top-level `tenant_id`, and a project without one belongs to
+  `DEFAULT_TENANT`, as in `_visible_projects` (`routes/projects.py:468-484`).
+  The `X-Tenant-Id` request header is ignored on this route. A key with no
   `tenant_id` gets 404.
 - **Response:**
   ```json
@@ -222,7 +286,11 @@ request's DB session.
 The existing unused `ACTION_API_KEY_*` and `ACTION_PROJECT_*` constants
 stay as they are.
 
-### D8. Frontend (`apps/frontend-web/src/`)
+### D8. Frontend (`apps/frontend-web/src/`), second pull request
+
+The frontend has no organization settings page today. The second plan
+decides where the Service keys section goes: the likely place is next to
+`components/settings/sections/APIKeysSettings.tsx`.
 
 - **Project settings.**
   - New section `repositories`: add it to `ProjectSettingsSection`, to
@@ -259,8 +327,18 @@ stay as they are.
 ## Risks
 
 - **A nullable `api_keys.user_id`** touches code that assumes an owner:
-  `ApiKey.user`, `_lookup_by_digest` owner checks, and the WebSocket
-  rejection (`auth.py:236`). Tests cover each path.
+  `ApiKey.user`, `_lookup_by_digest` owner checks
+  (`mcp_remote/auth.py:146-165`), and the WebSocket rejection
+  (`auth.py:233-236`). Tests cover each path.
+- **Registering a second folder of a repo now fails.** Until now two
+  projects in one org could point at the same remote. `POST /api/projects`
+  now answers 409 for the second. Existing duplicates keep working and are
+  flagged `conflict`. Test or e2e flows that register one repo twice in
+  one org must archive the first project or use another org.
+- **The middleware limit on service keys** is a new early return in the
+  auth path of every request. It applies only to ownerless keys whose
+  scopes are all service scopes, and a test proves a user key and an
+  ownerless `api` key are unaffected.
 - **The backfill on large registries** runs once and is idempotent.
   Startup is held under the advisory lock on Postgres. The backfill logs
   progress and never blocks startup on a single bad row.
@@ -309,11 +387,12 @@ stay as they are.
   multi-tenant filtering. The payload has no `path` or `settings`.
   `include_archived` works.
 - **Audit.** One event per D7 action, with the listed fields.
-- **Frontend.** vitest covers both sections, plus typecheck and lint.
+- **Frontend (second pull request).** vitest covers both sections, plus
+  typecheck and lint.
 - **CI suites.** `pytest tests/ -m "not slow"`,
   `pytest apps/web-server/tests`, Postgres and the cq-ratchet all pass.
 - **Live (after release).**
-  - Mint a `registry:read` key in the org settings UI and read
+  - Mint a `registry:read` key (with the API until D8 ships) and read
     `/api/orgs/{org}/registry`. Both demo projects should be listed with
     their primary repos.
   - The legacy shared token gets 404 on that route.
