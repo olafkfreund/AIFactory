@@ -1,5 +1,5 @@
 ---
-status: approved
+status: draft
 issue: 2277
 intent: intent/2026-12-05-2277-scope-check-report.md
 ---
@@ -47,10 +47,12 @@ which already knows the commit it will publish:
 
 `check(spec_dir, spec_id, base, worktree, head, *, plan_path, approved_head, runner) -> dict`
 
-`head` is the commit or ref `create_pr` will push: the `expected_head` SHA both callers resolve
-with `resolve_task_head` (which already picks between a stale `origin/<branch>` and a local branch
-that is ahead, #2586), or `refs/heads/<branch>` when there is none. The check measures that
-commit, in the task worktree, and nothing else. It does not discover a ref of its own.
+`head` is the commit `create_pr` will push: the `expected_head` SHA both callers resolve with
+`resolve_task_head` (which already picks between a stale `origin/<branch>` and a local branch that
+is ahead, #2586). The check measures that commit, in the task worktree, and nothing else. It does
+not discover a ref of its own. When the caller has no 40-hex SHA, nothing is diffed and the result
+is `measured: false`: a branch name can move between the check and the push, so a result for it
+would not describe the published commit.
 
 It never raises. It returns, and writes to `task_metadata.json` under the key `scopeCheck`:
 
@@ -76,13 +78,14 @@ Steps:
    `measured: false`.
 5. `findings_for_scope(scope, changed, diffs, worktree, slug,
    check_dependencies=plan_text is not None)`. `slug` is the stem of `plan_path`, or `spec_id`.
-6. `blocked` is computed last, after any error has been caught: true when the policy is `block`,
-   a scope is declared, and there is a finding or the diff was not measured (fail closed, as the
-   path-risk floor does).
+6. `blocked` is computed last, after any error has been caught: true when the policy is `block`
+   and either a scope is declared and there is a finding or the diff was not measured, or the
+   check itself raised at any step (fail closed, as the path-risk floor does).
 7. The result is written with the existing atomic writer (`core.file_utils.write_json_atomic`)
    and only when `task_metadata.json` already holds an object.
 8. One log line with the spec id (through `sanitize_log`), the policy and the counts per rule. No
-   path goes to the log.
+   path goes to the log: a caught error is logged by its type name only, without a traceback,
+   because a timeout message carries the command line.
 
 `plan_path` and `approved_head` come from `requirements.json` → `provenance`. `plan_path` is the
 `plan` entry of `source_artifacts`, validated by the existing `_ARTIFACT_PATH` rule;
@@ -96,8 +99,8 @@ Measurement happens only where a PR is about to be created or observed, never in
 `gather_pr_context`: that function also runs for dry-run sweeps and for tasks whose PR is already
 open, and a second measurement would overwrite the record behind a published PR.
 
-- `run_pr_endgame` (`pr_endgame.py:2346`): calls `run_scope_check` with
-  `expected_head or f"refs/heads/{branch}"` once, before the adopted-PR branch. For an adopted PR
+- `run_pr_endgame` (`pr_endgame.py:2346`): calls `run_scope_check` with `expected_head` once,
+  before the adopted-PR branch. For an adopted PR
   the result is only recorded. Otherwise, just before `create_pr`: when `blocked`, log and return
   `{"ok": False, "reason": "out_of_scope", "findings": <count>}`; else append `scope_note` to the
   body.
@@ -155,9 +158,11 @@ open, and a second measurement would overwrite the record behind a published PR.
 - A plan read from the build's own head (`plan_ref: "head"`) can be widened by the build. It is
   recorded, not prevented. It must be settled before `block` is the default.
 - Deviation sections widen scope and are not covered by any digest in AIFactory.
-- When no head SHA was resolved, the check measures `refs/heads/<branch>` in the worktree, which
-  is what `create_pr` pushes in that case. On the kubejob path that local ref may not exist yet:
-  recorded as `measured: false`.
+- When no head SHA was resolved the check is not measured, so under `block` such a PR is
+  withheld. Both callers resolve a SHA in the normal case.
+- The endgame and a merger sweep can run for the same task at the same moment and both measure.
+  There is no lock. Each record names the head it measured, and two measurements of one head are
+  equal, so the last write is still a true record.
 - An adopted PR is recorded but never blocked: AIFactory did not open it and cannot withhold it.
 - `.hub-sha` lookups read the working tree of the task worktree, not the measured commit. On the kubejob path a
   vendored directory added by the build itself is not seen as vendored.
