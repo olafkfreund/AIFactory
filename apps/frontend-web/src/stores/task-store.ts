@@ -475,13 +475,39 @@ export const useTaskStore = create<TaskState>((set, get) => ({
 
 let latestTasksRequest = 0;
 
+// The running load. Calls for the same project join it and ask for one follow-up GET,
+// so calls made during one GET share one follow-up and no caller gets an answer older than its call.
+let runningTasksLoad: { projectId: string; request: number; rerun: boolean; promise: Promise<void> } | null = null;
+
 /**
  * Load tasks for a project
  */
 
-export async function loadTasks(projectId: string): Promise<void> {
+export function loadTasks(projectId: string): Promise<void> {
+  const running = runningTasksLoad;
+  if (running && running.projectId === projectId && running.request === latestTasksRequest) {
+    running.rerun = true;
+    return running.promise;
+  }
+  const load = { projectId, request: 0, rerun: false, promise: Promise.resolve() };
+  runningTasksLoad = load;
+  load.promise = (async () => {
+    for (;;) {
+      load.request = ++latestTasksRequest;
+      await fetchTasks(projectId, load.request);
+      if (!load.rerun || load.request !== latestTasksRequest) break;
+      load.rerun = false;
+    }
+    // Clear here, in the same synchronous step as the loop exit, not in .finally():
+    // a caller arriving after the last GET must start a new load, not join a finished one.
+    if (runningTasksLoad === load) runningTasksLoad = null;
+  })();
+  return load.promise;
+}
+
+// Never throws: a rejection would reject the shared promise for every joined caller.
+async function fetchTasks(projectId: string, request: number): Promise<void> {
   const store = useTaskStore.getState();
-  const request = ++latestTasksRequest;
   store.setLoading(true);
   store.setError(null);
 

@@ -299,8 +299,8 @@ export const useSettingsStore = create<SettingsState>((set) => ({
  * onboardingCompleted set to true to skip the onboarding wizard.
  */
 function migrateOnboardingCompleted(settings: AppSettings): AppSettings {
-  // Only migrate if onboardingCompleted is undefined (not explicitly set)
-  if (settings.onboardingCompleted !== undefined) {
+  // Only migrate if onboardingCompleted is undefined or null (the server sends null when unset)
+  if (settings.onboardingCompleted != null) {
     return settings;
   }
 
@@ -324,9 +324,19 @@ function migrateOnboardingCompleted(settings: AppSettings): AppSettings {
 /**
  * Load settings from main process
  */
-export async function loadSettings(): Promise<void> {
+export function loadSettings(): Promise<void> {
+  // One GET for concurrent callers (App and Preferences both load on mount): a second, older
+  // answer would put back the pre-save onboarding flag and repeat the setup check's save.
+  settingsLoad ??= fetchSettings();
+  return settingsLoad;
+}
+
+let settingsLoad: Promise<void> | null = null;
+
+async function fetchSettings(): Promise<void> {
   const store = useSettingsStore.getState();
   store.setLoading(true);
+  store.setError(null);
 
   try {
     const result = await window.API.getSettings();
@@ -334,17 +344,14 @@ export async function loadSettings(): Promise<void> {
       // Apply migration for onboardingCompleted flag
       const migratedSettings = migrateOnboardingCompleted(result.data);
       store.setSettings(migratedSettings);
-
-      // If migration changed the settings, persist them
-      if (migratedSettings.onboardingCompleted !== result.data.onboardingCompleted) {
-        await window.API.saveSettings({
-          onboardingCompleted: migratedSettings.onboardingCompleted
-        });
-      }
+    } else {
+      // Callers must be able to tell "not loaded" from a loaded default (App's setup check).
+      store.setError('Failed to load settings');
     }
   } catch (error) {
     store.setError(error instanceof Error ? error.message : 'Failed to load settings');
   } finally {
+    settingsLoad = null;
     store.setLoading(false);
   }
 }
