@@ -1,5 +1,5 @@
 ---
-status: approved
+status: draft
 issue: 2194
 spec: spec/2026-11-23-2194-project-repositories.md
 coders:
@@ -135,6 +135,13 @@ collide, on SQLite and Postgres alike.
   and an admin fixes the row by removing and adding it.
 - Every `conflict` flagged by the store writes a `project_repo.conflict`
   audit event.
+- Once a project's repos have been derived (`repos_backfilled_at` set),
+  only repo operations change `projects.repo_identity`. A project save
+  keeps the stored value, so an older copy of the project cannot put a
+  former primary's identity back.
+- A repo operation names the org the caller was authorized in. The store
+  checks it against the project row it has locked and answers "not found"
+  when they differ.
 
 **Service keys.** Ownerless `acw_` keys (`user_id` NULL) bound to one org,
 scopes limited to `SERVICE_SCOPES = {"registry:read"}`. A "service key"
@@ -281,8 +288,11 @@ Projects are ordered by slug. No `path`, no `settings`, no credentials.
         `active_claim == ref.match_key`; if found, it is a conflict;
      3. otherwise insert inside `async with s.begin_nested()` with
         `active_claim = match_key` when the project is not archived, and
-        primary when the project has no primary; an `IntegrityError` on
-        `uq_project_repos_org_claim` there is also a conflict;
+        primary when the project has no primary. On any `IntegrityError`
+        there, do not read the constraint name (SQLite reports columns,
+        Postgres the name). Query again instead: another row of the org
+        holds the claim → conflict; the project now has a primary → insert
+        again as non-primary; neither → raise;
      4. on a conflict: `strict=True` raises `RepoClaimConflictError`;
         `strict=False` inserts the row with `status = "conflict"`,
         `active_claim = NULL`, `primary_for = NULL`, role `service`, logs
@@ -301,6 +311,15 @@ Projects are ordered by slug. No `path`, no `settings`, no credentials.
      allow_userinfo=True)`. `default_branch` is `entry.get("clonedBranch")`
      only when `clonedFrom` is set, else NULL. Creation and backfill both
      use this one function.
+   - `_upsert`, lines 346-353: for an existing row whose
+     `repos_backfilled_at` is set, ignore `entry["repo_identity"]` and keep
+     `row.repo_identity`. New rows and rows not yet backfilled behave as
+     today.
+   - `_import_file` (425-457) with `overwrite=True`: move the loop that
+     archives projects missing from the file (444-452) before the upsert
+     loop (436-443), and release their claims there. Otherwise a project
+     that replaces the holder of a repo is flagged `conflict` against a
+     claim the same import releases a moment later.
    - `_upsert` (312-370): when the project row is new (`row is None` at
      line 316), set `row.repos_backfilled_at = _now()` and, when a repo
      parses, call `_claim_and_insert` after the flush at line 370. Then
@@ -345,7 +364,9 @@ Projects are ordered by slug. No `path`, no `settings`, no credentials.
      - `aregistry_conflicts(org_id) -> list[dict]`: repo rows of that org
        with status `conflict` or `unresolved`, with their project id.
      A `project_id` or `repo_id` that does not exist, or a repo under
-     another project, raises `LookupError`.
+     another project, raises `LookupError`. The four functions that change
+     repos also take `org_id` (the caller's authorized org) and raise
+     `LookupError` when the locked project row is in another org.
      - `export_repositories_json(path) -> int`: write every row of
        `project_repositories`, of active and archived projects, grouped by
        project id, with `atomic_write_secret_json` as line 490 does. Add
@@ -388,7 +409,15 @@ Projects are ordered by slug. No `path`, no `settings`, no credentials.
      conflict; two concurrent first adds to one project
      (`asyncio.gather`) leave exactly one primary and no error; each
      flagged conflict has one `project_repo.conflict` audit row with
-     project id, `match_key` and source; `repositories` is absent from
+     project id, `match_key` and source; a repo change with the wrong
+     `org_id` raises `LookupError` and changes nothing; a project copy
+     loaded before a promotion and saved after it leaves the new
+     `repo_identity` in place; an overwrite import whose new project
+     replaces the holder of a repo ends with the new project holding the
+     claim, for a new and for a reactivated project; on SQLite, a claim
+     taken through a second independent connection between the query and
+     the insert is reported as a conflict, and a row inserted in the
+     savepoint is gone after the outer transaction rolls back; `repositories` is absent from
      `settings_json` and present in `export_projects_json` output;
      `export_repositories_json` includes an archived project's rows.
    - Check: `apps/backend/.venv/bin/pytest apps/web-server/tests/test_project_repositories_store.py apps/web-server/tests/test_project_store.py -q -o asyncio_mode=auto`.
@@ -412,6 +441,14 @@ Projects are ordered by slug. No `path`, no `settings`, no credentials.
      `apps/web-server/tests/test_org_installation_wiring.py:67-74` replace
      `asave_projects` with one-argument stubs. Give them `**kwargs`; change
      nothing else there.
+   - SQLite savepoints: the store's engine (173-181) uses the driver's
+     default transaction handling, where a savepoint opened after only a
+     `SELECT` may not be inside a real transaction. The two SQLite tests
+     above decide it. If either fails, apply SQLAlchemy's documented
+     pysqlite recipe to the store's engine only: set the DBAPI
+     connection's `isolation_level = None` in a `connect` listener and
+     emit `BEGIN` in a `begin` listener. Then run all of
+     `test_project_store.py` again.
    - `log_audit_event` swallows its own failures. If the audit chain needs
      more tables than `AuditLog` in the store's test schema, add those to
      the table list instead of dropping the audit assertion.
@@ -449,6 +486,8 @@ Projects are ordered by slug. No `path`, no `settings`, no credentials.
      `RepoClaimConflictError` → 409 with the detail above;
      `RepoRuleError` → 409 with its message; `LookupError` → 404
      `Repository not found`.
+   - Each of the four changing routes passes `org_id=_access.org_id` to
+     the store.
    - Audit each change through `log_audit_event` (audit_service.py:185)
      with the request `db` session, then `await db.commit()`: actions
      `project_repo.add`, `.update`, `.primary`, `.remove`; `user_id` from
@@ -617,6 +656,13 @@ Projects are ordered by slug. No `path`, no `settings`, no credentials.
      route-table test does not enable remote MCP). Give every request a
      5 second deadline. Assert `auth._ws_acw_principal` returns `None` for
      the key.
+   - The Copilot MCP app at `/mcp` (`main.py:680`,
+     `routes/copilot_mcp.py:145-151`) is mounted outside `/api` and checks
+     only `AIFACTORY_MCP_SECRET`. Set that variable in the sweep and
+     assert the service key gets 401 on `/mcp`. With the variable unset,
+     `/mcp` is open to callers with no credential at all (existing dev
+     mode); a service key adds nothing there, and this plan does not
+     change it. State that in a comment on the test.
    - Run the suites in Tests below and fix what this change broke. A
      failure that also happens on `origin/dev` is recorded in the pull
      request, not fixed here.
@@ -704,7 +750,26 @@ plan does not answer.
 
 The spec was amended for findings 1 to 6, 8 and 9 and approved again.
 
-Round 2: pending.
+Codex plan review, round 2 (2026-12-05, draft at `90db7f23`): NOT READY.
+It confirmed the round 1 fixes for key management, backfill, URL input,
+wrappers, conflict audit and rollback, and raised six new findings. This
+was the last of the two allowed rounds, so the fixes below were not
+reviewed again; the diff review must check them.
+
+| # | Finding | Result |
+|---|---|---|
+| 1 | Authorization is checked on a snapshot; an overwrite import could move the project to another org before the repo change runs | CONFIRMED. Fixed: repo changes carry the authorized `org_id` and the store checks it under the row lock (steps 3 and 4) |
+| 2 | The overwrite import upserts before it archives, so a replacing project is flagged `conflict` against a claim released a moment later | CONFIRMED. Fixed: archive and release first (step 3) |
+| 3 | SQLite names columns, not the constraint, in a unique violation; a savepoint after only a `SELECT` may not roll back with the outer transaction | CONFIRMED. Fixed: conflicts are classified by a second query, not by constraint name; two SQLite tests decide whether the store engine needs the pysqlite `BEGIN` recipe (step 3) |
+| 4 | A project saved from an older copy could restore the former primary's `repo_identity` | CONFIRMED. Fixed: saves keep the stored `repo_identity` once repos are derived (step 3) |
+| 5 | The tenant stamp at mint comes from a caller-controlled header | CONFIRMED as a fact, not changed. The app has no trusted tenant source: every tenant check reads the same header (`tenancy.py:46-59`, `routes/projects.py:468-484`). An org admin who can set it can already read the other stamp's projects in their own org through `GET /api/projects`, so the key gives them nothing new, and it never crosses orgs. Needs the owner: whether the ingress pins `X-Tenant-Id`, which is outside this repo |
+| 6 | The sweep did not say what `/mcp` (Copilot MCP, own secret, open when unset) should answer | CONFIRMED. Fixed: the sweep sets the secret and expects 401; the open dev mode is stated as unchanged (step 7) |
+
+Approval record: commit `c148c7eb` set this plan to `approved` before the
+round 2 fixes were written to the file (an edit script failed and the
+approval ran anyway). Its message is wrong on that point. The plan was
+set back to `draft`, the fixes were added, and it was approved again in a
+later commit. Only that later approval counts.
 
 ## Deviations
 
