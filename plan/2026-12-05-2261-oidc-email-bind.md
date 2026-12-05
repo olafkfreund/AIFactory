@@ -342,7 +342,13 @@ and a revert of the first alone conflicts: restore
 `apps/web-server/server/oidc/provisioning.py` and
 `apps/web-server/server/routes/oidc_routes.py` from the commit before
 this change reached the branch
-(`git checkout <merge-commit>^ -- <the two files>`) and commit that.
+(`git checkout <merge-commit>^ -- <the two files>`). In the same commit,
+edit `apps/web-server/tests/test_oidc_email_bind.py`: it imports
+`OIDCBindRefused` and `OIDC_BIND_REFUSED_DETAIL`, which the restore
+removes, so delete those imports and every test that uses them, and keep
+the two `auth_routes` tests (password login and local refresh for an
+account with `oidc_sub`). The file must collect and pass before the
+rollback is committed.
 Keep step 2 (`auth_routes.py`): accounts bound
 while the fix was live keep `oidc_sub` and an empty password hash, and
 without the `_verify_password` guard a password login to them is a 500.
@@ -472,3 +478,6 @@ sends for `email_verified` (see Post-merge).
 - codex-diff r1: 2 findings
 - codex-diff r1 F1 [high] email change between lookup and update still binds => fixed (email predicate in the update, race test case)
 - codex-diff r1 F2 rollback by commit conflicts at HEAD => fixed (plan rollback, by file)
+- codex-diff r2: 2 findings
+- codex-diff r2 F1 rollback leaves the test module importing removed names => fixed (plan rollback names the test edit)
+- codex-diff r2 F2 auth tests can write `~/.aifactory/.token` and `.jwt_secret` => rejected: `server/config.py:445` builds `Settings()` when `server.config` is imported, so every web-server test that imports the app does this already; not introduced by this diff
