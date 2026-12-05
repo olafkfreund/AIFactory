@@ -207,7 +207,16 @@ None yet.
 
 ## Evidence
 
-None yet.
+Implementer run, 2026-12-05, steps 1 and 2 in one commit as planned.
+
+- Step 1 red: `pytest tests/test_terminal_ownership.py -q -k test_member_cannot_open_terminal`
+  → exit 1, `(403, 'Forbidden') == (403, 'Opening a terminal needs ...')` on the first `detail` assertion.
+- Step 2 green: `pytest tests/test_terminal_ownership.py -q` → 19 passed, exit 0.
+- `ruff check apps/web-server/server/routes/terminal.py tests/test_terminal_ownership.py` → exit 0;
+  `ruff format` on both files → unchanged.
+- `git diff origin/dev --stat -- apps/web-server/server/routes/project_authz.py apps/web-server/server/services/audit_service.py` → empty.
+- `grep -c TERMINAL_ADMIN_DENIED apps/web-server/server/routes/terminal.py` → 3; the diff shows both
+  `create_terminal` calls keep `user`, the project id and `"admin"` and only gain the fourth argument.
 
 ## Review triage
 

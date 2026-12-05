@@ -170,6 +170,9 @@ def _service_only(http_request: Request) -> None:
         )
 
 
+TERMINAL_ADMIN_DENIED = "Opening a terminal needs the admin role on this project"
+
+
 async def _authorize_path(
     user: dict[str, Any] | None, path: str | None, role: str = "viewer"
 ) -> None:
@@ -179,12 +182,17 @@ async def _authorize_path(
 
 
 async def _authorize_project(
-    user: dict[str, Any] | None, project_id: str | None, role: str
+    user: dict[str, Any] | None,
+    project_id: str | None,
+    role: str,
+    denied: str | None = None,
 ) -> None:
     try:
         async with engine.async_session_factory() as db:
             await require_project_role(user, project_id, role, db)
-    except HTTPException:
+    except HTTPException as exc:
+        if denied and exc.status_code == 403:
+            raise HTTPException(status_code=403, detail=denied) from exc
         raise
     except Exception as exc:
         raise HTTPException(
@@ -242,7 +250,9 @@ async def create_terminal(request: CreateTerminalRequest, http_request: Request)
     cwd = request.cwd
     user = _user(http_request)
     if request.project_id:
-        await _authorize_project(user, request.project_id, "admin")
+        await _authorize_project(
+            user, request.project_id, "admin", TERMINAL_ADMIN_DENIED
+        )
 
     # Try projectPath first (direct path from frontend)
     if not cwd and request.project_path:
@@ -272,7 +282,7 @@ async def create_terminal(request: CreateTerminalRequest, http_request: Request)
     if request.project_id and project_id and project_id != request.project_id:
         raise HTTPException(status_code=404, detail="Project not found")
     if project_id and not request.project_id:
-        await _authorize_project(user, project_id, "admin")
+        await _authorize_project(user, project_id, "admin", TERMINAL_ADMIN_DENIED)
     if request.project_id and not path_in_project(cwd, request.project_id):
         raise HTTPException(status_code=404, detail="Project not found")
 
