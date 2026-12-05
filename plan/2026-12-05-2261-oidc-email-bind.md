@@ -4,12 +4,14 @@ issue: 2261
 spec: spec/2026-12-05-2261-oidc-email-bind.md
 coders:
   1: claude # owner's rule for this wave: Fable-only team, the team's implementer does every step
-  2: claude # same; small sequential step after 1
+  2: claude # same; small step, own commit
   3: claude # same; proves steps 1 and 2
+  4: claude # same; proves the row lock of step 1 on Postgres
 tiers:
   1: "heavy — authentication: decides which account an SSO sign-in is bound to"
-  2: "heavy — authentication: password verification for every local login"
-  3: "heavy — regression tests that prove the security invariant of steps 1 and 2"
+  2: "heavy — authentication: password check and token refresh for local logins"
+  3: "heavy — regression tests that prove the security invariants of steps 1 and 2"
+  4: "heavy — concurrency test; runs only in the Postgres CI job"
 reviewers:
   - codex (plan) # security change; independent check of the plan against the code
   - codex (diff) # provider other than the implementer checks the diff against this plan
@@ -18,6 +20,7 @@ files:
   - apps/web-server/server/routes/oidc_routes.py
   - apps/web-server/server/routes/auth_routes.py
   - apps/web-server/tests/test_oidc_email_bind.py
+  - tests/postgres/test_oidc_bind_lock_pg.py
   - plan/2026-12-05-2261-oidc-email-bind.md
 dependencies: []
 ---
@@ -30,24 +33,32 @@ Approved decisions (from the spec; this plan can be implemented without it):
   email only when `userinfo.get("email_verified") is True` (identity
   check: `"true"`, `"True"`, `1`, `None` and a missing claim are refused)
   and the account's `oidc_sub` is empty or equal to the token's `sub`.
+- The email lookup takes a row lock (`with_for_update()`), so two
+  callbacks for the same email cannot both bind on Postgres.
 - A successful link sets `oidc_sub = sub` and `password_hash = ""`.
 - Any other email match raises `OIDCBindRefused` before any write. The
   callback turns it into HTTP 403 with one fixed detail string, the same
-  for both reasons. No user, session, cookie or cache entry is created.
-  The email is never logged.
+  for both reasons. No user, refresh session, `access_token` or
+  `refresh_token` cookie, or cache entry is created. The email is never
+  logged.
 - A lookup that matches by `sub`, and a first sign-in with a new email,
   behave as before and do not need `email_verified`.
 - `_verify_password` returns `False` for a hash bcrypt cannot parse, so a
   password login to an SSO-only account returns 401 instead of 500.
+- The local `/api/auth/refresh` refuses a user who has an `oidc_sub`, so
+  a refresh token from before the bind stops working. SSO sessions use
+  `/api/auth/oidc/refresh`. An access token from before the bind lives
+  until it expires (15 minutes by default); accepted.
 - The binding stays on `users.oidc_sub`. No schema change, no migration.
   `external_identities`, SAML and SCIM are out of scope.
 - The reference is TFactory commit `fb1438bd` (PR #1705). Read it with
   `git -C /mnt/code/Source-home/GitHub/TFactory show fb1438bd`. Do not
-  copy its `datetime.UTC` edits: this repo already uses `UTC`.
+  copy its `datetime.UTC` edits: this repo already uses `UTC`. The row
+  lock and the refresh check are not in TFactory's fix.
 
 Run every command from the worktree root. The backend venv is
 `apps/backend/.venv` (a symlink to the main clone's venv; it is ignored
-by git, do not add it).
+by git, do not add it). `git stash` is forbidden in this worktree.
 
 ## Steps
 
@@ -64,7 +75,10 @@ by git, do not add it).
 
      ```python
      if user is None:
-         result = await db.execute(select(User).where(User.email == email))
+         # Row lock: two callbacks for one email must not both bind (#2261).
+         result = await db.execute(
+             select(User).where(User.email == email).with_for_update()
+         )
          existing = result.scalar_one_or_none()
          if existing is not None:
              if userinfo.get("email_verified") is not True:
@@ -83,7 +97,7 @@ by git, do not add it).
      conflicting subject", and step 3 is "create a new User when the
      email has no match".
    - `oidc_routes.py:40`: import `OIDCBindRefused` next to
-     `jit_provision_user` (keep the existing relative import style:
+     `jit_provision_user` (keep the existing relative import:
      `from ..oidc.provisioning import OIDCBindRefused, jit_provision_user`).
    - `oidc_routes.py:46-47`, after `router = ...`: add
 
@@ -109,9 +123,9 @@ by git, do not add it).
 
    → verify by
    `apps/backend/.venv/bin/pytest apps/web-server/tests/test_oidc_provisioning_roles.py apps/web-server/tests/test_scoped_service_tokens.py apps/web-server/tests/test_oidc_silent.py -q -o asyncio_mode=auto`
-   (19 passed before the change) and
+   (19 passed on `origin/dev` at 34e19b4b) and
    `apps/backend/.venv/bin/pytest tests/audit/test_access_review.py -q`
-   (6 passed before the change).
+   (6 passed on the same commit).
    Deps: none
    Traps: the two refusal checks must come before any assignment, so a
    refusal writes nothing. `is not True` must stay an identity check; do
@@ -119,30 +133,46 @@ by git, do not add it).
    are fixed strings: never put the email in them or in a log call. The
    lines after 126 that log `email` for new users and role changes are
    not part of this issue; leave them. Do not echo `exc` in the HTTP
-   detail. The existing callers of `jit_provision_user` in tests never
-   seed a user that is found by email only, so their fixtures need no
-   change; if one fails, find out why before editing a fixture.
+   detail. Put `with_for_update()` on the email lookup only, not on the
+   `sub` lookup at line 116 (that one runs on every login). The existing
+   callers of `jit_provision_user` in tests never seed a user that is
+   found by email only, so their fixtures need no change; if one fails,
+   find out why before editing a fixture.
 
-2. `apps/web-server/server/routes/auth_routes.py:41-42`: make
-   `_verify_password` return `False` when the stored hash is not a bcrypt
-   hash:
+2. `apps/web-server/server/routes/auth_routes.py`, two edits, committed
+   separately from step 1 so a rollback of step 1 can keep them:
+   - `:41-42`, `_verify_password` returns `False` when the stored hash
+     is not a bcrypt hash:
 
-   ```python
-   def _verify_password(secret: str, hashed: str) -> bool:
-       try:
-           return _bcrypt.checkpw(secret.encode(), hashed.encode())
-       except ValueError:  # "" or a placeholder hash: no local password
-           return False
-   ```
+     ```python
+     def _verify_password(secret: str, hashed: str) -> bool:
+         try:
+             return _bcrypt.checkpw(secret.encode(), hashed.encode())
+         except ValueError:  # "" or a placeholder hash: no local password
+             return False
+     ```
+
+   - `:353`, in `refresh`, refuse SSO accounts:
+
+     ```python
+     # SSO accounts refresh through /api/auth/oidc/refresh only (#2261).
+     if user is None or not user.is_active or user.oidc_sub:
+     ```
+
+     Keep the existing 401 and its detail text.
 
    → verify by
-   `cd apps/web-server && ../backend/.venv/bin/python -c "from server.routes.auth_routes import _verify_password as v; assert v('x', '') is False; assert v('x', 'scim-provisioned') is False; print('ok')"`
+   `PYTHONPATH=apps/web-server:apps/backend apps/backend/.venv/bin/python -c "from server.routes.auth_routes import _verify_password as v; assert v('x', '') is False; assert v('x', 'scim-provisioned') is False; print('ok')"`
+   (prints `ok`; on `origin/dev` it exits 1 with `ValueError: Invalid
+   salt`, checked 2026-12-05) and
+   `apps/backend/.venv/bin/pytest apps/web-server/tests/test_audit_siem.py -q -o asyncio_mode=auto`
+   (still passes).
    Deps: none
    Traps: catch `ValueError` only, not `Exception`. Do not change the
-   login route itself (`auth_routes.py:270-291`): with `False` it already
-   rolls back, writes the failed-login audit event and returns 401. Other
-   teams are editing this file in the same wave: change these two lines
-   only.
+   login route itself (`:270-291`): with `False` it already rolls back,
+   writes the `bad_credentials` audit event and returns 401. Do not add
+   an audit event or a new message to the refresh refusal. Other teams
+   edit this file in the same wave: change these lines only.
 
 3. New `apps/web-server/tests/test_oidc_email_bind.py`. Start from
    TFactory's file of the same name
@@ -166,31 +196,105 @@ by git, do not add it).
      `authorize_access_token` and `cache_put` patched on `oidc_routes`,
      `GET /api/auth/oidc/callback?code=test&state=test` returns 403 and
      `{"detail": OIDC_BIND_REFUSED_DETAIL}` for the unverified case and
-     the already-linked case; the two response bodies are equal; no
-     `set-cookie` header; no `OidcRefreshSession` row; `cache_put` not
-     called; a WARNING record from `server.routes.oidc_routes` contains
-     the reason and the `sub`; no log record contains the email;
-   - `_verify_password("x", "")` is `False` (import from
-     `server.routes.auth_routes`), and after a successful bind
-     `_verify_password("anything", user.password_hash)` is `False`.
+     the already-linked case; the two response bodies are equal; the
+     response sets no `access_token` and no `refresh_token` cookie; no
+     `OidcRefreshSession` row; `cache_put` not called; a WARNING record
+     from `server.routes.oidc_routes` contains the reason and the `sub`;
+     no log record contains the email;
+   - password login after a bind: seed a user with a real bcrypt hash
+     (`auth_routes._hash_password`), bind it with a verified token, then
+     call `auth_routes.login(LoginRequest(...), _conn(), db)` the way
+     `apps/web-server/tests/test_audit_siem.py:227-248` does (its
+     `_conn()` helper and its `sent` fixture show how to capture the
+     audit event). Expect `HTTPException` 401 and one `bad_credentials`
+     event;
+   - refresh after a bind: make a local refresh token with
+     `auth_routes._create_refresh_token(user)` before the bind; after
+     the bind `auth_routes.refresh(RefreshRequest(refresh_token=...), _conn(), db)`
+     raises `HTTPException` 401. The same call for a local user without
+     `oidc_sub` returns a `TokenResponse`.
 
    → verify by
    `apps/backend/.venv/bin/pytest apps/web-server/tests/test_oidc_email_bind.py -q -o asyncio_mode=auto`
-   (all pass), then the red check: `git stash` is forbidden in this
-   worktree, so prove red by running the new file against the base code
-   in a throwaway copy:
-   `d=$(mktemp -d) && git archive origin/dev apps/web-server tests/conftest.py | tar -x -C "$d" && cp apps/web-server/tests/test_oidc_email_bind.py "$d/apps/web-server/tests/" && (cd "$d" && "$OLDPWD/apps/backend/.venv/bin/pytest" apps/web-server/tests/test_oidc_email_bind.py -q -o asyncio_mode=auto; true)`
-   must fail (import error for `OIDCBindRefused` is an acceptable red).
-   Record both results under `## Evidence`.
+   (all pass). Red check, on a copy of the base code (it must exit 1
+   with `AssertionError: RED`, checked on `origin/dev` 2026-12-05):
+
+   ```bash
+   V=$PWD/apps/backend/.venv/bin/python
+   d=$(mktemp -d) && git archive origin/dev apps/web-server | tar -x -C "$d"
+   (cd "$d/apps/web-server" && "$V" - <<'PY'
+   import asyncio
+   from server.database import Base, User
+   from server.oidc.provisioning import jit_provision_user
+   from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+   async def main():
+       e = create_async_engine("sqlite+aiosqlite://")
+       async with e.begin() as c:
+           await c.run_sync(Base.metadata.create_all)
+       async with async_sessionmaker(e, expire_on_commit=False)() as db:
+           db.add(User(id="victim", email="v@example.test", password_hash="attacker-hash"))
+           await db.commit()
+           try:
+               u = await jit_provision_user(db, {"sub": "s", "email": "v@example.test"})
+           except Exception as exc:
+               print("refused:", type(exc).__name__)
+               return
+           assert u.id != "victim", "RED: unverified email bound to existing account"
+
+   asyncio.run(main())
+   PY
+   ); echo "exit=$?"; rm -rf "$d"
+   ```
+
+   Run the same script from `apps/web-server` in the worktree after
+   step 1: it prints `refused: OIDCBindRefused` and exits 0. Record the
+   red and the green result under `## Evidence` (`- 1 red:`, `- 3 red:`),
+   and the step 2 command above as `- 2 red:`.
    Deps: 1, 2
    Traps: the AIFactory `jit_provision_user` also creates the default
    org, team and memberships and commits; assert on `users` rows only,
    as TFactory's `_assert_only_user` does. `caplog` must be set to INFO
    before the calls or the "no email in logs" assertion proves nothing.
-   The file must be collected by CI (`apps/web-server/tests` is collected
-   by `ci.yml:225`), so no entry in `uncollected-tests-allowlist.toml`.
-   Tests may use `assert` and a literal password hash; add `# noqa: S105`
-   or `S106` only where ruff asks for it.
+   TFactory's test asserts `"set-cookie" not in response.headers`; that
+   holds here only because the test app has no session middleware, so
+   assert on the two cookie names instead. `login` and `refresh` need
+   `JWT_SECRET` from settings; if `get_settings()` fails in the test,
+   copy how `test_audit_siem.py` sets it up instead of inventing a
+   secret. The file is collected by CI (`ci.yml:225` collects
+   `apps/web-server/tests`), so no entry in
+   `uncollected-tests-allowlist.toml`. Add `# noqa: S105`/`S106` and
+   `# gitleaks:allow` only where the tools ask for it.
+
+4. New `tests/postgres/test_oidc_bind_lock_pg.py`, one test, modelled on
+   `tests/postgres/test_api_key_expiry_pg.py:1-70` (same `sys.path`
+   insert, `pytestmark = [pytest.mark.postgres, pytest.mark.slow]`,
+   `test_postgres_url` fixture, own schema via `search_path`, `NullPool`,
+   `Base.metadata.create_all`):
+   - seed one user with an email, no `oidc_sub`;
+   - session A: `select(User).where(User.email == EMAIL).with_for_update()`
+     and keep the transaction open;
+   - start `asyncio.create_task(jit_provision_user(session_b, {"sub": "B", "email": EMAIL, "email_verified": True}))`
+     and keep a reference to the task;
+   - `await asyncio.sleep(0.5)`; assert the task is not done (it waits
+     for the lock);
+   - session A sets `oidc_sub = "A"` and commits;
+   - `await` the task inside `pytest.raises(OIDCBindRefused, match="account already linked")`;
+   - a fresh session reads the row: `oidc_sub == "A"`.
+
+   → verify by
+   `apps/backend/.venv/bin/pytest tests/postgres/test_oidc_bind_lock_pg.py -m postgres -v`.
+   Without `TEST_POSTGRES_URL` it skips; then the proof is the
+   `postgres-acceptance` job on the PR (`ci.yml:275`), which must show
+   this test as passed, not skipped. Record the job link under
+   `## Evidence`.
+   Deps: 1
+   Traps: do not start a Postgres container or touch a cluster to run
+   this locally. One event loop for both sessions (a single
+   `asyncio.run`), or asyncpg connections end up on different loops.
+   Drop the test schema at the start, as the model file does, so reruns
+   are clean. Session B's default org and team rows are never written,
+   because B is refused first.
 
 ## Post-merge
 
@@ -207,20 +311,18 @@ apps/backend/.venv/bin/pytest \
   apps/web-server/tests/test_oidc_provisioning_roles.py \
   apps/web-server/tests/test_scoped_service_tokens.py \
   apps/web-server/tests/test_oidc_silent.py \
+  apps/web-server/tests/test_audit_siem.py \
   -q -o asyncio_mode=auto                      # all pass
 apps/backend/.venv/bin/pytest tests/audit/test_access_review.py -q   # 6 passed
-apps/backend/.venv/bin/ruff check \
-  apps/web-server/server/oidc/provisioning.py \
-  apps/web-server/server/routes/oidc_routes.py \
-  apps/web-server/server/routes/auth_routes.py \
-  apps/web-server/tests/test_oidc_email_bind.py   # no findings
-apps/backend/.venv/bin/ruff format --check \
-  apps/web-server/server/oidc/provisioning.py \
-  apps/web-server/server/routes/oidc_routes.py \
-  apps/web-server/server/routes/auth_routes.py \
-  apps/web-server/tests/test_oidc_email_bind.py   # already formatted
-apps/backend/.venv/bin/python scripts/cq_ratchet.py --help   # then run it as
-# .github/workflows/cq-ratchet.yml does, with --base origin/dev: no regression
+apps/backend/.venv/bin/pytest tests/postgres/test_oidc_bind_lock_pg.py -m postgres -v
+                                               # passes, or skips without TEST_POSTGRES_URL
+F="apps/web-server/server/oidc/provisioning.py apps/web-server/server/routes/oidc_routes.py \
+  apps/web-server/server/routes/auth_routes.py apps/web-server/tests/test_oidc_email_bind.py \
+  tests/postgres/test_oidc_bind_lock_pg.py"
+apps/backend/.venv/bin/ruff check $F            # no findings
+apps/backend/.venv/bin/ruff format --check $F   # already formatted
+# per-file ratchet as .github/workflows/cq-ratchet.yml:107-112 runs it,
+# with --base origin/dev: no regression
 ```
 
 `tests/oidc/test_p3_oidc.py` needs a live Keycloak and runs only in CI
@@ -229,9 +331,44 @@ not affected.
 
 ## Rollback
 
-Revert the implementation commit. No data migration to undo. Accounts
-bound while the fix was live keep `oidc_sub` and an empty password hash;
-they continue to sign in through SSO.
+Revert the step 1 commit only. Keep the step 2 commit: accounts bound
+while the fix was live keep `oidc_sub` and an empty password hash, and
+without the `_verify_password` guard a password login to them is a 500.
+No data migration to undo; those accounts continue to sign in through
+SSO.
+
+## Draft review
+
+Codex plan review, `codex exec --sandbox read-only`, 2026-12-05, one
+round on the first draft (commit bec2e10e). Verdict: NOT READY, five
+findings. All five were checked against the code and accepted.
+
+- F1 (high, confirmed): a local refresh token issued at registration
+  still works after the bind (`auth_routes.py:257`, `:337-353`). Checked:
+  the token is a stateless JWT, 7 days, not rotated. Fixed: the spec was
+  reopened and re-approved with the refresh refusal; step 2 and a test
+  in step 3.
+- F2 (high, confirmed): two concurrent callbacks for one email can both
+  read an unbound row and the later one overwrites the subject. Fixed:
+  `with_for_update()` in step 1, Postgres test in step 4.
+- F3 (medium, the draft's claim refuted): in production a refusal can
+  carry a `Set-Cookie` that clears Authlib's `aif_oidc_session` state
+  cookie, so "no set-cookie" was wrong. Fixed: spec and step 3 now say
+  no `access_token` or `refresh_token` cookie.
+- F4 (medium, confirmed): the red check ended in `; true` and accepted
+  an import error. Fixed: step 3 has a script that fails on the base
+  code with an assertion (run on `origin/dev`: exit 1), and step 2 has
+  its own red command (run on `origin/dev`: `ValueError: Invalid salt`).
+  The login test now goes through the route and checks the audit event.
+- F5 (medium, confirmed): a full revert brings the 500 back for accounts
+  bound meanwhile. Fixed: step 2 is its own commit and the rollback
+  keeps it.
+
+Left unverified by the reviewer: the baseline test counts (19 and 6; run
+here on 34e19b4b) and what the deployed Keycloak realm sends for
+`email_verified` (see Post-merge).
+
+No second review round was run on the revised plan.
 
 ## Deviations
 
@@ -243,4 +380,9 @@ None yet.
 
 ## Review triage
 
-None yet.
+- codex-plan r1: 5 findings
+- codex-plan r1 F1 [blocker] local refresh token survives the bind => fixed (plan step 2, spec item 4)
+- codex-plan r1 F2 [blocker] concurrent callbacks overwrite a linked subject => fixed (plan steps 1 and 4, spec item 1b)
+- codex-plan r1 F3 refusal may carry a state-cookie Set-Cookie => fixed (plan step 3, spec verification)
+- codex-plan r1 F4 red check could pass without failing a test => fixed (plan steps 2 and 3)
+- codex-plan r1 F5 full revert reintroduces the login 500 => fixed (plan rollback)
