@@ -45,7 +45,8 @@ Paths below are relative to the repo root. Factory's source is read from
 
 1. **When and what:** once per PR, just before it is created, over the whole diff
    `origin/<base>...<head>`, where `<head>` is the commit `create_pr` is about to push (the
-   resolved `expected_head` SHA, or `refs/heads/<branch>` when there is none). Not per subtask,
+   resolved `expected_head` SHA). Without a 40-hex SHA nothing is diffed and the result is
+   `measured: false`: a branch name can move between the check and the push. Not per subtask,
    not in `gather_pr_context`, not on a dry run, not when the PR is already open.
 2. **Declared scope:** the union of every subtask's `files_to_create` and `files_to_modify` in
    `implementation_plan.json`, plus `files:` and deviation `files:` of the task's `plan/<slug>.md`
@@ -63,7 +64,8 @@ Paths below are relative to the repo root. Factory's source is read from
    that could not run is recorded as `measured: false`.
 7. **Block mode:** withholds the PR (`{"ok": False, "reason": "out_of_scope", "findings": <n>}`
    from the endgame, a skipped `out_of_scope` from the merger) when there are findings, or when a
-   scope is declared and the diff could not be measured for any reason, a raised error included. It does not fail the task and does not hand back
+   scope is declared and the diff could not be measured, or when the check raised at any step
+   (before or after the scope was known). It does not fail the task and does not hand back
    to the planner. Adopted PRs (already open) are only recorded.
 8. **Not in this change:** frontend, PFactory signing or contract, per-subtask enforcement,
    flipping the default, handing back to the planner, allow-lists for build bookkeeping files.
@@ -82,7 +84,8 @@ Paths below are relative to the repo root. Factory's source is read from
    → verify by `apps/backend/.venv/bin/pytest apps/web-server/tests/test_scope_check.py -q`
    Deps: 1
    Traps: see "Step 2 detail". Must not import `pr_endgame` (circular). Must never raise.
-   `blocked` is computed after the exception handler, never inside the guarded block.
+   `blocked` is computed after the exception handler, never inside the guarded block. No
+   `exc_info` and no exception text in any log call: a timeout message carries the command line.
 
 3. `apps/web-server/server/services/pr_endgame.py`: split `_artifact_lines` (lines 1912-1931),
    add `run_scope_check`, and call it in `run_pr_endgame` (signature at 2346-2370, adopted branch
@@ -104,7 +107,8 @@ Paths below are relative to the repo root. Factory's source is read from
    row (line 624), in that table's four columns (`Variable | Default | Required | Purpose`):
    default `` `report` ``, required `no`, purpose naming both values, the fallback for an unknown
    value, what `block` does, and `apps/backend/artifact_scope.py`.
-   → verify by `grep -cE '^\| `AIFACTORY_SCOPE_POLICY` \| `report` \| no \| .*`block`.* \|$' docs/docs/environment-reference.md` printing `1`
+   → verify by `grep -cE '^\| `AIFACTORY_SCOPE_POLICY` \| `report` \| no \| [^|]*`block`[^|]* \|$' docs/docs/environment-reference.md` printing `1`
+   (the purpose text must not contain `|`)
    Deps: none
    Traps: four columns, not five. Do not describe `block` as the recommended setting.
 
@@ -211,7 +215,7 @@ def check(
     spec_id: str,
     base: str,
     worktree: Path,
-    head: str,
+    head: str | None,
     *,
     plan_path: str | None,
     approved_head: object,
@@ -219,8 +223,10 @@ def check(
 ) -> dict[str, Any]:
 ```
 
-`head` is the commit or ref the caller is about to publish. The function does no ref discovery.
-All git commands run with `cwd=str(worktree)`.
+`head` is the commit the caller is about to publish, or `None` when it resolved none. The
+function does no ref discovery. All git commands run with `cwd=str(worktree)`. Define
+`_SHA = re.compile(r"[0-9a-fA-F]{40}")`; a value "is a SHA" when it is a `str` and
+`_SHA.fullmatch` matches.
 
 Structure (this order matters):
 
@@ -228,16 +234,18 @@ Structure (this order matters):
 result = {"policy": artifact_scope.scope_policy(), "head": head, "declared": False,
           "measured": False, "dependencies_checked": False, "plan_ref": "none",
           "blocked": False, "findings": []}
+errored = False
 try:
     _measure(result, ...)          # steps 1-5 below; mutates result as it goes
-except Exception:  # noqa: BLE001 - a report-only measurement must never break the endgame
+except Exception as exc:  # noqa: BLE001 - a report-only measurement must never break the endgame
+    errored = True
     result["measured"] = False
     result["findings"] = []
-    logger.debug("[scope-check] measurement failed", exc_info=True)
-result["blocked"] = (
-    result["policy"] == "block"
-    and result["declared"]
-    and (bool(result["findings"]) or not result["measured"])
+    # Type name only: TimeoutExpired's message and traceback carry argv, and argv carries paths.
+    logger.debug("[scope-check] measurement failed: %s", type(exc).__name__)
+result["blocked"] = result["policy"] == "block" and (
+    errored
+    or (result["declared"] and (bool(result["findings"]) or not result["measured"]))
 )
 _record(spec_dir, result)          # step 6
 # step 7: the log line
@@ -246,16 +254,17 @@ return result
 
 1. `plan = json.loads((spec_dir / "implementation_plan.json").read_text())`; on `OSError` or
    `ValueError` use `{}`.
-2. Plan text: only when `plan_path` is a non-empty string. `ref = approved_head` when
-   `isinstance(approved_head, str) and re.fullmatch(r"[0-9a-fA-F]{40}", approved_head)`, else
-   `head`. Run `["git", "show", f"{ref}:{plan_path}"]`. When it succeeds, try
+2. Plan text: only when `plan_path` is a non-empty string and a ref is available. `ref` is
+   `approved_head` when it is a SHA, else `head` when it is a SHA, else there is no ref and no
+   plan text. Run `["git", "show", f"{ref}:{plan_path}"]`. When it succeeds, try
    `declared_scope(plan, text)`; on `artifact_scope.UnreadableError` treat the text as absent.
    Set `plan_ref` to `"approved"` or `"head"` only when the text was used. `plan_path` is already
    validated by the caller (`_ARTIFACT_PATH`).
 3. `scope = declared_scope(plan, text_or_None)`. If `scope.files is None`: return from `_measure`
    (`declared` stays false). Otherwise set `declared = True` at once (before any diff, so an error
    after this point fails closed under `block`) and `dependencies_checked = text is not None`.
-4. `rng = f"origin/{base}...{head}"`. Run
+4. If `head` is not a SHA, or `base` starts with `-` or contains whitespace or `..`: return
+   (`measured` stays false, no git diff is run). `rng = f"origin/{base}...{head}"`. Run
    `["git", "diff", "--no-ext-diff", "--no-textconv", "--name-status", "-M", "-z", rng]`. Not ok:
    return (`measured` stays false). `changed = artifact_scope.changed_paths(out)`.
 5. Only when `dependencies_checked`: for each changed path starting with `.github/workflows/` or
@@ -271,11 +280,6 @@ return result
 7. One `logger.info("[scope-check] %s: policy=%s declared=%s measured=%s blocked=%s out-of-plan=%d
    undeclared-dependency=%d bad-scope-entry=%d", sanitize_log(spec_id), ...)`. Policy is one of two
    literals. No path, no ref and no finding text goes to the log.
-
-Trap for `head` and `base`: both callers pass a 40-hex SHA or `refs/heads/<branch>` with a branch
-that passed `_safe_branch`, and a base that `create_pr` also checks with `_safe_branch`. `check`
-still refuses to run git when `head` or `base` starts with `-` or contains whitespace or `..`:
-that case is `declared`-as-computed, `measured: false`.
 
 ```python
 def scope_note(result: Mapping[str, object] | None) -> str:
@@ -315,6 +319,11 @@ Head in every case: `"b" * 40`. Cases:
 - runner raises on the diff (`subprocess.TimeoutExpired`), both policies: no exception;
   `declared is True`, `measured is False`; `blocked is False` under `report` and `True` under
   `block`.
+- runner raises on `git show` (before the scope is known), subtasks declare files, both
+  policies: no exception; `blocked is False` under `report` and `True` under `block`. With
+  `caplog` at DEBUG, no log record contains the plan path or a changed path.
+- `head=None` and `head="refs/heads/aifactory/001-x"`: `measured is False`, no recorded argv
+  contains `diff`; `blocked is True` under `block` when subtasks declare files.
 - block with finding → `blocked is True`.
 - plan text: `plan_path="plan/2026-01-01-1-demo.md"`, `approved_head="a" * 40`; the runner
   asserts the `show` argument is `"aaaa…:plan/2026-01-01-1-demo.md"` and returns a plan declaring
@@ -346,7 +355,7 @@ In `apps/web-server/server/services/pr_endgame.py`:
       spec_id: str,
       base: str,
       worktree: Path,
-      head: str,
+      head: str | None,
       runner: Runner = _default_runner,
   ) -> dict[str, Any]:
       """Measure the declared-scope check (#2277) for the commit about to be published."""
@@ -374,18 +383,13 @@ In `apps/web-server/server/services/pr_endgame.py`:
 
   ```python
   scope = await asyncio.to_thread(
-      run_scope_check,
-      spec_dir,
-      spec_id,
-      base,
-      worktree,
-      expected_head or f"refs/heads/{branch}",
-      runner,
+      run_scope_check, spec_dir, spec_id, base, worktree, expected_head, runner
   )
   ```
 
-  `expected_head or f"refs/heads/{branch}"` is exactly the source `create_pr` pushes
-  (`pr_endgame.py:876`). The adopted branch below it is not changed: an adopted PR is recorded
+  `expected_head` is the SHA `create_pr` pushes and then verifies on the remote
+  (`pr_endgame.py:876-894`). When it is `None`, `create_pr` pushes the branch ref unverified, the
+  check is not measured, and under `block` the PR is withheld. The adopted branch below it is not changed: an adopted PR is recorded
   and never blocked. After the `if review_tier_floor:` block (2531-2538) and before `try:` (2539)
   add:
 
@@ -412,13 +416,13 @@ follow an existing test in `test_pr_endgame.py` (search for `pe.run_pr_endgame(`
 - report mode with one finding and `expected_head="b" * 40`: the runner saw `gh pr create`, its
   `--body` argument contains `**Scope check (report)**`, the result reason is not `out_of_scope`,
   and the check received `head == "b" * 40`.
-- `expected_head=None`, branch `aifactory/001-x`: the check received
-  `head == "refs/heads/aifactory/001-x"`.
+- `expected_head=None`: the check received `head is None`, and in report mode the runner still
+  saw `gh pr create`.
 - blocked: result is `{"ok": False, "reason": "out_of_scope", "findings": 1}` and the runner
   never saw `gh pr create`.
 - adopted PR with a blocked result (fixture of `test_adopted_pr_ready_after_exact_head_verdict`,
-  `test_pr_endgame.py:644`): the result is what that test gets today (not `out_of_scope`), and
-  the runner never saw `gh pr create`.
+  `test_pr_endgame.py:644`): the check was called once, the result is what that test gets today
+  (not `out_of_scope`), and the runner never saw `gh pr create`.
 
 Trap: existing `run_pr_endgame` tests use fake runners that do not know the new git commands and
 spec dirs without `implementation_plan.json`; for those the check stops at "not declared" without
@@ -440,7 +444,7 @@ at 413-415, the `dry_run` return at 417-424, the body at 426-428.
       spec_id,
       base,
       ctx["worktree"],
-      head_sha or f"refs/heads/{branch}",
+      head_sha,
       runner,
   )
   if scope["blocked"]:
@@ -458,7 +462,9 @@ at 413-415, the `dry_run` return at 417-424, the body at 426-428.
   with `from server.services import scope_check` placed, sorted, among the imports at 42-51.
 
 The merger returns `already_open` at 385-398, before this code, when the endgame has opened the
-PR. So after a successful completion the merger pass does not measure again.
+PR. So after a successful completion the merger pass does not measure again. A sweep that runs
+while the endgame is still measuring can measure too; there is no lock, and none is added: each
+record names its head, and two measurements of one head are equal.
 
 Tests in `apps/web-server/tests/test_merger.py`, modelled on the nearest existing test that
 reaches `pe.create_pr` through `mg._process_spec(..., dry_run=False, runner=r)` (lines 382-437);
@@ -507,7 +513,39 @@ without a release, unset `AIFACTORY_SCOPE_POLICY`.
 
 ## Draft review
 
-Pending.
+Codex (`codex exec --sandbox read-only`, reviewer contract), two rounds on 2026-12-05. Both ended
+NOT READY. The round limit for this wave is two, so there was no third round: the round 2 fixes
+below have not been re-read by a reviewer. Review output is advice and approves nothing.
+
+Round 1 (7 findings, all confirmed against the code and fixed in the plan; the spec was revised
+and re-approved for 1 and 3):
+
+1. Blocker. The check discovered its own ref and could measure a commit other than the one
+   published (`merger.py:117`, #2586). Fixed: it measures the `expected_head` SHA the caller is
+   about to push.
+2. Blocker. A raised error skipped the `blocked` calculation. Fixed: computed after the handler.
+3. High. Measuring in `gather_pr_context` ran twice per completion and on dry runs, and the
+   metadata write was not atomic. Fixed: measured only at the two PR-opening call sites, after the
+   dry-run return, written with `write_json_atomic`.
+4. High. The blocked response lost the finding count. Fixed.
+5. Medium. Wrong expected result in the `check_dependencies=False` test. Fixed.
+6. Medium. Call sites lacked direct tests. Fixed: merger body, dry run, already-open, adopted PR.
+7. Low. The docs table has four columns. Fixed, check tightened.
+
+Round 2 (4 findings, all confirmed):
+
+1. High. An error while reading the plan text, before the scope was known, failed open under
+   `block`. Fixed: any raised error blocks under `block`.
+2. High. Without `expected_head` the check measured a branch ref that `create_pr`'s fetch can
+   move. Fixed: without a 40-hex SHA nothing is measured (`measured: false`, withheld under
+   `block`). Spec revised and re-approved.
+3. Medium. The endgame and a concurrent merger sweep can both measure. Not fixed: no lock is
+   added. Each record names its head and two measurements of one head are equal. Recorded as a
+   risk in the spec.
+4. Low. A debug traceback could carry paths. Fixed: the type name only is logged.
+
+Also noted by the reviewer and unchanged: the test and lint results in `## Tests` are expected
+results, not run at plan time.
 
 ## Deviations
 
@@ -519,4 +557,16 @@ None yet.
 
 ## Review triage
 
-None yet.
+- codex r1: 7 findings
+- codex r1 F1 [blocker] check could measure a commit other than the published head => fixed (plan decision 1, step 2 detail)
+- codex r1 F2 [blocker] raised measurement error bypassed block => fixed (step 2 detail, structure block)
+- codex r1 F3 double measurement, dry-run write, non-atomic write => fixed (steps 3 and 4 detail)
+- codex r1 F4 blocked response lost the finding count => fixed (step 3 detail)
+- codex r1 F5 wrong expected result in the check_dependencies=False test => fixed (step 1 detail)
+- codex r1 F6 call-site paths lacked direct tests => fixed (steps 3 and 4 detail)
+- codex r1 F7 docs table has four columns => fixed (step 5)
+- codex r2: 4 findings
+- codex r2 F1 plan-read error failed open under block => fixed (step 2 detail, `errored`)
+- codex r2 F2 fallback branch ref can move before the push => fixed (decision 1, step 2 detail item 4)
+- codex r2 F3 concurrent endgame and sweep can both measure => rejected: no lock in a report-mode slice; each record names its head and equal heads give equal results
+- codex r2 F4 debug traceback could carry paths => fixed (step 2 detail, type name only)
