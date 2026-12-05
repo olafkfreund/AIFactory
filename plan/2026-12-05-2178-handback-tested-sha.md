@@ -1,0 +1,239 @@
+---
+status: draft
+issue: 2178
+spec: spec/2026-12-05-2178-handback-tested-sha.md
+coders:
+  1: claude # Fable-only wave; independent of step 3 and passes its own check alone.
+  2: claude # Fable-only wave; small route wiring after step 1.
+  3: claude # Fable-only wave; independent of steps 1-2 and passes its own check alone.
+tiers:
+  1: "standard — local new logic in the handback path, with regression tests on a real git repo"
+  2: "light — three-line route wiring with a route test"
+  3: "standard — local new logic in the adopted-PR watcher, with regression tests"
+reviewers:
+  - codex (plan) # Check the ancestor rule, the duplicate ordering and the line references.
+  - codex (diff) # Independent read of the diff against this plan.
+files:
+  - apps/backend/qa/correction.py
+  - apps/web-server/server/routes/execution.py
+  - apps/web-server/server/services/pr_endgame.py
+  - tests/test_handback_contract.py
+  - apps/web-server/tests/test_correction_job_backend.py
+  - apps/web-server/tests/test_pr_endgame.py
+  - plan/2026-12-05-2178-handback-tested-sha.md
+dependencies: []
+---
+
+# Plan: refuse a stale TFactory handback; detect a head change during the ready flip
+
+Two small changes from #2178, both AIFactory-only. Approved decisions, copied from the spec:
+
+- **Stale rule.** A handback is refused only when `tested_sha` is given, the local task head
+  resolves, the two differ, and `git merge-base --is-ancestor <tested_sha> <head>` exits 0.
+  Any other outcome (head not resolved, exit 1, exit 128, git cannot run) is accepted as
+  today. Plain inequality is not used: on the adopted packed path the local branch can lag
+  the tested commit, and TFactory's write-back commit (#2258) is a child of the head. Neither
+  is an ancestor of the local head, so neither is refused.
+- **Order.** The check runs before the receipt is created and is skipped when that receipt
+  already exists, so a replay of an accepted handback still answers `duplicate`.
+- **Retry.** `apply_correction(..., retry=True)` skips the check. The route passes `True` only
+  on the existing rejected-approval retry. No request field; the OpenAPI files do not change.
+- **`tested_sha` stays optional.** Requiring it waits for TFactory#1744.
+- **Ready race.** After a successful ready flip the watcher re-reads the PR head. If it
+  changed or cannot be read, the PR goes back to draft (`gh pr ready --undo`) and the loop
+  verifies the new head. If the undo fails the result is `ready: False` with
+  `factory:needs-human`. The window is detected, not closed.
+
+Line numbers are for `origin/dev` at `34e19b4b`. Run every command from the repository root.
+
+## Steps
+
+1. `apps/backend/qa/correction.py:518-532` and `:437-448`, `tests/test_handback_contract.py`
+   (new tests after the one at `:421`): refuse a provably stale `tested_sha` → verify by
+   `apps/backend/.venv/bin/pytest tests/test_handback_contract.py -q`
+   - Add a module-level helper above `apply_correction`:
+
+     ```python
+     def _head_moved_past(repo: Path, tested: str, head: str) -> bool:
+         """True only when ``head`` provably descends from ``tested`` (#2178)."""
+         try:
+             return (
+                 subprocess.run(  # noqa: S603
+                     ["git", "merge-base", "--is-ancestor", tested, head],  # noqa: S607
+                     cwd=repo,
+                     capture_output=True,
+                     timeout=30,
+                     check=False,
+                 ).returncode
+                 == 0
+             )
+         except (OSError, subprocess.SubprocessError):
+             return False
+     ```
+
+   - Add the keyword `retry: bool = False` to `apply_correction` after `tested_sha` (`:447`)
+     and one line for it in the docstring.
+   - `:527`: compute `located` when `tfactory_task_id or tested_sha` (today: only
+     `tfactory_task_id`). Leave `pre_fix_sha` (`:528-530`) as it is.
+   - After `pre_fix_sha` is lower-cased, compute:
+
+     ```python
+     stale = bool(
+         tested_sha
+         and located
+         and not retry
+         and pre_fix_sha != located[1].lower()
+         and _head_moved_past(located[0], pre_fix_sha, located[1])
+     )
+     ```
+
+   - Split the `if tfactory_task_id:` block (`:532`) in two. The first part keeps only the
+     `key = ...` and `reservation = ...` statements. Then add the refusal, then continue the
+     rest of the old block, unchanged and at the same indentation, under
+     `if reservation is not None:`:
+
+     ```python
+     if stale and not (reservation is not None and reservation.exists()):
+         _log.warning(
+             "handback REJECTED correlation_key=%s: stale tested SHA", correlation_key
+         )
+         return {
+             "success": False,
+             "rejected": True,
+             "started": False,
+             "stale": True,
+             "message": "Stale tested SHA: the task head has moved past it",
+         }
+     ```
+
+   - Tests, in `tests/test_handback_contract.py` after the test at `:421`. Build a real
+     repository in `tmp_path / "proj"` with `git init` and two empty commits
+     (`git -c user.name=t -c user.email=t@example.com commit --allow-empty -m ...`; the file
+     already imports `subprocess` and carries `# ruff: noqa: S603, S607`). Read `old` and
+     `head` with `git rev-parse`. Patch the locator as the W2 test does:
+     `monkeypatch.setattr(tfactory_client, "_locate_build_commit", lambda *_a, **_k: (proj, head))`.
+     Cases, each with `tfactory_task_id="tf-1"` and a recording `fixer_fn`:
+     - `tested_sha=old` → `rejected`, `stale` and not `started`; the fixer did not run;
+       `QA_FIX_REQUEST.md`, `handback_received.json` and `handback_receipts/` do not exist.
+     - `tested_sha=head` → `started`. Same with `head.upper()` in a fresh spec directory.
+     - `tested_sha=old, retry=True` → `started`.
+     - `tested_sha="f" * 40` (unknown to the repository) → `started`.
+     - Replay: patch the locator to return `old`, send `tested_sha=old` (started), patch it to
+       return `head`, send the same request again → `duplicate is True`, not `rejected`.
+     - `tested_sha=old` without `tfactory_task_id` → `rejected` and `stale`.
+
+   Deps: none
+   Traps: the import of `_locate_build_commit` at `:518` is function-local on purpose; keep
+   it there so the tests can patch `tfactory_client._locate_build_commit`. Do not move the
+   check above the `if not confirm:` preview return. Do not create `handback_receipts/`
+   before the refusal: `reservation.parent.mkdir` stays after it. `completion_orchestration.py:515`
+   and `:613` call `apply_correction` without `tested_sha`; do not touch them. The function
+   already carries `# noqa: PLR0912, PLR0915`; if ruff reports `PLR0911` (returns), add it to
+   that comment instead of restructuring. The existing tests at `:421`, `:477` and `:595-640`
+   use SHAs with no repository, so the locator returns `None` and they must stay green
+   unchanged.
+
+2. `apps/web-server/server/routes/execution.py:1916-1938`,
+   `apps/web-server/tests/test_correction_job_backend.py` (after `:429`): pass the retry →
+   verify by
+   `apps/backend/.venv/bin/pytest apps/web-server/tests/test_correction_job_backend.py tests/audit/test_task_action_audit.py -q -o asyncio_mode=auto`
+   - Before the `if request.confirm and approval_rejected(spec_dir):` block (`:1919`) set
+     `retry = False`; inside the block set `retry = True`; pass `retry=retry` to
+     `apply_correction` (`:1928`).
+   - Tests, using the existing `route` fixture, which records the keyword arguments:
+     - default request → `route[0]["retry"] is False`;
+     - with `monkeypatch.setattr(execution, "approval_rejected", lambda _d: True)` and
+       `monkeypatch.setattr(execution, "require_approval_clear", lambda *_a, **_k: None)` →
+       `route[0]["retry"] is True`.
+
+   Deps: 1
+   Traps: do not add a field to `ApplyCorrectionRequest` (`:171`) and do not touch
+   `apps/web-server/openapi.yaml` or `openapi-optin.yaml`. Read `approval_rejected` before
+   `apply_correction` runs: the wrapped fixer clears the rejection later. If a fake
+   `apply_correction` in another test has a fixed signature without `**kw`, add `**_kw` to
+   that fake only.
+
+3. `apps/web-server/server/services/pr_endgame.py:919-939` and `:2318-2334`,
+   `apps/web-server/tests/test_pr_endgame.py` (after the test at `:644`): detect a head change
+   during the ready flip → verify by
+   `apps/backend/.venv/bin/pytest apps/web-server/tests/test_pr_endgame.py apps/web-server/tests/test_w2_approved_branch_handoff.py -q -o asyncio_mode=auto`
+   - After `mark_pr_ready` (`:939`) add:
+
+     ```python
+     def mark_pr_draft(
+         owner: str, repo: str, pr: int, *, runner: Runner = _default_runner
+     ) -> bool:
+         """Convert a PR back to draft (the head moved during the ready flip, #2178)."""
+         return runner(
+             ["gh", "pr", "ready", str(pr), "--repo", f"{owner}/{repo}", "--undo"], None
+         ).ok
+     ```
+
+   - In `_finish_adopted_pr` replace the `if ready: ... return` / `break` tail (`:2328-2333`):
+
+     ```python
+     if not ready:
+         break
+     if head == await asyncio.to_thread(_pr_head, owner, repo, pr, runner):
+         await _adopted_issue_label(
+             spec_dir, project_id, f"{owner}/{repo}", "factory:done"
+         )
+         return {"pr": pr, "ready": True, "merged": False}
+     # The head moved during the flip: back to draft, then verify the new head.
+     if not await asyncio.to_thread(mark_pr_draft, owner, repo, pr, runner=runner):
+         break
+     ```
+
+     Control then falls through to the existing `await asyncio.sleep(_POLL_INTERVAL_SECONDS)`.
+   - Replace the comment at `:2324` with:
+     `# shortcut: GitHub cannot flip on an expected head, so a head change is only detected after the flip (the PR is briefly ready); use a conditional API when one exists.`
+   - Tests, calling `pe._finish_adopted_pr` directly with
+     `monkeypatch.setattr(pe, "_POLL_INTERVAL_SECONDS", 0)`, `pe._adopted_issue_label` patched
+     to record its label, a gate `lambda head: True`, and a runner function that returns the
+     next SHA from a list for `.head.sha` calls and records every argv:
+     - heads `a, a, b, b, b, b` (`a` and `b` are 40-hex) → an argv with `--undo` was seen;
+       the result is `{"pr": ..., "ready": True, "merged": False}`; `pr ready` without
+       `--undo` ran twice; the labels end with `factory:done` exactly once.
+     - the same heads with `--undo` returning `CmdResult(1, "", "no")` → `ready is False`,
+       the last label is `factory:needs-human`, and `factory:done` was never applied.
+
+   Deps: none
+   Traps: `FakeRunner` matches by substring and the needle `pr ready` also matches the
+   `--undo` call, so use a function runner for these tests, not a second `FakeRunner` route.
+   The existing tests return one constant head, so the post-flip read matches and they stay
+   green unchanged. `mark_pr_ready` has a fallback that reads `isDraft`; do not change it.
+   Other teams edit `pr_endgame.py` in this wave: touch only the lines named here.
+
+## Post-merge
+
+1. Nothing to deploy by hand. The stale check stays dormant until TFactory sends `tested_sha`
+   (TFactory#1744). After that ships, open the AIFactory change that makes the field required.
+
+## Tests
+
+```bash
+apps/backend/.venv/bin/pytest tests/test_handback_contract.py tests/audit/test_task_action_audit.py -q
+GRAPHITI_ENABLED=false APP_DISABLE_AUTH=true apps/backend/.venv/bin/pytest \
+  apps/web-server/tests/test_correction_job_backend.py \
+  apps/web-server/tests/test_pr_endgame.py \
+  apps/web-server/tests/test_w2_approved_branch_handoff.py -q -o asyncio_mode=auto
+apps/backend/.venv/bin/ruff check apps/backend/qa/correction.py \
+  apps/web-server/server/routes/execution.py apps/web-server/server/services/pr_endgame.py \
+  tests/test_handback_contract.py apps/web-server/tests
+git diff --stat origin/dev -- apps/web-server/openapi.yaml apps/web-server/openapi-optin.yaml
+```
+
+Expected: all tests pass, ruff is clean, and the last command prints nothing.
+
+## Rollback
+
+Revert the implementation commits. No data migration and no stored state: a refused handback
+writes nothing.
+
+## Deviations
+
+None yet.
+
+## Evidence
+
+## Review triage
