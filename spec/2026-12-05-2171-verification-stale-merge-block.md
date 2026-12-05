@@ -89,8 +89,10 @@ The manual path checks staleness only. It does not start requiring a pass: an ad
 
 ## Verification
 
-- `cd apps/backend && python -m pytest pfactory/test_tfactory_verdict.py -q`: the new reader returns the SHA only for a triaged task with a valid SHA.
-- `cd apps/web-server && python -m pytest tests/test_pr_endgame_merge_gate.py tests/test_merge_gate_cluster.py tests/test_pr_verify_evidence.py tests/test_merge_trailers.py tests/test_merge_worktree_logger.py -q` with new tests:
+Commands run from the repository root, as CI does (`.github/workflows/ci.yml`, the two "Pytest co-located" steps):
+
+- `PYTHONPATH=apps/backend apps/backend/.venv/bin/pytest apps/backend/pfactory/test_tfactory_verdict.py -q -o asyncio_mode=auto`: the new reader returns the SHA only for a triaged task with a valid SHA.
+- `apps/backend/.venv/bin/pytest apps/web-server/tests/test_pr_endgame_merge_gate.py apps/web-server/tests/test_pr_verify_evidence.py apps/web-server/tests/test_merge_trailers.py apps/web-server/tests/test_merge_worktree_logger.py -q -o asyncio_mode=auto` with new tests:
   - head moved after a pass: no merge, `reason == "verification_stale"`, the result carries both SHAs and the re-verify path;
   - different commit, same tree, pass: merges that head;
   - same tree, fail: no merge;
