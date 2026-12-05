@@ -191,7 +191,7 @@ async def _authorize_project(
         async with engine.async_session_factory() as db:
             await require_project_role(user, project_id, role, db)
     except HTTPException as exc:
-        if denied and exc.status_code == 403:
+        if denied and exc.status_code == status.HTTP_403_FORBIDDEN:
             raise HTTPException(status_code=403, detail=denied) from exc
         raise
     except Exception as exc:

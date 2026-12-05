@@ -203,7 +203,12 @@ re-reviewed after the fix (round limit).
 
 ## Deviations
 
-None yet.
+- Step 2a: the comparison is `exc.status_code == status.HTTP_403_FORBIDDEN`
+  (`status` is already imported in `terminal.py`), not the literal `403` of
+  the plan's snippet. The literal added one strict-ruff finding (PLR2004,
+  34 → 35) and failed the cq ratchet that CI runs on changed
+  `apps/web-server` files. Behaviour is the same. The pre-commit hook did not
+  catch it because its ratchet covers `apps/backend/*.py` only.
 
 ## Evidence
 
@@ -217,6 +222,8 @@ Implementer run, 2026-12-05, steps 1 and 2 in one commit as planned.
 - `git diff origin/dev --stat -- apps/web-server/server/routes/project_authz.py apps/web-server/server/services/audit_service.py` → empty.
 - `grep -c TERMINAL_ADMIN_DENIED apps/web-server/server/routes/terminal.py` → 3; the diff shows both
   `create_terminal` calls keep `user`, the project id and `"admin"` and only gain the fourth argument.
+- After the deviation: `scripts/cq_ratchet.py --base origin/dev` with CI's arguments → ruff
+  exit 0 (34 → 34), mypy exit 0 (unchanged); `pytest tests/test_terminal_ownership.py -q` → 19 passed.
 
 ## Review triage
 
