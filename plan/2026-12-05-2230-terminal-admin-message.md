@@ -227,4 +227,22 @@ Implementer run, 2026-12-05, steps 1 and 2 in one commit as planned.
 
 ## Review triage
 
-None yet.
+Codex diff review (`codex exec --sandbox read-only`, reviewer contract), one
+round, 2026-12-05. Verdict NOT READY, for missing test evidence only; no code
+finding, so no fix round and no second review. Review output is advice, not
+approval.
+
+- F1 UNVERIFIED by the reviewer: the regression run. Its read-only sandbox
+  stopped pytest at fixture setup (`No usable temporary directory found`).
+  Closed by the review driver outside the sandbox:
+  `pytest tests/test_terminal_ownership.py -q` → 19 passed; `ruff check` and
+  `ruff format --check` on both files → clean; `scripts/cq_ratchet.py` with
+  CI's arguments → ruff and mypy both "1 unchanged, 0 regressed".
+- F2 CONFIRMED, non-blocking, no change: the diff also holds `intent/` and
+  `spec/`, which `files:` does not list. They are the required predecessor
+  documents of this plan.
+- Reviewer confirmed: all three request shapes keep the `admin` check and
+  return the new text; 401, 404 and the lookup-failure text pass through; the
+  worktree route keeps `Forbidden`; the audit record is written before the
+  detail is rewritten; the frontend prints the server's detail.
+- Not checked by anyone: the live portal.
