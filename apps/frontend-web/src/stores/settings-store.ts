@@ -336,6 +336,7 @@ let settingsLoad: Promise<void> | null = null;
 async function fetchSettings(): Promise<void> {
   const store = useSettingsStore.getState();
   store.setLoading(true);
+  store.setError(null);
 
   try {
     const result = await window.API.getSettings();
@@ -343,6 +344,9 @@ async function fetchSettings(): Promise<void> {
       // Apply migration for onboardingCompleted flag
       const migratedSettings = migrateOnboardingCompleted(result.data);
       store.setSettings(migratedSettings);
+    } else {
+      // Callers must be able to tell "not loaded" from a loaded default (App's setup check).
+      store.setError('Failed to load settings');
     }
   } catch (error) {
     store.setError(error instanceof Error ? error.message : 'Failed to load settings');

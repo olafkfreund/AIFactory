@@ -66,7 +66,7 @@ import App from '../App';
 import { useProjectStore } from '../stores/project-store';
 import { useTaskStore } from '../stores/task-store';
 import { useAuthStore } from '../stores/auth-store';
-import { useSettingsStore } from '../stores/settings-store';
+import { loadSettings, useSettingsStore } from '../stores/settings-store';
 import { DEFAULT_APP_SETTINGS } from '../shared/constants';
 import { findProjectByRef } from '../lib/project-route';
 
@@ -522,6 +522,44 @@ describe('URL-scoped projects', () => {
     resolveSettings({ success: true, data: { onboardingCompleted: true, theme: 'dark' } });
     await flush();
     expect(saveSettings).not.toHaveBeenCalled();
+  });
+
+  it('does not save or open the wizard when the settings read fails', async () => {
+    useSettingsStore.setState({ settings: DEFAULT_APP_SETTINGS, isLoading: true });
+    setApi({});
+    const saveSettings = vi.fn(() => Promise.resolve({ success: true }));
+    override({
+      saveSettings,
+      getSettings: () => Promise.resolve({ success: false }),
+      checkClaudeCodeVersion: () => Promise.resolve(setUp),
+      getAuthStatus: () => Promise.resolve(setUp),
+    });
+    renderAt('/p/alpha');
+    expect(await screen.findByTestId('task-row-t1')).toBeInTheDocument();
+    await flush();
+    expect(saveSettings).not.toHaveBeenCalled();
+    expect(screen.getByRole('button', { name: 'Onboarding settings' })).toHaveAttribute('data-open', 'false');
+  });
+
+  it('saves once when settings reload while the setup check is pending', async () => {
+    useSettingsStore.setState({ settings: DEFAULT_APP_SETTINGS, isLoading: true });
+    setApi({});
+    const saveSettings = vi.fn(() => Promise.resolve({ success: true }));
+    const authResolvers: ((value: unknown) => void)[] = [];
+    override({
+      saveSettings,
+      getSettings: () => Promise.resolve({ success: true, data: { onboardingCompleted: null, theme: 'dark' } }),
+      checkClaudeCodeVersion: () => Promise.resolve(setUp),
+      getAuthStatus: () => new Promise((r) => { authResolvers.push(r); }),
+    });
+    renderAt('/p/alpha');
+    expect(await screen.findByTestId('task-row-t1')).toBeInTheDocument();
+    await flush();
+    await act(() => loadSettings());
+    await flush();
+    authResolvers.forEach((resolve) => { resolve(setUp); });
+    await flush();
+    expect(saveSettings.mock.calls).toEqual([[{ onboardingCompleted: true }]]);
   });
 
   it('opens the wizard for a new user only after settings have loaded', async () => {

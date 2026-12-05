@@ -355,6 +355,13 @@ re-reviewed.
   "shares one GET between concurrent callers, then loads again" in `settings-store.test.ts`.
   Checks at this commit: the three touched vitest files (58 tests), `typecheck`, `lint` (0 errors,
   2004 warnings, unchanged) and `format:check`, all exit 0.
+- Step 3 (after the diff review, findings 1 and 2): `loadSettings` clears the store `error` at
+  the start and sets it when the GET answers without `success`/`data`; the App setup check also
+  returns when `error` is set, and marks itself stale in the effect cleanup so an older check
+  neither saves nor opens the wizard. Consequence: when the settings read fails, the wizard does
+  not open until a later read succeeds (before, a failed read could save `true` or open it).
+  Tests "does not save or open the wizard when the settings read fails" and "saves once when
+  settings reload while the setup check is pending"; both red without the change.
 
 ## Evidence
 
@@ -381,4 +388,18 @@ Not checked: the 9-requests-in-2-s figure from prod (post-merge step), and the
 
 ## Review triage
 
-None yet.
+Codex diff review (`codex exec --sandbox read-only`, reviewer contract), 2026-12-05, at 21dcb036.
+Advice, not approval.
+
+Round 1: NOT READY, 3 findings.
+
+1. A failed settings GET still triggered the setup check and a PUT. Confirmed (new test red),
+   fixed: see Deviations, step 3.
+2. A settings reload while the setup check was pending gave two PUTs. Confirmed (new test red),
+   fixed: stale flag in the effect cleanup.
+3. `intent/` and `spec/` are in the diff but not in the plan's file list. Refuted: the artifact
+   workflow requires both files on the task branch.
+
+Checks after the fixes, local Node v22.23.0: `npm -w apps/frontend-web run test` exit 0 (38
+files; 363 passed, 6 skipped), `typecheck` exit 0, `lint` exit 0 (0 errors, 2004 warnings),
+`format:check` exit 0.

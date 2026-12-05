@@ -395,8 +395,12 @@ function AuthenticatedApp() {
 
   useEffect(() => {
     // getState: on a remount loadSettings() above has just set isLoading, this render's value is stale
-    if (settingsLoading || useSettingsStore.getState().isLoading || settings.onboardingCompleted !== false) return;
+    const loaded = useSettingsStore.getState();
+    // error: the default `false` of a failed read is not an answer, so neither save nor open the wizard
+    if (settingsLoading || loaded.isLoading || loaded.error || settings.onboardingCompleted !== false) return;
 
+    // A reload (Preferences opening) reruns this effect; the older check must not save a second time.
+    let stale = false;
     const checkSetup = async () => {
       try {
         const [versionResult, authResult] = await Promise.all([
@@ -406,6 +410,7 @@ function AuthenticatedApp() {
 
         const cliInstalled = versionResult.success && versionResult.data?.installed;
         const hasToken = authResult.success && authResult.data?.hasToken;
+        if (stale) return;
 
         if (cliInstalled && hasToken) {
           const { updateSettings } = useSettingsStore.getState();
@@ -415,11 +420,14 @@ function AuthenticatedApp() {
           setIsOnboardingOpen(true);
         }
       } catch {
-        setIsOnboardingOpen(true);
+        if (!stale) setIsOnboardingOpen(true);
       }
     };
 
     void checkSetup();
+    return () => {
+      stale = true;
+    };
   }, [settingsLoading, settings.onboardingCompleted]);
 
   const { t, i18n } = useTranslation();
