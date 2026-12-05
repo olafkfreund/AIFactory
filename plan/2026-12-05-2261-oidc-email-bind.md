@@ -403,6 +403,19 @@ sends for `email_verified` (see Post-merge).
 
 ## Deviations
 
+- Step 1: the email lookup and bind live in a new helper,
+  `_bind_by_email`, which `jit_provision_user` calls; the statements and
+  their order are the plan's. Inline, the function went over the strict
+  ruff limits (PLR0915 56 > 50, PLR0912 14 > 12) and failed the per-file
+  ratchet.
+- Step 1: the update's result is `cast` to `CursorResult[Any]` before
+  `rowcount` is read; `mypy --strict` rejects `Result.rowcount` and the
+  ratchet counted it. The row count check is unchanged.
+- Step 1: `oidc_routes.py` imports `OIDCBindRefused` with
+  `from server.oidc.provisioning import OIDCBindRefused`, not on the
+  relative import line. Each relative name counts as one TID252 finding
+  and the ratchet allows no new one; the file already imports
+  `server.oidc` this way.
 - Step 3: the tests use `local@example.com`, not TFactory's
   `local@example.test`. `LoginRequest.email` is an `EmailStr` and the
   validator rejects the reserved `.test` domain.

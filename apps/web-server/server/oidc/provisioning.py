@@ -23,8 +23,9 @@ import json
 import logging
 import os
 import re
+from typing import Any, cast
 
-from sqlalchemy import or_, select, update
+from sqlalchemy import CursorResult, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from server.database import Organization, OrgMember, Team, TeamMembership, User
@@ -95,6 +96,39 @@ async def _get_or_create_default_org(db: AsyncSession, owner: User) -> Organizat
     return org
 
 
+async def _bind_by_email(db: AsyncSession, userinfo: dict[str, Any]) -> User | None:
+    """Link the account that has this email to the sign-in, or refuse.
+
+    Returns None when no account has the email.
+    """
+    sub = userinfo["sub"]
+    result = await db.execute(select(User).where(User.email == userinfo["email"]))
+    existing = result.scalar_one_or_none()
+    if existing is None:
+        return None
+    if userinfo.get("email_verified") is not True:
+        raise OIDCBindRefused("email not verified")
+    # One statement checks and writes, so a concurrent bind of another
+    # subject cannot be overwritten (#2261).
+    bound = cast(
+        "CursorResult[Any]",
+        await db.execute(
+            update(User)
+            .where(
+                User.id == existing.id,
+                or_(User.oidc_sub.is_(None), User.oidc_sub == sub),
+            )
+            .values(oidc_sub=sub, password_hash="")
+            .execution_options(synchronize_session=False)
+        ),
+    )
+    if bound.rowcount != 1:
+        raise OIDCBindRefused("account already linked")
+    await db.refresh(existing)
+    logger.info("OIDC bound existing local user to sub=%s", sub)
+    return existing
+
+
 async def jit_provision_user(
     db: AsyncSession,
     userinfo: dict,
@@ -121,27 +155,7 @@ async def jit_provision_user(
     user = result.scalar_one_or_none()
 
     if user is None:
-        result = await db.execute(select(User).where(User.email == email))
-        existing = result.scalar_one_or_none()
-        if existing is not None:
-            if userinfo.get("email_verified") is not True:
-                raise OIDCBindRefused("email not verified")
-            # One statement checks and writes, so a concurrent bind of
-            # another subject cannot be overwritten (#2261).
-            bound = await db.execute(
-                update(User)
-                .where(
-                    User.id == existing.id,
-                    or_(User.oidc_sub.is_(None), User.oidc_sub == sub),
-                )
-                .values(oidc_sub=sub, password_hash="")
-                .execution_options(synchronize_session=False)
-            )
-            if bound.rowcount != 1:
-                raise OIDCBindRefused("account already linked")
-            await db.refresh(existing)
-            user = existing
-            logger.info("OIDC bound existing local user to sub=%s", sub)
+        user = await _bind_by_email(db, userinfo)
 
     if user is None:
         # Genuine new user — JIT-provision.
