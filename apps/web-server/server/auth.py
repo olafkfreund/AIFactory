@@ -212,6 +212,10 @@ def _try_decode_jwt(token: str) -> dict | None:
 
 
 # Existing callers still pass this flag; scopes are always exposed.
+# The only route a service key (#2194) may call. Anchored: no sub-paths.
+_SERVICE_KEY_PATH = re.compile(r"/api/orgs/[^/]+/registry")
+
+
 def _acw_principal(key, *, scoped_service_tokens_enabled: bool = False) -> dict:  # noqa: ARG001
     """Build the principal for a validated ``acw_`` key."""
     return {
@@ -390,8 +394,18 @@ class TokenAuthMiddleware(BaseHTTPMiddleware):
         if token.startswith("acw_"):
             try:
                 from .mcp_remote.auth import authenticate_rest as _authenticate_acw
+                from .mcp_remote.auth import is_service_key as _is_service_key
 
-                key = await _authenticate_acw(f"Bearer {token}")
+                key = await _authenticate_acw(f"Bearer {token}", allow_service_key=True)
+                # A service key (#2194) reaches the registry read and no other
+                # route: refused here, before any handler or dependency runs.
+                if _is_service_key(key.user_id, key.scopes) and not (
+                    request.method == "GET" and _SERVICE_KEY_PATH.fullmatch(path)
+                ):
+                    return JSONResponse(
+                        {"error": "Forbidden"},
+                        status_code=status.HTTP_403_FORBIDDEN,
+                    )
                 request.state.user = _acw_principal(key)
                 return await call_next(request)
             except Exception:

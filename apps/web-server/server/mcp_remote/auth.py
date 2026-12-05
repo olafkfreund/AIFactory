@@ -35,6 +35,20 @@ from server.utils.roles import _role_level
 MCP_READ_SCOPE = "mcp:read"
 MCP_WRITE_SCOPE = "mcp:write"
 API_SCOPE = "api"
+# Scopes of a service key (#2194): an ownerless key whose scopes are all in
+# this set. It may call the registry read and nothing else.
+SERVICE_SCOPES = frozenset({"registry:read"})
+
+
+def is_service_key(user_id: object, scopes: object) -> bool:
+    """The one definition of a service key: ownerless, scopes inside the set."""
+    found = frozenset(scopes or ())  # type: ignore[call-overload]
+    return user_id is None and bool(found) and found <= SERVICE_SCOPES
+
+
+def parse_scopes(raw: str | None) -> frozenset[str]:
+    """Scopes from the comma-separated ``api_keys.scopes`` column."""
+    return frozenset(s.strip() for s in (raw or "").split(",") if s.strip())
 
 
 @dataclass(frozen=True)
@@ -58,9 +72,25 @@ class AuthenticatedKey:
     def has_scope(self, scope: str) -> bool:
         return scope in self.scopes
 
+    @property
+    def is_service_key(self) -> bool:
+        return is_service_key(self.user_id, self.scopes)
+
 
 class MCPAuthError(InputRejectedError):
     """Raised on auth failures; the SSE/JSON-RPC layer maps to HTTP 401/403."""
+
+
+class ServiceKeyRefusedError(MCPAuthError):
+    """A valid service key (#2194) where none is accepted.
+
+    Carries the key so ``authenticate_rest(allow_service_key=True)`` can hand it
+    to the one caller that accepts it without a second lookup.
+    """
+
+    def __init__(self, key: AuthenticatedKey) -> None:
+        super().__init__("API key is not valid for this endpoint")
+        self.key = key
 
 
 def _hash_key(raw_key: str) -> str:
@@ -94,6 +124,8 @@ async def authenticate(authorization_header: str | None) -> AuthenticatedKey:
     - Key whose organization is missing or deleted
     - Key with no scopes left after capping by the owner's current role
     - Expired key (``expires_at`` in the past)
+    - A service key (#2194): refused on every entry point except the REST
+      middleware, which asks ``authenticate_rest`` for it explicitly
 
     Scope enforcement is the CALLER's job — this function only proves
     the key exists and is enabled. Use ``require_scope()`` after to
@@ -108,7 +140,10 @@ async def authenticate(authorization_header: str | None) -> AuthenticatedKey:
     digest = _hash_key(raw)
 
     async for session in get_db():
-        return replace(await _lookup_by_digest(session, digest), raw_token=raw)
+        key = replace(await _lookup_by_digest(session, digest), raw_token=raw)
+        if key.is_service_key:
+            raise ServiceKeyRefusedError(key)
+        return key
     # get_db yields exactly once; if we got here, the dependency didn't
     # run — surface as an auth error rather than a silent pass.
     # Deliberately not "database session not available": that is our internal
@@ -118,14 +153,24 @@ async def authenticate(authorization_header: str | None) -> AuthenticatedKey:
     raise MCPAuthError("Authentication is temporarily unavailable")
 
 
-async def authenticate_rest(authorization_header: str | None) -> AuthenticatedKey:
+async def authenticate_rest(
+    authorization_header: str | None, *, allow_service_key: bool = False
+) -> AuthenticatedKey:
     """``authenticate`` plus the explicit ``api`` scope REST access needs (#1913).
+
+    ``allow_service_key`` is for the REST middleware only, which then limits a
+    service key to the registry read; every other caller refuses it.
 
     MCP-only keys (``mcp:read`` etc.) must not act as their owner on REST.
     Service (M2M) keys have no owner and keep their pre-#1913 REST behaviour
     (Factory#312 scoped service tokens).
     """
-    key = await authenticate(authorization_header)
+    try:
+        key = await authenticate(authorization_header)
+    except ServiceKeyRefusedError as refused:
+        if not allow_service_key:
+            raise
+        return refused.key
     if key.user_id is not None and API_SCOPE not in key.scopes:
         raise MCPAuthError("API key lacks the 'api' scope")
     return key
@@ -157,8 +202,7 @@ async def _lookup_by_digest(session: AsyncSession, digest: str) -> Authenticated
     ) <= datetime.now(UTC):
         raise MCPAuthError("API key has expired")
 
-    scopes_raw = row.scopes or ""
-    scopes = frozenset(s.strip() for s in scopes_raw.split(",") if s.strip())
+    scopes = parse_scopes(row.scopes)
     if row.user_id:
         scopes = await _cap_by_owner_role(session, row, scopes)
         if not scopes:

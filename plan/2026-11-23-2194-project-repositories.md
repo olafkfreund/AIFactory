@@ -805,6 +805,24 @@ later commit. Only that later approval counts.
   NULL and `created_by` NULL (their ids are not `users` rows). The create
   route parses `gitUrl` with `allow_userinfo=True` for the pre-clone check,
   as the store does for `clonedFrom`.
+- Step 5: `authenticate` keeps its one-argument signature, because more
+  than twenty tests replace it with a one-argument stub. It raises
+  `ServiceKeyRefusedError` (an `MCPAuthError` with the plan's message) for
+  a service key. `authenticate_rest` gains `allow_service_key` (default
+  false) and returns the refused key only when it is true; only the REST
+  middleware passes true. So `routes/files.py` (`/serve`, which also calls
+  `authenticate_rest` and is not in the plan) and the WebSocket path refuse
+  a service key too. The definition is the function
+  `is_service_key(user_id, scopes)`; the property delegates to it.
+  `parse_scopes` was added beside it.
+- Steps 5 and 6: the five new org routes were added to
+  `NON_PROJECT_ROUTES` in `test_project_authz_route_table.py`, which fails
+  on any route that is neither project-guarded nor listed. Steps 5 and 6
+  are one commit: the step 5 tests use the registry read as the one route
+  a service key may call.
+- Step 6: the registry accepts a key only when it is a service key by the
+  definition above (all scopes inside `SERVICE_SCOPES`) and holds
+  `registry:read`; an ownerless key with `api,registry:read` gets the 404.
 
 ## Evidence
 
