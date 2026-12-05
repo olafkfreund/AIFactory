@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 2279
 intent: intent/2026-12-05-2279-reviewer-contract-specialists.md
 ---
