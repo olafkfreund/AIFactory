@@ -1,7 +1,7 @@
 ---
 status: draft
 issue: 2174
-author: olafkfreund
+author: Olaf Krasicki-Freund
 ---
 
 # Intent: Onboard a repo with `.factory.yml`, not an environment variable
