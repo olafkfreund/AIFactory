@@ -28,6 +28,8 @@ files:
   - apps/web-server/server/database/engine.py
   - apps/web-server/server/database/alembic/versions/20261205_a4c7e19d2b60_project_repositories.py
   - apps/web-server/server/project_store.py
+  - apps/web-server/server/project_registry.py # save wrappers pass strict_repo_claim through
+  - apps/web-server/server/mcp_remote/auth.py # SERVICE_SCOPES and the MCP refusal of service keys
   - apps/web-server/server/routes/projects.py
   - apps/web-server/server/routes/organizations.py
   - apps/web-server/server/routes/project_authz.py
@@ -41,6 +43,8 @@ files:
   - apps/web-server/tests/test_project_store.py # only if an existing assertion needs the new `repositories` key
   - apps/web-server/tests/test_projects_registry_api.py # same
   - apps/web-server/tests/test_project_authz_route_table.py # only the scoped-service grant test, if it needs a scope
+  - apps/web-server/tests/test_org_installation_wiring.py # its asave_projects stub must accept the new keyword
+  - tests/test_auto_fix_pull_on_poll.py # same
   - tests/postgres/test_project_repositories_schema.py
   - plan/2026-11-23-2194-project-repositories.md
 dependencies: []
@@ -88,6 +92,10 @@ match_key)` or `None`.
 | `created_at`, `updated_at` | DateTime | as on `Project` (models.py:336-344) |
 | `created_by` | String(36), FK `users.id` | nullable |
 
+`projects` gains `repos_backfilled_at` (DateTime, nullable): set once a
+project's repos have been derived, so a repo an admin removed is not
+created again at the next start.
+
 Unique constraints: `uq_project_repos_org_claim (org_id, active_claim)`,
 `uq_project_repos_primary (primary_for)`,
 `uq_project_repos_project_match (project_id, match_key)`. NULLs never
@@ -103,20 +111,40 @@ collide, on SQLite and Postgres alike.
   admin deletes it and adds the repo again once it is free.
 - An `unresolved` row (unknown provider) still holds its claim and may be
   primary. Setting its provider makes it `ok`.
-- Archiving a project sets `active_claim = NULL` on its repos. Reactivating
-  restores it. If another project now holds the repo, that row becomes
-  `conflict` (and loses primary) and the reactivation still succeeds.
+- Archiving a project sets `active_claim = NULL` on its repos, on every
+  path that archives (the route and the overwrite import).
+- Reactivating a project, or moving it to another org (the overwrite
+  import can do both), re-claims its repos in the project's current org.
+  A repo another project now holds becomes `conflict` and loses primary.
+  If the project is then left without a primary, its oldest non-conflict
+  repo is promoted and `repo_identity` follows. The reactivation itself
+  always succeeds.
+- Repo changes of one project never overlap: each takes the store's repo
+  lock and locks the project row.
 - Deleting the primary while other non-conflict repos exist gives 409.
   Deleting the last repo is allowed.
 - `projects.repo_identity` stays the primary repo's identity: the backfill
   never changes it; a change of primary sets it to
   `normalize_repo_identity("https://" + instance + "/" + namespace)`;
-  removing the last repo sets it to NULL.
+  removing the last repo sets it to NULL; a project whose repos are all
+  `conflict` keeps the value it had.
+- The repo is parsed from the original URL where one exists
+  (`clonedFrom`, or the folder's git remote), because the stored
+  `repo_identity` has lost the port. Legacy rows that only have
+  `repo_identity` are parsed from it; a non-default port is then missing
+  and an admin fixes the row by removing and adding it.
+- Every `conflict` flagged by the store writes a `project_repo.conflict`
+  audit event.
 
 **Service keys.** Ownerless `acw_` keys (`user_id` NULL) bound to one org,
-scopes limited to `SERVICE_SCOPES = {"registry:read"}`. Such a key may call
-only `GET /api/orgs/{org_id}/registry`. Everything else answers 403 from
-the middleware, and the registry answers the identical
+scopes limited to `SERVICE_SCOPES = {"registry:read"}`. A "service key"
+below always means: ownerless, with a non-empty scope set inside
+`SERVICE_SCOPES`. Ownerless keys with other scopes (such as `api`) exist
+already and keep their behaviour; the new routes never list, revoke or
+limit them. A service key may call only
+`GET /api/orgs/{org_id}/registry`. Every other REST route answers 403
+from the middleware, the MCP entry points answer 401, the WebSocket path
+refuses it, and the registry answers the identical
 `404 {"detail": "Not found"}` to every caller that is not an ownerless
 `registry:read` key of the path org.
 
@@ -154,6 +182,10 @@ Projects are ordered by slug. No `path`, no `settings`, no credentials.
      `file://`; any URL with userinfo except `git@` in the scp and `ssh://`
      forms; a path with fewer than two segments; a namespace longer than
      512 or an instance longer than 255 characters.
+   - Keyword `allow_userinfo: bool = False`. When true, userinfo is
+     dropped instead of rejected. The store uses it for `clonedFrom` and
+     git remotes, which may carry a token today. The result never contains
+     userinfo either way.
    - Use `urllib.parse.urlsplit` as `project_identity.py:42-50` does. No
      new dependency.
    - Check: `apps/backend/.venv/bin/pytest apps/web-server/tests/test_repo_ref.py -q -o asyncio_mode=auto`.
@@ -163,9 +195,10 @@ Projects are ordered by slug. No `path`, no `settings`, no credentials.
      case-folding, and that `normalize_repo_identity` output is unchanged
      for the same inputs.
    Deps: none
-   Traps: an `https://user:pass@host/...` URL must be rejected, not
-   stripped, so a credential never reaches the table or a log. Do not log
-   the raw input.
+   Traps: by default an `https://user:pass@host/...` URL is rejected, so
+   a credential typed into the repositories route is refused, not kept.
+   Never log the raw input, and test that no field of `RepoRef` contains
+   the userinfo when `allow_userinfo=True`.
 
 2. Model and migration.
    - `database/models.py`: add class `ProjectRepository` after `Project`
@@ -181,14 +214,18 @@ Projects are ordered by slug. No `path`, no `settings`, no credentials.
      `foreign_keys=[user_id]`, because `created_by` is a second FK to
      `users`. `User.api_keys` (line 111) needs
      `foreign_keys="ApiKey.user_id"` for the same reason.
+   - `database/models.py`, `Project` (after line 334): add
+     `repos_backfilled_at: Mapped[datetime | None]`, nullable.
    - New `database/alembic/versions/20261205_a4c7e19d2b60_project_repositories.py`:
      `revision = "a4c7e19d2b60"`, `down_revision = "6d2f0a9b8c41"`. Copy the
      style of `20261119_3c8e5a1d7f42_project_identity.py`:
      `op.create_table` with named constraints, and
      `op.batch_alter_table("api_keys")` for the nullable change and the two
-     new columns (named FK `fk_api_keys_created_by_users`).
+     new columns (named FK `fk_api_keys_created_by_users`), and
+     `op.batch_alter_table("projects")` for `repos_backfilled_at`.
    - `downgrade()`: delete `api_keys` rows where `user_id IS NULL`, restore
-     NOT NULL, drop the two columns, drop the table.
+     NOT NULL, drop the two columns, drop `projects.repos_backfilled_at`,
+     drop the table.
    - New `apps/web-server/tests/test_project_repositories_migration.py`
      (pattern: `test_project_identity_migration.py:1-60`, `PREV =
      "6d2f0a9b8c41"`, `REV = "a4c7e19d2b60"`): seed a user, org, project
@@ -215,6 +252,19 @@ Projects are ordered by slug. No `path`, no `settings`, no credentials.
    - Add `"repositories"` to the keys left out of the settings blob
      (line 65 `_IDENTITY_KEYS`, used at 360 and 380-384), so the list never
      reaches `settings_json`.
+   - `_get_sessions` (line 183): the test schema creates an explicit table
+     list. Add `ProjectRepository` and `AuditLog` to it.
+   - `project_registry.py:150-160`: `save_projects` and `asave_projects`
+     gain `*, strict_repo_claim: bool = False` and pass it on.
+     `routes/projects.py:27` imports these wrappers, not the store's.
+   - Split `_git_remote_identity` (295-309): a new `_git_remote_url(path)`
+     returns the raw remote URL and `_git_remote_identity` normalizes its
+     result, so `repo_identity` values do not change.
+   - A lazily created `asyncio.Lock` for repo changes (the store runs one
+     loop per process, lines 132-148). Every function below that changes
+     repo rows of an existing project holds it and first runs
+     `select(Project).where(Project.id == pid).with_for_update()`, which
+     serializes pods on Postgres and is ignored by SQLite.
    - `_load` (410-417): after loading the projects, load their
      `ProjectRepository` rows in one query and attach them. `_to_dict`
      (215-225) adds `repositories`: a list of dicts with `id`, `provider`,
@@ -235,21 +285,42 @@ Projects are ordered by slug. No `path`, no `settings`, no credentials.
         `uq_project_repos_org_claim` there is also a conflict;
      4. on a conflict: `strict=True` raises `RepoClaimConflictError`;
         `strict=False` inserts the row with `status = "conflict"`,
-        `active_claim = NULL`, `primary_for = NULL`, role `service`, and
-        logs the project id and `match_key`.
+        `active_claim = NULL`, `primary_for = NULL`, role `service`, logs
+        the project id and `match_key`, and writes the audit event
+        `project_repo.conflict` with
+        `log_audit_event(s, org_id=…, action=…,
+        resource_type="project_repository", resource_id=<repo id>,
+        details={project_id, match_key, source})` in the same store
+        session. `source` is `create`, `backfill`, `reactivate` or
+        `import`. Import `audit_service` lazily inside the function.
+   - Internal `_repo_source(entry, path, repo_identity)` returns the text
+     to parse: `entry["clonedFrom"]` when set; else, for a new project
+     only, `await asyncio.to_thread(_git_remote_url, path)`; else
+     `repo_identity`. It is parsed with `parse_repo_ref(…,
+     provider_hint=(entry.get("settings") or {}).get("gitProvider"),
+     allow_userinfo=True)`. `default_branch` is `entry.get("clonedBranch")`
+     only when `clonedFrom` is set, else NULL. Creation and backfill both
+     use this one function.
    - `_upsert` (312-370): when the project row is new (`row is None` at
-     line 316) and a repo is known, call `_claim_and_insert` after the
-     flush at line 370. The input is `parse_repo_ref(entry.get("clonedFrom")
-     or repo, provider_hint=(entry.get("settings") or {}).get("gitProvider"))`.
-     `default_branch` is `entry.get("clonedBranch")` only when
-     `clonedFrom` is set. `_upsert` and `_save` (373) gain
-     `strict_repo_claim: bool = False`; `asave_projects` (514) and
-     `save_projects` (509) pass it through.
-   - `_upsert` with `reactivate=True` (368-369) on a row that was archived:
-     restore `active_claim` per the reactivation rule in Decisions, one
-     savepoint per repo row.
-   - `_archive` (518-525): in the same transaction, set
-     `active_claim = NULL` on the project's repo rows.
+     line 316), set `row.repos_backfilled_at = _now()` and, when a repo
+     parses, call `_claim_and_insert` after the flush at line 370. Then
+     write `entry["repositories"]` back, as line 359 does for the identity
+     values, so the route can answer without another load. `_upsert` and
+     `_save` (373) gain `strict_repo_claim: bool = False`;
+     `asave_projects` (514) and `save_projects` (509) pass it through.
+   - Internal `_release_claims(s, project_id)`: set `active_claim = NULL`
+     on the project's repo rows. Call it from `_archive` (518-525) and from
+     the overwrite import where it archives stale projects directly
+     (446-452), in the same transaction as `archived_at`.
+   - Internal `_reclaim(s, project_row, source)`, the rule in Decisions:
+     set every repo row's `org_id` to the project's; clear all its claims
+     and flush; then, primary first, re-claim each row that is not
+     `conflict` in its own savepoint. A row that cannot claim becomes
+     `conflict`, loses primary and gets the audit event. Last, if no
+     primary is left and a non-conflict row exists, promote the oldest and
+     set `repo_identity`. Call it from `_upsert` when `reactivate=True`
+     un-archives a row (368-369) and when an existing row's `org_id`
+     changes (line 365).
    - New public functions, each one transaction on the store's loop with an
      `a…` twin through `_arun` (pattern at 505-534):
      - `arepo_claimed(org_id, match_key) -> bool`;
@@ -275,17 +346,24 @@ Projects are ordered by slug. No `path`, no `settings`, no credentials.
        with status `conflict` or `unresolved`, with their project id.
      A `project_id` or `repo_id` that does not exist, or a repo under
      another project, raises `LookupError`.
+     - `export_repositories_json(path) -> int`: write every row of
+       `project_repositories`, of active and archived projects, grouped by
+       project id, with `atomic_write_secret_json` as line 490 does. Add
+       the CLI subcommand `export-repositories <path>` in `_main`
+       (557-575). `export_projects_json` (486-492) keeps exporting active
+       projects only, now with their `repositories`.
    - `abackfill_repositories() -> dict` (counts: `created`, `conflict`,
      `skipped`): one transaction. On Postgres
      (`s.bind.dialect.name == "postgresql"`) first run
      `SELECT pg_advisory_xact_lock(:k)` with a new module constant key.
-     Select projects that have no repo row, active ones first, then
-     archived, each group by `created_at`, then `id`. For each, in its own
-     savepoint: parse `row.repo_identity`, else the blob's `clonedFrom`,
-     with the `gitProvider` hint; no parse result means skip; else
-     `_claim_and_insert(strict=False)`. An exception in one project is
-     logged with the project id and the loop continues. It never changes
-     `projects.repo_identity`.
+     Select projects where `repos_backfilled_at IS NULL`, active ones
+     first, then archived, each group by `created_at`, then `id`. For
+     each, in its own savepoint: set `repos_backfilled_at`; if the project
+     already has repo rows, skip; take `_repo_source` (which never reads
+     the folder for an existing project); no parse result means skip; else
+     `_claim_and_insert(strict=False, source="backfill")` with the clone
+     branch. An exception in one project is logged with the project id and
+     the loop continues. It never changes `projects.repo_identity`.
    - `database/engine.py:426-429`: after `await aimport_pending()`, call
      `await abackfill_repositories()` (import by the same lazy form as line
      426) and log the counts.
@@ -297,10 +375,22 @@ Projects are ordered by slug. No `path`, no `settings`, no credentials.
      (`import --overwrite` path, pattern at `test_project_store.py:223`)
      restores or flags `conflict`; backfill: oldest wins, second run
      changes nothing, unresolved provider, remote-less project gets zero
-     rows, one bad row does not stop the rest; a new project saved in
-     default mode with a taken repo is created with a `conflict` row and in
-     strict mode raises and creates nothing; `repositories` is absent from
-     `settings_json` and present in `export_projects_json` output.
+     rows, one bad row does not stop the rest, the clone branch is kept; a
+     project whose last repo was removed gets no repo from a second
+     backfill; a clone URL with port 8443 and the same URL without a port
+     give two different claims; a new local project takes its repo from
+     the raw git remote, with the port and without userinfo; a new project
+     saved in default mode with a taken repo is created with a `conflict`
+     row and in strict mode raises and creates nothing; the overwrite
+     import releases the claims of the projects it archives, and moving a
+     project to another org moves its claims; reactivation with the old
+     primary taken promotes the next repo, or leaves none when all are in
+     conflict; two concurrent first adds to one project
+     (`asyncio.gather`) leave exactly one primary and no error; each
+     flagged conflict has one `project_repo.conflict` audit row with
+     project id, `match_key` and source; `repositories` is absent from
+     `settings_json` and present in `export_projects_json` output;
+     `export_repositories_json` includes an archived project's rows.
    - Check: `apps/backend/.venv/bin/pytest apps/web-server/tests/test_project_repositories_store.py apps/web-server/tests/test_project_store.py -q -o asyncio_mode=auto`.
    Deps: 1, 2
    Traps:
@@ -318,6 +408,13 @@ Projects are ordered by slug. No `path`, no `settings`, no credentials.
      write loop or drop a save.
    - `seed_tenant_defaults` swallows exceptions (engine.py:430-431), so a
      broken backfill is silent: the store test, not startup, is the check.
+   - `tests/test_auto_fix_pull_on_poll.py:161` and
+     `apps/web-server/tests/test_org_installation_wiring.py:67-74` replace
+     `asave_projects` with one-argument stubs. Give them `**kwargs`; change
+     nothing else there.
+   - `log_audit_event` swallows its own failures. If the audit chain needs
+     more tables than `AuditLog` in the store's test schema, add those to
+     the table list instead of dropping the audit assertion.
 
 4. `routes/projects.py`: repository routes and responses.
    - `project_to_response` (387-433): add `"repositories"`, mapped from
@@ -331,8 +428,9 @@ Projects are ordered by slug. No `path`, no `settings`, no credentials.
      - line 890: `await asave_projects(projects, strict_repo_claim=True)`
        and map `RepoClaimConflictError` to the same 409, next to the
        `SlugConflictError` handler at 891-892;
-     - build the response from the saved entry re-read with
-       `aload_projects()`, so it carries `repositories`.
+     - the response is built from `project_data` as today (line 894). The
+       store has written `repositories` into it; when a test stubs the
+       save, the key is absent and the response carries `[]`.
    - New routes after `remove_project` (ends at line 990), all with
      `project_id` in the path:
 
@@ -381,43 +479,63 @@ Projects are ordered by slug. No `path`, no `settings`, no credentials.
      (ruff TID252 and the cq-ratchet count relative ones).
 
 5. Service keys and their limits.
+   - `mcp_remote/auth.py`: add `SERVICE_SCOPES = frozenset({"registry:read"})`
+     next to `API_SCOPE` (line 37) and a property
+     `AuthenticatedKey.is_service_key` (class at line 41): `user_id is
+     None`, scopes non-empty and inside `SERVICE_SCOPES`. This is the one
+     definition; `auth.py` and `routes/organizations.py` import it.
+   - `mcp_remote/auth.py:86-120`: `authenticate` gains
+     `*, allow_service_key: bool = False` and raises
+     `MCPAuthError("API key is not valid for this endpoint")` for a service
+     key unless it is true. `authenticate_rest` (121-131) passes true. So
+     the remote MCP endpoints (`mcp_remote/server.py:131` and `:177`) and
+     the stdio MCP proxy (`mcp_stdio/auth.py`, which calls `authenticate`)
+     answer 401 before any stream opens, with no change in those files.
    - `routes/organizations.py`, appended after `remove_member` (line 739
-     onward; file ends at 819), with module constant
-     `SERVICE_SCOPES = frozenset({"registry:read"})`:
+     onward; file ends at 819). All three routes below first refuse key
+     callers, as `api_keys.py:171-177` does (`request.state.user` has
+     `api_key_id` → 403 `Service keys are managed by signed-in users
+     only`); a user key of an org admin would otherwise pass
+     `require_org_role` (organizations.py:162-214).
      - `POST /{org_id}/service-keys` (201): dependency
-       `require_org_role("admin")`. Refuse key callers first, as
-       `api_keys.py:171-177` does (`request.state.user` has `api_key_id` →
-       403 `Service keys cannot be created with an API key`). Body
+       `require_org_role("admin")`. Body
        `{name (1..255), scopes (non-empty list), expires_in_days (1..365,
        required)}`; scopes not a subset of `SERVICE_SCOPES` → 422. Create
        `ApiKey(user_id=None, created_by=<caller id>, org_id=<path>,
        tenant_id=resolve_tenant(request) if multi_tenant_enabled() else
        None, …)` with the hash, prefix and naive-UTC expiry exactly as
        `api_keys.py:199-224`. Return the raw key once.
-     - `GET /{org_id}/service-keys`: admin; rows with `org_id` and
-       `user_id IS NULL`; fields `id, name, scopes, key_preview,
-       created_by, created_at, expires_at, last_used_at`. Never the hash.
+     - `GET /{org_id}/service-keys`: admin; rows of that org that are
+       service keys by the definition in Decisions (filter `user_id IS
+       NULL` in SQL, then the scope set in Python); fields `id, name,
+       scopes, key_preview, created_by, created_at, expires_at,
+       last_used_at`. Never the hash.
      - `DELETE /{org_id}/service-keys/{key_id}` (204): admin; hard delete
-       where id, org and `user_id IS NULL` all match, else 404.
+       only when the row is in that org and is a service key, else 404. An
+       ownerless `api` key is never listed and cannot be revoked here.
      - Audit `service_key.create` and `service_key.revoke` (new constants)
        with `resource_type="api_key"`, `resource_id` the key id, details
        `{scopes}`; commit in the same transaction as the change.
    - `routes/project_authz.py:99-104`: add
      `and scope_ceiling(principal.get("scopes")) is not None` to the
      scoped-service condition.
-   - `auth.py:390-399`: after `_acw_principal(key)` is built, if
-     `key.user_id is None` and the key's scopes are a non-empty subset of
-     the service scopes, allow only method `GET` on a path matching
+   - `auth.py:390-399`: after `_authenticate_acw` returns, if
+     `key.is_service_key`, allow only method `GET` on a path matching
      `^/api/orgs/[^/]+/registry$`. Otherwise return
      `JSONResponse({"error": "Forbidden"}, status_code=403)` without
-     calling the route. Put the scope set and the compiled pattern in
-     `auth.py` as module constants; `routes/organizations.py` imports the
-     scope set from there, so there is one definition.
+     calling the route. The compiled pattern is a module constant in
+     `auth.py`.
    - Tests in new `apps/web-server/tests/test_service_keys_registry.py`:
-     mint needs admin (member → 403), refuses a key caller, refuses other
-     scopes (422) and a missing expiry; the stored row is ownerless with
-     `created_by` set; list and revoke work and never show user keys;
-     `/api/keys` never shows service keys; `_team_grant` gives a
+     mint needs admin (member → 403), refuses other scopes (422) and a
+     missing expiry; mint, list and revoke each refuse an org admin's user
+     key with 403; the stored row is ownerless with `created_by` set; list
+     and revoke work, never show user keys, and neither list nor revoke an
+     ownerless `api` key (revoke → 404, the key still works);
+     `/api/keys` never shows service keys; `authenticate()` raises for a
+     service key and `authenticate_rest()` returns it; `GET
+     /api/mcp-remote/sse` with a service key answers 401 and the test has
+     a 5 second deadline so a stream that opens fails it instead of
+     hanging; `_team_grant` gives a
      `registry:read` principal no role and an ownerless `api` principal
      the default-team grant as before; the middleware answers 403 to a
      service key on `GET /api/projects` and `POST /api/orgs/x/registry`,
@@ -491,10 +609,14 @@ Projects are ordered by slug. No `path`, no `settings`, no credentials.
      and call every `APIRoute` in the route table with every method it
      declares, path parameters filled with placeholder values, using that
      key. Assert each answer is 401, 403 or 404, except
-     `GET /api/orgs/{its org}/registry`, which is 200. Include routes
-     under `/api/mcp-remote/` and `/api/mcp-stdio/` when those routers are
-     mounted (enable them in the test as the route-table test does), and
-     assert `auth._ws_acw_principal` returns `None` for the key.
+     `GET /api/orgs/{its org}/registry`, which is 200. Set
+     `AIFACTORY_MCP_REMOTE_ENABLED=true` before `create_app()` and assert
+     the route table contains `/api/mcp-remote/sse`,
+     `/api/mcp-remote/messages/` and at least one `/api/mcp-stdio/` route,
+     so the sweep cannot pass by not mounting them (the existing
+     route-table test does not enable remote MCP). Give every request a
+     5 second deadline. Assert `auth._ws_acw_principal` returns `None` for
+     the key.
    - Run the suites in Tests below and fix what this change broke. A
      failure that also happens on `origin/dev` is recorded in the pull
      request, not fixed here.
@@ -539,16 +661,50 @@ workflows must stay green.
 
 ## Rollback
 
-Revert the pull request, then `alembic downgrade 6d2f0a9b8c41`. The
-downgrade deletes ownerless keys and drops `project_repositories`. Before
-it, `python -m server.project_store export` writes every project with its
-`repositories` list, which keeps the links. `projects.repo_identity` is
-untouched by the backfill, so the reverted code reads the same identities
-as before.
+In this order, with the new release still installed, because the
+downgrade and the export need the new code and migration file:
+
+1. `python -m server.project_store export-repositories <file>` writes the
+   repo rows of every project, active and archived. Check the file's
+   project count before going on.
+2. `alembic downgrade 6d2f0a9b8c41`. It deletes ownerless keys and drops
+   `project_repositories` and `projects.repos_backfilled_at`.
+3. Deploy the previous release (or revert the pull request).
+
+`projects.repo_identity` is untouched by the backfill, so the previous
+release reads the same identities as before, except on projects whose
+primary an admin changed in the meantime.
 
 ## Draft review
 
-Pending.
+Codex plan review, round 1 (2026-12-05, `codex exec --sandbox read-only`,
+draft at `15446556`): NOT READY, nine findings, all checked against the
+code and all accepted.
+
+| # | Finding | Result |
+|---|---|---|
+| 1 | The middleware limit misses remote MCP: `/api/mcp-remote/` bypasses the middleware and opens a stream for any valid key (`auth.py:288`, `mcp_remote/server.py:121,167`); the sweep's model test does not enable remote MCP | CONFIRMED. Fixed: `authenticate()` refuses service keys (step 5); the sweep enables and asserts the MCP routes, with deadlines (step 7) |
+| 2 | Only mint refused key callers; list and revoke covered every ownerless key, including existing `api` keys | CONFIRMED. Fixed: all three routes refuse key callers; list and revoke are limited to service keys (step 5) |
+| 3 | A removed last repo came back at the next start, from `clonedFrom` | CONFIRMED. Fixed: `projects.repos_backfilled_at` (steps 2 and 3) |
+| 4 | The overwrite import archives without releasing claims and can change `org_id` | CONFIRMED. Fixed: `_release_claims` and `_reclaim` (step 3) |
+| 5 | Reactivation could leave no primary; concurrent first adds could both be primary | CONFIRMED. Fixed: promotion rule in `_reclaim`; repo lock and project row lock (step 3) |
+| 6 | Backfill parsed the port-less `repo_identity` before `clonedFrom`; local registration parsed a normalized remote; clone branch missing in the backfill | CONFIRMED. Fixed: `_repo_source` and `_git_remote_url` (step 3), `allow_userinfo` (step 1); legacy rows without a URL keep the documented limit |
+| 7 | `routes/projects.py` imports `asave_projects` from `project_registry.py`, which takes one argument; the store's test schema lists tables explicitly; two test stubs take one argument | CONFIRMED. Fixed: wrappers, table list, stubs and `files:` (step 3); the response no longer re-reads the registry (step 4) |
+| 8 | `project_repo.conflict` was a constant with no call | CONFIRMED. Fixed: written in the store session by `_claim_and_insert` and `_reclaim`, and asserted (step 3) |
+| 9 | The rollback export leaves out archived projects, and reverting first removes the code the downgrade needs | CONFIRMED (the reviewer marked the plan's claim as refuted). Fixed: `export-repositories` and the ordered Rollback section |
+
+Unverified by the reviewer, accepted with a reason: the tenant stamp at
+mint comes from the caller's `X-Tenant-Id` header
+(`tenancy.py:46-59`), as it does for project creation
+(`routes/projects.py:877-878`). An org admin can therefore choose the
+stamp of a key they mint. The registry read is still limited to that
+admin's own org, so the stamp can only narrow what the key sees inside
+it. Whether the ingress fixes that header is a deployment question this
+plan does not answer.
+
+The spec was amended for findings 1 to 6, 8 and 9 and approved again.
+
+Round 2: pending.
 
 ## Deviations
 
