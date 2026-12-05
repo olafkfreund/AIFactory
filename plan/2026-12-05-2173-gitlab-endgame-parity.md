@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 2173
 spec: spec/2026-12-05-2173-gitlab-endgame-parity.md
 coders:
