@@ -42,7 +42,7 @@ from server import project_registry
 from server.database.engine import get_db
 from server.error_ref import client_error
 from server.routes.git import run_git_command
-from server.routes.project_authz import authorize_project_for_user
+from server.routes.project_authz import authorize_project_for_user, guarded_by
 from server.services.build_backend import BuildBackendUnavailableError
 from server.services.completion import correlation_key, read_issue_repo
 from server.services.originator import issue_originator, principal_attribution
@@ -419,6 +419,7 @@ def _set_task_metadata_flag(spec_dir: Path, key: str, value: object) -> None:
 
 
 @router.post("/from-issue")
+@guarded_by(authorize_project_for_user)
 async def create_from_issue(
     request: FromIssueRequest,
     raw_request: Request = None,  # FastAPI injects; None lets direct callers omit

@@ -15,7 +15,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from server.database.engine import get_db
 from server.project_registry import aload_projects
-from server.routes.project_authz import authorize_project_for_user
+from server.routes.project_authz import (
+    authorize_project_for_user,
+    guarded_by,
+    project_guard,
+)
 from server.services import project_settings_store
 from server.services.agent_service import get_agent_service
 from server.services.investigation_backend import (
@@ -76,6 +80,7 @@ def _refused(exc: InvestigationRefused) -> HTTPException:
 
 
 @router.post("")
+@guarded_by(authorize_project_for_user)
 async def create(
     body: CreateInput, request: Request, db: Annotated[AsyncSession, Depends(get_db)]
 ) -> dict[str, str]:
@@ -110,6 +115,7 @@ async def create(
 
 
 @router.get("/{run_id}")
+@guarded_by(authorize_project_for_user)
 async def get(
     run_id: str, request: Request, db: Annotated[AsyncSession, Depends(get_db)]
 ) -> dict[str, Any]:
@@ -118,6 +124,7 @@ async def get(
 
 
 @router.get("/{run_id}/logs")
+@guarded_by(authorize_project_for_user)
 async def logs(
     run_id: str,
     request: Request,
@@ -130,6 +137,7 @@ async def logs(
 
 
 @router.post("/{run_id}/lease")
+@guarded_by(authorize_project_for_user)
 async def lease(
     run_id: str, request: Request, db: Annotated[AsyncSession, Depends(get_db)]
 ) -> dict[str, bool]:
@@ -142,6 +150,7 @@ async def lease(
 
 
 @router.post("/{run_id}/stop")
+@guarded_by(authorize_project_for_user)
 async def stop(
     run_id: str, request: Request, db: Annotated[AsyncSession, Depends(get_db)]
 ) -> dict[str, Any]:
@@ -152,6 +161,8 @@ async def stop(
         raise _refused(exc) from exc
 
 
+# run-token guard: the run row binds the project
+@project_guard
 async def _pod_auth(
     run_id: str,
     request: Request,

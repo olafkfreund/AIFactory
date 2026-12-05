@@ -9,7 +9,7 @@ from typing import Any
 
 from server.config import get_settings
 from server.database import engine
-from server.routes.project_authz import authorize_project_for_user
+from server.routes.project_authz import authorize_project_for_user, project_guard
 from server.specpath import path_in_project, project_id_for_path
 
 __all__ = ["may_use", "path_in_project", "project_id_for_path", "project_ok"]
@@ -27,6 +27,7 @@ async def project_ok(
     return True
 
 
+@project_guard
 async def may_use(
     user: dict[str, Any] | None, session: Any, role: str = "viewer"
 ) -> bool:

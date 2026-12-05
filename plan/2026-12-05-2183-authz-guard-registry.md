@@ -361,7 +361,8 @@ None yet.
 
 ## Evidence
 
-None yet.
+- Steps 2-4 committed together (no xfail). Step 2 red line was observed by the earlier team run; not re-captured after the pause.
+- Final: route-table test `75 passed`; registry/ws/token/mcp tests `27 passed`; containment tests `27 passed`; ruff check/format clean on changed files.
 
 ## Review triage
 

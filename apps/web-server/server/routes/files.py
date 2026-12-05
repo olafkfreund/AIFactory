@@ -44,6 +44,7 @@ from server.utils.subprocess_env import child_env
 from ..config import get_settings
 from .project_authz import (
     accessible_project_ids,
+    guarded_by,
     require_project_access,
     require_project_role,
     resolve_owner_org_id,
@@ -303,6 +304,7 @@ async def _invisible_project_filter(
 
 
 @router.get("/discover")
+@guarded_by(accessible_project_ids, require_project_role)
 @honest_status
 async def discover_projects(
     base_path: str = Query(..., description="Base directory to scan for projects"),
@@ -398,6 +400,7 @@ async def discover_projects(
 
 
 @router.get("/list")
+@guarded_by(accessible_project_ids, require_project_role)
 @honest_status
 async def list_directory_direct(
     path: str = Query(..., description="Absolute path to directory"),
@@ -458,6 +461,7 @@ async def list_directory_direct(
 
 
 @router.get("/read")
+@guarded_by(require_project_role)
 @honest_status
 async def read_file_direct(
     path: str = Query(..., description="Absolute path to file"),
@@ -592,6 +596,7 @@ async def _resolve_serve_acw_token(request: Request, token: str) -> bool:
 
 
 @router.get("/serve")
+@guarded_by(require_project_role)
 async def serve_project_file(
     request: Request,
     path: str = Query(..., description="Absolute path to the file to serve"),

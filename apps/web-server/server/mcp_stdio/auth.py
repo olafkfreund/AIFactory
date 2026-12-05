@@ -45,7 +45,7 @@ from server.auth import (
 from server.database.engine import get_db
 from server.error_ref import client_error
 from server.mcp_remote import auth as mcp_remote_auth
-from server.routes.project_authz import authorize_project_for_user
+from server.routes.project_authz import authorize_project_for_user, project_guard
 
 logger = logging.getLogger(__name__)
 
@@ -209,5 +209,4 @@ def require_acw_access(
         await authorize_project_for_user(principal, project_id, db, minimum_role)
         return key
 
-    _check.project_guard = True  # type: ignore[attr-defined]
-    return _check
+    return project_guard(_check)

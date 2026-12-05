@@ -28,6 +28,7 @@ from server.auth import (
     authenticate_websocket,
 )
 from server.project_registry import load_projects
+from server.routes.project_authz import guarded_by, project_guard
 
 from . import event_bus
 from .event_bus import (
@@ -176,6 +177,7 @@ async def _load_org_ids(
     return True
 
 
+@project_guard
 async def _org_lookup_ok(
     websocket: WebSocket, client: ConnectedClient, user_info: dict[str, Any] | None
 ) -> bool:
@@ -192,6 +194,7 @@ async def _org_lookup_ok(
 
 
 @router.websocket("/ws/events")
+@guarded_by(_org_lookup_ok)
 async def events_websocket(websocket: WebSocket):  # noqa: PLR0912 - already branchy; #312 adds guards
     """WebSocket endpoint for global events."""
     await websocket.accept()

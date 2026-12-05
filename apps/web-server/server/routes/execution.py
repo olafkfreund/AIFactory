@@ -72,8 +72,10 @@ from .from_issue import (
 from .github import _bound_github_repo, _github_repo_identity
 from .project_authz import (
     ProjectAccess,
+    ProjectAccessChecker,
     _auth_disabled,
     accessible_project_ids,
+    guarded_by,
     require_project_access,
     require_task_access,
 )
@@ -321,6 +323,7 @@ _DB_DEP = Depends(get_db)
 
 
 @router.get("/running", response_model=RunningTasksResponse)
+@guarded_by(accessible_project_ids)
 async def get_running_tasks(
     request: Request = None,  # type: ignore[assignment]
     db: AsyncSession = _DB_DEP,
@@ -1654,6 +1657,7 @@ def _submitted_spec(
 
 
 @router.post("/from-plan")
+@guarded_by(ProjectAccessChecker)
 async def create_from_trusted_plan(  # noqa: PLR0912, PLR0913 - ordered trust gates before allocation; FastAPI route params
     project_id: str,
     title: str,

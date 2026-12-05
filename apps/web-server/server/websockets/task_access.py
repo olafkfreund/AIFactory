@@ -13,7 +13,11 @@ from server.auth import (
 )
 from server.config import get_settings
 from server.database import engine
-from server.routes.project_authz import authorize_project_for_user, is_service_principal
+from server.routes.project_authz import (
+    authorize_project_for_user,
+    is_service_principal,
+    project_guard,
+)
 
 _KEY_RECHECK_SECONDS = 300
 
@@ -32,6 +36,7 @@ async def _project_authorized(user: dict[str, Any], project_id: str | None) -> b
     return True
 
 
+@project_guard
 class TaskSocketAccess:
     def __init__(self, websocket: WebSocket, task_id: str):
         self.websocket = websocket
@@ -91,6 +96,7 @@ class TaskSocketAccess:
         return True
 
 
+@project_guard
 class AllTaskSocketAccess:
     def __init__(self, websocket: WebSocket):
         self.websocket = websocket

@@ -74,6 +74,7 @@ from .project_authz import (
     ProjectAccess,
     accessible_project_ids,
     authorize_project_for_user,
+    guarded_by,
     require_project_access,
     require_project_role,
     resolve_owner_org_id,
@@ -104,6 +105,7 @@ def get_default_project_location() -> dict[str, str | None]:
 # Registered before the ``/{projectId}/...`` sub-routers so a project whose slug
 # equals one of their path segments (``github``, ``files``) cannot be shadowed.
 @router.get("/by-slug/{slug}")
+@guarded_by(accessible_project_ids, authorize_project_for_user)
 async def get_project_by_slug(
     slug: str,
     request: Request,
@@ -485,6 +487,7 @@ async def _visible_projects(
 
 
 @router.get("")
+@guarded_by(accessible_project_ids)
 async def list_projects(
     request: Request,
     db: AsyncSession = Depends(get_db),
@@ -589,6 +592,7 @@ def _refuse_overlap(org_id: str | None, path: Path, skip: str | None = None) -> 
 
 
 @router.post("/scan")
+@guarded_by(accessible_project_ids)
 async def scan_for_projects(
     request: ScanProjectsRequest,
     http_request: Request,
@@ -740,6 +744,7 @@ def _slug_error(exc: SlugConflictError) -> HTTPException:
 
 
 @router.post("", status_code=status.HTTP_201_CREATED)
+@guarded_by(authorize_project_for_user, require_project_role)
 async def add_project(  # noqa: PLR0912, PLR0915 - one flow: clone or local, then register
     project: ProjectCreate,
     request: Request = None,  # noqa: RUF013 — FastAPI injects; None lets direct callers omit
