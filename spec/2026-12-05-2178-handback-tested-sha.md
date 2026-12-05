@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 2178
 intent: intent/2026-12-05-2178-handback-tested-sha.md
 ---
