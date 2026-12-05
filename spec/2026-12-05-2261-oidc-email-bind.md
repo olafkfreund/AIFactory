@@ -1,5 +1,5 @@
 ---
-status: approved
+status: draft
 issue: 2261
 intent: intent/2026-12-05-2261-oidc-email-bind.md
 ---
@@ -9,7 +9,9 @@ intent: intent/2026-12-05-2261-oidc-email-bind.md
 ## Design
 
 Mirror TFactory PR #1705 (commit fb1438bd); the provisioning code has the
-same shape. Three source files change. No schema change.
+same shape. Three source files change. No schema change. Items 1b and
+4 go beyond TFactory's fix; the plan review (Codex, 2026-12-05) found
+the two gaps they close.
 
 1. `apps/web-server/server/oidc/provisioning.py`
    - Add `class OIDCBindRefused(Exception)`.
@@ -25,6 +27,13 @@ same shape. Three source files change. No schema change.
        account is SSO-only from then on.
    - The check runs before any write, so a refusal leaves the database
      unchanged and creates no user.
+   - 1b. The email lookup is
+     `select(User).where(User.email == email).with_for_update()`. On
+     Postgres two callbacks for the same email then run one after the
+     other: the second one reads the row after the first has committed,
+     sees the new `oidc_sub` and is refused. Without the lock both read
+     an unbound row and the later write replaces the earlier subject.
+     SQLite ignores `FOR UPDATE` (it has one writer at a time anyway).
    - The bind log line no longer contains the email.
    - A token whose `sub` already matches a user is not affected: no
      `email_verified` check, no password change. A new email still
@@ -54,7 +63,26 @@ same shape. Three source files change. No schema change.
      password login worked the day before. The guard makes all of them
      return the normal 401 and keeps the failed-login audit event.
 
+4. `apps/web-server/server/routes/auth_routes.py`, `refresh` (line 353)
+   - Refuse the local refresh when the user has an `oidc_sub`:
+     `if user is None or not user.is_active or user.oidc_sub:` with the
+     existing 401. Registration and password login hand out a refresh
+     token that is a plain signed JWT, valid for
+     `JWT_REFRESH_TOKEN_EXPIRE_DAYS` and not stored anywhere. Without
+     this check, an attacker who registered the victim's email keeps
+     minting access tokens for the bound account after the password is
+     cleared. SSO sessions refresh through `/api/auth/oidc/refresh`,
+     which checks the stored session and the identity provider. Nothing
+     in this repo calls `/api/auth/refresh` for an SSO user.
+
 ## Alternatives rejected
+
+- **Revoke local tokens with a per-user token version or a "valid
+  after" timestamp.** It would also end the attacker's access token at
+  once, but it needs a new column and a check on every request. Refusing
+  the local refresh for SSO accounts needs neither.
+- **Conditional `UPDATE ... WHERE oidc_sub IS NULL` instead of the row
+  lock.** Same effect, more code, and the ORM object would be stale.
 
 - **Move the OIDC binding to `external_identities`** (the issue's note).
   The OIDC path does not use `ExternalIdentity`; only `saml/routes.py`
@@ -89,7 +117,16 @@ same shape. Three source files change. No schema change.
   realm was recreated and subjects changed) is refused until an admin
   clears or updates `users.oidc_sub`.
 - Accounts bound before this fix keep whatever local password they had.
-  This change does not clean them up.
+  This change does not clean them up. Their local refresh tokens stop
+  working, because they have an `oidc_sub`.
+- An access token issued before the bind stays valid until it expires
+  (`JWT_ACCESS_TOKEN_EXPIRE_MINUTES`, 15 minutes by default). Accepted.
+- A client outside this repo that sends an SSO user's refresh token to
+  `/api/auth/refresh` instead of `/api/auth/oidc/refresh` gets a 401
+  after this change. That path skipped the identity provider check, so
+  the 401 is the correct answer.
+- The row lock is held until the first commit in `jit_provision_user`.
+  It only affects sign-ins that fall back to the email lookup.
 
 ## Verification
 
@@ -101,9 +138,19 @@ same shape. Three source files change. No schema change.
   - same `sub`: normal login, no `email_verified` needed, password kept;
   - no email match: new user;
   - the callback returns 403 with `OIDC_BIND_REFUSED_DETAIL` for both
-    reasons, with byte-identical bodies, no `set-cookie`, no refresh
-    session, no cache entry, and the email in no log record;
-  - `_verify_password("x", "")` returns `False`.
+    reasons, with byte-identical bodies, no `access_token` or
+    `refresh_token` cookie, no refresh session, no cache entry, and the
+    email in no log record. In production the response may carry a
+    `Set-Cookie` that clears the `aif_oidc_session` state cookie; that
+    is Authlib's doing and is allowed;
+  - a password login to a bound account returns 401 and writes the
+    `bad_credentials` audit event;
+  - a local refresh token issued before the bind is refused with 401
+    after it; a local user without `oidc_sub` can still refresh.
+- New `tests/postgres/test_oidc_bind_lock_pg.py` (runs in the
+  `postgres-acceptance` CI job): while one session holds the row lock,
+  a second `jit_provision_user` for another subject waits; after the
+  first commits its subject, the second is refused.
 - Existing callers still pass without fixture changes (none of them
   seeds a user that is found by email only):
   `apps/web-server/tests/test_oidc_provisioning_roles.py`,
