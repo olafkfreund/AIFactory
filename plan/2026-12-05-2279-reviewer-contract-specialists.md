@@ -100,8 +100,11 @@ or `apps/`.
      line outside the contract's fenced shape block.
    - `test_specialist_reviewer.py:191` and `:202`: the assertions
      `agents["x"].prompt == "FALLBACK"` and `== "LOADED"` become
-     `.endswith("\n\n---\n\nFALLBACK")` and `.endswith("\n\n---\n\nLOADED")`
-     (the separator `with_reviewer_contract` writes before the prompt).
+     `== sr.with_reviewer_contract("FALLBACK", sr.SPECIALIST_CONTRACT_MAPPING)`
+     and the same with `"LOADED"`, so the missing-file fallback is proven
+     to carry the contract and the mapping, not only the separator. In the
+     fallback test also assert
+     `"Do not write a `Verdict:` line." in agents["x"].prompt`.
    → verify by
    `apps/backend/.venv/bin/pytest tests/test_reviewer_contract.py apps/backend/runners/github/test_specialist_reviewer.py -q`
    (all pass; the new test fails if the wrap is reverted).
@@ -132,7 +135,11 @@ or `apps/`.
    → verify by
    `apps/backend/.venv/bin/pytest tests/test_agent_sdk_env_blanks.py -q`,
    `apps/backend/.venv/bin/python -c "import sys; sys.path[:0]=['apps/backend/runners/github','apps/backend']; import orchestrator"`
-   (imports cleanly) and
+   (imports cleanly),
+   `ruff check --isolated --select F821,F401 apps/backend/runners/github/orchestrator.py`
+   (no new finding against the same command on `origin/dev`: the repo's
+   `ruff.toml` ignores F821, so the undefined-name check must be asked for)
+   and
    `git grep -nE "\bFollowupReviewer\b|services\.followup_reviewer|services/followup_reviewer" -- apps tests`
    (no output; `ParallelFollowupReviewer` does not match).
    Deps: none
@@ -167,8 +174,55 @@ or `apps/`.
      `ProgressCallback` dataclass and the annotations use them).
    - Class docstring (54): "Runs the PR review through the parallel
      orchestrator."
-   → verify by `ruff check apps/backend/runners/github/services/pr_review_engine.py`
-   (no F401/F821),
+   - Dispatch test in `tests/test_reviewer_contract.py`: add
+     `from services import pr_review_engine as _engine` to the isolated
+     import block, then
+
+     ```python
+     def test_review_engine_dispatches_to_parallel_orchestrator(
+         monkeypatch: pytest.MonkeyPatch,
+     ) -> None:
+         finding = object()
+
+         class _Fake:
+             def __init__(self, **_kwargs: object) -> None:
+                 pass
+
+             async def review(self, _context: object) -> SimpleNamespace:
+                 return SimpleNamespace(
+                     findings=[finding], verdict=MergeVerdict.NEEDS_REVISION
+                 )
+
+         monkeypatch.setattr(_orch, "ParallelOrchestratorReviewer", _Fake)
+         # The engine imports the reviewer relatively at call time; the
+         # isolated import above removed it from sys.modules.
+         monkeypatch.setitem(
+             sys.modules, "services.parallel_orchestrator_reviewer", _orch
+         )
+         # A config without use_parallel_orchestrator: the flag is not read.
+         engine = _engine.PRReviewEngine(Path("."), Path("."), SimpleNamespace())
+         result = asyncio.run(
+             engine.run_multi_pass_review(SimpleNamespace(pr_number=1))
+         )
+         assert result == (
+             [finding],
+             [],
+             [],
+             {
+                 "verdict": MergeVerdict.NEEDS_REVISION.value,
+                 "findings_count": 1,
+                 "strategy": "parallel_orchestrator",
+             },
+         )
+     ```
+
+     with `import asyncio` at the top. Run it once before editing the
+     engine: it must fail (`AttributeError` on the missing flag), then
+     pass after the edit.
+   → verify by
+   `ruff check --isolated --select F821,F401 apps/backend/runners/github/services/pr_review_engine.py`
+   (clean), `apps/backend/.venv/bin/pytest tests/test_reviewer_contract.py -q`
+   (the dispatch test passes),
    `git grep -nE "run_review_pass|needs_deep_analysis|_run_structural_pass|_run_ai_triage_pass|_build_review_context|_build_ai_comments_context" -- apps tests`
    (no output) and
    `apps/backend/.venv/bin/pytest apps/backend/runners/github -q -o asyncio_mode=auto`.
@@ -177,7 +231,10 @@ or `apps/`.
    `pr_review_engine.py` calls the seven methods or reads
    `.prompt_manager` / `.parser` on a `PRReviewEngine` (checked at
    `34e19b4b`: none; `triage_engine.py` has its own attributes of the same
-   names). `specialist_reviewer.deduplicate_findings` is a different,
+   names). If the `sys.modules` entry in the dispatch test does not
+   satisfy the relative import in the full root suite, also set
+   `sys.modules["services"]` to `_engine`'s parent package the same way;
+   do not change the engine's import to make the test pass. `specialist_reviewer.deduplicate_findings` is a different,
    module-level function and stays. The import of
    `ParallelOrchestratorReviewer` inside the method stays relative-only as
    it is today.
@@ -196,8 +253,9 @@ or `apps/`.
    Deps: 2, 3
    Traps: `GitHubRunnerConfig` is a dataclass; a positional constructor
    call would shift, so confirm `git grep -n "GitHubRunnerConfig(" -- apps tests`
-   shows keyword arguments only (at `34e19b4b`: `runner.py:162` and
-   `models.py:880`, both keyword).
+   shows keyword arguments only (at `34e19b4b`: `runner.py:162`,
+   `models.py:880` and `tests/test_github_pr_e2e.py:53`, all keyword, none
+   passing the flag).
 
 ## Post-merge
 
@@ -215,6 +273,7 @@ apps/backend/.venv/bin/pytest tests/test_reviewer_contract.py tests/test_agent_s
 apps/backend/.venv/bin/pytest apps/backend -q -o asyncio_mode=auto
 apps/backend/.venv/bin/pytest tests/ -m "not slow" -q
 ruff check apps/backend tests && ruff format --check $(git diff --name-only --diff-filter=d origin/dev -- '*.py')
+ruff check --isolated --select F821,F401 apps/backend/runners/github/orchestrator.py apps/backend/runners/github/services/pr_review_engine.py   # nothing new against origin/dev
 git grep -nE "use_parallel_orchestrator|\bFollowupReviewer\b|run_review_pass" -- apps tests   # no output
 ```
 
@@ -229,7 +288,26 @@ Revert the squash commit. Nothing is migrated and no stored data changes.
 
 ## Draft review
 
-Pending.
+Codex plan review (`codex exec --sandbox read-only`, reviewer contract),
+round 1, 2026-12-05: NOT READY, three findings.
+
+- F1 blocker, confirmed: the fallback test checked only the suffix, so a
+  fallback without the contract would pass. Fixed: step 1 now compares the
+  fallback and loaded prompts with the full
+  `with_reviewer_contract(..., SPECIALIST_CONTRACT_MAPPING)` value.
+- F2 medium, confirmed: the removal checks never ran the kept routes.
+  Fixed for the PR review route: step 3 adds a dispatch test of
+  `run_multi_pass_review` with a config that has no flag, checking the
+  four-part return. Partly fixed for the follow-up route: step 2 adds an
+  explicit `ruff --select F821,F401` check (the repo config ignores
+  F821), which catches a dangling `FollowupReviewer` name. A mocked
+  `followup_review_pr` test is not added: it would need the previous
+  review on disk, the context gatherer, the GitHub client and the result
+  save mocked, for a branch that becomes unconditional code.
+- F3 low, refuted by the reviewer itself (all constructor calls are
+  keyword calls); step 4 now lists `tests/test_github_pr_e2e.py:53` too.
+- Unverified by the reviewer: that the suites pass after implementation
+  (its sandbox could not run tests); live SDK behaviour.
 
 ## Deviations
 
