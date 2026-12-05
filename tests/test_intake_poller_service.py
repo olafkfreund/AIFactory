@@ -8,9 +8,12 @@ lazily inside the loop, so importing the service module is cheap.
 from __future__ import annotations
 
 import asyncio
+import base64
 import io
 import logging
+import sqlite3
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -20,7 +23,10 @@ _ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(_ROOT / "apps" / "web-server"))
 sys.path.insert(0, str(_ROOT / "apps" / "backend"))
 
+from intake import processed_store  # noqa: E402
+from intake.factory_yml import FactoryYmlError  # noqa: E402
 from pfactory.tiers import Tier  # noqa: E402
+from server import project_registry  # noqa: E402
 from server.services import intake_poller as ip  # noqa: E402
 
 
@@ -381,3 +387,334 @@ def test_api_token_ignores_github_pat(monkeypatch):
 
     monkeypatch.setenv("AIFACTORY_TOKEN", "aif-tok")
     assert ip._api_token() == "aif-tok", "explicit AIFACTORY_TOKEN wins"
+
+
+# --- #2174: repo discovery by .factory.yml ---
+
+VALID_YML = "version: 1\nbase_branch: dev\nchange_mode: migration\n"
+SHA = "a" * 40
+
+
+@pytest.fixture(autouse=True)
+def _fresh_discovery_state(monkeypatch):
+    """Discovery keeps module-level state; no test may see another's."""
+    monkeypatch.setattr(ip, "_discovery_warned", {})
+    monkeypatch.setattr(ip, "_refresh_requested", threading.Event(), raising=False)
+
+
+def _projects(**identities):
+    return {pid: {"repo_identity": identity} for pid, identity in identities.items()}
+
+
+def _discovery_warnings(caplog):
+    return [r.getMessage() for r in caplog.records if "intake discovery" in r.message]
+
+
+def test_discover_valid_file_onboards_the_project():
+    found = ip.discover_repo_configs(_projects(p="github.com/o/r"), lambda c: VALID_YML)
+    assert found == [
+        ip.RepoConfig(
+            provider="github",
+            repo="o/r",
+            project_id="p",
+            change_mode="migration",
+            base_branch="dev",
+        )
+    ]
+
+
+def test_discover_invalid_file_is_skipped_with_one_warning(caplog):
+    projects = _projects(p="github.com/o/r")
+    with caplog.at_level(logging.WARNING):
+        assert ip.discover_repo_configs(projects, lambda c: "version: 2\n") == []
+        assert ip.discover_repo_configs(projects, lambda c: "version: 2\n") == []
+    warnings = _discovery_warnings(caplog)
+    assert len(warnings) == 1
+    assert "not onboarded" in warnings[0] and "o/r" in warnings[0]
+
+    # A different message is a new fact and is logged again.
+    with caplog.at_level(logging.WARNING):
+        ip.discover_repo_configs(projects, lambda c: "version: 1\nnope: 1\n")
+    assert len(_discovery_warnings(caplog)) == 2
+
+
+def test_discover_missing_file_drops_the_repo(caplog):
+    previous = [ip.RepoConfig(provider="github", repo="o/r", project_id="p")]
+    with caplog.at_level(logging.WARNING):
+        found = ip.discover_repo_configs(
+            _projects(p="github.com/o/r"), lambda c: None, previous
+        )
+    assert found == []
+    assert _discovery_warnings(caplog) == []  # the usual case is silent
+
+
+@pytest.mark.parametrize("spelled", ["o/r", "O/R", "github:O/R"])
+def test_discover_read_error_keeps_the_previous_entry(spelled, caplog):
+    def boom(cfg):
+        raise RuntimeError("https://api.example/?token=hunter2")
+
+    previous = [
+        ip.RepoConfig(
+            provider="github", repo=spelled, project_id="p", base_branch="dev"
+        ),
+        ip.RepoConfig(provider="github", repo="o/r", project_id="other"),
+    ]
+    with caplog.at_level(logging.WARNING):
+        found = ip.discover_repo_configs(_projects(p="github.com/o/r"), boom, previous)
+    assert found == [previous[0]]
+    assert "hunter2" not in caplog.text  # the type name only, never str(exc)
+    assert "RuntimeError" in caplog.text
+
+    assert ip.discover_repo_configs(_projects(p="github.com/o/r"), boom) == []
+
+
+def test_discover_one_bad_repo_never_stops_the_pass():
+    def read(cfg):
+        if cfg.project_id == "a":
+            raise RuntimeError("network")
+        if cfg.project_id == "b":
+            raise FactoryYmlError("must be a regular file of at most 64 KiB")
+        return VALID_YML
+
+    projects = _projects(a="github.com/o/a", b="github.com/o/b", c="github.com/o/c")
+    assert [c.project_id for c in ip.discover_repo_configs(projects, read)] == ["c"]
+
+
+def test_discover_skips_projects_without_a_github_identity():
+    def read(cfg):
+        pytest.fail("the reader must not be called")
+
+    projects = {
+        "a": {"repo_identity": "gitlab.com/g/p"},
+        "b": {"repo_identity": "github.com/"},
+        "c": {"repo_identity": None},
+        "d": {},
+        "e": {"repo_identity": "ghe.example/github.com/o/r"},
+    }
+    assert ip.discover_repo_configs(projects, read) == []
+
+
+def test_discover_two_projects_on_one_repo_uses_the_lower_id(caplog):
+    projects = _projects(z="github.com/o/r", a="github.com/o/r")
+    with caplog.at_level(logging.WARNING):
+        found = ip.discover_repo_configs(projects, lambda c: VALID_YML)
+    assert [c.project_id for c in found] == ["a"]
+    assert len(_discovery_warnings(caplog)) == 1
+
+
+def test_merge_repo_configs():
+    env_only = ip.RepoConfig(provider="gitlab", repo="g/p", project_id="envp")
+    env_both = ip.RepoConfig(provider="github", repo="O/R", project_id="old")
+    found = ip.RepoConfig(
+        provider="github", repo="o/r", project_id="new", base_branch="dev"
+    )
+    merged = ip.merge_repo_configs([found], [env_both, env_only])
+    # Discovery's binding wins; the env spelling (the claims' key) is kept.
+    assert merged == [
+        ip.RepoConfig(
+            provider="github", repo="O/R", project_id="new", base_branch="dev"
+        ),
+        env_only,
+    ]
+
+    with_claim = ip.merge_repo_configs([found], [], spelling=lambda r: "github:O/R")
+    assert [c.repo for c in with_claim] == ["github:O/R"]
+    assert [c.repo for c in ip.merge_repo_configs([found], [])] == ["o/r"]
+
+
+class _FakeGitHub:
+    """A provider with the gh-CLI ``api_get``; records how it was called."""
+
+    repo = "o/r"
+
+    def __init__(self, listing, blob=None):
+        self.listing, self.blob, self.calls = listing, blob, []
+
+    async def api_get(self, *args, **kwargs):
+        self.calls.append((args, kwargs))
+        answer = self.listing if len(self.calls) == 1 else self.blob
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+
+def _entry(**over):
+    return {"name": ".factory.yml", "type": "file", "size": 40, "sha": SHA} | over
+
+
+def _blob(text=VALID_YML):
+    return {"encoding": "base64", "content": base64.b64encode(text.encode()).decode()}
+
+
+CFG = ip.RepoConfig(provider="github", repo="o/r", project_id="p")
+
+
+def test_read_factory_yml_never_passes_a_ref(monkeypatch):
+    """The file is trusted from the default branch only: two GETs, no ref."""
+    provider = _FakeGitHub([{"name": "README.md", "type": "file"}, _entry()], _blob())
+    monkeypatch.setattr(ip, "_provider_for", lambda cfg: provider)
+
+    assert ip._read_factory_yml(CFG) == VALID_YML
+    assert provider.calls == [
+        (("/repos/o/r/contents",), {}),
+        ((f"/repos/o/r/git/blobs/{SHA}",), {}),
+    ]
+    assert "ref" not in repr(provider.calls)
+
+
+def test_read_factory_yml_without_the_entry_is_none(monkeypatch):
+    provider = _FakeGitHub([{"name": "README.md", "type": "file"}])
+    monkeypatch.setattr(ip, "_provider_for", lambda cfg: provider)
+    assert ip._read_factory_yml(CFG) is None
+    assert len(provider.calls) == 1
+
+
+@pytest.mark.parametrize(
+    "over",
+    [
+        {"type": "symlink"},
+        {"type": "dir"},
+        {"type": "submodule"},
+        {"size": 64 * 1024 + 1},
+        {"size": True},
+        {"sha": "../x"},
+        {"sha": None},
+    ],
+)
+def test_read_factory_yml_rejects_what_is_not_a_small_regular_file(monkeypatch, over):
+    provider = _FakeGitHub([_entry(**over)], _blob())
+    monkeypatch.setattr(ip, "_provider_for", lambda cfg: provider)
+    with pytest.raises(FactoryYmlError):
+        ip._read_factory_yml(CFG)
+    assert len(provider.calls) == 1  # the blob is never fetched
+
+
+def test_read_factory_yml_rejects_a_blob_it_cannot_decode(monkeypatch):
+    for blob in (
+        {"encoding": "utf-8", "content": "version: 1"},
+        {"encoding": "base64", "content": base64.b64encode(b"\xff\xfe").decode()},
+        RuntimeError("gh api failed: HTTP 404: Not Found"),  # a submodule entry
+    ):
+        monkeypatch.setattr(
+            ip, "_provider_for", lambda cfg, b=blob: _FakeGitHub([_entry()], b)
+        )
+        with pytest.raises(FactoryYmlError):
+            ip._read_factory_yml(CFG)
+
+
+def test_read_factory_yml_listing_404_is_not_onboarded(monkeypatch):
+    class _HttpError(Exception):
+        response = type("R", (), {"status_code": 404})()
+
+    for exc in (_HttpError("boom"), RuntimeError("gh api failed: HTTP 404: Not Found")):
+        monkeypatch.setattr(ip, "_provider_for", lambda cfg, e=exc: _FakeGitHub(e))
+        with pytest.raises(FactoryYmlError):
+            ip._read_factory_yml(CFG)
+
+
+def test_read_factory_yml_other_listing_error_propagates(monkeypatch):
+    class RateLimitExceeded(Exception):
+        pass
+
+    monkeypatch.setattr(
+        ip, "_provider_for", lambda cfg: _FakeGitHub(RateLimitExceeded("HTTP 403"))
+    )
+    with pytest.raises(RateLimitExceeded):
+        ip._read_factory_yml(CFG)
+
+
+def test_api_getter_uses_the_http_providers_own_client(monkeypatch):
+    """Pins the private ``_client()`` access until the hub offers ``api_get``."""
+    import httpx
+    from runners.github.providers.http_github_provider import HttpGitHubProvider
+
+    seen = []
+
+    def handler(request):
+        seen.append((request.url.path, request.headers["Authorization"]))
+        if request.url.path == "/repos/o/r/contents":
+            return httpx.Response(200, json=[_entry()])
+        if request.url.path == f"/repos/o/r/git/blobs/{SHA}":
+            return httpx.Response(200, json=_blob())
+        return httpx.Response(404, json={"message": "Not Found"})
+
+    provider = HttpGitHubProvider(
+        _repo="o/r", _token="t", _transport=httpx.MockTransport(handler)
+    )
+    monkeypatch.setattr(ip, "_provider_for", lambda cfg: provider)
+
+    assert ip._read_factory_yml(CFG) == VALID_YML
+    assert seen == [
+        ("/repos/o/r/contents", "Bearer t"),
+        (f"/repos/o/r/git/blobs/{SHA}", "Bearer t"),
+    ]
+
+    with pytest.raises(httpx.HTTPStatusError) as exc:
+        asyncio.run(ip._api_getter(provider)("/repos/o/r/nope"))
+    assert ip._is_not_found(exc.value)
+
+    with pytest.raises(NotImplementedError):
+        ip._api_getter(object())
+
+
+def test_resolve_admits_one_pass_per_process(monkeypatch):
+    entered, release = threading.Event(), threading.Event()
+
+    def blocked(cfg):
+        entered.set()
+        release.wait(5)
+        raise RuntimeError("read failed")
+
+    monkeypatch.setattr(
+        project_registry, "load_projects", lambda: _projects(p="github.com/o/r")
+    )
+    monkeypatch.setattr(ip, "_read_factory_yml", blocked)
+    monkeypatch.setattr(processed_store, "repo_spelling", lambda repo: None)
+
+    first = threading.Thread(target=ip.resolve_repo_configs, args=([],))
+    first.start()
+    try:
+        assert entered.wait(5)
+        with pytest.raises(RuntimeError, match="already running"):
+            ip.resolve_repo_configs([])
+    finally:
+        release.set()
+        first.join(5)
+    assert ip.resolve_repo_configs([]) == []  # the lock was released
+
+    # ... and it is released after a pass that raised, too.
+    monkeypatch.setattr(project_registry, "load_projects", lambda: 1 / 0)
+    with pytest.raises(ZeroDivisionError):
+        ip.resolve_repo_configs([])
+    monkeypatch.setattr(project_registry, "load_projects", dict)
+    assert ip.resolve_repo_configs([]) == []
+
+
+def test_resolve_does_not_hide_a_store_error(monkeypatch):
+    """An unreadable claim store must fail the pass, not respell the repo."""
+
+    def broken(repo):
+        raise sqlite3.OperationalError("unable to open database file")
+
+    monkeypatch.setattr(
+        project_registry, "load_projects", lambda: _projects(p="github.com/o/r")
+    )
+    monkeypatch.setattr(ip, "_read_factory_yml", lambda cfg: VALID_YML)
+    monkeypatch.setattr(processed_store, "repo_spelling", broken)
+    with pytest.raises(sqlite3.OperationalError):
+        ip.resolve_repo_configs([])
+
+
+def test_resolve_keeps_claims_after_the_env_variable_is_removed(monkeypatch, tmp_path):
+    """Cutover: with AIFACTORY_INTAKE_REPOS gone, the claims are still found."""
+    monkeypatch.setenv("AIFACTORY_INTAKE_DB", str(tmp_path / "claims.db"))
+    assert processed_store.mark_processed("O/R", 7) is True
+    monkeypatch.setattr(
+        project_registry, "load_projects", lambda: _projects(p="github.com/o/r")
+    )
+    monkeypatch.setattr(ip, "_read_factory_yml", lambda cfg: VALID_YML)
+
+    (cfg,) = ip.resolve_repo_configs([])
+    assert cfg.repo == "O/R"
+    assert processed_store.claimed_at(cfg.repo, 7) is not None
+    assert processed_store.mark_processed(cfg.repo, 7) is False  # not routed twice
