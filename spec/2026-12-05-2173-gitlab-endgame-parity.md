@@ -1,5 +1,5 @@
 ---
-status: approved
+status: draft
 issue: 2173
 intent: intent/2026-12-05-2173-gitlab-endgame-parity.md
 ---
@@ -44,7 +44,7 @@ vendored file:
 | ---- | ---- |
 | MR head SHA, draft flag, pipeline | `api_get("/api/v4/projects/<id>/merge_requests/<iid>")`: fields `sha`, `draft` / `work_in_progress`, `head_pipeline` |
 | open a draft MR | `create_pr(source_branch, target_branch, title, body, draft=True)` (`gitlab_provider.py:263`, the call `routes/pr.py:420` makes) |
-| find the MR after a failed create (already exists) | `api_get(".../merge_requests", {"source_branch": ..., "target_branch": ..., "state": "opened"})`; accepted only when exactly one MR matches the branch, the base and the same project (not a fork) |
+| find the MR after a failed create (already exists) | `api_get(".../merge_requests", {"source_branch": ..., "target_branch": ..., "state": "opened"})`; accepted only when exactly one MR matches the branch, the base and the same project (not a fork) and it is a draft |
 | mark ready | `api_post(".../merge_requests/<iid>/notes", {"body": "/ready"})` (quick action) |
 | put back to draft | `api_post(".../merge_requests/<iid>/notes", {"body": "/draft"})` (quick action) |
 | evidence | `api_post(".../merge_requests/<iid>/notes", {"body": <block>})` |
@@ -184,8 +184,13 @@ parts are independent.
   Label notes are best-effort.
 - One evidence note is posted each time the evidence changes (normally one or
   two per run).
-- If a build path exists that does not push the branch for a GitLab project,
-  the MR is not opened (`create_pr_error`). Not checked.
+- **Scope limit: only branches that are already on the remote.** The
+  kubejob/packed build pushes its branch (`core/workspace_fetch.py`,
+  `maybe_push_workspace_branch`), and an adopted MR always has one. A
+  co-mounted build without `WORKSPACE_URI` and without a TFactory handoff
+  does not push; for such a GitLab task no MR is opened and the endgame
+  returns `create_pr_error`. Pushing from the control plane needs a
+  GitLab-safe credential environment first (D1); follow-up.
 - `_finish_adopted_pr` is refactored: a mistake there would hit GitHub adopted
   PRs. `test_w2_approved_branch_handoff.py` covers it and must pass unchanged.
 - The hub provider has the same MR-before-issue behaviour in `add_comment`,
