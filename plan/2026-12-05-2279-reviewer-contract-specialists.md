@@ -22,6 +22,7 @@ files:
   - apps/backend/runners/github/orchestrator.py
   - apps/backend/runners/github/services/followup_reviewer.py  # deleted
   - tests/test_agent_sdk_env_blanks.py
+  - tests/test_github_pr_e2e.py
   - apps/backend/runners/github/services/pr_review_engine.py
   - apps/backend/runners/github/models.py
   - intent/2026-12-05-2279-reviewer-contract-specialists.md
@@ -132,8 +133,35 @@ or `apps/`.
    - `tests/test_agent_sdk_env_blanks.py:99-119`: delete
      `test_followup_reviewer_passes_blanked_env` (it parses the deleted
      file) and the then-unused `import ast` at line 5.
+   - Dispatch test in `tests/test_github_pr_e2e.py`, class
+     `TestFollowupReviewE2E` (line 162), named
+     `test_followup_dispatches_to_parallel_reviewer`. `followup_review_pr`
+     catches every exception and returns `success=False`, so only a test
+     that runs it shows a broken dispatch. Shape:
+     - build the orchestrator with `GitHubOrchestrator.__new__(GitHubOrchestrator)`
+       and set by hand `project_dir` and `github_dir` (the `temp_github_dir`
+       fixture), `progress_callback = None`,
+       `config = SimpleNamespace(repo="test-owner/test-repo")` (a bare
+       config: a read of the removed flag raises), `gh_client` with an
+       async `get_pr_checks` returning `{"failed_checks": []}` and
+       `bot_detector` with a `mark_reviewed` mock;
+     - save a previous `PRReviewResult` with a `reviewed_commit_sha` to
+       `temp_github_dir` (as `test_initial_review_then_followup` does);
+     - monkeypatch `FollowupContextGatherer` in the `context_gatherer`
+       module the orchestrator imports from, with a fake whose async
+       `gather()` returns a `SimpleNamespace(error=None, commits_since_review=["c1"], current_commit_sha="b" * 40)`;
+     - monkeypatch `ParallelFollowupReviewer` in the
+       `parallel_followup_reviewer` module the orchestrator imports from,
+       with a fake whose async `review(context)` records the call and
+       returns a real `PRReviewResult(pr_number=42, repo="test-owner/test-repo", success=True, reviewed_commit_sha="b" * 40, is_followup_review=True)`;
+     - assert the fake `review` was awaited once with the gathered context,
+       the returned object is the fake's result and `result.success` is
+       `True`.
+     Run it once before the orchestrator edit: it must fail (`success` is
+     `False` and `result.error` names the missing config attribute), then
+     pass after the edit.
    → verify by
-   `apps/backend/.venv/bin/pytest tests/test_agent_sdk_env_blanks.py -q`,
+   `apps/backend/.venv/bin/pytest tests/test_agent_sdk_env_blanks.py tests/test_github_pr_e2e.py -q`,
    `apps/backend/.venv/bin/python -c "import sys; sys.path[:0]=['apps/backend/runners/github','apps/backend']; import orchestrator"`
    (imports cleanly),
    `ruff check --isolated --select F821,F401 apps/backend/runners/github/orchestrator.py`
@@ -144,7 +172,13 @@ or `apps/`.
    (no output; `ParallelFollowupReviewer` does not match).
    Deps: none
    Traps: fetch and rebase on `origin/dev` first if `orchestrator.py`
-   changed there; never stash. Keep both import branches (relative and
+   changed there; never stash. In the dispatch test, patch the module
+   objects the orchestrator actually resolves at call time (it tries the
+   relative import first, then the flat one): import the orchestrator the
+   way `tests/test_github_pr_e2e.py` already imports `models`, then patch
+   through `sys.modules` under the name that import produced; do not edit
+   the orchestrator's imports to suit the test. Do not write the removed
+   flag's name anywhere in a test, or the removal grep fails. Keep both import branches (relative and
    flat) of the `ParallelFollowupReviewer` import. The step leaves
    `use_parallel_orchestrator` defined in `models.py` (step 4 removes it),
    so the tree stays importable between steps.
@@ -199,7 +233,7 @@ or `apps/`.
          monkeypatch.setitem(
              sys.modules, "services.parallel_orchestrator_reviewer", _orch
          )
-         # A config without use_parallel_orchestrator: the flag is not read.
+         # A bare config: the engine reads no routing flag from it.
          engine = _engine.PRReviewEngine(Path("."), Path("."), SimpleNamespace())
          result = asyncio.run(
              engine.run_multi_pass_review(SimpleNamespace(pr_number=1))
@@ -308,6 +342,21 @@ round 1, 2026-12-05: NOT READY, three findings.
   keyword calls); step 4 now lists `tests/test_github_pr_e2e.py:53` too.
 - Unverified by the reviewer: that the suites pass after implementation
   (its sandbox could not run tests); live SDK behaviour.
+
+Round 2, 2026-12-05: NOT READY, two findings; F1 and the PR-route half of
+F2 from round 1 confirmed fixed, F3 refuted again.
+
+- F1 blocker, confirmed: the dispatch test's comment named the removed
+  flag, so the removal grep would match the test. Fixed: comment reworded;
+  step 2 trap added.
+- F2 medium, confirmed: the follow-up dispatch was still not exercised.
+  Fixed: step 2 now adds `test_followup_dispatches_to_parallel_reviewer`
+  in `tests/test_github_pr_e2e.py` (added to `files:`), which reaches
+  `ParallelFollowupReviewer.review()` with a config that lacks the flag.
+  The round 1 note above that declined this test is superseded.
+
+Two rounds is the limit for this wave; the round 2 fixes were not
+re-reviewed. Review output is advice, not approval.
 
 ## Deviations
 
