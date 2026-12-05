@@ -403,3 +403,16 @@ Round 1: NOT READY, 3 findings.
 Checks after the fixes, local Node v22.23.0: `npm -w apps/frontend-web run test` exit 0 (38
 files; 363 passed, 6 skipped), `typecheck` exit 0, `lint` exit 0 (0 errors, 2004 warnings),
 `format:check` exit 0.
+
+Round 2 (final, 2-round cap), at fee0cb49: NOT READY, finding 1 confirmed fixed, 1 finding.
+
+4. The old setup check could answer after a reload set `isLoading` but before React ran the
+   effect cleanup, and save a second time (seen in the reviewer's own harness). Not reproduced
+   here: a vitest case that resolves the check in the same tick as the reload start passed with
+   and without a fix (React ran the cleanup first), so no test was added. Fixed defensively
+   anyway: after its awaits the check also returns when the store says `isLoading`. This fix was
+   not re-reviewed.
+
+Checks at the final commit: the three touched vitest files, `typecheck`, `lint` (0 errors, 2004
+warnings) and `format:check`, all exit 0. Still open: a PUT that the server receives after a
+later GET was answered is outside this change.

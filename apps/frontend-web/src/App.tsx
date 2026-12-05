@@ -410,7 +410,8 @@ function AuthenticatedApp() {
 
         const cliInstalled = versionResult.success && versionResult.data?.installed;
         const hasToken = authResult.success && authResult.data?.hasToken;
-        if (stale) return;
+        // isLoading: a reload has started but this effect's cleanup may not have run yet
+        if (stale || useSettingsStore.getState().isLoading) return;
 
         if (cliInstalled && hasToken) {
           const { updateSettings } = useSettingsStore.getState();
