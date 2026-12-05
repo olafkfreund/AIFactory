@@ -820,9 +820,6 @@ class GitHubRunnerConfig:
     use_orchestrator_review: bool = (
         True  # DEPRECATED: No longer used, kept for config compatibility
     )
-    use_parallel_orchestrator: bool = (
-        True  # Use SDK subagent parallel orchestrator (default)
-    )
 
     # Model settings
     model: str = "claude-sonnet-4-20250514"
