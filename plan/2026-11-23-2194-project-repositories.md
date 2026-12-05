@@ -799,6 +799,12 @@ later commit. Only that later approval counts.
   `aadd_repository` sets `projects.repo_identity` when the added repo
   becomes the primary. A repo operation on an archived project raises
   `LookupError`.
+- Step 4: all the audit constants of this plan (repositories, service keys,
+  registry read) were added to `audit_service.py` in this step. A caller
+  that is an API key or a service principal is recorded with `user_id`
+  NULL and `created_by` NULL (their ids are not `users` rows). The create
+  route parses `gitUrl` with `allow_userinfo=True` for the pre-clone check,
+  as the store does for `clonedFrom`.
 
 ## Evidence
 
