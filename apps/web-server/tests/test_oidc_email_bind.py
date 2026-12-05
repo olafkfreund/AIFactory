@@ -140,8 +140,13 @@ def test_new_account_does_not_require_verified_email() -> None:
     asyncio.run(run())
 
 
-def test_concurrent_bind_cannot_overwrite_another_subject(tmp_path: Path) -> None:
-    """Another callback links the account between this one's read and write."""
+@pytest.mark.parametrize(
+    "raced_values", [{"oidc_sub": OTHER_SUB}, {"email": "renamed@example.com"}]
+)
+def test_concurrent_change_between_read_and_write_refuses_the_bind(
+    tmp_path: Path, raced_values: dict[str, str]
+) -> None:
+    """The account is linked, or loses the email, between the read and the write."""
 
     async def run() -> None:
         url = f"sqlite+aiosqlite:///{tmp_path / 'race.db'}"
@@ -158,7 +163,7 @@ def test_concurrent_bind_cannot_overwrite_another_subject(tmp_path: Path) -> Non
                         await db_a.execute(
                             update(User)
                             .where(User.id == user_id)
-                            .values(oidc_sub=OTHER_SUB)
+                            .values(**raced_values)
                         )
                         await db_a.commit()
                     return await real_execute(statement, *args, **kwargs)
@@ -169,7 +174,13 @@ def test_concurrent_bind_cannot_overwrite_another_subject(tmp_path: Path) -> Non
                 assert raced
                 await db_b.rollback()
             async with factory() as fresh:
-                await _assert_only_user(fresh, user_id, OTHER_SUB, LOCAL_HASH)
+                rows = await fresh.execute(
+                    select(User.id, User.email, User.oidc_sub, User.password_hash)
+                )
+                expected = {"email": EMAIL, "oidc_sub": None} | raced_values
+                assert rows.tuples().all() == [
+                    (user_id, expected["email"], expected["oidc_sub"], LOCAL_HASH)
+                ]
 
     asyncio.run(run())
 

@@ -109,13 +109,15 @@ async def _bind_by_email(db: AsyncSession, userinfo: dict[str, Any]) -> User | N
     if userinfo.get("email_verified") is not True:
         raise OIDCBindRefused("email not verified")
     # One statement checks and writes, so a concurrent bind of another
-    # subject cannot be overwritten (#2261).
+    # subject cannot be overwritten, and an account whose email changed
+    # since the lookup is not bound (#2261).
     bound = cast(
         "CursorResult[Any]",
         await db.execute(
             update(User)
             .where(
                 User.id == existing.id,
+                User.email == userinfo["email"],
                 or_(User.oidc_sub.is_(None), User.oidc_sub == sub),
             )
             .values(oidc_sub=sub, password_hash="")

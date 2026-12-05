@@ -337,7 +337,13 @@ not affected.
 
 ## Rollback
 
-Revert the step 1 commit only. Keep the step 2 commit: accounts bound
+Undo step 1 only, by file, because step 1 spans more than one commit
+and a revert of the first alone conflicts: restore
+`apps/web-server/server/oidc/provisioning.py` and
+`apps/web-server/server/routes/oidc_routes.py` from the commit before
+this change reached the branch
+(`git checkout <merge-commit>^ -- <the two files>`) and commit that.
+Keep step 2 (`auth_routes.py`): accounts bound
 while the fix was live keep `oidc_sub` and an empty password hash, and
 without the `_verify_password` guard a password login to them is a 500.
 No data migration to undo; those accounts continue to sign in through
@@ -416,6 +422,16 @@ sends for `email_verified` (see Post-merge).
   relative import line. Each relative name counts as one TID252 finding
   and the ratchet allows no new one; the file already imports
   `server.oidc` this way.
+- Step 1 (diff review r1 F1): the update also requires
+  `User.email == userinfo["email"]`. Without it, an email change
+  committed between the lookup and the update (SCIM can do this) still
+  bound the account. The refusal is the existing "account already
+  linked" one, so the 403 stays identical.
+- Step 3 (diff review r1 F1): the race test is parametrised and renamed
+  `test_concurrent_change_between_read_and_write_refuses_the_bind`; the
+  second case renames the account between the read and the write.
+- Rollback (diff review r1 F2): by file instead of by commit, see
+  Rollback.
 - Step 3: the tests use `local@example.com`, not TFactory's
   `local@example.test`. `LoginRequest.email` is an `EmailStr` and the
   validator rejects the reserved `.test` domain.
@@ -434,6 +450,10 @@ sends for `email_verified` (see Post-merge).
   removed from the update, `test_oidc_email_bind.py` fails 3 tests,
   among them `test_concurrent_bind_cannot_overwrite_another_subject`;
   with it, 14 passed.
+- diff review r1 F1 red: with the renamed-email case added and no email
+  predicate in the update, `test_oidc_email_bind.py`: exit 1, 1 failed
+  (`...refuses_the_bind[raced_values1]`), 14 passed. With the predicate:
+  exit 0, 15 passed.
 
 ## Review triage
 
@@ -449,3 +469,6 @@ sends for `email_verified` (see Post-merge).
 - codex-plan r2 F3 unverified first sign-in reserves an email => deferred: #2297
 - codex-plan r2 F4 Postgres lock test may not prove a wait => fixed (test removed with the lock; race test in plan step 3)
 - codex-plan r2 F5 red script accepts any exception => fixed (plan step 3)
+- codex-diff r1: 2 findings
+- codex-diff r1 F1 [high] email change between lookup and update still binds => fixed (email predicate in the update, race test case)
+- codex-diff r1 F2 rollback by commit conflicts at HEAD => fixed (plan rollback, by file)
