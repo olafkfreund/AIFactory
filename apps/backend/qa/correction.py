@@ -455,6 +455,7 @@ def _head_moved_past(repo: Path, tested: str, head: str) -> bool:
             subprocess.run(  # noqa: S603
                 ["git", "merge-base", "--is-ancestor", tested, head],  # noqa: S607
                 cwd=repo,
+                env=child_env(),
                 capture_output=True,
                 timeout=30,
                 check=False,

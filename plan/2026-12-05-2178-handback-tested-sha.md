@@ -356,6 +356,12 @@ were not reviewed again; the diff review covers them.
 - Step 3: the `shortcut:` comment is wrapped over three lines. On one line it is 178
   characters and the CI cq ratchet (strict ruff, `E501`, limit 100) counts it as a regression.
 
+- Step 1 (review round 1): the ancestry probe now runs with `child_env()` like the
+  neighbouring git calls.
+- Known limit (review round 1, not fixed): two concurrent handbacks for one spec overwrite the
+  shared receipt, so a Job's publish can mark the later handback's SHA. Binding the receipt to
+  the correction run needs a Job-contract change outside this issue; follow-up needed.
+
 ## Evidence
 
 ## Review triage
