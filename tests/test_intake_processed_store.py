@@ -73,7 +73,6 @@ def test_confirmed_claim_is_never_reclaimed(tmp_path):
 def test_migration_defaults_existing_rows_to_confirmed(tmp_path):
     """A DB that predates the confirmed column must treat its rows as confirmed
     on upgrade — never mass-reclaim every previously-handled issue (#870)."""
-    import sqlite3
 
     db = tmp_path / "old.db"
     c = sqlite3.connect(str(db), isolation_level=None)

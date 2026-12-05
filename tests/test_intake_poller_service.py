@@ -744,7 +744,7 @@ def _run_loop(stop):
 
 @pytest.mark.asyncio
 async def test_loop_discovers_through_the_real_resolver(monkeypatch):
-    stop, polls = _loop_env(monkeypatch, until=lambda p: any(p))
+    stop, polls = _loop_env(monkeypatch, until=any)
     monkeypatch.setattr(
         project_registry, "load_projects", lambda: _projects(p="github.com/o/r")
     )
@@ -763,7 +763,7 @@ async def test_loop_discovers_through_the_real_resolver(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_loop_onboards_a_repo_added_later(monkeypatch):
-    stop, polls = _loop_env(monkeypatch, until=lambda p: any(p))
+    stop, polls = _loop_env(monkeypatch, until=any)
     monkeypatch.setattr(ip, "_DISCOVERY_TTL_S", 0)
     calls = {"n": 0}
 

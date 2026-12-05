@@ -166,7 +166,6 @@ def _declared_ref(cfg: RepoConfig) -> str:
 
 def _run_async(coro: Any) -> Any:
     """Run a coroutine to completion from the (sync) poller thread."""
-    import asyncio
 
     return asyncio.run(coro)
 
@@ -207,10 +206,10 @@ def discover_repo_configs(
     # batch or cache by ETag when the fleet passes ~100 projects
     for project_id, project in sorted(projects.items()):
         identity = project.get("repo_identity") if isinstance(project, dict) else None
-        if not isinstance(identity, str) or not identity.startswith("github.com/"):
+        if not isinstance(identity, str):
             continue
-        repo = identity.removeprefix("github.com/")
-        if not repo:
+        host, _, repo = identity.partition("/")
+        if host != "github.com" or not repo:
             continue
         if repo in seen:
             logger.warning(
@@ -700,7 +699,6 @@ async def poller_loop(
     thread; ``stop`` (asyncio.Event) ends the loop at the next tick; a tick error
     never kills the loop.
     """
-    import asyncio
 
     stop = stop or asyncio.Event()
     deps = deps or build_deps()
