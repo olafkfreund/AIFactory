@@ -21,7 +21,7 @@ reviewers:
   - codex (diff) # other provider than the implementer checks the diff against this plan
 files:
   - apps/web-server/server/services/pr_endgame.py
-  - apps/web-server/server/services/completion_orchestration.py # comment only
+  - apps/web-server/server/services/completion_orchestration.py # adopted GitLab head in the QA preflight
   - apps/web-server/tests/test_gitlab_pr_endgame.py
   - apps/web-server/tests/test_fleet_provider_propagation.py
   - apps/backend/runners/github/** # step 6 only: byte copy of the hub tree
@@ -54,15 +54,27 @@ the file has moved; other teams edit `pr_endgame.py` in this wave.
   reads the MR back and is true only when it is not a draft and `sha` is still
   the verified head. GitLab labels are a quick-action note on the ISSUE
   endpoint (never `apply_labels` / `remove_labels`, which try the MR with the
-  same number first).
-- D4. The gate is `_build_merge_gate(..., verdict_only=True)` with two new
-  optional keyword arguments: `host_ci` (evidence only; when given, no `gh`
-  CI call runs) and `write_evidence` (replaces the `gh pr edit` writer).
+  same number first). GitLab cannot mark ready conditionally on a SHA: when
+  the read-back shows a not-draft MR on another head, a `/draft` note puts it
+  back (best-effort) and the result is not ready. The remaining window is
+  accepted, as on the GitHub path.
+- D4. The gate is `_build_merge_gate(..., verdict_only=True)` with one new
+  optional keyword argument, `evidence_host=(host_ci, write_evidence)`. When
+  set: `host_ci(head)` is recorded as evidence only and no `gh` CI call runs;
+  `write_evidence(block)` replaces the `gh pr edit` writer; and
+  `writeback_base` is skipped, so the verdict is asked for the exact MR head.
   GitLab evidence is an MR note; the pipeline is the MR's `head_pipeline`.
 - D5. Non-adopted GitLab task: open a draft MR with
-  `create_pr(..., draft=True)`; on failure look for an open MR of the branch;
-  `expected_head` mismatch returns `head_mismatch`. `on_pr_opened` and the
-  Copilot request are not called. `send_pr_attach` gets `gitlab:<path>`.
+  `create_pr(..., draft=True)`; on failure accept an existing MR only when
+  exactly one open MR matches the source branch, the base and the same
+  project; an unreadable head returns `head_unavailable`; an `expected_head`
+  mismatch returns `head_mismatch`. `on_pr_opened` and the Copilot request
+  are not called. `send_pr_attach` gets `gitlab:<path>`.
+- D5a. The completion preflight (`completion_orchestration.py:369-389`,
+  `_check_gate`) reads an adopted GitLab MR head through a new
+  `pr_endgame.gitlab_mr_head(project_id, repo, iid)` instead of `_pr_head`
+  (`gh`). `qa_gate.check` is unchanged; an unreadable head still skips the
+  endgame.
 - D6. Exact-member `check_permissions` goes into the Factory hub first, then is
   re-vendored with a `HUB_SHA` bump once it is on hub `main`.
 - Out of scope (list as follow-ups in the PR): TFactory GitLab checkout and
@@ -140,16 +152,47 @@ them; keep the diff to this plan's `files:`.
      `ready` true, `merged` false; `runner.calls == []`.
      (c) is the edited test in `test_fleet_provider_propagation.py`.
      (d) stale head: `api_get` returns `HEAD` on the first read and another
-     SHA afterwards; set `monkeypatch.setattr(pe, "_MAX_POLL_MINUTES", 1)` and
-     `monkeypatch.setattr(pe, "_POLL_INTERVAL_SECONDS", 60)` (one iteration, and
-     the `continue` branch does not sleep): no `/ready` note, `ready` false,
-     issue note contains `/label ~"factory:needs-human"`.
+     SHA afterwards: no `/ready` note, `ready` false, issue note contains
+     `/label ~"factory:needs-human"`. For every test that does not end ready,
+     set `monkeypatch.setattr(pe, "_MAX_POLL_MINUTES", 0)` and
+     `monkeypatch.setattr(pe, "_POLL_INTERVAL_SECONDS", 0.001)`: that is one
+     loop iteration and a 1 ms sleep.
      (e) `/ready` accepted but the MR stays a draft (fake does not flip):
      `ready` false, `factory:needs-human`.
      (f) `expected_head` given and different from the new MR's `sha` in the
      non-adopted flow: `{"ok": False, "reason": "head_mismatch"}`, no `/ready`.
      (g) `project_id=None`: `{"ok": False, "reason": "provider_unavailable"}`,
      `runner.calls == []`.
+     (h) head moves DURING ready: the fake's `/ready` handler flips `draft`
+     to `False` and changes `sha`: a `/draft` note is posted after the
+     `/ready` note, `ready` false, `factory:needs-human`, never
+     `factory:done`.
+     (i) verdict unavailable (fake returns `None`) with a `success` pipeline:
+     one evidence note containing `Verdict: hold` and `Merge gate: held`, no
+     `/ready` note, `ready` false, `factory:needs-human`. This is the
+     expected live result until the TFactory follow-up.
+     (j) verdict `pass` with `head_pipeline` `{"sha": HEAD, "status": "failed"}`
+     and again with no `head_pipeline`: `ready` true, evidence note contains
+     `host CI green: no`.
+     (k) exact head: monkeypatch `server.services.tf_writeback.writeback_base`
+     to raise `AssertionError`; run (a) again: it passes and the verdict fake
+     recorded exactly `[HEAD]`.
+     (l) recovery: `create_pr` raises. With one matching open MR
+     (`source_branch`, `target_branch == base`,
+     `source_project_id == target_project_id`) the flow continues with its
+     `iid`; with two matches, or one whose `target_branch` differs, the result
+     is `{"ok": False, "reason": "create_pr_error"}`; with `api_get` on the new
+     MR raising, `{"ok": False, "reason": "head_unavailable"}`.
+     (m) completion path: copy the scaffold of
+     `test_qa_gate.py:590-680` (`test_completion_endgame_marker_skipped_on_failure_and_runs_later`,
+     adopted case); `gather_pr_context` returns
+     `{"worktree": tmp_path, "branch": ..., "base": "main", "repo": "group/sub/project", "provider": "gitlab", "adopted_pr": 17}`;
+     patch `pe.gitlab_mr_head` with `AsyncMock(return_value="head-sha-1")` and
+     `pe._pr_head` with a function that raises `AssertionError`; QA evidence
+     approves `head-sha-1` as in that scaffold. Assert `run_pr_endgame` was
+     awaited once with `provider="gitlab"` and `expected_head="head-sha-1"`.
+     A second case with `gitlab_mr_head` returning `None`: `run_pr_endgame` not
+     awaited.
    → verify by `$PYTEST apps/web-server/tests/test_gitlab_pr_endgame.py apps/web-server/tests/test_fleet_provider_propagation.py`:
    the new GitLab tests FAIL (they get `provider_not_github`), the edited
    refusal test passes. Keep the failing output as the `red` evidence for steps
@@ -160,14 +203,18 @@ them; keep the diff to this plan's `files:`.
    is wrong, not that the timeout needs raising.
 
 2. `apps/web-server/server/services/pr_endgame.py:2160-2250`
-   (`_build_merge_gate`): add two keyword-only parameters after
+   (`_build_merge_gate`): add ONE keyword-only parameter after
    `verdict_only`:
-   `host_ci: Callable[[str], bool | None] | None = None` and
-   `write_evidence: Callable[[str], bool] | None = None`.
+   `evidence_host: tuple[Callable[[str], bool | None], Callable[[str], bool]] | None = None`
+   (`(host_ci, write_evidence)`).
+   - In `fetch()` L2185-2192: when `evidence_host is not None`, do not import
+     or call `writeback_base`; `verified` stays `head`. Keep the
+     `tfactory_verdict(spec_dir, spec_id, head=verified, vote=vote)` call and
+     the `except ImportError` for both cases.
    - In `fetch()` (L2196-2203) replace the CI lines with:
      ```python
-     if host_ci is not None:
-         ci = host_ci(head)
+     if evidence_host is not None:
+         ci = evidence_host[0](head)
      else:
          ci = None if verdict_only else host_ci_green(owner, name, head, runner=runner)
          if ci is True:
@@ -175,15 +222,18 @@ them; keep the diff to this plan's `files:`.
      ```
    - At L2240-2244 replace the `write_verify_evidence(owner, name, pr, block, runner=runner)`
      call with
-     `(write_evidence(block) if write_evidence is not None else write_verify_evidence(owner, name, pr, block, runner=runner))`.
-   - Add one docstring sentence: both hooks exist so a non-GitHub host records
-     evidence without `gh`.
+     `(evidence_host[1](block) if evidence_host is not None else write_verify_evidence(owner, name, pr, block, runner=runner))`.
+   - Add one docstring sentence: `evidence_host` is for a non-GitHub host: no
+     `gh`, no write-back mapping, the verdict is for the exact head.
    → verify by `$PYTEST apps/web-server/tests/test_pr_verify_evidence.py apps/web-server/tests/test_trusted_contract_merge.py apps/web-server/tests/test_merge_decision_reaches_the_merge.py apps/web-server/tests/test_pr_endgame_review_tier.py`
    (all pass, same counts as before the edit).
    Deps: none
-   Traps: `required_checks_green` must stay inside the `else`: with `host_ci`
-   given and returning `True` it would otherwise run `gh`. With no new argument
-   passed, behaviour must be byte-identical for GitHub. `ruff` enforces
+   Traps: `required_checks_green` must stay inside the `else`: with
+   `evidence_host` given and `host_ci` returning `True` it would otherwise run
+   `gh`. `writeback_base` (`tf_writeback.py:92`) runs `git` and `gh` with its
+   own `subprocess.run`, not the injected runner, so a `runner.calls == []`
+   assertion does not catch it; test (k) does. With no new argument passed,
+   behaviour must be byte-identical for GitHub. `ruff` enforces
    PLR0913; the function already carries the `noqa`.
 
 3. `apps/web-server/server/services/pr_endgame.py:2278-2343`
@@ -252,12 +302,21 @@ them; keep the diff to this plan's `files:`.
      branch and base against the signed handoff and set `adopted_pr`.)
    - New `async def _run_gitlab_endgame(*, ...) -> dict` placed just above
      `run_pr_endgame`. Order of work:
-     1. `ref = f"gitlab:{repo}"`. If `not project_id`, or
-        `_get_project_provider(project_id, repo_ref=ref)` (lazy import from
-        `server.routes.github`, as `_adopted_issue_label` does) raises, or
-        `getattr(client.provider_type, "value", str(client.provider_type)) != "gitlab"`:
-        return `{"ok": False, "reason": "provider_unavailable", "provider": "gitlab", "repo": repo}`
+     1. `ref = f"gitlab:{repo}"`. Add a small module-level helper
+        `_gitlab_client(project_id: str | None, repo: str)` that returns the
+        client or `None`: `None` when `not project_id`, when
+        `_get_project_provider(project_id, repo_ref=f"gitlab:{repo}")` (lazy
+        import from `server.routes.github`, as `_adopted_issue_label` does)
+        raises, or when
+        `getattr(client.provider_type, "value", str(client.provider_type)) != "gitlab"`.
+        On `None` return
+        `{"ok": False, "reason": "provider_unavailable", "provider": "gitlab", "repo": repo}`
         (log at info with `sanitize_log`).
+        Also add the public
+        `async def gitlab_mr_head(project_id: str | None, repo: str, iid: int) -> str | None`
+        built on the same helper: one `api_get` of the MR, returns its `sha`
+        when it is a non-empty `str`, `None` on any error. Never raises. It is
+        what `completion_orchestration.py` calls (below).
      2. `pid = urllib.parse.quote(repo, safe="")`;
         `mr_path = lambda iid: f"/api/v4/projects/{pid}/merge_requests/{iid}"`.
      3. If `adopted_pr is None`: build `title, body` exactly as L2523-2533 does
@@ -265,13 +324,19 @@ them; keep the diff to this plan's `files:`.
         lines into a tiny shared helper only if that is shorter than repeating
         them). `try: created = await client.create_pr(source_branch=branch, target_branch=base, title=title, body=body, draft=True); iid = created.get("number")`
         `except Exception`: look up
-        `await client.api_get(f"/api/v4/projects/{pid}/merge_requests", {"source_branch": branch, "state": "opened"})`
-        and take `[0]["iid"]` when the list is non-empty; if that also fails or
-        is empty return `{"ok": False, "reason": "create_pr_error", "error": str(exc)[:300]}`.
+        `await client.api_get(f"/api/v4/projects/{pid}/merge_requests", {"source_branch": branch, "target_branch": base, "state": "opened"})`
+        and keep only entries that are dicts with `source_branch == branch`,
+        `target_branch == base` and
+        `source_project_id == target_project_id` (do not trust the server-side
+        filter alone). Exactly ONE such entry: use its `iid`. Zero, more than
+        one, or a failed lookup: return
+        `{"ok": False, "reason": "create_pr_error", "error": str(exc)[:300]}`.
         `iid` must be a positive `int`, else `{"ok": False, "reason": "pr_not_created"}`.
-        If `expected_head` is set: read the MR once and, when its `sha` differs,
-        return `{"ok": False, "reason": "head_mismatch", "pr": iid}`.
-        Otherwise `iid = adopted_pr`.
+        Then read the MR once inside a `try`: an error or a missing `sha`
+        returns `{"ok": False, "reason": "head_unavailable", "pr": iid}`; when
+        `expected_head` is set and the `sha` differs, return
+        `{"ok": False, "reason": "head_mismatch", "pr": iid}`.
+        Otherwise (adopted) `iid = adopted_pr`.
      4. Attach, best-effort, as L2498-2504 but with `ref` as the repo
         argument.
      5. Closures (all catch `Exception` and log at debug; none raises):
@@ -312,11 +377,17 @@ them; keep the diff to this plan's `files:`.
                 mr = await client.api_get(mr_path(iid))
             except Exception:
                 return False
-            return (
-                isinstance(mr, dict)
-                and not (mr.get("draft") or mr.get("work_in_progress"))
-                and mr.get("sha") == verified
-            )
+            if not isinstance(mr, dict) or mr.get("draft") or mr.get("work_in_progress"):
+                return False
+            if mr.get("sha") == verified:
+                return True
+            # Ready on a head nobody verified: GitLab has no conditional
+            # ready, so put it back.
+            try:
+                await client.api_post(f"{mr_path(iid)}/notes", {"body": "/draft"})
+            except Exception:
+                logger.debug(...)
+            return False
 
         async def label(name: str) -> None:
             issue = _provenance_issue(spec_dir)
@@ -332,18 +403,29 @@ them; keep the diff to this plan's `files:`.
             except Exception:
                 logger.debug(...)
         ```
-     6. `gate = _build_merge_gate(spec_dir, spec_id, ("", repo), trusted, review_tier, review_tier_floor, False, runner, base, pr=iid, verdict_only=True, host_ci=host_ci, write_evidence=write_evidence)`.
+     6. `gate = _build_merge_gate(spec_dir, spec_id, ("", repo), trusted, review_tier, review_tier_floor, False, runner, base, pr=iid, verdict_only=True, evidence_host=(host_ci, write_evidence))`.
      7. `coro = _finish_adopted_pr(iid, gate, head, ready, label)`; then the
         same `background` handling as L2522-2527 (`_BACKGROUND_TASKS`), returning
         `{"ok": True, "pr": iid, "watching": True}` or
         `{"ok": True, "watching": False, **(await coro)}`.
    - Add `import urllib.parse` if the module lacks it.
-   - Update two stale comments only: `gather_pr_context` docstring L2001-2003
+   - `apps/web-server/server/services/completion_orchestration.py:326-389`
+     (the QA preflight, D5a). Add `_is_gitlab` and `gitlab_mr_head` to the
+     `from .pr_endgame import (...)` list at L326-336. Just before
+     `def _check_gate` (L369), and only when
+     `ctx.get("adopted_pr") and _is_gitlab(ctx.get("provider", "github"))`,
+     await
+     `gitlab_mr_head(task_id.split(":", 1)[0] if ":" in task_id else "", ctx["repo"], ctx["adopted_pr"])`
+     into a local `gitlab_head` (default `None`). In `_check_gate`'s
+     `if adopted_pr:` branch (L373-384) use `gitlab_head` when the context's
+     provider is GitLab, else the existing `_split_repo` + `_pr_head` lines
+     unchanged. The non-adopted branch (`resolve_task_head`, local git) and
+     the `qa_gate.check(spec_dir, head)` call do not change.
+   - Update two stale comments: `gather_pr_context` docstring L2001-2003
      ("whether this GitHub-shaped endgame may run at all" -> names the GitLab
      path) and `completion_orchestration.py:650-652` ("refuses off GitHub" ->
-     "GitLab gets its own draft-MR path; other hosts are refused"). No code
-     change in `completion_orchestration.py`; `merger.py:376` keeps skipping
-     non-GitHub.
+     "GitLab gets its own draft-MR path; other hosts are refused").
+     `merger.py:376` keeps skipping non-GitHub.
    - Update the `run_pr_endgame` docstring with one sentence on GitLab.
    → verify by `$PYTEST apps/web-server/tests/test_gitlab_pr_endgame.py apps/web-server/tests/test_fleet_provider_propagation.py apps/web-server/tests/test_w2_approved_branch_handoff.py apps/web-server/tests/test_pr_endgame.py apps/web-server/tests/test_pr_verify_evidence.py apps/web-server/tests/test_trusted_contract_merge.py apps/web-server/tests/test_org_installation_wiring.py apps/web-server/tests/test_copilot_review_request.py`
    (all pass), then `apps/backend/.venv/bin/ruff check apps/web-server/server/services/pr_endgame.py apps/web-server/tests/test_gitlab_pr_endgame.py`
@@ -372,6 +454,16 @@ them; keep the diff to this plan's `files:`.
      inside a `try`.
    - `auto_merge = False` must be set before the `_handback_on_record` /
      `merge_disposition` block so no merge policy code runs for GitLab.
+   - `_check_gate` runs in a worker thread (`asyncio.to_thread`); the provider
+     is async. Read the GitLab head in the coroutine BEFORE the `to_thread`
+     call, not inside `_check_gate`.
+   - `_proj_id` is assigned at L428, after the preflight; do not use it there.
+     An empty project id gives `None` -> `head_unavailable` -> endgame skipped,
+     which is the fail-closed result.
+   - `qa_gate.check` may call `writeback_base` when the reviewed head differs
+     from the MR head. For a GitLab `origin` that runs one local
+     `git remote get-url` and returns `None` (`tf_writeback.py:16` matches
+     github.com remotes only), so no `gh` runs. Leave it.
 
 5. Factory hub (separate repository and PR):
    `shared/factory-github/providers/gitlab_provider.py:781-799`
@@ -437,13 +529,17 @@ them; keep the diff to this plan's `files:`.
 6. `apps/backend/runners/github/**` and
    `.github/workflows/factory-github-drift.yml:38` (`HUB_SHA`): re-vendor,
    ONLY after the step 5 PR is merged to hub `main` by the coordinator.
-   - `NEW=$(git -C <factory-wt> rev-parse origin/main)` after a fetch; copy
-     EVERY file that differs between `<factory-wt>` at `$NEW`
-     `shared/factory-github/` and `apps/backend/runners/github/` (other teams
-     may have changed the hub tree in this wave), byte for byte; set
+   - `git -C <factory-wt> fetch -q origin main`;
+     `NEW=$(git -C <factory-wt> rev-parse origin/main)`. Materialize the
+     canonical tree AT `$NEW` (the worktree itself is on the PR branch and may
+     be stale):
+     `mkdir -p <scratchpad>/teams/AIFactory-2173/hub && git -C <factory-wt> archive "$NEW" shared/factory-github scripts/check_factory_github_drift.py scripts/gate_evidence.py | tar -x -C <scratchpad>/teams/AIFactory-2173/hub`.
+     Copy EVERY file that differs between that
+     `hub/shared/factory-github/` and `apps/backend/runners/github/` (other
+     teams may have changed the hub tree in this wave), byte for byte; set
      `HUB_SHA: "$NEW"`.
    → verify by
-   `python3 <factory-wt>/scripts/check_factory_github_drift.py --canonical <factory-wt>/shared/factory-github --service apps/backend/runners/github`
+   `python3 <scratchpad>/teams/AIFactory-2173/hub/scripts/check_factory_github_drift.py --canonical <scratchpad>/teams/AIFactory-2173/hub/shared/factory-github --service apps/backend/runners/github`
    (exit 0) and `.github/scripts/assert-hub-pin-on-main.sh "$NEW" HUB_SHA`
    (needs `GH_TOKEN`; exit 0).
    Deps: 5, and the Factory PR merged (owner/coordinator action)
@@ -491,6 +587,36 @@ Expected: all pass. `test_w2_approved_branch_handoff.py` has no diff. In CI:
 Revert the AIFactory PR: GitLab tasks return to `provider_not_github`; no
 data or schema changes. The hub change and the re-vendor revert
 independently (revert the hub PR, then re-pin).
+
+## Draft review
+
+Codex plan review (`codex exec --sandbox read-only`, 2026-12-05), round 1:
+NOT READY, 6 findings, all checked against the code by the designer.
+
+- F1 [blocker] CONFIRMED: the completion preflight
+  (`completion_orchestration.py:369-389`) reads an adopted PR head with
+  `_pr_head` (`gh api`) before `run_pr_endgame`; an adopted GitLab MR would be
+  skipped as `head_unavailable`. Fixed: D5a, step 4 preflight edit, test (m).
+- F2 [blocker] CONFIRMED: `_build_merge_gate` calls `writeback_base`
+  (`tf_writeback.py:92`), which shells out outside the injected runner and can
+  replace the head with its parent. Designer's check: for a GitLab `origin` it
+  stops after a local `git remote get-url`; still fixed, because the exact
+  head should not depend on a remote URL regex: `evidence_host` skips it,
+  test (k).
+- F3 CONFIRMED (cause: spec): a push between the last head read and `/ready`
+  can make an unverified head ready. Spec amended and re-approved: `/draft`
+  on a moved head, remaining window accepted; test (h).
+- F4 CONFIRMED: MR recovery after a failed create took the first MR of the
+  branch, and the head read could raise. Fixed: exactly one match on branch,
+  base and project; `head_unavailable`; test (l).
+- F5 CONFIRMED: no test for the expected live hold or for pipeline
+  independence. Fixed: tests (i) and (j).
+- F6 CONFIRMED: step 6 compared against a possibly stale hub worktree. Fixed:
+  the tree is materialized at `$NEW` with `git archive`.
+
+Reviewer's UNVERIFIED items, still open: the 32-pass baseline (run by the
+designer, not by the reviewer), and live GitLab quick-action behaviour through
+the notes API (no live GitLab was used; recorded as a spec risk).
 
 ## Deviations
 
