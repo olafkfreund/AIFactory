@@ -1,6 +1,6 @@
 """The declared-scope check before a PR is opened (#2277).
 
-`scope_check.check` measures the commit the caller is about to publish, never a
+`check` measures the commit the caller is about to publish, never a
 ref it discovers itself, and never raises. The call-site tests assert on
 `run_pr_endgame`, not on the helper: a helper that nothing calls reports nothing.
 """
@@ -22,10 +22,8 @@ for _p in (str(_WS), str(_BACKEND)):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
-from server.services import (
-    pr_endgame as pe,
-    scope_check,
-)
+from server.services import pr_endgame as pe  # noqa: E402
+from server.services.scope_check import check, scope_note  # noqa: E402
 
 _HEAD = "b" * 40
 _APPROVED = "a" * 40
@@ -91,7 +89,7 @@ def _check(
     plan_path: str | None = None,
     approved_head: object = None,
 ) -> dict[str, Any]:
-    return scope_check.check(
+    result: dict[str, Any] = check(
         spec_dir,
         "001-x",
         "dev",
@@ -101,6 +99,7 @@ def _check(
         approved_head=approved_head,
         runner=git,
     )
+    return result
 
 
 @pytest.fixture(autouse=True)
@@ -211,7 +210,7 @@ def test_head_that_is_not_a_sha_is_not_measured(
 def test_unsafe_base_is_not_measured(tmp_path: Path, base: str) -> None:
     git = _Git()
     spec_dir = _spec(tmp_path, "src/app.py")
-    result = scope_check.check(
+    result = check(
         spec_dir,
         "001-x",
         base,
@@ -302,8 +301,8 @@ def test_missing_metadata_file_is_not_created(tmp_path: Path) -> None:
 
 
 def test_scope_note_is_empty_without_findings() -> None:
-    assert scope_check.scope_note(None) == ""
-    assert scope_check.scope_note({"policy": "report", "findings": []}) == ""
+    assert scope_note(None) == ""
+    assert scope_note({"policy": "report", "findings": []}) == ""
 
 
 def test_scope_note_lists_findings_and_cleans_paths() -> None:
@@ -315,22 +314,20 @@ def test_scope_note_lists_findings_and_cleans_paths() -> None:
             {"rule": "[x](http://evil)", "path": "d.py"},
         ],
     }
-    assert scope_check.scope_note(result).split("\n") == [
+    assert scope_note(result).split("\n") == [
         "**Scope check (report)**",
         "The build changed paths its plan does not declare (AIFactory#2277). "
         "Not blocking.",
         "- out-of-plan: `abc.py`",
         "- finding: `d.py`",
     ]
-    blocked = scope_check.scope_note({**result, "policy": "nonsense", "blocked": True})
+    blocked = scope_note({**result, "policy": "nonsense", "blocked": True})
     assert blocked.startswith("**Scope check**\n")
     assert blocked.split("\n")[1].endswith(" Blocking.")
 
 
 def test_scope_note_stops_at_fifty_findings() -> None:
     findings = [{"rule": "out-of-plan", "path": f"f{i}.py"} for i in range(60)]
-    lines = scope_check.scope_note({"policy": "report", "findings": findings}).split(
-        "\n"
-    )
+    lines = scope_note({"policy": "report", "findings": findings}).split("\n")
     assert len([line for line in lines if line.startswith("- ")]) == 50
     assert lines[-1] == "… and 10 more"
