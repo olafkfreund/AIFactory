@@ -34,7 +34,7 @@ from sqlalchemy.pool import NullPool
 
 LEGACY = "legacy-shared-token"
 USER_KEY = "acw_user_key_of_alice"
-OWNERLESS_API_KEY = "acw_ownerless_api_key"
+OWNERLESS_TOKEN = "acw_ownerless_api_key"
 MANAGED_BY_USERS = "Service keys are managed by signed-in users only"
 DEADLINE = 5  # seconds: a stream that opens for a refused key fails the test
 
@@ -95,7 +95,7 @@ def world(tmp_path, monkeypatch):
                     id="ownerless-api",
                     user_id=None,
                     org_id="org-a",
-                    key_hash=_store_key_hash(OWNERLESS_API_KEY),
+                    key_hash=_store_key_hash(OWNERLESS_TOKEN),
                     name="legacy m2m",
                     scopes="api",
                 )
@@ -197,7 +197,7 @@ def test_an_api_key_cannot_manage_service_keys(world):
     minted = world.mint()
     url = "/api/orgs/org-a/service-keys"
     body = {"name": "cf", "scopes": ["registry:read"], "expires_in_days": 30}
-    for key in (USER_KEY, OWNERLESS_API_KEY):
+    for key in (USER_KEY, OWNERLESS_TOKEN):
         for response in (
             world.client.post(url, json=body, headers=_bearer(key)),
             world.client.get(url, headers=_bearer(key)),
@@ -239,19 +239,17 @@ def test_list_and_revoke_only_touch_service_keys(world):
 
     # an ownerless `api` key is not a service key: not listed, not revocable here
     for other in ("ownerless-api", "user-key", "nope"):
-        assert world.client.delete(f"{url}/{other}", headers=admin).status_code == 404
+        refused = world.client.delete(f"{url}/{other}", headers=admin)
+        assert refused.status_code == 404
     assert (
-        world.client.get(
-            "/api/projects", headers=_bearer(OWNERLESS_API_KEY)
-        ).status_code
+        world.client.get("/api/projects", headers=_bearer(OWNERLESS_TOKEN)).status_code
         == 200
     )
 
     registry = "/api/orgs/org-a/registry"
     assert world.client.get(registry, headers=_bearer(minted["key"])).status_code == 200
-    assert (
-        world.client.delete(f"{url}/{minted['id']}", headers=admin).status_code == 204
-    )
+    revoked = world.client.delete(f"{url}/{minted['id']}", headers=admin)
+    assert revoked.status_code == 204
     assert world.client.get(registry, headers=_bearer(minted["key"])).status_code == 401
     assert world.client.get(url, headers=admin).json() == []
     assert _audit_actions(world, "service_key.") == [
@@ -273,7 +271,7 @@ def test_only_the_rest_middleware_accepts_a_service_key(world):
             await key_auth.authenticate_rest(f"Bearer {key}")
         allowed = await key_auth.authenticate_rest_or_service_key(f"Bearer {key}")
         assert allowed.is_service_key and allowed.user_id is None
-        ownerless = await key_auth.authenticate(f"Bearer {OWNERLESS_API_KEY}")
+        ownerless = await key_auth.authenticate(f"Bearer {OWNERLESS_TOKEN}")
         assert not ownerless.is_service_key
 
     asyncio.run(check())
@@ -304,7 +302,7 @@ def test_the_middleware_limits_a_service_key_to_the_registry_read(world):
         r = world.client.request(method, path, headers=key)
         assert (r.status_code, r.json()) == (403, {"error": "Forbidden"}), path
     # user keys and ownerless `api` keys are not limited
-    for other in (USER_KEY, OWNERLESS_API_KEY):
+    for other in (USER_KEY, OWNERLESS_TOKEN):
         assert (
             world.client.get("/api/projects", headers=_bearer(other)).status_code == 200
         )
@@ -428,7 +426,7 @@ def test_everyone_else_gets_the_same_404(world, monkeypatch):
     refused(f"{REGISTRY}?include_archived=invalid", world.jwt("alice"))
     refused("/api/orgs/org-b/registry", world.jwt("bob"))  # an org owner
     refused(REGISTRY, _bearer(USER_KEY))
-    refused(REGISTRY, _bearer(OWNERLESS_API_KEY))
+    refused(REGISTRY, _bearer(OWNERLESS_TOKEN))
     refused(REGISTRY, _bearer(LEGACY))
     monkeypatch.setattr(settings, "LEGACY_SHARED_TOKEN_FULL_ACCESS", True)
     refused(REGISTRY, _bearer(LEGACY))

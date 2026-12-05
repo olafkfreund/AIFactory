@@ -95,7 +95,14 @@ class RepoClaimConflictError(ValueError):
 
 
 class RepoRuleError(ValueError):
-    """The repository change breaks a rule (primary, duplicate, conflict)."""
+    """The repository change breaks a rule (primary, duplicate, conflict).
+
+    ``message`` is one of this module's fixed texts, safe to show a caller.
+    """
+
+    def __init__(self, message: str) -> None:
+        super().__init__(message)
+        self.message = message
 
 
 # --------------------------------------------------------------------------
@@ -483,7 +490,7 @@ async def _audit_conflict(
     )
 
 
-async def _claim_and_insert(
+async def _claim_and_insert(  # noqa: PLR0913 - keyword-only facts of one repo row
     s: AsyncSession,
     project: Project,
     ref: RepoRef,
@@ -612,7 +619,7 @@ async def _reclaim(s: AsyncSession, project: Project, source: str) -> None:
         await s.flush()
 
 
-async def _upsert(
+async def _upsert(  # noqa: PLR0912, PLR0913, PLR0915 - one flow: identity, row, then repos
     s: AsyncSession,
     pid: str,
     entry: dict[str, Any],
@@ -633,14 +640,16 @@ async def _upsert(
     old_org = row.org_id if row else None
     was_archived = row is not None and row.archived_at is not None
     org_id = entry.get("org_id") or (row.org_id if row else None) or DEFAULT_ORG_ID
-    moved_since_load = (
+    current_team: str | None = None
+    moved_since_load = False
+    if (
         row is not None
         and loaded_org is not None
         and org_id == loaded_org
         and row.org_id != loaded_org
-    )
-    if moved_since_load:
-        org_id = row.org_id
+    ):
+        moved_since_load = True
+        org_id, current_team = row.org_id, row.team_id
     await _ensure_org(s, org_id)
 
     wanted = entry.get("slug")
@@ -685,7 +694,7 @@ async def _upsert(
         repo = None  # wider than the column: no identity rather than a failed save
     team_id = entry.get("team_id") or (row.team_id if row else None)
     if moved_since_load:
-        team_id = row.team_id  # the entry's team belongs to the org it left
+        team_id = current_team  # the entry's team belongs to the org it left
     # an exported id may name a team that no longer exists (schema rollback)
     if not team_id or await s.get(Team, team_id) is None:
         team_id = await _default_team(s, org_id)
@@ -1001,7 +1010,7 @@ async def alist_repositories(project_id: str, *, org_id: str) -> list[dict[str, 
     return await _arun(_list_repositories(project_id, org_id))
 
 
-async def _add_repository(
+async def _add_repository(  # noqa: PLR0913 - keyword-only facts of one repo row
     project_id: str,
     ref: RepoRef,
     *,
@@ -1032,7 +1041,7 @@ async def _add_repository(
         return _op_result(repo)
 
 
-async def aadd_repository(
+async def aadd_repository(  # noqa: PLR0913 - keyword-only facts of one repo row
     project_id: str,
     ref: RepoRef,
     *,
@@ -1053,7 +1062,7 @@ async def aadd_repository(
     )
 
 
-async def _update_repository(
+async def _update_repository(  # noqa: PLR0913 - keyword-only, each optional
     project_id: str,
     repo_id: str,
     *,
@@ -1081,7 +1090,7 @@ async def _update_repository(
         return _op_result(repo)
 
 
-async def aupdate_repository(
+async def aupdate_repository(  # noqa: PLR0913 - keyword-only, each optional
     project_id: str,
     repo_id: str,
     *,
@@ -1230,6 +1239,8 @@ async def _backfill_repositories() -> dict[str, int]:
             try:
                 async with s.begin_nested():
                     project = await _lock_project(s, pid)
+                    if project is None or project.repos_backfilled_at is not None:
+                        continue  # gone, or another pod was first
                     project.repos_backfilled_at = _now()
                     if not await _project_repos(s, pid):
                         ref, branch = await _repo_source(

@@ -21,6 +21,7 @@ Provides:
 import logging
 import secrets
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 from factory_common.logsafe import sanitize_log
 from fastapi import APIRouter, Depends, HTTPException, Request, status
@@ -29,6 +30,7 @@ from sqlalchemy import delete, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from server import project_store
+from server.database import ApiKey
 from server.mcp_remote.auth import SERVICE_SCOPES, is_service_key, parse_scopes
 from server.services.audit_service import (
     ACTION_REGISTRY_READ,
@@ -39,7 +41,7 @@ from server.services.audit_service import (
 from server.tenancy import DEFAULT_TENANT, multi_tenant_enabled, resolve_tenant
 from server.utils.roles import ROLE_LEVELS, _role_level
 
-from ..database import ApiKey, Organization, OrgMember, User
+from ..database import Organization, OrgMember, User
 from ..database.engine import get_db
 from ..utils.slug import slugify
 from .auth_routes import get_current_user
@@ -838,6 +840,9 @@ async def remove_member(
 # Service keys (#2194): ownerless keys of one org, limited to SERVICE_SCOPES
 # ---------------------------------------------------------------------------
 
+_DB = Depends(get_db)
+_ORG_ADMIN = Depends(require_org_role("admin"))
+
 
 class ServiceKeyCreate(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -864,7 +869,7 @@ def _refuse_key_caller(request: Request) -> None:
         )
 
 
-def _service_key_view(key: ApiKey) -> dict:
+def _service_key_view(key: ApiKey) -> dict[str, Any]:
     from server.routes.api_keys import _extract_preview  # noqa: PLC0415 - import cycle
 
     return {
@@ -884,9 +889,9 @@ async def create_service_key(
     org_id: str,
     body: ServiceKeyCreate,
     request: Request,
-    membership: OrgMember = Depends(require_org_role("admin")),
-    db: AsyncSession = Depends(get_db),
-) -> dict:
+    membership: OrgMember = _ORG_ADMIN,
+    db: AsyncSession = _DB,
+) -> dict[str, Any]:
     """Mint a service key. The raw key is in this response and nowhere else."""
     _refuse_key_caller(request)
     from server.routes.api_keys import (  # noqa: PLC0415 - import cycle
@@ -940,9 +945,9 @@ async def _service_keys(db: AsyncSession, org_id: str) -> list[ApiKey]:
 async def list_service_keys(
     org_id: str,
     request: Request,
-    _membership: OrgMember = Depends(require_org_role("admin")),
-    db: AsyncSession = Depends(get_db),
-) -> list[dict]:
+    _membership: OrgMember = _ORG_ADMIN,
+    db: AsyncSession = _DB,
+) -> list[dict[str, Any]]:
     _refuse_key_caller(request)
     return [_service_key_view(k) for k in await _service_keys(db, org_id)]
 
@@ -954,8 +959,8 @@ async def revoke_service_key(
     org_id: str,
     key_id: str,
     request: Request,
-    membership: OrgMember = Depends(require_org_role("admin")),
-    db: AsyncSession = Depends(get_db),
+    membership: OrgMember = _ORG_ADMIN,
+    db: AsyncSession = _DB,
 ) -> None:
     _refuse_key_caller(request)
     key = next((k for k in await _service_keys(db, org_id) if k.id == key_id), None)
@@ -990,14 +995,15 @@ async def _registry_key(request: Request, org_id: str, db: AsyncSession) -> ApiK
     No ``get_current_user`` and no role check: users, user keys, the legacy
     token and dev-mode callers all get the answer an unknown org gets.
     """
-    principal = getattr(request.state, "user", None)
-    key_id = principal.get("api_key_id") if isinstance(principal, dict) else None
+    state_user = getattr(request.state, "user", None)
+    principal: dict[str, Any] = state_user if isinstance(state_user, dict) else {}
+    key_id = principal.get("api_key_id")
     key: ApiKey | None = None
     if (
         key_id
         and principal.get("scoped_service")
         and is_service_key(principal.get("id"), principal.get("scopes"))
-        and REGISTRY_SCOPE in principal["scopes"]
+        and REGISTRY_SCOPE in (principal.get("scopes") or ())
         and principal.get("org_id") == org_id
     ):
         key = await db.get(ApiKey, key_id)
@@ -1027,8 +1033,8 @@ async def read_registry(
     org_id: str,
     request: Request,
     include_archived: str = "false",
-    db: AsyncSession = Depends(get_db),
-) -> dict:
+    db: AsyncSession = _DB,
+) -> dict[str, Any]:
     """Every project of the org with its repositories. No paths, no settings."""
     # the query value is read as text and only after the caller is accepted:
     # a typed parameter would answer 422 before the uniform 404
@@ -1074,7 +1080,7 @@ async def read_registry(
 @router.get("/{org_id}/registry/conflicts")
 async def list_registry_conflicts(
     org_id: str,
-    _membership: OrgMember = Depends(require_org_role("admin")),
-) -> list[dict]:
+    _membership: OrgMember = _ORG_ADMIN,
+) -> list[dict[str, Any]]:
     """Repository rows in conflict or with an unknown provider."""
     return await project_store.aregistry_conflicts(org_id)

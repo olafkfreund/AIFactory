@@ -8,6 +8,7 @@ from __future__ import annotations
 import pytest
 from server import project_store
 from server.database.models import OrgMember, User
+from server.routes import projects as projects_mod
 from sqlalchemy import text
 from test_projects_registry_api import api  # noqa: F401 - the shared fixture
 
@@ -48,7 +49,7 @@ def _audits() -> list[tuple]:
     return _store(work)
 
 
-def test_repository_operations_errors_and_audit(api):  # noqa: F811, PLR0915
+def test_repository_operations_errors_and_audit(api):  # noqa: F811
     client, tmp = api
     pid = _project(client, tmp, "app")
     base = f"/api/projects/{pid}/repositories"
@@ -115,9 +116,12 @@ def test_repository_operations_errors_and_audit(api):  # noqa: F811, PLR0915
         == "github.com/owner/two"
     )
 
-    assert client.delete(f"{base}/{two['id']}", headers=ALICE).status_code == 409
-    assert client.delete(f"{base}/{one['id']}", headers=ALICE).status_code == 204
-    assert client.delete(f"{base}/{one['id']}", headers=ALICE).status_code == 404
+    statuses = [
+        client.delete(f"{base}/{repo['id']}", headers=ALICE).status_code
+        for repo in (two, one, one)
+    ]
+    # the primary while another repo exists; a plain repo; one already gone
+    assert statuses == [409, 204, 404]
 
     # another project of the org: the repo is taken, and its ids are not ours
     other = _project(client, tmp, "other")
@@ -194,8 +198,6 @@ def test_a_project_moved_to_another_org_after_the_access_check_is_not_shown(
     monkeypatch,
 ):
     """An overwrite import can move a project between authorization and the read."""
-    from server.routes import projects as projects_mod
-
     client, tmp = api
     pid = _project(client, tmp, "app")
     client.post(f"/api/projects/{pid}/repositories", json={"url": R1}, headers=ALICE)

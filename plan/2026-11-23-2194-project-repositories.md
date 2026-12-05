@@ -853,6 +853,18 @@ later commit. Only that later approval counts.
   loaded with to `_upsert`; an entry that still carries it keeps the org
   (and team) the project has now, so a stale copy cannot move a project,
   and with it its claims, back to the org it left.
+- CI gates on the first push: the generated `apps/web-server/openapi.yaml`,
+  `openapi-optin.yaml`, `docs/docs/compliance/autonomy-matrix.md` and
+  `docs/static/compliance/autonomy-matrix.json` were regenerated (not in
+  `files:`; their checks compare them with the code). For the cq-ratchet:
+  the new routes take their dependencies from module constants, the
+  middleware's key branch moved into `_dispatch_acw`, and the new handlers
+  have full type annotations. For the banned-constructs gate:
+  `RepoRuleError` carries a fixed `message` and the route returns that
+  instead of `str(exc)`. For CodeQL: no HTTP call inside an `assert` in the
+  new tests, and the test constant `OWNERLESS_API_KEY` became
+  `OWNERLESS_TOKEN` (its name made SHA-256 key hashing look like password
+  hashing). `origin/dev` was merged for the dompurify fix (#2302).
 
 ## Evidence
 

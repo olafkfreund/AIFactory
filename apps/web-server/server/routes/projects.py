@@ -407,7 +407,7 @@ def analyze_project(path: str) -> dict:
 _REPO_TAKEN = "Repository already belongs to another project in this organization"
 
 
-def _repo_response(repo: dict) -> dict:
+def _repo_response(repo: dict[str, Any]) -> dict[str, Any]:
     return {
         "id": repo["id"],
         "provider": repo["provider"],
@@ -943,7 +943,9 @@ async def add_project(  # noqa: PLR0912, PLR0915 - one flow: clone or local, the
     return response
 
 
-def _still_in_org(projects: dict, project_id: str, access: ProjectAccess) -> bool:
+def _still_in_org(
+    projects: dict[str, Any], project_id: str, access: ProjectAccess
+) -> bool:
     """The project as loaded now is still in the org the caller was authorized in.
 
     An overwrite import can move a project between the access check and this
@@ -1078,11 +1080,13 @@ def _repo_error(exc: Exception) -> HTTPException:
     if isinstance(exc, RepoClaimConflictError):
         return HTTPException(status.HTTP_409_CONFLICT, detail=_REPO_TAKEN)
     if isinstance(exc, RepoRuleError):
-        return HTTPException(status.HTTP_409_CONFLICT, detail=str(exc))
+        return HTTPException(status.HTTP_409_CONFLICT, detail=exc.message)
     return HTTPException(status.HTTP_404_NOT_FOUND, detail="Repository not found")
 
 
 _REPO_ERRORS = (RepoClaimConflictError, RepoRuleError, LookupError)
+_REPO_VIEWER = Depends(require_project_access("viewer"))
+_REPO_ADMIN = Depends(require_project_access("admin"))
 
 
 def _human_id(principal: dict[str, object]) -> str | None:
@@ -1098,9 +1102,12 @@ def _human_id(principal: dict[str, object]) -> str | None:
 
 
 async def _audit_repo_change(
-    db: AsyncSession, access: ProjectAccess, action: str, repo: dict
+    db: AsyncSession, access: ProjectAccess, action: str, repo: dict[str, Any]
 ) -> None:
-    details = {"project_id": access.project_id, "match_key": repo["match_key"]}
+    details: dict[str, Any] = {
+        "project_id": access.project_id,
+        "match_key": repo["match_key"],
+    }
     if access.principal.get("api_key_id"):
         details["api_key_id"] = access.principal["api_key_id"]
     await log_audit_event(
@@ -1118,8 +1125,8 @@ async def _audit_repo_change(
 @router.get("/{project_id}/repositories")
 async def list_project_repositories(
     project_id: str,
-    _access: ProjectAccess = Depends(require_project_access("viewer")),
-) -> list[dict]:
+    _access: ProjectAccess = _REPO_VIEWER,
+) -> list[dict[str, Any]]:
     repos = await alist_repositories(project_id, org_id=_access.org_id)
     return [_repo_response(r) for r in repos]
 
@@ -1129,8 +1136,8 @@ async def add_project_repository(
     project_id: str,
     body: RepositoryCreate,
     db: AsyncSession = _DB_DEP,
-    _access: ProjectAccess = Depends(require_project_access("admin")),
-) -> dict:
+    _access: ProjectAccess = _REPO_ADMIN,
+) -> dict[str, Any]:
     # userinfo is refused: a credential typed here is never stored
     ref = parse_repo_ref(body.url, provider_hint=body.provider)
     if ref is None:
@@ -1158,8 +1165,8 @@ async def update_project_repository(
     repo_id: str,
     body: RepositoryUpdate,
     db: AsyncSession = _DB_DEP,
-    _access: ProjectAccess = Depends(require_project_access("admin")),
-) -> dict:
+    _access: ProjectAccess = _REPO_ADMIN,
+) -> dict[str, Any]:
     try:
         repo = await aupdate_repository(
             project_id,
@@ -1180,8 +1187,8 @@ async def set_primary_project_repository(
     project_id: str,
     repo_id: str,
     db: AsyncSession = _DB_DEP,
-    _access: ProjectAccess = Depends(require_project_access("admin")),
-) -> dict:
+    _access: ProjectAccess = _REPO_ADMIN,
+) -> dict[str, Any]:
     try:
         repo = await aset_primary_repository(project_id, repo_id, org_id=_access.org_id)
     except _REPO_ERRORS as e:
@@ -1197,7 +1204,7 @@ async def remove_project_repository(
     project_id: str,
     repo_id: str,
     db: AsyncSession = _DB_DEP,
-    _access: ProjectAccess = Depends(require_project_access("admin")),
+    _access: ProjectAccess = _REPO_ADMIN,
 ) -> None:
     try:
         repo = await aremove_repository(project_id, repo_id, org_id=_access.org_id)

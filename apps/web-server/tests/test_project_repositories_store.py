@@ -1,13 +1,12 @@
 """Repositories of a project in the registry store (#2194)."""
 # mypy: ignore-errors
 
-# ruff: noqa: S108, S608, PLC0415 - fake /tmp paths and inline SQL in test setup
+# ruff: noqa: S108 - fake /tmp paths in test setup
 
 from __future__ import annotations
 
 import asyncio
 import json
-import os
 import subprocess
 from pathlib import Path
 
@@ -346,9 +345,9 @@ def test_backfill_oldest_wins_and_runs_once(monkeypatch):
 
 
 def test_a_new_local_project_takes_its_repo_from_the_git_remote(tmp_path):
-    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
-    subprocess.run(
-        [
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)  # noqa: S603, S607
+    subprocess.run(  # noqa: S603
+        [  # noqa: S607
             "git",
             "-C",
             str(tmp_path),
@@ -433,7 +432,7 @@ def test_repositories_stay_out_of_the_settings_blob_and_exports(tmp_path):
     rows = json.loads(repos.read_text())
     assert rows["b"][0]["match_key"] == "github.com/owner/two"
     assert rows["b"][0]["active_claim"] is None
-    assert oct(os.stat(repos).st_mode & 0o777) == "0o600"
+    assert oct(repos.stat().st_mode & 0o777) == "0o600"
 
 
 def test_an_identity_wider_than_its_column_is_not_stored():

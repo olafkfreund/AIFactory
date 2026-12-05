@@ -48,9 +48,9 @@ from functools import lru_cache
 
 from fastapi import Request, WebSocket, status
 from jose import JWTError, jwt
-from starlette.middleware.base import BaseHTTPMiddleware
+from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoint
 from starlette.requests import HTTPConnection
-from starlette.responses import JSONResponse
+from starlette.responses import JSONResponse, Response
 
 from .config import get_settings
 from .services import audit_siem
@@ -298,6 +298,33 @@ class TokenAuthMiddleware(BaseHTTPMiddleware):
         "/api/mcp-stdio/",
     )
 
+    async def _dispatch_acw(
+        self, request: Request, call_next: RequestResponseEndpoint, token: str
+    ) -> Response | None:
+        """Strategy 3: the response for a valid ``acw_`` key, else ``None``."""
+        try:
+            from .mcp_remote.auth import (
+                authenticate_rest_or_service_key,
+                is_service_key,
+            )
+
+            key = await authenticate_rest_or_service_key(f"Bearer {token}")
+            # A service key (#2194) reaches the registry read and no other
+            # route: refused here, before any handler or dependency runs.
+            if is_service_key(key.user_id, key.scopes) and not (
+                request.method == "GET"
+                and _SERVICE_KEY_PATH.fullmatch(request.url.path)
+            ):
+                return JSONResponse(
+                    {"error": "Forbidden"},
+                    status_code=status.HTTP_403_FORBIDDEN,
+                )
+            request.state.user = _acw_principal(key)
+            return await call_next(request)
+        except Exception:
+            # Unknown/disabled/expired acw_ key → fall through to 401.
+            return None
+
     async def dispatch(self, request: Request, call_next):
         path = request.url.path
         auth_header = request.headers.get("Authorization")
@@ -392,27 +419,9 @@ class TokenAuthMiddleware(BaseHTTPMiddleware):
         # own scoped token, not just the stdio-MCP proxy path. Gated on the
         # ``acw_`` prefix so JWT/legacy tokens never incur the DB lookup.
         if token.startswith("acw_"):
-            try:
-                from .mcp_remote.auth import (
-                    authenticate_rest_or_service_key as _authenticate_acw,
-                )
-                from .mcp_remote.auth import is_service_key as _is_service_key
-
-                key = await _authenticate_acw(f"Bearer {token}")
-                # A service key (#2194) reaches the registry read and no other
-                # route: refused here, before any handler or dependency runs.
-                if _is_service_key(key.user_id, key.scopes) and not (
-                    request.method == "GET" and _SERVICE_KEY_PATH.fullmatch(path)
-                ):
-                    return JSONResponse(
-                        {"error": "Forbidden"},
-                        status_code=status.HTTP_403_FORBIDDEN,
-                    )
-                request.state.user = _acw_principal(key)
-                return await call_next(request)
-            except Exception:
-                # Unknown/disabled/expired acw_ key → fall through to 401.
-                pass
+            response = await self._dispatch_acw(request, call_next, token)
+            if response is not None:
+                return response
 
         # Neither JWT, legacy token, nor a valid acw_ key matched. A credential
         # was presented and rejected — record it (Factory#313). Fail-safe.
