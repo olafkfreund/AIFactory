@@ -43,7 +43,11 @@ the file has moved; other teams edit `pr_endgame.py` in this wave.
   `github` and `gitlab`. For `gitlab`: `auto_merge = False`, the existing
   adopted-handoff check runs unchanged, then a new `_run_gitlab_endgame` takes
   over BEFORE `_split_repo`. The GitLab path runs **no subprocess**: no `gh`,
-  no `git`. The build already pushed the branch.
+  no `git`. Scope limit: only branches already on the remote (the
+  kubejob/packed build pushes; an adopted MR always has one). A co-mounted
+  build without `WORKSPACE_URI` and without a TFactory handoff does not push:
+  for such a GitLab task no MR is opened and the result is `create_pr_error`.
+  Pushing from the control plane is a follow-up.
 - D2. All GitLab calls go through
   `_get_project_provider(project_id, repo_ref=f"gitlab:{repo}")` and use only
   methods the vendored provider already has: `api_get`, `api_post`,
@@ -67,7 +71,7 @@ the file has moved; other teams edit `pr_endgame.py` in this wave.
 - D5. Non-adopted GitLab task: open a draft MR with
   `create_pr(..., draft=True)`; on failure accept an existing MR only when
   exactly one open MR matches the source branch, the base and the same
-  project; an unreadable head returns `head_unavailable`; an `expected_head`
+  project and it is a draft; an unreadable head returns `head_unavailable`; an `expected_head`
   mismatch returns `head_mismatch`. `on_pr_opened` and the Copilot request
   are not called. `send_pr_attach` gets `gitlab:<path>`.
 - D5a. The completion preflight (`completion_orchestration.py:369-389`,
@@ -180,8 +184,9 @@ them; keep the diff to this plan's `files:`.
      (l) recovery: `create_pr` raises. With one matching open MR
      (`source_branch`, `target_branch == base`,
      `source_project_id == target_project_id`) the flow continues with its
-     `iid`; with two matches, or one whose `target_branch` differs, the result
-     is `{"ok": False, "reason": "create_pr_error"}`; with `api_get` on the new
+     `iid` (the fake MR is a draft); with two matches, one whose
+     `target_branch` differs, or one that is not a draft, the result is
+     `{"ok": False, "reason": "create_pr_error"}` and no note is posted; with `api_get` on the new
      MR raising, `{"ok": False, "reason": "head_unavailable"}`.
      (m) completion path: copy the scaffold of
      `test_qa_gate.py:590-680` (`test_completion_endgame_marker_skipped_on_failure_and_runs_later`,
@@ -326,9 +331,12 @@ them; keep the diff to this plan's `files:`.
         `except Exception`: look up
         `await client.api_get(f"/api/v4/projects/{pid}/merge_requests", {"source_branch": branch, "target_branch": base, "state": "opened"})`
         and keep only entries that are dicts with `source_branch == branch`,
-        `target_branch == base` and
-        `source_project_id == target_project_id` (do not trust the server-side
-        filter alone). Exactly ONE such entry: use its `iid`. Zero, more than
+        `target_branch == base`,
+        `source_project_id == target_project_id` and
+        `draft or work_in_progress` truthy (do not trust the server-side
+        filter alone; an MR somebody already marked ready is not adopted,
+        because a held verdict must leave a draft). Exactly ONE such entry:
+        use its `iid`. Zero, more than
         one, or a failed lookup: return
         `{"ok": False, "reason": "create_pr_error", "error": str(exc)[:300]}`.
         `iid` must be a positive `int`, else `{"ok": False, "reason": "pr_not_created"}`.
@@ -562,7 +570,8 @@ them; keep the diff to this plan's `files:`.
    No cluster action by this team.
 2. Open follow-up issues if they do not exist: TFactory GitLab checkout and
    verdict posting; PFactory `/approve` MR notes using the exact-member
-   lookup; hub provider MR-before-issue fallthrough.
+   lookup; hub provider MR-before-issue fallthrough; branch push for
+   co-mounted GitLab builds with a GitLab-safe credential environment.
 
 ## Tests
 
@@ -613,6 +622,21 @@ NOT READY, 6 findings, all checked against the code by the designer.
   independence. Fixed: tests (i) and (j).
 - F6 CONFIRMED: step 6 compared against a possibly stale hub worktree. Fixed:
   the tree is materialized at `$NEW` with `git archive`.
+
+Round 2 (final): NOT READY, 2 findings; F1, F2, F3, F5, F6 fixes confirmed
+complete by the reviewer.
+
+- R2-1 [blocker] CONFIRMED: a co-mounted build without `WORKSPACE_URI` and
+  without a TFactory handoff does not push its branch
+  (`apps/backend/core/workspace_fetch.py:183`), so `create_pr` has no source
+  branch. Resolved by the option the reviewer offered: the plan and spec are
+  explicitly scoped to branches already on the remote; that case returns
+  `create_pr_error`; follow-up listed. Spec amended and re-approved.
+- R2-2 CONFIRMED (F4 incomplete): recovery accepted an MR that was already
+  ready. Fixed: recovery requires a draft; added to test (l).
+
+The round limit (2) is reached; the round 2 fixes were not re-reviewed.
+The diff review checks them.
 
 Reviewer's UNVERIFIED items, still open: the 32-pass baseline (run by the
 designer, not by the reviewer), and live GitLab quick-action behaviour through
