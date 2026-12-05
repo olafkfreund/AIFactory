@@ -1,5 +1,5 @@
 ---
-status: approved
+status: draft
 issue: 2277
 intent: intent/2026-12-05-2277-scope-check-report.md
 ---
@@ -42,65 +42,73 @@ except the `.hub-sha` lookup Factory already does under `head`.
 
 ### 2. Wrapper: `apps/web-server/server/services/scope_check.py` (new)
 
-One public function, called from `gather_pr_context` in `pr_endgame.py`, which both PR-opening
-paths already call (the completion endgame and the merger sweep):
+One measuring function, called at the two places that are about to open a pull request, each of
+which already knows the commit it will publish:
 
-`check(project_path, spec_dir, spec_id, base, worktree, *, plan_path, approved_head, runner) -> dict`
+`check(spec_dir, spec_id, base, worktree, head, *, plan_path, approved_head, runner) -> dict`
+
+`head` is the commit or ref `create_pr` will push: the `expected_head` SHA both callers resolve
+with `resolve_task_head` (which already picks between a stale `origin/<branch>` and a local branch
+that is ahead, #2586), or `refs/heads/<branch>` when there is none. The check measures that
+commit, in the task worktree, and nothing else. It does not discover a ref of its own.
 
 It never raises. It returns, and writes to `task_metadata.json` under the key `scopeCheck`:
 
 ```json
-{"policy": "report", "declared": true, "measured": true, "dependencies_checked": false,
- "plan_ref": "none", "blocked": false,
+{"policy": "report", "head": "<sha or ref>", "declared": true, "measured": true,
+ "dependencies_checked": false, "plan_ref": "none", "blocked": false,
  "findings": [{"rule": "out-of-plan", "path": "src/other.py"}]}
 ```
 
 Steps:
 
 1. Read `spec_dir/implementation_plan.json` (missing or invalid: treated as `{}`).
-2. Find the work ref the same way the path-risk floor does (`pr_endgame.py:300`):
-   `cli.workspace_commands._discover_pushed_ref(project_path, spec_id)`; when it returns a ref, git
-   runs in `project_path` against that ref, otherwise in `worktree` against `HEAD`. This covers the
-   kubejob path, where the control-plane worktree stays on the base branch (#1089).
-3. Read the plan text when `plan_path` is given: `git show <ref>:<plan_path>`, where `<ref>` is
-   `approved_head` when it is a 40-hex string (`plan_ref: "approved"`), otherwise the work ref
-   (`plan_ref: "head"`). A failed read means no plan text (`plan_ref: "none"`).
-4. `scope = declared_scope(plan, plan_text)`. When `scope.files is None`: record
-   `declared: false`, run no diff, stop.
-5. Changed paths: `git diff --no-ext-diff --no-textconv --name-status -M -z origin/<base>...<ref>`
-   through `changed_paths`. For each changed path under `.github/workflows/` or `.github/actions/`
-   one more `git diff --no-ext-diff --no-textconv origin/<base>...<ref> -- <path>` supplies the
-   `diffs` mapping `dependency_paths` requires. Any failed git call: record `measured: false`,
-   stop.
-6. `findings_for_scope(scope, changed, diffs, Path(git cwd), slug,
-   check_dependencies=plan_text is not None)`. `slug` is the stem of `plan_path`, or `spec_id`
-   when there is none.
-7. `blocked` is true only when the policy is `block` and there is at least one finding, or the
-   policy is `block`, a scope is declared and the diff could not be measured (fail closed, as the
+2. Read the plan text when `plan_path` is given: `git show <ref>:<plan_path>`, where `<ref>` is
+   `approved_head` when it is a 40-hex string (`plan_ref: "approved"`), otherwise `head`
+   (`plan_ref: "head"`). A failed or unparseable read means no plan text (`plan_ref: "none"`).
+3. `scope = declared_scope(plan, plan_text)`. When `scope.files is None`: `declared: false`, no
+   diff is run.
+4. Changed paths: `git diff --no-ext-diff --no-textconv --name-status -M -z origin/<base>...<head>`
+   through `changed_paths`. When the dependency rule applies, each changed path under
+   `.github/workflows/` or `.github/actions/` gets one more
+   `git diff --no-ext-diff --no-textconv origin/<base>...<head> -- <path>` for the `diffs` mapping
+   `dependency_paths` requires. Any failed git call, timeout or decoding error:
+   `measured: false`.
+5. `findings_for_scope(scope, changed, diffs, worktree, slug,
+   check_dependencies=plan_text is not None)`. `slug` is the stem of `plan_path`, or `spec_id`.
+6. `blocked` is computed last, after any error has been caught: true when the policy is `block`,
+   a scope is declared, and there is a finding or the diff was not measured (fail closed, as the
    path-risk floor does).
-8. Log one line with the spec id (through `sanitize_log`), the policy and the counts per rule. No
+7. The result is written with the existing atomic writer (`core.file_utils.write_json_atomic`)
+   and only when `task_metadata.json` already holds an object.
+8. One log line with the spec id (through `sanitize_log`), the policy and the counts per rule. No
    path goes to the log.
 
-`plan_path` and `approved_head` come from `requirements.json` → `provenance`, which
-`gather_pr_context` already reads. `plan_path` is the `plan` entry of `source_artifacts`, validated
-by the existing `_ARTIFACT_PATH` rule; `_artifact_lines` is split so the validated paths are
-available as a mapping and the PR-body lines are built from it.
+`plan_path` and `approved_head` come from `requirements.json` → `provenance`. `plan_path` is the
+`plan` entry of `source_artifacts`, validated by the existing `_ARTIFACT_PATH` rule;
+`_artifact_lines` in `pr_endgame.py` is split so the validated paths are available as a mapping.
+A small `run_scope_check(spec_dir, spec_id, base, worktree, head, runner)` in `pr_endgame.py`
+reads the provenance and calls `scope_check.check`, so both callers pass the same inputs.
 
 ### 3. Call sites
 
-- `gather_pr_context` (`pr_endgame.py:1986`): calls `scope_check.check` after
-  `apply_path_risk_floor` and returns the result as `ctx["scope_check"]`.
+Measurement happens only where a PR is about to be created or observed, never in
+`gather_pr_context`: that function also runs for dry-run sweeps and for tasks whose PR is already
+open, and a second measurement would overwrite the record behind a published PR.
+
+- `run_pr_endgame` (`pr_endgame.py:2346`): calls `run_scope_check` with
+  `expected_head or f"refs/heads/{branch}"` once, before the adopted-PR branch. For an adopted PR
+  the result is only recorded. Otherwise, just before `create_pr`: when `blocked`, log and return
+  `{"ok": False, "reason": "out_of_scope", "findings": <count>}`; else append `scope_note` to the
+  body.
+- `merger.py` (sweep): after the head is resolved and after the `dry_run` return, calls
+  `pe.run_scope_check` with `head_sha`; `raise _SkipTask("out_of_scope")` when `blocked`, else
+  appends `scope_note` to its own body. The merger returns `already_open` before this point when
+  the endgame has opened the PR, so one PR gets one measurement.
 - `scope_note(result) -> str` in `scope_check.py`: empty when there are no findings; otherwise a
   `**Scope check (<policy>)**` section listing at most 50 findings as `` - <rule>: `<path>` ``,
   with backticks and control characters removed from the path and a `… and N more` line.
-- `run_pr_endgame` (`pr_endgame.py:2346`): new keyword `scope_check: Mapping[str, object] | None =
-  None`. Just before `create_pr`: when `blocked`, log and return
-  `{"ok": False, "reason": "out_of_scope", "findings": <count>}`; otherwise append `scope_note` to
-  the body. The adopted-PR branch above it is not changed: the PR already exists, so the result is
-  only recorded.
-- `completion_orchestration.py:641`: passes `scope_check=ctx.get("scope_check")`.
-- `merger.py` (sweep, near line 425): `raise _SkipTask("out_of_scope")` when `blocked`, and
-  appends `scope_note` to its own body.
+- `gather_pr_context` and `completion_orchestration.py` are not changed.
 - `docs/docs/environment-reference.md`: one row for `AIFACTORY_SCOPE_POLICY`.
 
 ### Decisions carried from the intent
@@ -119,10 +127,14 @@ available as a mapping and the PR-body lines are built from it.
 - Check after each subtask: a file left for a later subtask is a false finding, it needs changes
   in the wave engine that other teams are editing, and the issue asks for measurement first.
 - Vendor Factory's two scripts unchanged (as `ruff.toml` does for hub files): the approval checker
-  is 500+ lines AIFactory has no use for, and its approval rules would look enforced here.
-- Reuse `cli.workspace_commands._get_changed_files_from_git` for the diff: it returns
-  `--name-only`, so the old side of a rename is lost and there is no per-file diff for the
-  workflow pin rule. Only its ref discovery is reused.
+  is about 440 lines AIFactory has no use for, and its approval rules would look enforced here.
+- Reuse `cli.workspace_commands._get_changed_files_from_git` and its pushed-ref discovery, as the
+  path-risk floor does: it returns `--name-only`, so the old side of a rename is lost and there is
+  no per-file diff for the workflow pin rule; and its discovery prefers a cached `origin` ref,
+  which on the co-mount path can sit at the base while the local branch holds the work (#2586).
+  The check would then pass a commit that is not the one published.
+- Measure in `gather_pr_context`: it runs again in the merger after a successful endgame and in
+  dry-run sweeps, so the record would be rewritten and a dry run would write.
 - Build a synthetic plan text from the subtask lists and call `scope_findings`: quoting a path
   into YAML-like text and parsing it back is more fragile than passing a `Scope`.
 - Put the code in `pr_endgame.py`: the file is 2,600 lines and several teams are editing it this
@@ -143,13 +155,14 @@ available as a mapping and the PR-body lines are built from it.
 - A plan read from the build's own head (`plan_ref: "head"`) can be widened by the build. It is
   recorded, not prevented. It must be settled before `block` is the default.
 - Deviation sections widen scope and are not covered by any digest in AIFactory.
-- An adopted branch whose name does not end in the spec id is diffed from the control-plane
-  worktree's `HEAD`, as the path-risk floor is. On the kubejob path that can be the base branch,
-  which gives an empty diff: recorded as measured with no findings. Known limit, shared with #1089.
-- `.hub-sha` lookups read the working tree at the git cwd, not the work ref. On the kubejob path a
+- When no head SHA was resolved, the check measures `refs/heads/<branch>` in the worktree, which
+  is what `create_pr` pushes in that case. On the kubejob path that local ref may not exist yet:
+  recorded as `measured: false`.
+- An adopted PR is recorded but never blocked: AIFactory did not open it and cannot withhold it.
+- `.hub-sha` lookups read the working tree of the task worktree, not the measured commit. On the kubejob path a
   vendored directory added by the build itself is not seen as vendored.
-- Extra git calls on every `gather_pr_context`, including each merger sweep: one `for-each-ref`,
-  one `diff`, at most one `show`, and one `diff` per changed workflow file.
+- Extra git calls once per PR opened: one `diff`, at most one `show`, and one `diff` per changed
+  workflow file.
 - `block` mode has unit tests only. Nobody should set it before the report data is read.
 - The formatter here uses line length 88 and Factory uses 100, so the port is not byte-identical
   and later Factory fixes must be ported by hand.
@@ -161,9 +174,11 @@ available as a mapping and the PR-body lines are built from it.
   policy resolver (unset, typo, `block`, mixed case).
 - `apps/backend/.venv/bin/pytest apps/web-server/tests/test_scope_check.py -q`: report mode returns
   findings, records `scopeCheck` and does not block; `block` sets `blocked`; an undeclared scope
-  runs no diff; a failed diff is `measured: false` and blocks only under `block`; the PR-body note
-  escapes paths and caps the list; `run_pr_endgame` still calls `create_pr` in report mode with
-  findings and returns `out_of_scope` without calling it when blocked.
+  runs no diff; a failed diff or a raising runner is `measured: false` and blocks only under
+  `block`; the diff is taken against the head it was given; the PR-body note escapes paths and
+  caps the list; `run_pr_endgame` still calls `create_pr` in report mode with findings, returns
+  `out_of_scope` with the count without calling it when blocked, and lets an adopted PR through;
+  the merger skips when blocked, adds the note in report mode, and writes nothing on a dry run.
 - The existing PR-endgame and merger tests still pass:
   `apps/backend/.venv/bin/pytest apps/web-server/tests/test_pr_endgame.py
   apps/web-server/tests/test_pr_endgame_path_risk_floor.py apps/web-server/tests/test_merger.py -q`.
