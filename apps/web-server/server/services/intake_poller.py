@@ -7,8 +7,12 @@ the web-server lifespan.
 
 Env-gated and **off by default**:
   AIFACTORY_INTAKE_POLLER   "true" to enable (default off).
-  AIFACTORY_INTAKE_REPOS    JSON list of
+  AIFACTORY_INTAKE_REPOS    DEPRECATED. JSON list of
       {"provider","repo","project_id"[,"change_mode"][,"base_branch"]}.
+      Onboard a GitHub repo with a ``.factory.yml`` on its default branch
+      instead (#2174); discovery runs every 5 minutes and on a webhook.
+  AIFACTORY_INTAKE_WEBHOOK_SECRET  HMAC secret for POST /api/intake/webhook/github
+      (404 when unset); it only asks for an early re-discovery.
   AIFACTORY_INTAKE_INTERVAL_S   poll interval seconds (default 30).
   AIFACTORY_URL                 base URL for the /api/tasks/from-issue route.
   PFACTORY_INGEST_URL           PFactory ingest endpoint for hard-tier routing.

@@ -345,7 +345,8 @@ Read in `apps/web-server/server/services/intake_poller.py`,
 | Variable | Default | Required | Purpose |
 |----------|---------|----------|---------|
 | `AIFACTORY_INTAKE_POLLER` | off | no | Enable the background issue-intake poller. |
-| `AIFACTORY_INTAKE_REPOS` | `""` | conditional | Comma-separated repos the poller watches. |
+| `AIFACTORY_INTAKE_REPOS` | `""` | no | Deprecated (logs a warning). Onboard a GitHub repo with a `.factory.yml` on its default branch instead; discovery wins for a repo in both. |
+| `AIFACTORY_INTAKE_WEBHOOK_SECRET` | unset | no | HMAC-SHA256 secret for `POST /api/intake/webhook/github` (`X-Hub-Signature-256`). Unset means the route is 404. A signed `installation`, `installation_repositories` or default-branch `push` touching `.factory.yml` triggers an early re-discovery. |
 | `AIFACTORY_INTAKE_INTERVAL_S` | `30` | no | Poll interval (min 5s). |
 | `AIFACTORY_INTAKE_REQUEUE_AFTER_S` | `600` | no | Requeue a stuck in-flight issue after N seconds (min 60). |
 | `AIFACTORY_INTAKE_DB` | (data dir) | no | Override the processed-issue store path (`intake/processed_store.py`). |
