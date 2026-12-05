@@ -718,3 +718,164 @@ def test_resolve_keeps_claims_after_the_env_variable_is_removed(monkeypatch, tmp
     assert cfg.repo == "O/R"
     assert processed_store.claimed_at(cfg.repo, 7) is not None
     assert processed_store.mark_processed(cfg.repo, 7) is False  # not routed twice
+
+
+# --- #2174 step 4: background discovery in poller_loop ---
+
+
+def _loop_env(monkeypatch, *, until, seen=None):
+    """Run-ready loop fixtures: no env repos, a poll_once that stops at `until`."""
+    monkeypatch.delenv("AIFACTORY_INTAKE_REPOS", raising=False)
+    stop, polls = asyncio.Event(), []
+
+    def fake_poll_once(repos, deps):
+        polls.append(list(repos))
+        if until(polls):
+            stop.set()
+        return {"routed": 0, "failed": 0}
+
+    monkeypatch.setattr(ip, "poll_once", fake_poll_once)
+    return stop, polls
+
+
+def _run_loop(stop):
+    return ip.poller_loop(interval=0.01, stop=stop, deps=object())
+
+
+@pytest.mark.asyncio
+async def test_loop_discovers_through_the_real_resolver(monkeypatch):
+    stop, polls = _loop_env(monkeypatch, until=lambda p: any(p))
+    monkeypatch.setattr(
+        project_registry, "load_projects", lambda: _projects(p="github.com/o/r")
+    )
+    fake = _FakeGitHub([_entry()], _blob())
+    monkeypatch.setattr(ip, "_provider_for", lambda cfg: fake)
+    monkeypatch.setattr(processed_store, "repo_spelling", lambda repo: None)
+    await asyncio.wait_for(_run_loop(stop), 10)
+    cfg = next(p for p in polls if p)[0]
+    assert (cfg.provider, cfg.repo, cfg.change_mode, cfg.base_branch) == (
+        "github", "o/r", "migration", "dev"
+    )
+
+
+@pytest.mark.asyncio
+async def test_loop_onboards_a_repo_added_later(monkeypatch):
+    stop, polls = _loop_env(monkeypatch, until=lambda p: any(p))
+    monkeypatch.setattr(ip, "_DISCOVERY_TTL_S", 0)
+    calls = {"n": 0}
+
+    def projects():
+        calls["n"] += 1
+        return {} if calls["n"] == 1 else _projects(p="github.com/o/r")
+
+    monkeypatch.setattr(project_registry, "load_projects", projects)
+    monkeypatch.setattr(ip, "_read_factory_yml", lambda cfg: VALID_YML)
+    monkeypatch.setattr(processed_store, "repo_spelling", lambda repo: None)
+    await asyncio.wait_for(_run_loop(stop), 10)
+    assert polls[0] == [] and polls[-1][0].repo == "o/r"
+
+
+@pytest.mark.asyncio
+async def test_loop_request_refresh_starts_another_pass(monkeypatch):
+    stop, polls = _loop_env(monkeypatch, until=lambda p: len(p) >= 6)
+    runs = []
+    monkeypatch.setattr(
+        ip, "resolve_repo_configs", lambda env, prev: runs.append(1) or []
+    )
+    task = asyncio.create_task(_run_loop(stop))
+    while not runs:
+        await asyncio.sleep(0.005)
+    ip.request_refresh()
+    await asyncio.wait_for(task, 10)
+    assert len(runs) == 2 and not ip._refresh_requested.is_set()
+
+
+@pytest.mark.asyncio
+async def test_loop_runs_one_pass_at_a_time_and_keeps_polling(monkeypatch):
+    stop, polls = _loop_env(monkeypatch, until=lambda p: len(p) >= 5)
+    monkeypatch.setattr(ip, "_DISCOVERY_TTL_S", 0)
+    gate, runs = threading.Event(), []
+
+    def blocked(env, prev):
+        runs.append(1)
+        gate.wait(10)
+        return []
+
+    monkeypatch.setattr(ip, "resolve_repo_configs", blocked)
+    try:
+        task = asyncio.create_task(_run_loop(stop))
+        while len(polls) < 5:
+            ip.request_refresh()
+            await asyncio.sleep(0.005)
+        await asyncio.wait_for(task, 10)
+    finally:
+        gate.set()
+    assert len(runs) == 1 and len(polls) >= 5
+
+
+@pytest.mark.asyncio
+async def test_loop_keeps_the_previous_list_when_a_pass_fails(monkeypatch):
+    stop, polls = _loop_env(monkeypatch, until=lambda p: len(p) >= 4)
+    monkeypatch.setattr(ip, "_DISCOVERY_TTL_S", 0)
+    keep = ip.RepoConfig(provider="github", repo="env/r", project_id="e")
+    monkeypatch.setenv("AIFACTORY_INTAKE_REPOS", '[{"provider":"github","repo":"env/r","project_id":"e"}]')
+
+    def boom(env, prev):
+        raise RuntimeError("down")
+
+    monkeypatch.setattr(ip, "resolve_repo_configs", boom)
+    await asyncio.wait_for(_run_loop(stop), 10)
+    assert all(p == [keep] for p in polls)
+
+
+@pytest.mark.asyncio
+async def test_loop_warns_once_about_the_env_variable(monkeypatch, caplog):
+    stop, polls = _loop_env(monkeypatch, until=lambda p: len(p) >= 3)
+    monkeypatch.setenv("AIFACTORY_INTAKE_REPOS", '[{"provider":"github","repo":"env/r","project_id":"e"}]')
+    monkeypatch.setattr(ip, "_DISCOVERY_TTL_S", 0)
+    monkeypatch.setattr(ip, "resolve_repo_configs", lambda env, prev: ip.merge_repo_configs([], env))
+    with caplog.at_level(logging.WARNING):
+        await asyncio.wait_for(_run_loop(stop), 10)
+    assert polls[0][0].repo == "env/r"
+    assert sum("deprecated" in r.getMessage() for r in caplog.records) == 1
+
+
+@pytest.mark.asyncio
+async def test_loop_with_injected_repos_never_discovers(monkeypatch):
+    stop, polls = _loop_env(monkeypatch, until=lambda p: len(p) >= 2)
+
+    def boom(*a):
+        raise AssertionError("discovery must not run")
+
+    monkeypatch.setattr(ip, "resolve_repo_configs", boom)
+    sentinel = object()
+    await ip.poller_loop(interval=0.01, stop=stop, deps=object(), repos=[sentinel])
+    assert polls[0] == [sentinel]
+
+
+@pytest.mark.asyncio
+async def test_loop_restart_beside_a_blocked_pass(monkeypatch, caplog):
+    gate, entered = threading.Event(), []
+
+    def blocked(cfg):
+        entered.append(1)
+        gate.wait(10)
+        return None
+
+    monkeypatch.setattr(project_registry, "load_projects", lambda: _projects(p="github.com/o/r"))
+    monkeypatch.setattr(ip, "_read_factory_yml", blocked)
+    stop1, _ = _loop_env(monkeypatch, until=lambda p: False)
+    try:
+        t1 = asyncio.create_task(_run_loop(stop1))
+        while not entered:
+            await asyncio.sleep(0.005)
+        t1.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await t1
+        stop2, polls2 = _loop_env(monkeypatch, until=lambda p: len(p) >= 2)
+        with caplog.at_level(logging.WARNING):
+            await asyncio.wait_for(_run_loop(stop2), 10)
+    finally:
+        gate.set()
+    assert len(entered) == 1 and polls2
+    assert sum("intake discovery failed" in r.getMessage() for r in caplog.records) == 1

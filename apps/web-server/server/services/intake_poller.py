@@ -25,6 +25,7 @@ import os
 import re
 import sys
 import threading
+import time
 from pathlib import Path
 
 # Backend seams (intake.poller, providers) — mirror execution.py's path shim.
@@ -56,6 +57,7 @@ __all__ = [
     "interval_s",
     "build_deps",
     "poller_loop",
+    "request_refresh",
 ]
 
 
@@ -359,6 +361,15 @@ def _read_factory_yml(cfg: RepoConfig) -> str | None:
     return _run_async(_go())
 
 
+_DISCOVERY_TTL_S = 300.0
+_refresh_requested = threading.Event()
+
+
+def request_refresh() -> None:
+    """Ask the poller to re-discover repos on its next tick (thread-safe)."""
+    _refresh_requested.set()
+
+
 def resolve_repo_configs(env_repos, previous=()) -> list[RepoConfig]:
     """One discovery pass: registry projects, their files, merged with the env.
 
@@ -651,7 +662,16 @@ async def poller_loop(
 
     stop = stop or asyncio.Event()
     deps = deps or build_deps()
-    repos = repos if repos is not None else load_repo_configs()
+    discover = repos is None
+    env_repos = load_repo_configs() if discover else []
+    if env_repos:
+        logger.warning(
+            "AIFACTORY_INTAKE_REPOS is deprecated and will be removed in the next "
+            "release; onboard repos with a .factory.yml on their default branch"
+        )
+    repos = list(env_repos) if discover else repos
+    discovery: asyncio.Task | None = None
+    discovery_started: float | None = None
     poll_interval = interval if interval is not None else interval_s()
     # #868: a single poll must not be able to wedge the loop forever. poll_once
     # runs blocking provider/HTTP work (``_fetch_issues`` has no hard timeout of
@@ -671,26 +691,54 @@ async def poller_loop(
         "intake poller started (interval=%.0fs, repos=%d)", poll_interval, len(repos)
     )
     tick = 0
-    while not stop.is_set():
-        tick += 1
-        try:
-            counts = await asyncio.wait_for(
-                asyncio.to_thread(poll_once, repos, deps), timeout=poll_timeout
-            )
-            if counts.get("routed") or counts.get("failed") or counts.get("requeued"):
-                logger.info("intake poll: %s", counts)
-            elif tick % heartbeat_every == 0:
-                logger.info("intake poll heartbeat (idle): %s", counts)
-        except TimeoutError:
-            logger.warning(
-                "intake poll exceeded %.0fs and was abandoned this tick — a "
-                "provider/network call likely hung; continuing to the next tick",
-                poll_timeout,
-            )
-        except Exception:  # noqa: BLE001 — never let the poller die
-            logger.exception("intake poll tick failed (best-effort)")
-        # ponytail: timeout is the normal loop tick, not an error -- it just
-        # means the stop event hasn't fired yet
-        with contextlib.suppress(TimeoutError):
-            await asyncio.wait_for(stop.wait(), timeout=poll_interval)
+    try:
+        while not stop.is_set():
+            if discover:
+                if discovery is not None and discovery.done():
+                    try:
+                        found = discovery.result()
+                    except Exception:  # noqa: BLE001 — discovery must never kill the poller
+                        logger.warning(
+                            "intake discovery failed; keeping %d repos", len(repos), exc_info=True
+                        )
+                    else:
+                        if len(found) != len(repos):
+                            logger.info("intake discovery: %d repos", len(found))
+                        repos = found
+                    discovery = None
+                if discovery is None and (
+                    discovery_started is None
+                    or _refresh_requested.is_set()
+                    or time.monotonic() - discovery_started >= _DISCOVERY_TTL_S
+                ):
+                    _refresh_requested.clear()  # at start: a request during a pass re-runs
+                    discovery_started = time.monotonic()
+                    # One pass at a time, off the loop; polling does not wait for it.
+                    discovery = asyncio.create_task(
+                        asyncio.to_thread(resolve_repo_configs, env_repos, tuple(repos))
+                    )
+            tick += 1
+            try:
+                counts = await asyncio.wait_for(
+                    asyncio.to_thread(poll_once, repos, deps), timeout=poll_timeout
+                )
+                if counts.get("routed") or counts.get("failed") or counts.get("requeued"):
+                    logger.info("intake poll: %s", counts)
+                elif tick % heartbeat_every == 0:
+                    logger.info("intake poll heartbeat (idle): %s", counts)
+            except TimeoutError:
+                logger.warning(
+                    "intake poll exceeded %.0fs and was abandoned this tick — a "
+                    "provider/network call likely hung; continuing to the next tick",
+                    poll_timeout,
+                )
+            except Exception:  # noqa: BLE001 — never let the poller die
+                logger.exception("intake poll tick failed (best-effort)")
+            # ponytail: timeout is the normal loop tick, not an error -- it just
+            # means the stop event hasn't fired yet
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(stop.wait(), timeout=poll_interval)
+    finally:
+        if discovery is not None:
+            discovery.cancel()
     logger.info("intake poller stopped")
