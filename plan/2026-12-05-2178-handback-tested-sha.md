@@ -74,26 +74,38 @@ Line numbers are for `origin/dev` at `34e19b4b`. Run every command from the repo
    - Add the keyword `retry: bool = False` to `apply_correction` after `tested_sha` (`:447`)
      and one line for it in the docstring.
    - `:527`: compute `located` when `tfactory_task_id or tested_sha` (today: only
-     `tfactory_task_id`). Leave `pre_fix_sha` (`:528-530`) as it is.
-   - After `pre_fix_sha` is lower-cased, compute:
+     `tfactory_task_id`). The locator runs git and can raise; with a `tested_sha` an
+     unresolved head must not abort the handback:
 
      ```python
-     stale = bool(
-         tested_sha
-         and located
-         and not retry
-         and pre_fix_sha != located[1].lower()
-         and _head_moved_past(located[0], pre_fix_sha, located[1])
-     )
+     try:
+         located = (
+             _locate_build_commit(spec, spec.name)
+             if tfactory_task_id or tested_sha
+             else None
+         )
+     except (OSError, subprocess.SubprocessError):
+         if not tested_sha:
+             raise  # as today: pre_fix_sha would silently change the receipt key
+         located = None
      ```
 
+     Leave `pre_fix_sha` (`:528-530`) as it is.
    - Split the `if tfactory_task_id:` block (`:532`) in two. The first part keeps only the
      `key = ...` and `reservation = ...` statements. Then add the refusal, then continue the
      rest of the old block, unchanged and at the same indentation, under
-     `if reservation is not None:`:
+     `if reservation is not None:`. The receipt test comes before the git probe, so a replay
+     never runs it:
 
      ```python
-     if stale and not (reservation is not None and reservation.exists()):
+     if (
+         tested_sha
+         and located
+         and not retry
+         and not (reservation is not None and reservation.exists())
+         and pre_fix_sha != located[1].lower()
+         and _head_moved_past(located[0], pre_fix_sha, located[1])
+     ):
          _log.warning(
              "handback REJECTED correlation_key=%s: stale tested SHA", correlation_key
          )
@@ -117,9 +129,15 @@ Line numbers are for `origin/dev` at `34e19b4b`. Run every command from the repo
        `QA_FIX_REQUEST.md`, `handback_received.json` and `handback_receipts/` do not exist.
      - `tested_sha=head` → `started`. Same with `head.upper()` in a fresh spec directory.
      - `tested_sha=old, retry=True` → `started`.
-     - `tested_sha="f" * 40` (unknown to the repository) → `started`.
-     - Replay: patch the locator to return `old`, send `tested_sha=old` (started), patch it to
-       return `head`, send the same request again → `duplicate is True`, not `rejected`.
+     - `tested_sha="f" * 40` (unknown to the repository, git exit 128) → `started`.
+     - Reverse direction (git exit 1): the locator returns `old`, `tested_sha=head` → `started`.
+     - The locator raises `subprocess.TimeoutExpired("git", 1)` and `tested_sha=old` →
+       `started`.
+     - Replay: patch the locator to return `old`, send `tested_sha=old` (started). Write a
+       pending `<receipt>.pushed` file as the test at `:421` does, patch
+       `tfactory_client.send_fix_completed` to record, patch the locator to return `head`
+       and `qa.correction._head_moved_past` to fail the test if called. Send the same
+       request again → `duplicate is True`, not `rejected`, and the callback was delivered.
      - `tested_sha=old` without `tfactory_task_id` → `rejected` and `stale`.
 
    Deps: none
@@ -153,20 +171,24 @@ Line numbers are for `origin/dev` at `34e19b4b`. Run every command from the repo
    `apply_correction` in another test has a fixed signature without `**kw`, add `**_kw` to
    that fake only.
 
-3. `apps/web-server/server/services/pr_endgame.py:919-939` and `:2318-2334`,
+3. `apps/web-server/server/services/pr_endgame.py:919-941` and `:2318-2334`,
    `apps/web-server/tests/test_pr_endgame.py` (after the test at `:644`): detect a head change
    during the ready flip → verify by
    `apps/backend/.venv/bin/pytest apps/web-server/tests/test_pr_endgame.py apps/web-server/tests/test_w2_approved_branch_handoff.py -q -o asyncio_mode=auto`
-   - After `mark_pr_ready` (`:939`) add:
+   - After `mark_pr_ready` (ends at `:941`) add:
 
      ```python
      def mark_pr_draft(
          owner: str, repo: str, pr: int, *, runner: Runner = _default_runner
      ) -> bool:
-         """Convert a PR back to draft (the head moved during the ready flip, #2178)."""
-         return runner(
-             ["gh", "pr", "ready", str(pr), "--repo", f"{owner}/{repo}", "--undo"], None
-         ).ok
+         """Convert a PR back to draft (#2178). Never raises: a failure is False."""
+         try:
+             return runner(
+                 ["gh", "pr", "ready", str(pr), "--repo", f"{owner}/{repo}", "--undo"],
+                 None,
+             ).ok
+         except Exception:  # noqa: BLE001 - the caller must still label needs-human
+             return False
      ```
 
    - In `_finish_adopted_pr` replace the `if ready: ... return` / `break` tail (`:2328-2333`):
@@ -187,15 +209,22 @@ Line numbers are for `origin/dev` at `34e19b4b`. Run every command from the repo
      Control then falls through to the existing `await asyncio.sleep(_POLL_INTERVAL_SECONDS)`.
    - Replace the comment at `:2324` with:
      `# shortcut: GitHub cannot flip on an expected head, so a head change is only detected after the flip (the PR is briefly ready); use a conditional API when one exists.`
-   - Tests, calling `pe._finish_adopted_pr` directly with
-     `monkeypatch.setattr(pe, "_POLL_INTERVAL_SECONDS", 0)`, `pe._adopted_issue_label` patched
-     to record its label, a gate `lambda head: True`, and a runner function that returns the
-     next SHA from a list for `.head.sha` calls and records every argv:
-     - heads `a, a, b, b, b, b` (`a` and `b` are 40-hex) → an argv with `--undo` was seen;
-       the result is `{"pr": ..., "ready": True, "merged": False}`; `pr ready` without
-       `--undo` ran twice; the labels end with `factory:done` exactly once.
-     - the same heads with `--undo` returning `CmdResult(1, "", "no")` → `ready is False`,
-       the last label is `factory:needs-human`, and `factory:done` was never applied.
+   - Tests, calling `pe._finish_adopted_pr` directly. Setup for each: `pe.asyncio.sleep`
+     patched to an async no-op (do not set `_POLL_INTERVAL_SECONDS` to 0: `:2318` divides by
+     it); `pe._pr_head` patched to pop the next value from a list (this replaces the autouse
+     `deadbeef` stand-in, so `None` stays `None`); `pe._adopted_issue_label` patched to record
+     its label; one shared `events` list to which the gate appends `("gate", head)` and the
+     runner function appends `"ready"` or `"undo"` per `gh pr ready` argv. `a` and `b` are
+     40-hex.
+     - heads `a, a, b, b, b, b` → `events == [("gate", a), "ready", "undo", ("gate", b), "ready"]`;
+       the result is `{"pr": ..., "ready": True, "merged": False}`; `factory:done` was
+       applied exactly once.
+     - heads `a, a, None, b, b, b` (unreadable after the flip) → the same `events` and result.
+     - heads `a, a, b` with the runner returning `CmdResult(1, "", "no")` for `--undo` →
+       `ready is False`, the last label is `factory:needs-human`, `factory:done` was never
+       applied.
+     - the same with the runner raising `subprocess.TimeoutExpired("gh", 1)` for `--undo` →
+       the same outcome, and no exception leaves `_finish_adopted_pr`.
 
    Deps: none
    Traps: `FakeRunner` matches by substring and the needle `pr ready` also matches the
@@ -229,6 +258,28 @@ Expected: all tests pass, ruff is clean, and the last command prints nothing.
 
 Revert the implementation commits. No data migration and no stored state: a refused handback
 writes nothing.
+
+## Draft review
+
+Codex plan review, round 1 (2026-12-05, `codex exec --sandbox read-only`): NOT READY, four
+findings and two refuted claims, all confirmed against the code and fixed in this plan.
+
+- F1 (blocker, confirmed): setting `_POLL_INTERVAL_SECONDS` to 0 divides by zero at
+  `pr_endgame.py:2318`. Fixed: the tests stub `asyncio.sleep`.
+- F2 (high, confirmed): `_locate_build_commit` can raise `OSError` or `TimeoutExpired`, which
+  would abort a handback the spec accepts. Fixed: step 1 treats that as an unresolved head
+  when `tested_sha` is given, with a test.
+- F3 (high, confirmed): a runner exception in `mark_pr_draft` would skip
+  `factory:needs-human`. Fixed: the helper never raises, with a test.
+- F4 (medium, confirmed): the ready-race tests did not prove the new head went through the
+  gate and missed the unreadable head. Fixed: an ordered `events` list and a `None` case.
+- Claim refuted: the ancestry probe ran before the receipt test. Fixed: the receipt test
+  comes first, and the replay test fails if the probe runs.
+- Claim refuted: `mark_pr_ready` ends at `:941`, not `:939`. Fixed.
+- Confirmed as planned: the direction of the ancestry test (a reverse-direction test was
+  added), the route retry wiring, no OpenAPI change.
+- Unverified by the reviewer: pytest and ruff results (no implementation yet), TFactory
+  behaviour, a live GitHub ready/draft round trip.
 
 ## Deviations
 
