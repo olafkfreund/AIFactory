@@ -943,6 +943,19 @@ async def add_project(  # noqa: PLR0912, PLR0915 - one flow: clone or local, the
     return response
 
 
+def _still_in_org(projects: dict, project_id: str, access: ProjectAccess) -> bool:
+    """The project as loaded now is still in the org the caller was authorized in.
+
+    An overwrite import can move a project between the access check and this
+    load; its repositories and settings then belong to the other org.
+    """
+    project = projects.get(project_id)
+    if not isinstance(access, ProjectAccess):
+        # called in-process without the dependency: there was no access check
+        return project is not None
+    return project is not None and project.get("org_id") == access.org_id
+
+
 @router.get("/{project_id}")
 async def get_project(
     project_id: str,
@@ -950,7 +963,7 @@ async def get_project(
 ):
     """Get a specific project by ID."""
     projects = load_projects()
-    if project_id not in projects:
+    if not _still_in_org(projects, project_id, _access):
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Project not found",
@@ -967,7 +980,7 @@ async def update_project(
 ):
     """Update a project's metadata."""
     projects = load_projects()
-    if project_id not in projects:
+    if not _still_in_org(projects, project_id, _access):
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Project not found",

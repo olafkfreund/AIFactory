@@ -76,8 +76,9 @@ _IDENTITY_KEYS = ("slug", "team_id", "repo_identity", "org_id", "repositories")
 _CALL_TIMEOUT = 10  # seconds a sync caller waits for the registry thread
 _IMPORTED_SUFFIX = ".imported"
 _ATTEMPTS = 3  # commit retries when a concurrent create takes a derived slug
-_BACKFILL_LOCK_KEY = 2194_0001  # pg advisory lock: one pod backfills at a time
+_BACKFILL_LOCK_KEY = 2194_0001  # pg advisory lock: one bulk run at a time
 _CONFLICT_ACTION = "project_repo.conflict"
+_REPO_IDENTITY_MAX = 512  # projects.repo_identity
 _SECONDARY_ROLES = ("service", "lib", "docs", "infra")
 
 
@@ -418,6 +419,18 @@ async def _lock_project(s: AsyncSession, project_id: str) -> Project | None:
     return (await s.execute(query)).scalar_one_or_none()
 
 
+async def _bulk_lock(s: AsyncSession) -> None:
+    """One bulk run (overwrite import, backfill) at a time across pods.
+
+    Both lock many project rows, in different orders; without this they could
+    deadlock on Postgres.
+    """
+    if s.bind.dialect.name == "postgresql":
+        await s.execute(
+            text("SELECT pg_advisory_xact_lock(:k)"), {"k": _BACKFILL_LOCK_KEY}
+        )
+
+
 async def _claim_held(s: AsyncSession, org_id: str, match_key: str) -> bool:
     query = select(ProjectRepository.id).where(
         ProjectRepository.org_id == org_id,
@@ -651,6 +664,8 @@ async def _upsert(
         repo = normalize_repo_identity(entry.get("clonedFrom")) or (
             await asyncio.to_thread(_git_remote_identity, path)
         )
+    if repo and len(repo) > _REPO_IDENTITY_MAX:
+        repo = None  # wider than the column: no identity rather than a failed save
     team_id = entry.get("team_id") or (row.team_id if row else None)
     # an exported id may name a team that no longer exists (schema rollback)
     if not team_id or await s.get(Team, team_id) is None:
@@ -763,6 +778,7 @@ async def _import_file(file: Path, *, overwrite: bool = False) -> int:
     sessions = await _get_sessions()
     count = 0
     async with _repo_lock(), sessions() as s, s.begin():
+        await _bulk_lock(s)
         if overwrite:
             # first, so a project that replaces the holder of a repo can claim it
             await _open_transaction(s)
@@ -1166,10 +1182,7 @@ async def _backfill_repositories() -> dict[str, int]:
     counts = {"created": 0, "conflict": 0, "skipped": 0}
     sessions = await _get_sessions()
     async with _repo_lock(), sessions() as s, s.begin():
-        if s.bind.dialect.name == "postgresql":
-            await s.execute(
-                text("SELECT pg_advisory_xact_lock(:k)"), {"k": _BACKFILL_LOCK_KEY}
-            )
+        await _bulk_lock(s)
         await _open_transaction(s)
         ids = (
             (

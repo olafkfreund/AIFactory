@@ -843,6 +843,11 @@ later commit. Only that later approval counts.
   malformed value cannot answer 422 before the uniform 404; only `1`,
   `true`, `yes` and `on` mean true. The sweep calls every declared method,
   `HEAD` and `OPTIONS` included.
+- Diff review, round 2: `get_project` and `update_project` answer 404
+  when the project they load is no longer in the org the caller was
+  authorized in (`_still_in_org`). `_upsert` stores no `repo_identity`
+  when the legacy identity is wider than its column. The overwrite import
+  takes the same Postgres advisory lock as the backfill (`_bulk_lock`).
 
 ## Evidence
 
@@ -884,3 +889,19 @@ all confirmed and fixed:
 
 Also taken: the sweep left out `HEAD` and `OPTIONS`; it now calls every
 declared method.
+
+Codex diff review, round 2 (2026-12-05), verdict NOT READY; the round 1
+fixes were confirmed except part of finding 3. New findings, all fixed:
+
+1. High: `GET /api/projects/{project_id}` reloads the project by id, so a
+   project moved after the access check showed the new org's repositories.
+   Fixed for the read and the update: `_still_in_org`. The same reload
+   exists on other project routes on `dev`; they return no repositories and
+   are not changed here.
+2. Medium: the overwrite import and the startup backfill lock project rows
+   in different orders and could deadlock on Postgres. Fixed: `_bulk_lock`.
+   Not covered: a save of several projects at once that runs during the
+   backfill of a first deploy locks rows in its own order; Postgres would
+   abort one of the two, and the backfill is retried at the next start.
+3. Round 1, finding 3, in part: the legacy identity of an Azure URL keeps
+   `_git` and can be wider than the key. Fixed: no identity is stored then.

@@ -407,3 +407,13 @@ def test_repositories_stay_out_of_the_settings_blob_and_exports(tmp_path):
     assert rows["b"][0]["match_key"] == "github.com/owner/two"
     assert rows["b"][0]["active_claim"] is None
     assert oct(os.stat(repos).st_mode & 0o777) == "0o600"
+
+
+def test_an_identity_wider_than_its_column_is_not_stored():
+    """Azure keeps `_git` in the legacy identity: it can be longer than the key."""
+    url = "https://dev.azure.com/org/" + "p" * 485 + "/_git/repo"
+    ref = parse_repo_ref(url)
+    assert ref is not None and len(ref.match_key) <= 512
+    entry = _save("a", url)
+    assert entry["repo_identity"] is None
+    assert [r["status"] for r in entry["repositories"]] == ["ok"]

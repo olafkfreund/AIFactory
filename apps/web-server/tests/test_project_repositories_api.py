@@ -187,3 +187,28 @@ def test_authorization_is_the_same_404_and_writes_need_admin(api, method, suffix
     viewer = call(pid, CAROL)
     assert viewer.status_code == (200 if method == "get" else 403), viewer.text
     assert len(_audits()) == 1  # only alice's add: a refused call changes nothing
+
+
+def test_a_project_moved_to_another_org_after_the_access_check_is_not_shown(
+    api,  # noqa: F811
+    monkeypatch,
+):
+    """An overwrite import can move a project between authorization and the read."""
+    from server.routes import projects as projects_mod
+
+    client, tmp = api
+    pid = _project(client, tmp, "app")
+    client.post(f"/api/projects/{pid}/repositories", json={"url": R1}, headers=ALICE)
+    real = projects_mod.load_projects
+
+    def moved():
+        projects = real()
+        projects[pid]["org_id"] = "org-b"
+        return projects
+
+    monkeypatch.setattr(projects_mod, "load_projects", moved)
+    for call in (
+        client.get(f"/api/projects/{pid}", headers=ALICE),
+        client.put(f"/api/projects/{pid}", json={"name": "x"}, headers=ALICE),
+    ):
+        assert (call.status_code, call.json()["detail"]) == (404, "Project not found")
