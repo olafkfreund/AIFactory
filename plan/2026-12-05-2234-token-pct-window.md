@@ -170,4 +170,16 @@ Round 1, also taken from its checked claims: the regression fixture passes `dura
 
 ## Evidence
 
+Local run, 2026-12-05, team worktree, after step 4 (commit 772c45a0), all exit 0:
+
+- `cd apps/backend && PYTHONPATH=. .venv/bin/pytest ../../tests/test_token_attribution.py ../../tests/test_worker_duration_ms.py ../../tests/test_marker_nonce.py ../../tests/test_model_fallback_visible.py ../../tests/test_qa_evidence.py -q` → 100 passed.
+- Nine other test files that read token usage (`test_build_report`, `test_terminal_completion_characterization`, `test_task_control_plane`, `test_openai_compatible_providers`, `test_cli_build_push_on_exit`, `test_live_usage_marker`, `test_tasks_usage_route`, `test_usage_snapshot`, `test_workspace_fetch`) → 149 passed (run after step 1).
+- Step 2 trap: with the accumulator changed to keep the first value, `test_session_payload_carries_last_main_thread_context` fails (`1000 == 150000`); restored.
+- `PYTHONPATH=. .venv/bin/python -c "import agents.session"` → no import cycle.
+- `ruff check` and `ruff format --check` on `apps/backend/agents tests/test_token_attribution.py` → clean.
+- `scripts/cq_ratchet.py --base origin/dev` for ruff and for mypy, as CI runs them → 4 files, 0 regressed, both.
+- Node 24 (`nix shell nixpkgs#nodejs_24`, `npm ci` in the worktree): `npm -w apps/frontend-web run test -- src/components/task-detail/TokenUsagePanel.test.tsx` → 3 passed; `npm -w apps/frontend-web run typecheck` → clean; `npm -w apps/frontend-web run lint` → 0 errors, 2004 warnings (cap 2039); the panel file has the same 3 warnings as before the change.
+
+Not run locally: the full backend and frontend suites (left to CI).
+
 ## Review triage
