@@ -280,7 +280,8 @@ def merge_repo_configs(
     repo keeps the spelling its claims already carry: the env entry's when it
     is in both, else ``spelling(repo)`` (its latest claim), else its own.
     """
-    env_by_key = {_declared_ref(cfg).lower(): cfg for cfg in env_repos}
+    env_entries = [(_declared_ref(cfg).lower(), cfg) for cfg in env_repos]
+    env_by_key = dict(env_entries)
     out: list[RepoConfig] = []
     found: set[str] = set()
     for cfg in discovered:
@@ -289,7 +290,7 @@ def merge_repo_configs(
         env = env_by_key.get(key)
         repo = env.repo if env is not None else (spelling(cfg.repo) or cfg.repo)
         out.append(dataclasses.replace(cfg, repo=repo))
-    out.extend(cfg for key, cfg in env_by_key.items() if key not in found)
+    out.extend(cfg for key, cfg in env_entries if key not in found)
     return out
 
 

@@ -448,6 +448,16 @@ def test_discover_missing_file_drops_the_repo(caplog):
     assert _discovery_warnings(caplog) == []  # the usual case is silent
 
 
+def test_discover_recursive_yaml_items_drop_the_repo(caplog):
+    previous = [ip.RepoConfig(provider="github", repo="o/r", project_id="p")]
+    text = "version: 1\napprovers: [&a [*a], &b [*b]]\n"
+    found = ip.discover_repo_configs(
+        _projects(p="github.com/o/r"), lambda c: text, previous
+    )
+    assert found == []
+    assert "not onboarded" in _discovery_warnings(caplog)[0]
+
+
 @pytest.mark.parametrize("spelled", ["o/r", "O/R", "github:O/R"])
 def test_discover_read_error_keeps_the_previous_entry(spelled, caplog):
     def boom(cfg):
@@ -520,6 +530,14 @@ def test_merge_repo_configs():
     with_claim = ip.merge_repo_configs([found], [], spelling=lambda r: "github:O/R")
     assert [c.repo for c in with_claim] == ["github:O/R"]
     assert [c.repo for c in ip.merge_repo_configs([found], [])] == ["o/r"]
+
+
+def test_merge_preserves_all_undiscovered_env_bindings_in_order():
+    first = ip.RepoConfig(provider="github", repo="O/R", project_id="first")
+    middle = ip.RepoConfig(provider="github", repo="o/other", project_id="middle")
+    last = ip.RepoConfig(provider="github", repo="github: o/r", project_id="last")
+    env = [first, middle, last]
+    assert ip.merge_repo_configs([], env) == env
 
 
 class _FakeGitHub:

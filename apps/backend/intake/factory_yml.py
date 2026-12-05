@@ -82,22 +82,23 @@ def _branch(doc: dict[Any, Any]) -> str | None:
     return value
 
 
-def _items(value: object, key: str) -> list[Any]:
-    """``value`` as a list of at most 50 distinct items (omitted is empty)."""
+def _items(value: object, key: str) -> list[str]:
+    """``value`` as a list of at most 50 distinct strings."""
     if not isinstance(value, list):
         raise FactoryYmlError(f"{key} must be a list")
     if len(value) > _MAX_ITEMS:
         raise FactoryYmlError(f"{key} has more than {_MAX_ITEMS} items")
-    for index, item in enumerate(value):
-        if item in value[:index]:
-            raise FactoryYmlError(f"{key} has a duplicate item")
+    if any(not isinstance(item, str) for item in value):
+        raise FactoryYmlError(f"{key} must contain strings")
+    if len(set(value)) != len(value):
+        raise FactoryYmlError(f"{key} has a duplicate item")
     return value
 
 
 def _strings(value: object, key: str, pattern: re.Pattern[str]) -> tuple[str, ...]:
     items = _items(value, key)
     for item in items:
-        if not isinstance(item, str) or not pattern.fullmatch(item):
+        if not pattern.fullmatch(item):
             raise FactoryYmlError(f"{key} has an item that is not a valid name")
     return tuple(items)
 
@@ -106,8 +107,7 @@ def _docs(value: object) -> tuple[str, ...]:
     items = _items(value, "docs")
     for item in items:
         if (
-            not isinstance(item, str)
-            or not 1 <= len(item) <= 512  # noqa: PLR2004 — the schema's path cap
+            not 1 <= len(item) <= 512  # noqa: PLR2004 — the schema's path cap
             or item.startswith("/")
             or "\\" in item
             or ".." in item.split("/")
@@ -124,7 +124,7 @@ def _tiers(value: object) -> dict[str, tuple[str, ...]]:
         if not isinstance(tier, str) or tier not in _TIERS:
             raise FactoryYmlError("tiers has an unknown tier")
         items = _items(stages, "tiers")
-        if any(not isinstance(s, str) or s not in _STAGES for s in items):
+        if any(s not in _STAGES for s in items):
             raise FactoryYmlError("tiers has an unknown stage")
         out[tier] = tuple(items)
     return out

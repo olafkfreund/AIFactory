@@ -22,6 +22,8 @@ import sqlite3
 from datetime import UTC, datetime
 from pathlib import Path
 
+from repo_ref import parse_repo_ref
+
 logger = logging.getLogger(__name__)
 
 __all__ = [
@@ -238,6 +240,13 @@ def claimed_at(
         return None
 
 
+def _github_repo_key(ref: str) -> str | None:
+    parsed = parse_repo_ref(ref)
+    if parsed and parsed[0] == "github":
+        return str(parsed[1]).lower()
+    return None
+
+
 def repo_spelling(repo: str, *, path: Path | None = None) -> str | None:
     """The spelling of ``repo`` on its most recent claim, or None.
 
@@ -249,12 +258,13 @@ def repo_spelling(repo: str, *, path: Path | None = None) -> str | None:
     could not be read" must not look like "no claims", or a discovered repo
     would be polled under a new spelling and its issues routed a second time.
     """
-    key = repo.strip().lower()
+    key = _github_repo_key(repo)
     with _connect(path) as conn:
+        conn.create_function("github_repo_key", 1, _github_repo_key)
         rows = conn.execute(
             "SELECT repo, MAX(processed_at) FROM intake_processed "
-            "WHERE lower(trim(repo)) IN (?, ?) GROUP BY repo ORDER BY 2 DESC",
-            (key, f"github:{key}"),
+            "WHERE github_repo_key(repo) = ? GROUP BY repo ORDER BY 2 DESC",
+            (key,),
         ).fetchall()
     if len(rows) > 1:
         logger.warning(

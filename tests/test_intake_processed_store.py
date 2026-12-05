@@ -134,7 +134,10 @@ def test_repo_spelling_does_not_hide_a_store_error(tmp_path):
         ps.repo_spelling("o/r", path=tmp_path)  # a directory, not a database
 
 
-def test_repo_spelling_matches_a_padded_claim(tmp_path):
+@pytest.mark.parametrize(
+    "spelled", [" O/R ", "github: O/R", "\tGitHub\t:\tO/R\t", "\tO/R\t"]
+)
+def test_repo_spelling_matches_a_padded_claim(tmp_path, spelled):
     db = tmp_path / "x.db"
-    assert ps.mark_processed(" O/R ", 7, path=db) is True
-    assert ps.repo_spelling("o/r", path=db) == " O/R "
+    assert ps.mark_processed(spelled, 7, path=db) is True
+    assert ps.repo_spelling("o/r", path=db) == spelled
