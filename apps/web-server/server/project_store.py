@@ -408,7 +408,7 @@ async def _open_transaction(s: AsyncSession) -> None:
     would commit and an outer rollback undo nothing. A write statement opens
     one (and takes the write lock, SQLite's stand-in for the row lock).
     """
-    if s.bind.dialect.name == "sqlite":
+    if s.get_bind().dialect.name == "sqlite":
         await s.execute(text("UPDATE projects SET id = id WHERE 0"))
 
 
@@ -435,7 +435,7 @@ async def _bulk_lock(s: AsyncSession) -> None:
     Both lock many project rows, in different orders; without this they could
     deadlock on Postgres.
     """
-    if s.bind.dialect.name == "postgresql":
+    if s.get_bind().dialect.name == "postgresql":
         await s.execute(
             text("SELECT pg_advisory_xact_lock(:k)"), {"k": _BACKFILL_LOCK_KEY}
         )
