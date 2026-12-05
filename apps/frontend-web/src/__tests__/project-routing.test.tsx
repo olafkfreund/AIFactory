@@ -39,7 +39,7 @@ vi.mock('../components/task-detail', () => ({
     p.open && p.task ? <div data-testid="aifactory-task-detail">{p.task.id}</div> : null,
 }));
 vi.mock('../components/MissionControl', () => ({ MissionControl: () => null }));
-vi.mock('../components/onboarding', () => ({ OnboardingWizard: (p: { onOpenSettings: () => void }) => <button onClick={p.onOpenSettings}>Onboarding settings</button> }));
+vi.mock('../components/onboarding', () => ({ OnboardingWizard: (p: { open: boolean; onOpenSettings: () => void }) => <button data-open={String(p.open)} onClick={p.onOpenSettings}>Onboarding settings</button> }));
 vi.mock('../components/ProjectSwitchLoadingModal', () => ({ ProjectSwitchLoadingModal: () => null }));
 vi.mock('../components/CommandPalette', () => ({ CommandPalette: (p: { open: boolean }) => p.open ? <div data-testid="palette" /> : null }));
 vi.mock('../components/ui/toaster', () => ({ Toaster: () => null }));
@@ -66,6 +66,8 @@ import App from '../App';
 import { useProjectStore } from '../stores/project-store';
 import { useTaskStore } from '../stores/task-store';
 import { useAuthStore } from '../stores/auth-store';
+import { useSettingsStore } from '../stores/settings-store';
+import { DEFAULT_APP_SETTINGS } from '../shared/constants';
 import { findProjectByRef } from '../lib/project-route';
 
 const proj = (id: string, name: string, createdAt: string): Project =>
@@ -449,5 +451,90 @@ describe('URL-scoped projects', () => {
     resolveA({ success: true, data: tasksFor['id-alpha'] });
     await pa;
     expect(useTaskStore.getState().tasks.map((t) => t.title)).toEqual(['beta-task']);
+  });
+
+  // Factory#3873: one task-list request per project page, no settings write on a page view.
+  const override = (methods: Record<string, unknown>) => { Object.assign(window.API, methods); };
+  const setUp = { success: true, data: { installed: '1.0.0', hasToken: true } };
+  const flush = () => act(async () => { await new Promise((r) => setTimeout(r, 0)); });
+
+  it('loads a project task list once and not again on a view change', async () => {
+    setApi({});
+    const getTasks = vi.fn((id: string) => Promise.resolve({ success: true, data: tasksFor[id] ?? [] }));
+    override({ getTasks });
+    renderAt('/p/alpha');
+    expect(await screen.findByTestId('task-row-t1')).toBeInTheDocument();
+    await flush();
+    expect(getTasks.mock.calls).toEqual([['id-alpha']]);
+    act(() => { void nav('/p/alpha/insights'); });
+    expect(await screen.findByTestId('insights')).toBeInTheDocument();
+    await flush();
+    expect(getTasks).toHaveBeenCalledTimes(1);
+    act(() => { void nav('/p/beta'); });
+    expect(await screen.findByTestId('task-row-t2')).toBeInTheDocument();
+    await flush();
+    expect(getTasks.mock.calls).toEqual([['id-alpha'], ['id-beta']]);
+  });
+
+  it('does not write settings on a page view for an onboarded user', async () => {
+    useSettingsStore.setState({ settings: DEFAULT_APP_SETTINGS, isLoading: true });
+    setApi({});
+    const saveSettings = vi.fn(() => Promise.resolve({ success: true }));
+    override({ saveSettings, checkClaudeCodeVersion: () => Promise.resolve(setUp), getAuthStatus: () => Promise.resolve(setUp) });
+    renderAt('/p/alpha');
+    expect(await screen.findByTestId('task-row-t1')).toBeInTheDocument();
+    await flush();
+    expect(saveSettings).not.toHaveBeenCalled();
+  });
+
+  it('saves onboardingCompleted once for a set-up user whose value is unset', async () => {
+    useSettingsStore.setState({ settings: DEFAULT_APP_SETTINGS, isLoading: true });
+    setApi({});
+    const saveSettings = vi.fn(() => Promise.resolve({ success: true }));
+    override({
+      saveSettings,
+      getSettings: () => Promise.resolve({ success: true, data: { onboardingCompleted: null, theme: 'dark' } }),
+      checkClaudeCodeVersion: () => Promise.resolve(setUp),
+      getAuthStatus: () => Promise.resolve(setUp),
+    });
+    renderAt('/p/alpha');
+    expect(await screen.findByTestId('task-row-t1')).toBeInTheDocument();
+    await flush();
+    expect(saveSettings.mock.calls).toEqual([[{ onboardingCompleted: true }]]);
+  });
+
+  it('waits for the reload before checking setup on a remount with a cached false', async () => {
+    useSettingsStore.setState({ settings: { ...DEFAULT_APP_SETTINGS, onboardingCompleted: false }, isLoading: false });
+    setApi({});
+    let resolveSettings: (value: unknown) => void = () => undefined;
+    const saveSettings = vi.fn(() => Promise.resolve({ success: true }));
+    override({
+      saveSettings,
+      checkClaudeCodeVersion: () => Promise.resolve(setUp),
+      getAuthStatus: () => Promise.resolve(setUp),
+      getSettings: () => new Promise((r) => { resolveSettings = r; }),
+    });
+    renderAt('/p/alpha');
+    await flush();
+    // The status badge also calls the CLI check, so assert on what only the setup check does.
+    expect(useSettingsStore.getState().settings.onboardingCompleted).toBe(false);
+    expect(saveSettings).not.toHaveBeenCalled();
+    resolveSettings({ success: true, data: { onboardingCompleted: true, theme: 'dark' } });
+    await flush();
+    expect(saveSettings).not.toHaveBeenCalled();
+  });
+
+  it('opens the wizard for a new user only after settings have loaded', async () => {
+    useSettingsStore.setState({ settings: DEFAULT_APP_SETTINGS, isLoading: true });
+    setApi({});
+    let resolveSettings: (value: unknown) => void = () => undefined;
+    const saveSettings = vi.fn(() => Promise.resolve({ success: true }));
+    override({ saveSettings, getSettings: () => new Promise((r) => { resolveSettings = r; }) });
+    renderAt('/p/alpha');
+    await flush();
+    expect(screen.getByRole('button', { name: 'Onboarding settings' })).toHaveAttribute('data-open', 'false');
+    resolveSettings({ success: true, data: { onboardingCompleted: null, theme: 'dark' } });
+    await waitFor(() => { expect(screen.getByRole('button', { name: 'Onboarding settings' })).toHaveAttribute('data-open', 'true'); });
+    expect(saveSettings).not.toHaveBeenCalled();
   });
 });

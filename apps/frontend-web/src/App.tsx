@@ -107,6 +107,7 @@ function AuthenticatedApp() {
   const isSwitchingProject = useProjectStore((state) => state.isSwitchingProject);
   const tasks = useTaskStore((state) => state.tasks);
   const settings = useSettingsStore((state) => state.settings);
+  const settingsLoading = useSettingsStore((state) => state.isLoading);
   const updateStoreSettings = useSettingsStore((state) => state.updateSettings);
 
   // Set up IPC event listeners for real-time task updates via WebSocket
@@ -393,7 +394,8 @@ function AuthenticatedApp() {
   }, []);
 
   useEffect(() => {
-    if (settings.onboardingCompleted !== false) return;
+    // getState: on a remount loadSettings() above has just set isLoading, this render's value is stale
+    if (settingsLoading || useSettingsStore.getState().isLoading || settings.onboardingCompleted !== false) return;
 
     const checkSetup = async () => {
       try {
@@ -418,7 +420,7 @@ function AuthenticatedApp() {
     };
 
     void checkSetup();
-  }, [settings.onboardingCompleted]);
+  }, [settingsLoading, settings.onboardingCompleted]);
 
   const { t, i18n } = useTranslation();
   useEffect(() => {
@@ -427,19 +429,19 @@ function AuthenticatedApp() {
     }
   }, [settings.language, i18n]);
 
-  // Load tasks when URL project changes
+  // Selection follows the URL; without a project, load the fleet list or clear.
   useEffect(() => {
     setSelectedTaskId(taskIdFromPath(pathname));
     setMissionControlId(null);
-    if (!urlProjectId) {
-      if ((pathname === '/tasks' || pathname === '/needs-input') && projectsLoaded && !projectError) void loadFleetTasks(projects.map((project) => project.id));
-      else clearLoadedTasks();
-      return;
-    }
-    if (inSync) {
-      void loadTasks(urlProjectId);
-    }
-  }, [urlProjectId, inSync, pathname, projectsLoaded, projectError, projects]);
+    if (urlProjectId) return;
+    if ((pathname === '/tasks' || pathname === '/needs-input') && projectsLoaded && !projectError) void loadFleetTasks(projects.map((project) => project.id));
+    else clearLoadedTasks();
+  }, [urlProjectId, pathname, projectsLoaded, projectError, projects]);
+
+  // Load a project's tasks when the project changes, not on every view change.
+  useEffect(() => {
+    if (urlProjectId && inSync) void loadTasks(urlProjectId);
+  }, [urlProjectId, inSync]);
 
   useEffect(() => {
     if (!isSwitchingProject) return;

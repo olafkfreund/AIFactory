@@ -339,6 +339,13 @@ re-reviewed.
   flag is reset in the same synchronous step that decides to rerun, before the next GET starts).
   Reason: with the `do/while` shape TypeScript narrows `load.rerun` to `false` across the
   `await`, and eslint `no-unnecessary-condition` added a warning; the plan allows none.
+- Step 3, test "remount with a cached `false`": it does not assert that `checkClaudeCodeVersion`
+  is never called, because `components/ClaudeCodeStatusBadge.tsx` calls it (and `getAuthStatus`)
+  once on every mount. It asserts what only the App setup check does: before the GET answers the
+  store still holds `onboardingCompleted: false` and `saveSettings` was not called; after it,
+  `saveSettings` was never called. Red before the App change, green after.
+- Step 3, tests "one task request per project page" and "no reload on a view change" are one
+  test (the second continues from the first's state).
 
 ## Evidence
 
