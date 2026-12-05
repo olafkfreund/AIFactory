@@ -724,6 +724,7 @@ async def run_parallel_coding_phase(
                             "cache_creation_input_tokens": _usage_payload.get(
                                 "cache_creation_tokens", 0
                             ),
+                            "context_tokens": _usage_payload.get("context_tokens", 0),
                         },
                         cost_usd=_usage_payload.get("cost_usd", 0.0),
                     )

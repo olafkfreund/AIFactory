@@ -28,8 +28,9 @@ hot per-turn path). The heuristic is only used to compute *relative weights*;
 the absolute totals always come from the SDK, so a mis-calibrated
 chars/token constant changes the within-input split slightly but never the
 reported total. ``output_tokens`` and any cache figures are attributed to
-fixed categories (``thinking_and_output`` / cache is folded into the cached
-system prefix) rather than estimated.
+fixed categories rather than estimated: output goes to ``thinking_and_output``,
+cache writes to ``system_instructions`` (the cached system prefix) and cache
+reads to ``cache_reads`` (context re-read on every later model call, #2234).
 
 This module is deliberately SDK-independent (pure Python + stdlib) so it can
 be unit-tested without the Claude SDK installed and imported from both the
@@ -43,6 +44,7 @@ On-disk contract (AIFactory-owned, shared with the web-server reader):
 from __future__ import annotations
 
 import contextlib
+import functools
 import importlib
 import json
 import os
@@ -67,6 +69,7 @@ USAGE_FILE_NAME = "token_usage.json"
 # Order is the canonical display order.
 CATEGORY_LABELS: dict[str, str] = {
     "system_instructions": "System / CLAUDE.md / AGENTS.md",
+    "cache_reads": "Cache reads (context re-read)",
     "user_messages": "User messages",
     "coordination_context": "Team / coordination context",
     "tool_outputs": "Tool outputs",
@@ -74,16 +77,21 @@ CATEGORY_LABELS: dict[str, str] = {
 }
 CATEGORY_COLORS: dict[str, str] = {
     "system_instructions": "#6366f1",
+    "cache_reads": "#64748b",
     "user_messages": "#22c55e",
     "coordination_context": "#06b6d4",
     "tool_outputs": "#f59e0b",
     "thinking_and_output": "#a855f7",
 }
+# Anthropic bills a cache read at 0.1 of base input, so it weighs 0.1 in the
+# per-category cost split (#2234).
+CACHE_READ_COST_WEIGHT = 0.1
 
 # Categories funded from the *fresh* (non-cached) input token budget; their
 # split is estimated from prompt segments. ``system_instructions`` is funded
-# separately from cached tokens (the static system/CLAUDE.md prefix is exactly
-# what the prompt cache holds), so it is NOT in this list.
+# separately from cache writes (the static system/CLAUDE.md prefix is exactly
+# what the prompt cache holds) and ``cache_reads`` from cache reads, so neither
+# is in this list.
 _FRESH_INPUT_CATEGORIES = (
     "user_messages",
     "coordination_context",
@@ -143,6 +151,9 @@ class TurnUsage:
     cache_read_tokens: int = 0
     cache_creation_tokens: int = 0
     cost_usd: float = 0.0
+    # #2234: input of the session's latest main-thread model call (0 = not
+    # measured). The fields above are summed over every call in the session.
+    context_tokens: int = 0
 
     @property
     def total_input_tokens(self) -> int:
@@ -161,7 +172,35 @@ class TurnUsage:
             cache_read_tokens=int(usage.get("cache_read_input_tokens", 0) or 0),
             cache_creation_tokens=int(usage.get("cache_creation_input_tokens", 0) or 0),
             cost_usd=float(cost_usd or 0.0),
+            context_tokens=int(usage.get("context_tokens", 0) or 0),
         )
+
+
+def context_tokens_of(msg: Any) -> int:
+    """Input tokens of one main-thread model call, or 0 when not measurable.
+
+    Runs inside the session loop, where an exception ends the session as an
+    error, so unusable telemetry must read as "not measured" (#2234).
+    """
+    if type(msg).__name__ != "AssistantMessage":
+        return 0
+    if getattr(msg, "parent_tool_use_id", None) is not None:
+        return 0
+    usage = getattr(msg, "usage", None)
+    if not isinstance(usage, dict):
+        return 0
+    try:
+        total = sum(
+            int(usage.get(key) or 0)
+            for key in (
+                "input_tokens",
+                "cache_read_input_tokens",
+                "cache_creation_input_tokens",
+            )
+        )
+    except (TypeError, ValueError, OverflowError):
+        return 0
+    return max(total, 0)
 
 
 @dataclass
@@ -171,14 +210,14 @@ class CategoryBreakdown:
     tokens: int = 0
     cost_usd: float = 0.0
 
-    def as_dict(self, key: str, max_tokens: int) -> dict[str, Any]:
-        pct = (self.tokens / max_tokens * 100.0) if max_tokens > 0 else 0.0
+    def as_dict(self, key: str, total_tokens: int) -> dict[str, Any]:
+        pct = (self.tokens / total_tokens * 100.0) if total_tokens > 0 else 0.0
         return {
             "key": key,
             "label": CATEGORY_LABELS.get(key, key),
             "color": CATEGORY_COLORS.get(key, "#94a3b8"),
             "tokens": self.tokens,
-            "pctOfWindow": round(pct, 2),
+            "pctOfTotal": round(pct, 2),
             "costUsd": round(self.cost_usd, 6),
         }
 
@@ -192,18 +231,21 @@ class TurnAttribution:
     output_tokens: int = 0
     cost_usd: float = 0.0
     # #1398: the two halves of the cached figure, kept apart. They differ ~12.5x
-    # in price, and `system_instructions` (their sum) cannot tell them apart.
+    # in price. Since #2234 the categories split them too: `system_instructions`
+    # holds the writes and `cache_reads` the reads.
     cache_read_tokens: int = 0
     cache_creation_tokens: int = 0
+    context_tokens: int = 0
 
 
 def attribute_turn(segments: PromptSegments, usage: TurnUsage) -> TurnAttribution:
     """Attribute one turn's real SDK usage across the category taxonomy.
 
-    - **Cached** input tokens (``cache_read`` + ``cache_creation``) are
-      attributed to ``system_instructions`` — the static system/CLAUDE.md
-      prefix is exactly what AIFactory caches (see ``core.client``). When the
-      provider reports no cache (e.g. a local OpenAI-compatible endpoint), the
+    - **Cached** input tokens: ``cache_creation`` is attributed to
+      ``system_instructions`` — the static system/CLAUDE.md prefix is exactly
+      what AIFactory caches (see ``core.client``) — and ``cache_read`` to
+      ``cache_reads``, the context re-read by every later model call (#2234).
+      When the provider reports no cache (e.g. a local OpenAI-compatible endpoint), the
       system prompt's estimated token weight is folded into the fresh-input
       split instead, so the category is never silently dropped.
     - The **fresh** (non-cached) ``input_tokens`` are split across
@@ -211,7 +253,9 @@ def attribute_turn(segments: PromptSegments, usage: TurnUsage) -> TurnAttributio
       proportion to estimated per-segment weights.
     - ``output_tokens`` is attributed wholly to ``thinking_and_output``.
     - ``cost_usd`` is apportioned by each category's share of *all* tokens
-      (input + output) so per-category cost sums to the SDK's real total.
+      (input + output), with ``cache_reads`` tokens counted at
+      ``CACHE_READ_COST_WEIGHT``, so per-category cost sums to the SDK's real
+      total.
 
     Totals always reconcile exactly: the per-category integers sum to the
     real ``total_input_tokens`` regardless of the estimation.
@@ -226,7 +270,8 @@ def attribute_turn(segments: PromptSegments, usage: TurnUsage) -> TurnAttributio
     weights = dict(segments.category_weights())
     if cached_tokens > 0:
         # System prefix is accounted for by the cache figure.
-        cats["system_instructions"].tokens = cached_tokens
+        cats["system_instructions"].tokens = usage.cache_creation_tokens
+        cats["cache_reads"].tokens = usage.cache_read_tokens
         fresh_keys = list(_FRESH_INPUT_CATEGORIES)
     else:
         # No cache reported — estimate the system prefix from its segment and
@@ -259,11 +304,15 @@ def attribute_turn(segments: PromptSegments, usage: TurnUsage) -> TurnAttributio
 
     real_input = usage.total_input_tokens
 
-    # Apportion cost by total-token share.
-    total_tokens = real_input + usage.output_tokens
-    if total_tokens > 0 and usage.cost_usd > 0:
-        for cat in cats.values():
-            cat.cost_usd = usage.cost_usd * cat.tokens / total_tokens
+    # Apportion cost by token share, cache reads at their cheaper rate.
+    cost_weights = {
+        key: cat.tokens * (CACHE_READ_COST_WEIGHT if key == "cache_reads" else 1.0)
+        for key, cat in cats.items()
+    }
+    weight_total = sum(cost_weights.values())
+    if weight_total > 0 and usage.cost_usd > 0:
+        for key, cat in cats.items():
+            cat.cost_usd = usage.cost_usd * cost_weights[key] / weight_total
 
     return TurnAttribution(
         categories=cats,
@@ -272,17 +321,44 @@ def attribute_turn(segments: PromptSegments, usage: TurnUsage) -> TurnAttributio
         cost_usd=usage.cost_usd,
         cache_read_tokens=usage.cache_read_tokens,
         cache_creation_tokens=usage.cache_creation_tokens,
+        context_tokens=usage.context_tokens,
     )
+
+
+@functools.cache
+def _catalog_models() -> dict[str, Any]:
+    """The model catalog's ``models`` map, read once; unreadable reads as empty."""
+    models: Any = None
+    with contextlib.suppress(OSError, ValueError, AttributeError):
+        path = Path(__file__).resolve().parent.parent / "core" / "model-catalog.json"
+        models = json.loads(path.read_text(encoding="utf-8")).get("models")
+    return models if isinstance(models, dict) else {}
+
+
+def _catalog_context(model: str) -> int | None:
+    """Context window the repo's model catalog lists for ``model`` (exact id)."""
+    try:
+        context = _catalog_models()[model]["caps"]["context"]
+    except (KeyError, TypeError):
+        return None
+    if isinstance(context, int) and not isinstance(context, bool) and context > 0:
+        return context
+    return None
 
 
 def context_window_for_model(model: str | None) -> int:
     """Best-effort context-window size (tokens) for %-of-window math.
 
-    Conservative defaults; unknown models fall back to 200k (Claude's common
-    window). Callers may override by passing an explicit ``max_tokens``.
+    Order: the model catalog's exact entry (#2234: ``claude-opus-5-5`` is 1M
+    there but has no suffix), then the ``[1m]`` / ``-1m`` suffix rule, then
+    200k (Claude's common window). Callers may override by passing an explicit
+    ``max_tokens``.
     """
     if not model:
         return 200_000
+    catalogued = _catalog_context(model)
+    if catalogued is not None:
+        return catalogued
     m = model.lower()
     if "[1m]" in m or "-1m" in m or "1m" in m.split("-")[-1:]:
         return 1_000_000
@@ -298,12 +374,17 @@ def _empty_aggregate() -> dict[str, Any]:
         "outputTokens": 0,
         "totalTokens": 0,
         "totalCostUsd": 0.0,
-        # #1398: cache writes vs reads (their sum stays in system_instructions).
+        # #1398: cache writes vs reads (also the system_instructions and
+        # cache_reads categories since #2234).
         "cacheReadTokens": 0,
         "cacheCreationTokens": 0,
         "categories": {k: {"tokens": 0, "costUsd": 0.0} for k in CATEGORY_LABELS},
         "model": None,
         "maxTokens": 200_000,
+        # #2234: input of the latest model call and the window it ran in;
+        # None = not measured.
+        "lastContextTokens": None,
+        "lastContextWindow": None,
         # Control-plane model fallbacks seen during this task (#1374). An empty
         # list means "no fallback happened", which a missing key cannot say.
         "fallbacks": [],
@@ -533,6 +614,9 @@ def record_turn(
         agg["cacheCreationTokens"] = (
             int(agg.get("cacheCreationTokens", 0)) + attribution.cache_creation_tokens
         )
+        if attribution.context_tokens > 0:
+            agg["lastContextTokens"] = attribution.context_tokens
+            agg["lastContextWindow"] = window
         for key, cat in attribution.categories.items():
             slot = agg["categories"].setdefault(key, {"tokens": 0, "costUsd": 0.0})
             slot["tokens"] = int(slot.get("tokens", 0)) + cat.tokens
@@ -583,6 +667,9 @@ def record_turn(
         single["totalCostUsd"] = round(attribution.cost_usd, 6)
         single["cacheReadTokens"] = attribution.cache_read_tokens
         single["cacheCreationTokens"] = attribution.cache_creation_tokens
+        if attribution.context_tokens > 0:
+            single["lastContextTokens"] = attribution.context_tokens
+            single["lastContextWindow"] = window
         single["model"] = model
         single["maxTokens"] = window
         for key, cat in attribution.categories.items():
@@ -615,13 +702,26 @@ def render_breakdown(
 ) -> dict[str, Any]:
     """Turn a stored aggregate into the API/UI response shape.
 
-    %-of-window is computed against ``maxTokens`` using the *current* total
-    input tokens (the live context pressure), not cumulative across turns —
-    cumulative input would exceed the window and is not meaningful as a %.
-    Cumulative figures are still exposed as raw totals.
+    ``pctOfWindow`` is the input of the latest main-thread model call
+    (``contextTokens``) against the window that call ran in
+    (``contextWindow``), capped at 100; all three are ``None`` when no call
+    was measured (#2234). Cumulative input is not a context share: it is
+    exposed as raw totals only. Each category carries ``pctOfTotal``, its
+    share of ``totalTokens`` (input plus output).
     """
     max_tokens = int(agg.get("maxTokens", 200_000)) or 200_000
     total_input = int(agg.get("totalInputTokens", 0))
+    total_tokens = total_input + int(agg.get("outputTokens", 0))
+
+    def _positive_int(value: Any) -> int | None:
+        # isinstance, not int(): a bad value in the file renders null.
+        ok = isinstance(value, int) and not isinstance(value, bool) and value > 0
+        return value if ok else None
+
+    ctx = _positive_int(agg.get("lastContextTokens"))
+    ctx_window = None
+    if ctx is not None:
+        ctx_window = _positive_int(agg.get("lastContextWindow")) or max_tokens
     categories = []
     for key in CATEGORY_LABELS:
         slot = agg.get("categories", {}).get(key, {"tokens": 0, "costUsd": 0.0})
@@ -629,9 +729,8 @@ def render_breakdown(
             tokens=int(slot.get("tokens", 0)),
             cost_usd=float(slot.get("costUsd", 0.0)),
         )
-        categories.append(cb.as_dict(key, max_tokens))
+        categories.append(cb.as_dict(key, total_tokens))
 
-    total_tokens = total_input + int(agg.get("outputTokens", 0))
     cache_read = int(agg.get("cacheReadTokens", 0) or 0)
     cache_creation = int(agg.get("cacheCreationTokens", 0) or 0)
     cached = cache_read + cache_creation
@@ -651,8 +750,12 @@ def render_breakdown(
         "outputTokens": int(agg.get("outputTokens", 0)),
         "totalTokens": total_tokens,
         "totalCostUsd": round(float(agg.get("totalCostUsd", 0.0)), 6),
-        "pctOfWindow": round(
-            (total_input / max_tokens * 100.0) if max_tokens else 0.0, 2
+        "contextTokens": ctx,
+        "contextWindow": ctx_window,
+        "pctOfWindow": (
+            round(min(100.0, ctx / ctx_window * 100.0), 2)
+            if ctx is not None and ctx_window
+            else None
         ),
         "categories": categories,
         "cacheReadTokens": cache_read,
