@@ -238,7 +238,8 @@
       "prReviewerCopilotRulesetHelp": "Copilot (ruleset) também aguarda a revisão do Copilot, mas não envia solicitação: o repositório precisa de um ruleset que solicite a revisão do Copilot.",
       "description": "Auto-Build e configuração do agente",
       "useClaudeMd": "Usar CLAUDE.md",
-      "useClaudeMdDescription": "Incluir instruções do CLAUDE.md no contexto do agente"
+      "useClaudeMdDescription": "Incluir instruções do CLAUDE.md no contexto do agente",
+      "notificationsHint": "As notificações por e-mail seguem Preferências → Notificações. Estas opções do projeto são salvas, mas ainda não são usadas."
     },
     "claude": {
       "title": "Auth Claude",

@@ -301,7 +301,8 @@
       "prReviewerCopilotRulesetHelp": "Copilot (ruleset) attend aussi la revue de Copilot mais n'envoie aucune demande : le dépôt doit avoir un ruleset qui demande la revue Copilot.",
       "description": "Auto-Build et configuration de l'agent",
       "useClaudeMd": "Utiliser CLAUDE.md",
-      "useClaudeMdDescription": "Inclure les instructions CLAUDE.md dans le contexte de l'agent"
+      "useClaudeMdDescription": "Inclure les instructions CLAUDE.md dans le contexte de l'agent",
+      "notificationsHint": "Les notifications par e-mail suivent Préférences → Notifications. Ces réglages du projet sont enregistrés mais pas encore utilisés."
     },
     "claude": {
       "title": "Auth Claude",
