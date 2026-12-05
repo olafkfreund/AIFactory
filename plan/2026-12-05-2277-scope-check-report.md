@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 2277
 spec: spec/2026-12-05-2277-scope-check-report.md
 coders:        # this wave is Fable-only: every step goes to a Claude worker of the 2277 team
