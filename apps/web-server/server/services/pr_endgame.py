@@ -25,7 +25,7 @@ import os
 import re
 import subprocess
 import time
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Awaitable, Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -2288,16 +2288,25 @@ def _after_merge(  # noqa: PLR0913 - one call site, every field is the record
         re_test()
 
 
+def _provenance_issue(spec_dir: Path) -> int | None:
+    """The issue a task came from, per ``requirements.json``. Never raises."""
+    try:
+        req = json.loads((spec_dir / "requirements.json").read_text())
+        prov = req.get("provenance") if isinstance(req, dict) else None
+        issue = prov.get("issue_number") if isinstance(prov, dict) else None
+    except (OSError, ValueError):
+        return None
+    return issue if type(issue) is int and issue > 0 else None
+
+
 async def _adopted_issue_label(
     spec_dir: Path, project_id: str | None, repo: str, label: str
 ) -> None:
     if not project_id:
         return
     try:
-        req = json.loads((spec_dir / "requirements.json").read_text())
-        prov = req.get("provenance") if isinstance(req, dict) else None
-        issue = prov.get("issue_number") if isinstance(prov, dict) else None
-        if type(issue) is not int or issue <= 0:
+        issue = _provenance_issue(spec_dir)
+        if issue is None:
             return
         from server.routes.github import _get_project_provider  # noqa: PLC0415
 
@@ -2316,38 +2325,27 @@ async def _adopted_issue_label(
         logger.debug("[pr-endgame] adopted issue label skipped", exc_info=True)
 
 
-async def _finish_adopted_pr(  # noqa: PLR0913 - one bounded watcher
-    spec_dir: Path,
-    project_id: str | None,
-    owner: str,
-    repo: str,
+async def _finish_adopted_pr(
     pr: int,
     gate: Callable[[str], bool],
-    runner: Runner,
+    head: Callable[[], Awaitable[str | None]],
+    ready: Callable[[str], Awaitable[bool]],
+    label: Callable[[str], Awaitable[None]],
 ) -> dict[str, Any]:
-    await _adopted_issue_label(
-        spec_dir, project_id, f"{owner}/{repo}", "factory:verifying"
-    )
+    """Wait for the verdict on the PR head, then mark it ready. Host-neutral."""
+    await label("factory:verifying")
     for _ in range(max(1, (_MAX_POLL_MINUTES * 60) // _POLL_INTERVAL_SECONDS)):
-        head = await asyncio.to_thread(_pr_head, owner, repo, pr, runner)
-        verified = await asyncio.to_thread(gate, head) if head else False
-        if head and verified:
-            if head != await asyncio.to_thread(_pr_head, owner, repo, pr, runner):
+        current = await head()
+        verified = await asyncio.to_thread(gate, current) if current else False
+        if current and verified:
+            if current != await head():
                 continue
-            # shortcut: head may change after this read; use a conditional API when available.
-            ready = await asyncio.to_thread(
-                mark_pr_ready, owner, repo, pr, runner=runner
-            )
-            if ready:
-                await _adopted_issue_label(
-                    spec_dir, project_id, f"{owner}/{repo}", "factory:done"
-                )
+            if await ready(current):
+                await label("factory:done")
                 return {"pr": pr, "ready": True, "merged": False}
             break
         await asyncio.sleep(_POLL_INTERVAL_SECONDS)
-    await _adopted_issue_label(
-        spec_dir, project_id, f"{owner}/{repo}", "factory:needs-human"
-    )
+    await label("factory:needs-human")
     return {
         "pr": pr,
         "ready": False,
@@ -2530,7 +2528,16 @@ async def run_pr_endgame(  # noqa: PLR0911, PLR0912, PLR0915 - existing state ma
             verdict_only=True,
         )
         coro = _finish_adopted_pr(
-            spec_dir, project_id, owner, name, adopted_pr, gate, runner
+            adopted_pr,
+            gate,
+            head=lambda: asyncio.to_thread(_pr_head, owner, name, adopted_pr, runner),
+            # shortcut: head may change after the last read; use a conditional API when available.
+            ready=lambda _head: asyncio.to_thread(
+                mark_pr_ready, owner, name, adopted_pr, runner=runner
+            ),
+            label=lambda lbl: _adopted_issue_label(
+                spec_dir, project_id, f"{owner}/{name}", lbl
+            ),
         )
         if background:
             task = asyncio.create_task(coro)
