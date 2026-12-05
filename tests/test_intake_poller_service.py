@@ -754,7 +754,10 @@ async def test_loop_discovers_through_the_real_resolver(monkeypatch):
     await asyncio.wait_for(_run_loop(stop), 10)
     cfg = next(p for p in polls if p)[0]
     assert (cfg.provider, cfg.repo, cfg.change_mode, cfg.base_branch) == (
-        "github", "o/r", "migration", "dev"
+        "github",
+        "o/r",
+        "migration",
+        "dev",
     )
 
 
@@ -818,7 +821,10 @@ async def test_loop_keeps_the_previous_list_when_a_pass_fails(monkeypatch):
     stop, polls = _loop_env(monkeypatch, until=lambda p: len(p) >= 4)
     monkeypatch.setattr(ip, "_DISCOVERY_TTL_S", 0)
     keep = ip.RepoConfig(provider="github", repo="env/r", project_id="e")
-    monkeypatch.setenv("AIFACTORY_INTAKE_REPOS", '[{"provider":"github","repo":"env/r","project_id":"e"}]')
+    monkeypatch.setenv(
+        "AIFACTORY_INTAKE_REPOS",
+        '[{"provider":"github","repo":"env/r","project_id":"e"}]',
+    )
 
     def boom(env, prev):
         raise RuntimeError("down")
@@ -831,9 +837,14 @@ async def test_loop_keeps_the_previous_list_when_a_pass_fails(monkeypatch):
 @pytest.mark.asyncio
 async def test_loop_warns_once_about_the_env_variable(monkeypatch, caplog):
     stop, polls = _loop_env(monkeypatch, until=lambda p: len(p) >= 3)
-    monkeypatch.setenv("AIFACTORY_INTAKE_REPOS", '[{"provider":"github","repo":"env/r","project_id":"e"}]')
+    monkeypatch.setenv(
+        "AIFACTORY_INTAKE_REPOS",
+        '[{"provider":"github","repo":"env/r","project_id":"e"}]',
+    )
     monkeypatch.setattr(ip, "_DISCOVERY_TTL_S", 0)
-    monkeypatch.setattr(ip, "resolve_repo_configs", lambda env, prev: ip.merge_repo_configs([], env))
+    monkeypatch.setattr(
+        ip, "resolve_repo_configs", lambda env, prev: ip.merge_repo_configs([], env)
+    )
     with caplog.at_level(logging.WARNING):
         await asyncio.wait_for(_run_loop(stop), 10)
     assert polls[0][0].repo == "env/r"
@@ -862,7 +873,9 @@ async def test_loop_restart_beside_a_blocked_pass(monkeypatch, caplog):
         gate.wait(10)
         return None
 
-    monkeypatch.setattr(project_registry, "load_projects", lambda: _projects(p="github.com/o/r"))
+    monkeypatch.setattr(
+        project_registry, "load_projects", lambda: _projects(p="github.com/o/r")
+    )
     monkeypatch.setattr(ip, "_read_factory_yml", blocked)
     stop1, _ = _loop_env(monkeypatch, until=lambda p: False)
     try:

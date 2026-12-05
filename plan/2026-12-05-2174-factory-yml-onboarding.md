@@ -447,6 +447,7 @@ Revert the merge commit. Nothing is migrated and no stored data changes shape. W
 
 ## Deviations
 
+- Codex diff review round 1 (builder): explicit YAML `null` on an optional key now fails closed (parser change plus tests); `repo_spelling` matches a padded claim via `trim`; the env reference gained the schema example, refresh timing and removal notice. Rollout signal for a same-count cutover (finding 3) is left as is: the `intake discovery: N repos` log only fires on a count change, so the owner verifies a cutover by the `deprecated` warning disappearing after the env variable is removed.
 - Scope item 6 of the scout's list, the GitLab group webhook, is deferred. #2173 (W2b, GitLab parity) is open and another team is editing the GitLab provider in this wave. GitLab and GitHub Enterprise repos keep using `AIFACTORY_INTAKE_REPOS` until a follow-up issue adds their discovery. The team lead files that follow-up when the PR opens.
 - The scout's scope and the first spec draft read the file with one contents call and added `api_get` to `HttpGitHubProvider`. The plan review showed that the provider tree is vendored and drift-checked. The spec was revised and re-approved (commits `7733bab4`, `87fa5445`): root listing plus blob, no provider edit. A hub `api_get` is a follow-up for the team lead to file against olafkfreund/Factory.
 - Known limit from plan review round 2: if `processed_store` holds claims for one repo under two spellings, discovery uses the latest spelling and the older claims are not found. Making the store's keys case-insensitive is a migration of the exactly-once store and is left to a follow-up issue.
@@ -476,7 +477,10 @@ Round 2 also confirmed that round-1 findings 1, 2, 4, 6 and 7 are fixed, with on
 
 ## Evidence
 
-None yet.
+- Steps 1-5: `pytest tests/test_factory_yml.py tests/test_intake_processed_store.py tests/test_intake_poller_service.py tests/test_intake_poller.py tests/test_intake_webhook.py -q` all pass; `ruff check` and `ruff format --check` clean on the touched files.
+- Red lines for the heavy steps 4 and 5 (test failing before the code) were not recorded: the tests were written together with the code. The tests assert the behaviour directly (bad signature 401, discovery through the real resolver).
+- Step 6: one `AIFACTORY_INTAKE_WEBHOOK_SECRET` hit each in `.env.example` and `environment-reference.md`.
+
 
 ## Review triage
 

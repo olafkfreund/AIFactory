@@ -133,3 +133,9 @@ def test_repo_spelling_does_not_hide_a_store_error(tmp_path):
     """An unreadable store must not look like "no claims" (#2174)."""
     with pytest.raises(sqlite3.Error):
         ps.repo_spelling("o/r", path=tmp_path)  # a directory, not a database
+
+
+def test_repo_spelling_matches_a_padded_claim(tmp_path):
+    db = tmp_path / "x.db"
+    assert ps.mark_processed(" O/R ", 7, path=db) is True
+    assert ps.repo_spelling("o/r", path=db) == " O/R "

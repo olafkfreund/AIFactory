@@ -249,11 +249,11 @@ def repo_spelling(repo: str, *, path: Path | None = None) -> str | None:
     could not be read" must not look like "no claims", or a discovered repo
     would be polled under a new spelling and its issues routed a second time.
     """
-    key = repo.lower()
+    key = repo.strip().lower()
     with _connect(path) as conn:
         rows = conn.execute(
             "SELECT repo, MAX(processed_at) FROM intake_processed "
-            "WHERE lower(repo) IN (?, ?) GROUP BY repo ORDER BY 2 DESC",
+            "WHERE lower(trim(repo)) IN (?, ?) GROUP BY repo ORDER BY 2 DESC",
             (key, f"github:{key}"),
         ).fetchall()
     if len(rows) > 1:

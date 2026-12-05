@@ -116,3 +116,21 @@ def test_unknown_key_message_is_bounded():
     with pytest.raises(FactoryYmlError) as exc:
         parse("version: 1\n" + keys)
     assert len(str(exc.value)) < 300  # five keys, 40 characters each
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "change_mode: null",
+        "base_branch: null",
+        "verify_lane: null",
+        "approvers: null",
+        "secret_refs: null",
+        "docs: null",
+        "tiers: null",
+        "tiers: {low: null}",
+    ],
+)
+def test_explicit_null_fails_closed(line):
+    with pytest.raises(FactoryYmlError):
+        parse(f"version: 1\n{line}\n")

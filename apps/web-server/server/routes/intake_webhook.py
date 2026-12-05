@@ -77,7 +77,9 @@ async def github_webhook(request: Request) -> dict[str, bool]:
     header = request.headers.get("X-Hub-Signature-256", "")
     if not _SIGNATURE.fullmatch(header):
         raise HTTPException(status_code=401)
-    expected = "sha256=" + hmac.new(secret.encode(), bytes(body), hashlib.sha256).hexdigest()
+    expected = (
+        "sha256=" + hmac.new(secret.encode(), bytes(body), hashlib.sha256).hexdigest()
+    )
     if not hmac.compare_digest(expected, header):
         raise HTTPException(status_code=401)
 

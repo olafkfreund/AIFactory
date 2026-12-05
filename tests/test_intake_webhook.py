@@ -55,7 +55,10 @@ def client():
 
 
 def post(client, body=b"{}", event="installation", sig=None, **headers):
-    h = {"X-GitHub-Event": event, "X-Hub-Signature-256": sign(body) if sig is None else sig}
+    h = {
+        "X-GitHub-Event": event,
+        "X-Hub-Signature-256": sign(body) if sig is None else sig,
+    }
     return client.post(URL, content=body, headers=h | headers)
 
 
@@ -70,7 +73,7 @@ def test_signed_installation_refreshes(client, refreshed):
     [
         sign(b"{}", "other"),
         "",
-        sign(b"{}")[len("sha256="):],
+        sign(b"{}")[len("sha256=") :],
         sign(b"{}").upper().replace("SHA256=", "sha256="),
         sign(b"{}")[:-1],
     ],
@@ -82,7 +85,12 @@ def test_bad_signature_is_401(client, refreshed, sig):
 
 def test_non_ascii_signature_is_401_not_500(client, refreshed):
     r = client.post(
-        URL, content=b"{}", headers=[(b"x-github-event", b"installation"), (b"x-hub-signature-256", "sha256=é".encode("latin-1"))]
+        URL,
+        content=b"{}",
+        headers=[
+            (b"x-github-event", b"installation"),
+            (b"x-hub-signature-256", "sha256=é".encode("latin-1")),
+        ],
     )
     assert r.status_code == 401 and refreshed == []
 

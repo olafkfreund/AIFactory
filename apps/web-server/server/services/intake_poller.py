@@ -703,7 +703,9 @@ async def poller_loop(
                         found = discovery.result()
                     except Exception:  # noqa: BLE001 — discovery must never kill the poller
                         logger.warning(
-                            "intake discovery failed; keeping %d repos", len(repos), exc_info=True
+                            "intake discovery failed; keeping %d repos",
+                            len(repos),
+                            exc_info=True,
                         )
                     else:
                         if len(found) != len(repos):
@@ -726,7 +728,11 @@ async def poller_loop(
                 counts = await asyncio.wait_for(
                     asyncio.to_thread(poll_once, repos, deps), timeout=poll_timeout
                 )
-                if counts.get("routed") or counts.get("failed") or counts.get("requeued"):
+                if (
+                    counts.get("routed")
+                    or counts.get("failed")
+                    or counts.get("requeued")
+                ):
                     logger.info("intake poll: %s", counts)
                 elif tick % heartbeat_every == 0:
                     logger.info("intake poll heartbeat (idle): %s", counts)

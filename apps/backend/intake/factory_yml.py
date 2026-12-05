@@ -60,18 +60,18 @@ class FactoryYml:
 
 
 def _name(doc: dict[Any, Any], key: str) -> str | None:
-    value = doc.get(key)
-    if value is None:
+    if key not in doc:
         return None
+    value = doc[key]
     if not isinstance(value, str) or not _NAME.fullmatch(value):
         raise FactoryYmlError(f"{key} must be 1 to 64 letters, digits, '_' or '-'")
     return value
 
 
 def _branch(doc: dict[Any, Any]) -> str | None:
-    value = doc.get("base_branch")
-    if value is None:
+    if "base_branch" not in doc:
         return None
+    value = doc["base_branch"]
     if (
         not isinstance(value, str)
         or not _BRANCH.fullmatch(value)
@@ -83,9 +83,7 @@ def _branch(doc: dict[Any, Any]) -> str | None:
 
 
 def _items(value: object, key: str) -> list[Any]:
-    """``value`` as a list of at most 50 distinct items (``None`` is empty)."""
-    if value is None:
-        return []
+    """``value`` as a list of at most 50 distinct items (omitted is empty)."""
     if not isinstance(value, list):
         raise FactoryYmlError(f"{key} must be a list")
     if len(value) > _MAX_ITEMS:
@@ -119,8 +117,6 @@ def _docs(value: object) -> tuple[str, ...]:
 
 
 def _tiers(value: object) -> dict[str, tuple[str, ...]]:
-    if value is None:
-        return {}
     if not isinstance(value, dict):
         raise FactoryYmlError("tiers must be a mapping")
     out: dict[str, tuple[str, ...]] = {}
@@ -158,9 +154,9 @@ def parse(text: str) -> FactoryYml:
     return FactoryYml(
         change_mode=_name(doc, "change_mode"),
         base_branch=_branch(doc),
-        tiers=_tiers(doc.get("tiers")),
-        approvers=_strings(doc.get("approvers"), "approvers", _LOGIN),
+        tiers=_tiers(doc.get("tiers", {})),
+        approvers=_strings(doc.get("approvers", []), "approvers", _LOGIN),
         verify_lane=_name(doc, "verify_lane"),
-        secret_refs=_strings(doc.get("secret_refs"), "secret_refs", _SECRET_NAME),
-        docs=_docs(doc.get("docs")),
+        secret_refs=_strings(doc.get("secret_refs", []), "secret_refs", _SECRET_NAME),
+        docs=_docs(doc.get("docs", [])),
     )
