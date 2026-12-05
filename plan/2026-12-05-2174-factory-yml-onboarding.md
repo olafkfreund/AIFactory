@@ -4,7 +4,7 @@ issue: 2174
 spec: spec/2026-12-05-2174-factory-yml-onboarding.md
 coders:        # this wave is Fable-only (owner decision 2026-12-05): every step goes to the team's Claude implementer
   1: claude    # independent: no Deps, passes its own check alone
-  2: claude    # independent: no Deps, passes its own check alone
+  2: claude    # independent: no Deps, passes its own check alone (the same session as step 1 is fine)
   3: claude    # wave rule; sequential after 1 and 2, same implementer session
   4: claude    # heavy; sequential after 3, same implementer session
   5: claude    # heavy; sequential after 4, same implementer session
@@ -111,20 +111,24 @@ Issue olafkfreund/AIFactory#2174, part of olafkfreund/Factory#3864 (W3). Base br
        already carry, with or without a ``github:`` prefix.
        """
        key = repo.lower()
-       try:
-           with _connect(path) as conn:
-               row = conn.execute(
-                   "SELECT repo FROM intake_processed WHERE lower(repo) IN (?, ?) "
-                   "ORDER BY processed_at DESC LIMIT 1",
-                   (key, f"github:{key}"),
-               ).fetchone()
-       except sqlite3.Error:
-           return None
-       return row[0] if row else None
+       with _connect(path) as conn:
+           rows = conn.execute(
+               "SELECT repo, MAX(processed_at) FROM intake_processed "
+               "WHERE lower(repo) IN (?, ?) GROUP BY repo ORDER BY 2 DESC",
+               (key, f"github:{key}"),
+           ).fetchall()
+       if len(rows) > 1:
+           logger.warning(
+               "intake claims for %s exist under %d spellings; using the latest", key, len(rows)
+           )
+       return rows[0][0] if rows else None
    ```
 
-   Tests: a claim under `O/R` → `repo_spelling("o/r") == "O/R"`; a claim under `github:O/R` → `"github:O/R"`; no claim → `None`; two spellings → the one claimed last; a claim under `gitlab:o/r` is not returned.
+   Tests: a claim under `O/R` → `repo_spelling("o/r") == "O/R"`; a claim under `github:O/R` → `"github:O/R"`; no claim → `None`; two spellings → the one claimed last, and one warning; a claim under `gitlab:o/r` is not returned; a `path` that is a directory → `sqlite3.Error` propagates.
    Traps:
+   - Unlike its neighbours, this function does **not** swallow `sqlite3.Error`. "The store could not be read" must not look like "no claims": the caller (step 3) lets it fail the whole discovery pass, the loop keeps its current list, and the next pass retries.
+   - Known limit, recorded under Deviations: when claims for one repo exist under two spellings (an operator re-spelled the env entry in the past), only the latest spelling is used and the older claims are not found. That is the state such a deployment is already in today, because the store has always looked up the exact string.
+   - The module has a `logger` already if `grep -n "^logger" apps/backend/intake/processed_store.py` prints a line; otherwise add `logger = logging.getLogger(__name__)`.
    - Read-only. Do not change the schema, the primary key or any existing query: this table is the exactly-once guard.
    - `processed_at` is ISO text written by `_iso()` (`processed_store.py:97`), so `ORDER BY processed_at DESC` is chronological.
    - Existing tests pass `path=tmp_path / "x.db"`; do the same.
@@ -203,7 +207,20 @@ Issue olafkfreund/AIFactory#2174, part of olafkfreund/Factory#3864 (W3). Base br
 
      Otherwise raise `NotImplementedError` (a read error: previous state kept).
    - `_is_not_found(exc)`: true when `getattr(getattr(exc, "response", None), "status_code", None) == 404` (httpx) or `"HTTP 404" in str(exc)` (gh CLI: `GHCommandError`, `gh_client.py:233`).
-   - `resolve_repo_configs(env_repos, previous)`: `projects = project_registry.load_projects()`; `return merge_repo_configs(discover_repo_configs(projects, _read_factory_yml, previous), env_repos, processed_store.repo_spelling)`. Import `project_registry` inside the function (`from .. import project_registry`).
+   - `resolve_repo_configs(env_repos, previous)`: guarded by a module-level `_discovery_lock = threading.Lock()` so that only one pass runs in the process, even across a lifespan restart that leaves an old worker thread behind:
+
+     ```python
+     if not _discovery_lock.acquire(blocking=False):
+         raise RuntimeError("intake discovery is already running")
+     try:
+         projects = project_registry.load_projects()
+         found = discover_repo_configs(projects, _read_factory_yml, previous)
+         return merge_repo_configs(found, env_repos, processed_store.repo_spelling)
+     finally:
+         _discovery_lock.release()
+     ```
+
+     Import `project_registry` inside the function (`from .. import project_registry`). A `sqlite3.Error` from `repo_spelling` propagates: the pass fails as a whole and the caller keeps its list.
    - Add `# shortcut: up to two GETs per GitHub-bound project per pass, in sequence; batch or cache by ETag when the fleet passes ~100 projects` above the loop in `discover_repo_configs`.
    - Add the public names to `__all__` (line 45).
    Tests (new, in `tests/test_intake_poller_service.py`):
@@ -216,6 +233,8 @@ Issue olafkfreund/AIFactory#2174, part of olafkfreund/Factory#3864 (W3). Base br
      - `repo_identity` of `gitlab.com/g/p`, `github.com/`, `None`, or missing → skipped, reader not called;
      - two projects with the same identity → one config, for the lower project id.
    - `merge_repo_configs`: env-only repo kept; repo in both → discovered `project_id` and `base_branch`, env spelling `O/R`; discovered-only with `spelling=lambda r: "github:O/R"` → that spelling; discovered-only with no claim → `o/r`.
+   - Process-wide guard: with `_read_factory_yml` monkeypatched to block on a `threading.Event`, start `resolve_repo_configs` in a thread; a second call raises `RuntimeError` at once; after the event is set and the thread joined, a third call succeeds (the lock is released, also after an exception).
+   - Store failure: `processed_store.repo_spelling` monkeypatched to raise `sqlite3.OperationalError` → `resolve_repo_configs` raises it (it does not return a lower-case spelling).
    - Cutover: `resolve_repo_configs` with `load_projects` and `_read_factory_yml` monkeypatched, `AIFACTORY_INTAKE_DB` pointing at a temp DB holding a claim for `O/R`, and **no** env repos → the config's `repo` is `O/R`, and `processed_store.claimed_at(cfg.repo, n)` finds the claim.
    - `_read_factory_yml` with `ip._provider_for` monkeypatched to a fake provider whose `api_get` records its calls:
      - the calls are exactly `("/repos/o/r/contents",)` then `("/repos/o/r/git/blobs/<sha>",)`: one positional argument each, no params, and the string `ref` appears in neither (this is the "never from a PR or feature branch" check);
@@ -291,11 +310,12 @@ Issue olafkfreund/AIFactory#2174, part of olafkfreund/Factory#3864 (W3). Base br
              )
      ```
 
-   - After the `while` loop, before the "intake poller stopped" log: `if discovery is not None: discovery.cancel()` (the thread finishes by itself; this only avoids a pending-task warning).
+   - Wrap the `while` loop in `try: ... finally:` and in the `finally` do `if discovery is not None: discovery.cancel()`, so it also runs when the lifespan cancels the loop task (`main.py:360-365`). Cancelling does not stop the worker thread; `_discovery_lock` (step 3) is what keeps a restarted loop from running a second pass beside it. The restarted loop's first pass then fails with `RuntimeError`, is logged, and is retried after the TTL or on the next refresh request.
    - Keep the "intake poller started" log line and everything from line 432 down as it is.
    Tests (new). Each resets module state with `monkeypatch.setattr(ip, "_refresh_requested", threading.Event())`:
    - (a, through the real resolver) `AIFACTORY_INTAKE_REPOS` unset; `project_registry.load_projects` monkeypatched to return one project with `repo_identity: "github.com/o/r"`; `ip._provider_for` monkeypatched to a fake provider that serves a listing and a blob for a `.factory.yml` with `base_branch: dev` and `change_mode: migration`; `processed_store.repo_spelling` monkeypatched to return `None`; fake `poll_once` records `repos` and sets `stop` once it sees a non-empty list; `interval=0.01`. Assert the polled `RepoConfig` is `("github", "o/r", <project id>, "migration", "dev")`. Nothing is injected and nothing restarts.
-   - Later onboarding: `ip.resolve_repo_configs` monkeypatched to return `[]` on the first call and one config afterwards, `_DISCOVERY_TTL_S` set to `0` → a later tick polls the new repo.
+   - Later onboarding, also through the real resolver: the same fakes, but `load_projects` returns `{}` on its first call and the project afterwards, `_DISCOVERY_TTL_S` set to `0` → the first polls see no repo and a later tick polls the new one.
+   - Shutdown and restart: `_read_factory_yml` blocks on a `threading.Event`; start `poller_loop`, wait until the pass is running, cancel the loop task (as the lifespan does) and await it; start a second `poller_loop`: its `poll_once` runs, the blocked reader has still been entered exactly once, and one "intake discovery failed" warning is logged. Release the event and join before the test ends.
    - `request_refresh()` with the TTL left at 300: a second pass starts, and the flag is clear afterwards.
    - One pass in flight: `resolve_repo_configs` monkeypatched to block on a `threading.Event` and count its calls, TTL `0`, `request_refresh()` called every tick; after five ticks of `poll_once` the count is still 1 and `poll_once` has run five times (polling continues while a pass is pending). Release the event before the test ends.
    - `resolve_repo_configs` raising → the loop keeps the previous list and still polls.
@@ -334,14 +354,14 @@ Issue olafkfreund/AIFactory#2174, part of olafkfreund/Factory#3864 (W3). Base br
         ```python
         body = bytearray()
         async for chunk in request.stream():
-            body += chunk
-            if len(body) > _MAX_BODY:
+            if len(body) + len(chunk) > _MAX_BODY:   # check before keeping the chunk
                 raise HTTPException(status_code=413)
+            body += chunk
         ```
 
         Never call `await request.body()`: it buffers the whole request first.
      3. Signature: `header = request.headers.get("X-Hub-Signature-256", "")`; if `not _SIGNATURE.fullmatch(header)` → 401. Then `expected = "sha256=" + hmac.new(secret.encode(), bytes(body), hashlib.sha256).hexdigest()` and `if not hmac.compare_digest(expected, header)` → 401. Both 401s are a bare `HTTPException(status_code=401)`.
-     4. Only now read `X-GitHub-Event`. `installation` and `installation_repositories` → refresh. `push` → `json.loads(body)` inside `try/except ValueError`; refresh only when the payload is a dict, `default_branch = (payload.get("repository") or {}).get("default_branch")` is a non-empty `str`, `payload.get("ref") == f"refs/heads/{default_branch}"`, and some dict in `payload.get("commits") or []` has `.factory.yml` in its `added`, `modified` or `removed` list. Not JSON → no refresh, still 202. Any other event → no refresh.
+     4. Only now read `X-GitHub-Event`. `installation` and `installation_repositories` → refresh. `push` → `json.loads(body)` inside `try/except ValueError`, then a helper `_push_touches_factory_yml(payload) -> bool` that checks every type before it reads a field: `payload` is a dict; `payload.get("repository")` is a dict whose `default_branch` is a non-empty `str`; `payload.get("ref") == f"refs/heads/{default_branch}"`; `payload.get("commits")` is a list; and some element that is a dict has, under `added`, `modified` or `removed`, a list containing `.factory.yml`. Anything of another shape is `False`, never an exception. Not JSON → no refresh, still 202. Any other event → no refresh.
      5. `if refresh: intake_poller.request_refresh()`; return `{"refresh": refresh}`.
    - `main.py`: add `intake_webhook` to the `from .routes import (...)` block at lines 40-56, and after line 641 add
 
@@ -367,7 +387,8 @@ Issue olafkfreund/AIFactory#2174, part of olafkfreund/Factory#3864 (W3). Base br
      - `push` to the default branch touching `.factory.yml` → refresh; `push` to `refs/heads/feature` touching it → no refresh; `push` to the default branch not touching it → no refresh; a signed `push` whose body is not JSON → 202, no refresh;
      - `ping` → 202, no refresh;
      - `Content-Length` above the cap → 413;
-     - with `_MAX_BODY` monkeypatched to 16, a 64-byte body sent as a generator (`content=iter([...])`, so there is no `Content-Length`) → 413, no refresh;
+     - early cut-off, called directly because `TestClient` buffers a streamed body before the app sees it (`starlette/testclient.py`): with `_MAX_BODY` monkeypatched to 16, build `starlette.requests.Request(scope, receive)` with no `content-length` header and a `receive` stub that hands out ten 8-byte `http.request` chunks (`more_body: True`) and counts its calls; `await github_webhook(request)` raises `HTTPException` 413 and the stub was called at most three times (it stopped reading at the cap);
+     - signed `push` bodies of valid JSON but the wrong shape → 202, `{"refresh": false}`, never a 500: `repository` is a string, `repository` is `null`, `commits` is a string, a commit is a number, `added` is a number, the whole payload is a list;
      - the counter was called with no arguments (nothing from the payload is passed on).
    - Through the real app (pattern: `tests/test_build_backend_503.py:46-55`): `monkeypatch.setattr(get_settings(), "DISABLE_AUTH", False)`, `from server.main import create_app`, `TestClient(create_app())` without a `with` block (no lifespan, so no poller starts):
      - a correctly signed `installation` request with **no** `Authorization` header → 202 (the route is mounted and the middleware lets it through);
@@ -428,10 +449,30 @@ Revert the merge commit. Nothing is migrated and no stored data changes shape. W
 
 - Scope item 6 of the scout's list, the GitLab group webhook, is deferred. #2173 (W2b, GitLab parity) is open and another team is editing the GitLab provider in this wave. GitLab and GitHub Enterprise repos keep using `AIFACTORY_INTAKE_REPOS` until a follow-up issue adds their discovery. The team lead files that follow-up when the PR opens.
 - The scout's scope and the first spec draft read the file with one contents call and added `api_get` to `HttpGitHubProvider`. The plan review showed that the provider tree is vendored and drift-checked. The spec was revised and re-approved (commits `7733bab4`, `87fa5445`): root listing plus blob, no provider edit. A hub `api_get` is a follow-up for the team lead to file against olafkfreund/Factory.
+- Known limit from plan review round 2: if `processed_store` holds claims for one repo under two spellings, discovery uses the latest spelling and the older claims are not found. Making the store's keys case-insensitive is a migration of the exactly-once store and is left to a follow-up issue.
 
 ## Draft review
 
-Pending.
+Codex plan review from the CLI (`codex exec --sandbox read-only`), two rounds, 2026-12-05. Codex labels a finding CONFIRMED when its own check found the gap, and REFUTED when the plan's claim did not hold; all of the findings below were real gaps in the draft.
+
+Round 1, verdict NOT READY, seven findings, all fixed in the plan (and in the spec where the design changed; spec re-approved in `87fa5445`):
+
+1. Blocker: step 2 edited `http_github_provider.py`, which is vendored and drift-checked (`.github/workflows/factory-github-drift.yml`). Fixed: no step edits the provider tree; the reader uses `api_get` or the provider's own client.
+2. The webhook buffered the body before the size check, and `hmac.compare_digest` raises `TypeError` on a non-ASCII header. Fixed: stream with a hard stop, signature format checked first.
+3. Removing the env variable changed the repo spelling and orphaned claims. Fixed: new step 2 (`processed_store.repo_spelling`) and the merge rule.
+4. A contents read of the path follows symlinks, and PyYAML raises a bare `ValueError` for an impossible date, which would have aborted the pass. Fixed: root listing plus blob; the parser catches every exception; one `try` per project.
+5. A timed-out discovery pass kept running and could overlap the next. Fixed: one background task, never awaited.
+6. A missing file was a `gh` 404, logged as a warning on every pass. Fixed by the root listing.
+7. The tests stubbed the resolver and used a bare app. Fixed: tests through the real resolver and through `create_app()` with auth on.
+
+Round 2, verdict NOT READY, four findings; rounds were capped at two, so these fixes were not reviewed again:
+
+1. High: with claims under two spellings of one repo, picking the latest hides the older ones; and a SQLite error looked like "no claims". Fixed in part: the error now fails the pass, and two spellings log a warning. Rejected in part: reading claims under several spellings needs a change to the exactly-once store's keys, which is a migration outside this issue; a deployment with two spellings is already in that state today. Recorded under Deviations.
+2. Medium: a discovery thread can outlive the loop on a lifespan restart, and the cleanup did not run on cancellation. Fixed: process-wide `_discovery_lock`, `try/finally`, and a shutdown-and-restart test.
+3. Medium: the oversize test passed through `TestClient`, which buffers, and the handler kept a chunk before checking. Fixed: check before keeping, and a direct test with an ASGI `receive` stub.
+4. Medium: a signed push with a non-object `repository` would raise `AttributeError` (500). Fixed: typed helper and malformed-shape tests.
+
+Round 2 also confirmed that round-1 findings 1, 2, 4, 6 and 7 are fixed, with one remark on 7 (the later-onboarding test still stubbed the resolver), which is fixed too. Not verified by the reviewer: live GitHub behaviour and the test suite, which does not exist yet.
 
 ## Evidence
 
