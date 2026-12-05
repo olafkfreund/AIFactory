@@ -284,11 +284,14 @@ async def _attach_repos(
     s: AsyncSession, rows: list[Project], org_id: str | None = None
 ) -> None:
     by_project: dict[str, list[dict[str, Any]]] = {row.id: [] for row in rows}
+    orgs = {row.id: row.org_id for row in rows}
     query = select(ProjectRepository).order_by(*_repo_order())
     if org_id is not None:
         query = query.where(ProjectRepository.org_id == org_id)
     for repo in (await s.execute(query)).scalars():
-        if repo.project_id in by_project:
+        # two queries, so a project may move org between them: a row of
+        # another org than the project read is never attached to it
+        if orgs.get(repo.project_id) == repo.org_id:
             by_project[repo.project_id].append(_repo_dict(repo))
     for row in rows:
         row._repos = by_project[row.id]  # type: ignore[attr-defined]
@@ -617,13 +620,27 @@ async def _upsert(
     reactivate: bool = False,
     strict_repo_claim: bool = False,
     source: str = "create",
+    loaded_org: str | None = None,
 ) -> None:
-    """Insert or update one project; writes identity values back into ``entry``."""
+    """Insert or update one project; writes identity values back into ``entry``.
+
+    ``loaded_org`` is the org the caller loaded the project with. An entry
+    that still carries it did not ask for an org change, so a project moved
+    since then stays where it is (and keeps its team and its repo claims).
+    """
     row = await _lock_project(s, pid)
     new = row is None
     old_org = row.org_id if row else None
     was_archived = row is not None and row.archived_at is not None
     org_id = entry.get("org_id") or (row.org_id if row else None) or DEFAULT_ORG_ID
+    moved_since_load = (
+        row is not None
+        and loaded_org is not None
+        and org_id == loaded_org
+        and row.org_id != loaded_org
+    )
+    if moved_since_load:
+        org_id = row.org_id
     await _ensure_org(s, org_id)
 
     wanted = entry.get("slug")
@@ -667,6 +684,8 @@ async def _upsert(
     if repo and len(repo) > _REPO_IDENTITY_MAX:
         repo = None  # wider than the column: no identity rather than a failed save
     team_id = entry.get("team_id") or (row.team_id if row else None)
+    if moved_since_load:
+        team_id = row.team_id  # the entry's team belongs to the org it left
     # an exported id may name a team that no longer exists (schema rollback)
     if not team_id or await s.get(Team, team_id) is None:
         team_id = await _default_team(s, org_id)
@@ -726,9 +745,12 @@ async def _save(
                 for pid, entry in projects.items():
                     if not isinstance(entry, dict):
                         continue
+                    loaded_org = None
                     if snap is not None:
                         if snap.get(pid) == _dump(entry):
                             continue
+                        if pid in snap:
+                            loaded_org = json.loads(snap[pid]).get("org_id")
                     else:
                         row = await s.get(Project, pid)
                         # repo rows are not saved from here: leave them out
@@ -736,7 +758,13 @@ async def _save(
                             {**_to_dict(row), "repositories": None}
                         ) == _dump({**entry, "repositories": None}):
                             continue
-                    await _upsert(s, pid, entry, strict_repo_claim=strict_repo_claim)
+                    await _upsert(
+                        s,
+                        pid,
+                        entry,
+                        strict_repo_claim=strict_repo_claim,
+                        loaded_org=loaded_org,
+                    )
             return
         except IntegrityError:
             # a concurrent create took the derived slug: re-derive and retry

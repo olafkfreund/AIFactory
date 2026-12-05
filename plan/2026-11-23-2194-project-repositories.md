@@ -848,6 +848,11 @@ later commit. Only that later approval counts.
   authorized in (`_still_in_org`). `_upsert` stores no `repo_identity`
   when the legacy identity is wider than its column. The overwrite import
   takes the same Postgres advisory lock as the backfill (`_bulk_lock`).
+- Diff review, round 3: `_attach_repos` attaches a repo row only to a
+  project read with the same `org_id`. `_save` passes the org a project was
+  loaded with to `_upsert`; an entry that still carries it keeps the org
+  (and team) the project has now, so a stale copy cannot move a project,
+  and with it its claims, back to the org it left.
 
 ## Evidence
 
@@ -905,3 +910,13 @@ fixes were confirmed except part of finding 3. New findings, all fixed:
    abort one of the two, and the backfill is retried at the next start.
 3. Round 1, finding 3, in part: the legacy identity of an Azure URL keeps
    `_git` and can be wider than the key. Fixed: no identity is stored then.
+
+Codex diff review, round 3 (2026-12-05, the last round), verdict NOT
+READY; the round 2 fixes were confirmed. Two new high findings, both
+fixed and covered by store tests, not reviewed again:
+
+1. `_load` reads projects and repo rows in two queries, so a move between
+   them could attach the new org's rows to the old project row. Fixed:
+   rows are attached only when their org is the project's.
+2. A metadata save from a copy loaded before an org move applied the old
+   org and re-claimed the repos there. Fixed: `loaded_org` in `_upsert`.

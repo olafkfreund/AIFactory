@@ -241,6 +241,33 @@ def test_moving_a_project_to_another_org_moves_its_claims():
     assert not _claimed(R1) and _claimed(R1, "org2")
 
 
+def test_a_stale_project_copy_does_not_move_the_project_back():
+    """A save that did not ask for an org change keeps the org the project has now."""
+    _save("a", R1)
+    stale = project_registry.load_projects()
+    moved = project_registry.load_projects()
+    moved["a"]["org_id"], moved["a"]["team_id"] = "org2", None
+    project_registry.save_projects(moved)
+    _add("a", R2, org_id="org2")
+
+    stale["a"]["name"] = "renamed"
+    project_registry.save_projects(stale)
+    got = project_registry.load_projects()["a"]
+    assert (got["name"], got["org_id"]) == ("renamed", "org2")
+    assert got["team_id"] == moved["a"]["team_id"]
+    assert _claimed(R1, "org2") and _claimed(R2, "org2")
+    assert not _claimed(R1) and not _claimed(R2)
+    assert [r["status"] for r in got["repositories"]] == ["ok", "ok"]
+
+
+def test_repositories_of_another_org_than_the_project_read_are_not_attached():
+    """The project and its repo rows are two reads; a move may land between them."""
+    _save("a", R1)
+    _save("o", org_id="org2")
+    _sql("UPDATE project_repositories SET org_id = 'org2'")
+    assert _repos("a") == []
+
+
 def test_a_stale_project_copy_does_not_put_the_old_identity_back():
     _save("a", R1)
     stale = project_registry.load_projects()
