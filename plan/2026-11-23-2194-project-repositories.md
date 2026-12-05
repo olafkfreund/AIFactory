@@ -773,7 +773,12 @@ later commit. Only that later approval counts.
 
 ## Deviations
 
-None yet.
+- Step 1: `ssh.dev.azure.com` gives instance `dev.azure.com` (the plan
+  only named the provider and the `v3/` prefix), so the SSH and HTTPS forms
+  of one Azure repo give one claim. `api.github.com/repos/<o>/<r>` loses
+  the `repos/` segment as the `/api/v3/repos/` form does. Local test runs
+  need `PYTHONPATH=apps/backend` in front of the plan's pytest commands
+  (the web-server conftest imports `core`); CI sets it up itself.
 
 ## Evidence
 
