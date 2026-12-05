@@ -68,7 +68,10 @@ Approved decisions (from the spec):
        assert _create(env, "alice", projectId="a").status_code == 201
        env.state["error"] = True
        res = _create(env, "alice", projectId="a")
-       assert res.json()["detail"] == "Project authorization unavailable"
+       assert (res.status_code, res.json()["detail"]) == (
+           403,
+           "Project authorization unavailable",
+       )
        env.state["error"] = False
        # 401 and 404 from the authorization helper pass through unchanged
        for code, detail in ((401, "Authentication required"), (404, "Project not found")):
@@ -102,9 +105,12 @@ Approved decisions (from the spec):
    `require_project_role` before it raises (`project_authz.py:175-187`), so
    prove by diff that nothing upstream moved:
    `git diff origin/dev --stat -- apps/web-server/server/routes/project_authz.py apps/web-server/server/services/audit_service.py`
-   prints nothing, and
-   `grep -c '_authorize_project(user, .*"admin", TERMINAL_ADMIN_DENIED)' apps/web-server/server/routes/terminal.py`
-   prints `2`.
+   prints nothing, `grep -c TERMINAL_ADMIN_DENIED apps/web-server/server/routes/terminal.py`
+   prints `3` (the constant and the two calls; this count does not depend on
+   how `ruff format` wraps the calls), and
+   `git diff origin/dev -- apps/web-server/server/routes/terminal.py` shows
+   that both calls in `create_terminal` keep their first three arguments
+   (`user`, the project id, `"admin"`) and only gain the fourth.
 
    a. Lines 181-192, `_authorize_project`: add the keyword argument and
       rewrite only a 403:
@@ -168,7 +174,32 @@ depends on the new text.
 
 ## Draft review
 
-Pending.
+Codex plan review (`codex exec --sandbox read-only`, reviewer contract),
+two rounds, the maximum for this wave. Review output is advice, not
+approval.
+
+Round 1: NOT READY, 2 findings, both confirmed and fixed in the plan.
+
+- F1 [blocker] CONFIRMED: the test did not show that 401 and 404 from the
+  authorization helper pass through. Fixed: step 1 now injects both and
+  asserts status and detail on both `create_terminal` branches.
+- F2 CONFIRMED: no check for the unchanged audit record. Fixed: step 2 adds
+  the upstream diff check and the call-site check.
+- Claim REFUTED by the reviewer: "the worktree has no venv" (the symlink
+  already existed). Reworded to "if missing".
+- UNVERIFIED: red/green test results; the read-only sandbox could not run
+  pytest. The implementer runs them.
+
+Round 2: NOT READY, 2 findings, both confirmed and fixed in the plan. Not
+re-reviewed after the fix (round limit).
+
+- F1 CONFIRMED: the database-failure assertion checked the detail but not
+  the status. Fixed: it now asserts `(403, "Project authorization unavailable")`.
+- F2 CONFIRMED: the call-site `grep` gave a different count after
+  `ruff format` wrapped a call. Fixed: replaced by a wrap-independent count
+  of the constant plus reading the terminal diff.
+- Reviewer confirmed: round 1 gaps closed; the audit write precedes the
+  response rewrite; the frontend shows the server's detail.
 
 ## Deviations
 
