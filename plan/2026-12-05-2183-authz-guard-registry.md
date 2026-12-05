@@ -357,7 +357,18 @@ Round 2 (NOT READY), F1, F2 and F4 confirmed resolved; two findings, both confir
 
 ## Deviations
 
-None yet.
+Step 2 review fixes in `apps/web-server/tests/test_project_authz_route_table.py`:
+
+- P1: The walker rejects class constructors as guard dependencies. Registered classes still work in `guarded_by`, and callable checker instances still count as dependencies.
+- P2: The walker excludes the query-only GitHub auto-detect dependency on REST routes with a project or task path parameter. It still credits the dependency on `/auto-detect`.
+
+Regression and verification evidence from the worktree root:
+
+- Before the fixes, `apps/backend/.venv/bin/python -m pytest -q apps/web-server/tests/test_project_authz_route_table.py -k 'test_guard_constructor_is_not_a_dependency_guard or test_github_query_guard_does_not_cover_a_path_parameter'` exited 1 with 2 failed, 75 deselected, and 7 warnings. Both tests failed with `AssertionError: assert not True` because the walker credited the dependency on `/projects/{project_id}`.
+- After the fixes, `apps/backend/.venv/bin/python -m pytest -q apps/web-server/tests/test_project_authz_route_table.py apps/web-server/tests/test_ws_CrossOrg_authz.py` exited 0 with 80 passed and 7 warnings.
+- `apps/backend/.venv/bin/ruff check apps/web-server` exited 0 with zero violations.
+- `apps/backend/.venv/bin/ruff check --config standards/ruff.toml apps/web-server/tests/test_project_authz_route_table.py --output-format concise` exited 0 with zero violations.
+- `apps/backend/.venv/bin/ruff format --check apps/web-server/tests/test_project_authz_route_table.py` exited 0 with 1 file already formatted.
 
 ## Evidence
 

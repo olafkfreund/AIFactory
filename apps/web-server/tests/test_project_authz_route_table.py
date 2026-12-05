@@ -26,7 +26,7 @@ from server.mcp_remote import tools as mcp_remote_tools
 from server.mcp_remote.server import router as mcp_remote_router
 from server.mcp_stdio.router import investigation_router
 from server.rmux import console_router
-from server.routes import context, copilot_mcp, investigations, project_authz
+from server.routes import context, copilot_mcp, github, investigations, project_authz
 from server.routes.project_github import project_github_token
 from server.utils.roles import ROLE_LEVELS
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
@@ -230,14 +230,22 @@ _PROJECT_PARAMS = ("{project_id}", "{projectId}", "{task_id}")
 
 
 def _dependency_guard(route: APIRoute | APIWebSocketRoute) -> bool:
+    needs_path_guard = _needs_dependency_guard(route)
+
     def walk(dependant: object) -> bool:
         return any(
             (
-                project_authz.is_project_guard(dep.call)
+                # FastAPI invokes the constructor when passed a class.
+                not isinstance(dep.call, type)
+                and project_authz.is_project_guard(dep.call)
                 # Checks a project only when the request names one; the
                 # path parameter is the only place that is guaranteed.
                 and (
                     dep.call is not project_github_token or "{projectId}" in route.path
+                )
+                # Auto-detect reads only the query parameter.
+                and not (
+                    needs_path_guard and dep.call is github._github_auto_detect_admin
                 )
             )
             or walk(dep)
@@ -334,6 +342,35 @@ def test_declared_and_dependency_guards_are_guarded() -> None:
         assert _dependency_guard(_route_for(app, "/y"))
     finally:
         project_authz.ENDPOINT_GUARDS.pop(declared, None)
+
+
+def test_guard_constructor_is_not_a_dependency_guard() -> None:
+    app = FastAPI()
+
+    @app.get(
+        "/projects/{project_id}",
+        dependencies=[Depends(project_authz.ProjectAccessChecker)],
+    )
+    async def project(project_id: str):
+        return {"id": project_id}
+
+    assert project_authz.is_project_guard(project_authz.ProjectAccessChecker)
+    assert not _dependency_guard(_route_for(app, "/projects/{project_id}"))
+
+
+def test_github_query_guard_does_not_cover_a_path_parameter() -> None:
+    app = FastAPI()
+    app.include_router(github.router)
+
+    @app.get(
+        "/projects/{project_id}",
+        dependencies=[Depends(github._github_auto_detect_admin)],
+    )
+    async def project(project_id: str):
+        return {"id": project_id}
+
+    assert _dependency_guard(_route_for(app, "/auto-detect"))
+    assert not _dependency_guard(_route_for(app, "/projects/{project_id}"))
 
 
 def test_every_project_route_ws_and_mcp_tool_is_guarded() -> None:
