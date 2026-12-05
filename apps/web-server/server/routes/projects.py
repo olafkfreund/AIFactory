@@ -1107,7 +1107,8 @@ async def list_project_repositories(
     project_id: str,
     _access: ProjectAccess = Depends(require_project_access("viewer")),
 ) -> list[dict]:
-    return [_repo_response(r) for r in await alist_repositories(project_id)]
+    repos = await alist_repositories(project_id, org_id=_access.org_id)
+    return [_repo_response(r) for r in repos]
 
 
 @router.post("/{project_id}/repositories", status_code=status.HTTP_201_CREATED)

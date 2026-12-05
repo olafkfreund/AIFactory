@@ -1026,12 +1026,16 @@ async def _registry_key(request: Request, org_id: str, db: AsyncSession) -> ApiK
 async def read_registry(
     org_id: str,
     request: Request,
-    include_archived: bool = False,
+    include_archived: str = "false",
     db: AsyncSession = Depends(get_db),
 ) -> dict:
     """Every project of the org with its repositories. No paths, no settings."""
+    # the query value is read as text and only after the caller is accepted:
+    # a typed parameter would answer 422 before the uniform 404
     key = await _registry_key(request, org_id, db)
-    projects = await project_store.aregistry(org_id, include_archived)
+    projects = await project_store.aregistry(
+        org_id, include_archived.strip().lower() in ("1", "true", "yes", "on")
+    )
     if multi_tenant_enabled():
         projects = [
             p for p in projects if (p["tenant_id"] or DEFAULT_TENANT) == key.tenant_id

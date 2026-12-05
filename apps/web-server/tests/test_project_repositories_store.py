@@ -159,6 +159,10 @@ def test_update_sets_provider_and_wrong_org_changes_nothing():
         with pytest.raises(LookupError):
             asyncio.run(call)
     assert _repos("a") == [repo]
+    # a read names the authorized org too: nothing for another org or an archive
+    listed = project_store.alist_repositories
+    assert asyncio.run(listed("a", org_id="default")) == [repo]
+    assert asyncio.run(listed("a", org_id="org2")) == []
 
     done = asyncio.run(
         project_store.aupdate_repository(
@@ -176,6 +180,9 @@ def test_archive_releases_and_reactivation_restores(tmp_path):
     a = _save("a", R1)
     project_store.archive_project("a")
     assert not _claimed(R1)
+    assert asyncio.run(project_store.alist_repositories("a", org_id="default")) == []
+    with pytest.raises(LookupError):
+        _add("a", R2)
     _import(tmp_path, {"a": a})
     assert _claimed(R1)
     assert _repos("a")[0]["status"] == "ok"

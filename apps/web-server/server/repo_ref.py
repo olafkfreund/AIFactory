@@ -16,6 +16,9 @@ ROLES = ("primary", "service", "lib", "docs", "infra")
 
 INSTANCE_MAX = 255
 NAMESPACE_MAX = 512
+# ``projects.repo_identity`` is 512 wide and derived from the same text, and
+# lowercasing can lengthen a string: bound the derived key, not only its parts.
+MATCH_KEY_MAX = 512
 
 _DEFAULT_PORTS = {"http": 80, "https": 443, "ssh": 22, "git": 9418}
 _SCP_RE = re.compile(r"^([^@/:\s]+)@([^@/:\s]+):(.+)$")
@@ -107,15 +110,17 @@ def parse_repo_ref(
         segments[-1] = segments[-1].removesuffix(".git")
     segments = [seg for seg in segments if seg]
     namespace = "/".join(segments)
+    match_key = f"{instance}/{namespace.lower()}"
     if (
         len(segments) < _MIN_SEGMENTS
         or len(namespace) > NAMESPACE_MAX
         or len(instance) > INSTANCE_MAX
+        or len(match_key) > MATCH_KEY_MAX
     ):
         return None
     return RepoRef(
         provider=provider,
         instance=instance,
         namespace=namespace,
-        match_key=f"{instance}/{namespace.lower()}",
+        match_key=match_key,
     )

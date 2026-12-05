@@ -401,6 +401,23 @@ async def _open_transaction(s: AsyncSession) -> None:
         await s.execute(text("UPDATE projects SET id = id WHERE 0"))
 
 
+async def _lock_project(s: AsyncSession, project_id: str) -> Project | None:
+    """The project row as it is now, locked until the transaction ends.
+
+    Every write that decides on a project's org or archived state reads it
+    through here, so two pods (Postgres row lock) or two connections (SQLite
+    write lock, taken first) cannot decide on a state the other is changing.
+    """
+    await _open_transaction(s)
+    query = (
+        select(Project)
+        .where(Project.id == project_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    return (await s.execute(query)).scalar_one_or_none()
+
+
 async def _claim_held(s: AsyncSession, org_id: str, match_key: str) -> bool:
     query = select(ProjectRepository.id).where(
         ProjectRepository.org_id == org_id,
@@ -589,7 +606,7 @@ async def _upsert(
     source: str = "create",
 ) -> None:
     """Insert or update one project; writes identity values back into ``entry``."""
-    row = await s.get(Project, pid)
+    row = await _lock_project(s, pid)
     new = row is None
     old_org = row.org_id if row else None
     was_archived = row is not None and row.archived_at is not None
@@ -748,8 +765,15 @@ async def _import_file(file: Path, *, overwrite: bool = False) -> int:
     async with _repo_lock(), sessions() as s, s.begin():
         if overwrite:
             # first, so a project that replaces the holder of a repo can claim it
+            await _open_transaction(s)
             stale = (
-                (await s.execute(select(Project).where(Project.archived_at.is_(None))))
+                (
+                    await s.execute(
+                        select(Project)
+                        .where(Project.archived_at.is_(None))
+                        .with_for_update()
+                    )
+                )
                 .scalars()
                 .all()
             )
@@ -858,7 +882,7 @@ async def asave_projects(
 async def _archive(project_id: str) -> bool:
     sessions = await _get_sessions()
     async with _repo_lock(), sessions() as s, s.begin():
-        row = await s.get(Project, project_id)
+        row = await _lock_project(s, project_id)
         if row is None or row.archived_at is not None:
             return False
         row.archived_at = _now()
@@ -879,9 +903,8 @@ async def aarchive_project(project_id: str) -> bool:
 
 
 async def _locked_project(s: AsyncSession, project_id: str, org_id: str) -> Project:
-    """The active project, row-locked (Postgres), in the caller's authorized org."""
-    query = select(Project).where(Project.id == project_id).with_for_update()
-    row = (await s.execute(query)).scalar_one_or_none()
+    """The active project, locked, in the caller's authorized org."""
+    row = await _lock_project(s, project_id)
     if row is None or row.org_id != org_id or row.archived_at is not None:
         raise LookupError(project_id)
     return row
@@ -910,14 +933,28 @@ async def arepo_claimed(org_id: str, match_key: str) -> bool:
     return await _arun(_repo_claimed(org_id, match_key))
 
 
-async def _list_repositories(project_id: str) -> list[dict[str, Any]]:
+async def _list_repositories(project_id: str, org_id: str) -> list[dict[str, Any]]:
     sessions = await _get_sessions()
     async with sessions() as s:
-        return [_repo_dict(r) for r in await _project_repos(s, project_id)]
+        # one query: the rows of the project only while it is an active
+        # project of the org the caller was authorized in
+        query = (
+            select(ProjectRepository)
+            .join(Project, Project.id == ProjectRepository.project_id)
+            .where(
+                Project.id == project_id,
+                Project.org_id == org_id,
+                Project.archived_at.is_(None),
+                ProjectRepository.org_id == org_id,
+            )
+            .order_by(*_repo_order())
+        )
+        return [_repo_dict(r) for r in (await s.execute(query)).scalars()]
 
 
-async def alist_repositories(project_id: str) -> list[dict[str, Any]]:
-    return await _arun(_list_repositories(project_id))
+async def alist_repositories(project_id: str, *, org_id: str) -> list[dict[str, Any]]:
+    """The project's repositories; none when it is not an active project of the org."""
+    return await _arun(_list_repositories(project_id, org_id))
 
 
 async def _add_repository(
@@ -1151,7 +1188,7 @@ async def _backfill_repositories() -> dict[str, int]:
             outcome = "skipped"
             try:
                 async with s.begin_nested():
-                    project = await s.get(Project, pid)
+                    project = await _lock_project(s, pid)
                     project.repos_backfilled_at = _now()
                     if not await _project_repos(s, pid):
                         ref, branch = await _repo_source(

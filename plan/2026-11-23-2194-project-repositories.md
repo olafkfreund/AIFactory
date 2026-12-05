@@ -829,6 +829,20 @@ later commit. Only that later approval counts.
   reached and answer through their own token check. Routes outside `/api`
   are compared with an explicit set, so a new one fails the test until it
   is classified.
+- Diff review, round 1: `parse_repo_ref` also returns `None` when the
+  derived `match_key` is longer than 512 characters (`MATCH_KEY_MAX`).
+  Decisions bounded only the parts (255 and 512), but lowercasing can
+  lengthen the key past its 768 column, and `projects.repo_identity`,
+  derived from the same text, is 512 wide. `alist_repositories` takes
+  `org_id` and reads the rows in one query joined to an active project of
+  that org. `_lock_project` is the one way a write reads the project it
+  decides on: it takes the SQLite write lock first, then selects the row
+  `FOR UPDATE` with `populate_existing`; `_upsert`, `_archive`, the
+  overwrite import and the backfill use it too. The registry's
+  `include_archived` is read as text after the caller is accepted, so a
+  malformed value cannot answer 422 before the uniform 404; only `1`,
+  `true`, `yes` and `on` mean true. The sweep calls every declared method,
+  `HEAD` and `OPTIONS` included.
 
 ## Evidence
 
@@ -854,4 +868,19 @@ Local run on 2026-12-05 (worktree, `PYTHONPATH=apps/backend`):
 
 ## Review triage
 
-None yet.
+Codex diff review, round 1 (2026-12-05), verdict NOT READY, four findings,
+all confirmed and fixed:
+
+1. High: the repository list read rows by project id alone, so a project
+   moved to another org between the access check and the read could show
+   the new org's rows. Fixed: the read is scoped to the authorized org.
+2. High: project lifecycle writes decided on `archived_at` and `org_id`
+   read without the row lock (Postgres) or before the write lock (SQLite).
+   Fixed: `_lock_project`.
+3. High: an accepted reference could exceed `projects.repo_identity`
+   (512) and, after lowercasing, `match_key` (768). Fixed: `MATCH_KEY_MAX`.
+4. Medium: an invalid `include_archived` answered 422 before the uniform
+   404 and skipped the denial audit. Fixed: parsed after authorization.
+
+Also taken: the sweep left out `HEAD` and `OPTIONS`; it now calls every
+declared method.

@@ -196,3 +196,14 @@ def test_normalize_repo_identity_is_unchanged(url: str) -> None:
 def test_constants() -> None:
     assert PROVIDERS == ("github", "gitlab", "azure_devops")
     assert ROLES == ("primary", "service", "lib", "docs", "infra")
+
+
+def test_the_derived_key_fits_the_columns_it_is_stored_in():
+    """`match_key` and the legacy identity derived from it are 512 wide."""
+    fits = "o/" + "r" * 499  # github.com/ + 501 = 512
+    assert len(parse_repo_ref(f"https://github.com/{fits}").match_key) == 512
+    assert parse_repo_ref(f"https://github.com/{fits}r") is None
+    # lowercasing can lengthen: the key is measured, not the input
+    growing = "o/" + "\u0130" * 300
+    assert len(growing) <= 512 < len(f"github.com/{growing.lower()}")
+    assert parse_repo_ref(f"https://github.com/{growing}") is None

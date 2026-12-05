@@ -424,6 +424,8 @@ def test_everyone_else_gets_the_same_404(world, monkeypatch):
         assert (r.status_code, r.content) == (404, NOT_FOUND), (path, headers)
 
     refused(REGISTRY, world.jwt("alice"))  # an org admin
+    # a malformed query is not validated before the caller is refused
+    refused(f"{REGISTRY}?include_archived=invalid", world.jwt("alice"))
     refused("/api/orgs/org-b/registry", world.jwt("bob"))  # an org owner
     refused(REGISTRY, _bearer(USER_KEY))
     refused(REGISTRY, _bearer(OWNERLESS_API_KEY))
@@ -562,7 +564,7 @@ def test_a_service_key_reaches_no_other_route(world):
         if route.path in PUBLIC or route.path.startswith(tuple(PUBLIC_PREFIXES)):
             continue
         path = re.sub(r"\{[^}]+\}", PLACEHOLDER, route.path)
-        for method in sorted(route.methods - {"HEAD", "OPTIONS"}):
+        for method in sorted(route.methods):
             r = within_deadline(
                 lambda m=method, p=path: world.client.request(
                     m, p, headers=key, json=None if m == "GET" else {}
