@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 2279
 spec: spec/2026-12-05-2279-reviewer-contract-specialists.md
 coders:        # wave run 2026-12-05: every step goes to this team's Claude implementer (Fable-only wave, owner-approved)
