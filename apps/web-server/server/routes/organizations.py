@@ -11,20 +11,35 @@ Provides:
 - GET    /api/orgs/{org_id}/members         - List members
 - PUT    /api/orgs/{org_id}/members/{user_id} - Change member role
 - DELETE /api/orgs/{org_id}/members/{user_id} - Remove member
+- POST   /api/orgs/{org_id}/service-keys    - Mint a service key (#2194)
+- GET    /api/orgs/{org_id}/service-keys    - List service keys
+- DELETE /api/orgs/{org_id}/service-keys/{key_id} - Revoke a service key
+- GET    /api/orgs/{org_id}/registry        - Projects and repositories, for a service key
+- GET    /api/orgs/{org_id}/registry/conflicts - Repository rows an admin has to fix
 """
 
 import logging
-from datetime import datetime
+import secrets
+from datetime import UTC, datetime, timedelta
 
 from factory_common.logsafe import sanitize_log
 from fastapi import APIRouter, Depends, HTTPException, Request, status
-from pydantic import BaseModel, EmailStr, Field
-from sqlalchemy import delete, func, select
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
+from sqlalchemy import delete, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from server import project_store
+from server.mcp_remote.auth import SERVICE_SCOPES, is_service_key, parse_scopes
+from server.services.audit_service import (
+    ACTION_REGISTRY_READ,
+    ACTION_SERVICE_KEY_CREATE,
+    ACTION_SERVICE_KEY_REVOKE,
+    log_audit_event,
+)
+from server.tenancy import DEFAULT_TENANT, multi_tenant_enabled, resolve_tenant
 from server.utils.roles import ROLE_LEVELS, _role_level
 
-from ..database import Organization, OrgMember, User
+from ..database import ApiKey, Organization, OrgMember, User
 from ..database.engine import get_db
 from ..utils.slug import slugify
 from .auth_routes import get_current_user
@@ -817,3 +832,249 @@ async def remove_member(
     )
 
     return None
+
+
+# ---------------------------------------------------------------------------
+# Service keys (#2194): ownerless keys of one org, limited to SERVICE_SCOPES
+# ---------------------------------------------------------------------------
+
+
+class ServiceKeyCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(min_length=1, max_length=255)
+    scopes: list[str] = Field(min_length=1)
+    expires_in_days: int = Field(ge=1, le=365)
+
+    @field_validator("scopes")
+    @classmethod
+    def _only_service_scopes(cls, scopes: list[str]) -> list[str]:
+        if not set(scopes) <= SERVICE_SCOPES:
+            raise ValueError(f"Allowed scopes: {', '.join(sorted(SERVICE_SCOPES))}")
+        return sorted(set(scopes))
+
+
+def _refuse_key_caller(request: Request) -> None:
+    """Keys do not manage keys: an org admin's user key would otherwise pass."""
+    principal = getattr(request.state, "user", None)
+    if isinstance(principal, dict) and principal.get("api_key_id"):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Service keys are managed by signed-in users only",
+        )
+
+
+def _service_key_view(key: ApiKey) -> dict:
+    from server.routes.api_keys import _extract_preview  # noqa: PLC0415 - import cycle
+
+    return {
+        "id": key.id,
+        "name": key.name,
+        "scopes": sorted(parse_scopes(key.scopes)),
+        "key_preview": _extract_preview(key.key_hash),
+        "created_by": key.created_by,
+        "created_at": key.created_at,
+        "expires_at": key.expires_at,
+        "last_used_at": key.last_used_at,
+    }
+
+
+@router.post("/{org_id}/service-keys", status_code=status.HTTP_201_CREATED)
+async def create_service_key(
+    org_id: str,
+    body: ServiceKeyCreate,
+    request: Request,
+    membership: OrgMember = Depends(require_org_role("admin")),
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    """Mint a service key. The raw key is in this response and nowhere else."""
+    _refuse_key_caller(request)
+    from server.routes.api_keys import (  # noqa: PLC0415 - import cycle
+        KEY_PREFIX,
+        _store_key_hash,
+    )
+
+    raw_key = f"{KEY_PREFIX}{secrets.token_urlsafe(32)}"
+    key = ApiKey(
+        user_id=None,
+        created_by=membership.user_id,
+        org_id=org_id,
+        tenant_id=resolve_tenant(request) if multi_tenant_enabled() else None,
+        key_hash=_store_key_hash(raw_key),
+        name=body.name,
+        scopes=",".join(body.scopes),
+        # Naive UTC: the column is a naive DateTime and asyncpg rejects aware values.
+        expires_at=(datetime.now(UTC) + timedelta(days=body.expires_in_days)).replace(
+            tzinfo=None
+        ),
+    )
+    db.add(key)
+    await db.flush()
+    await log_audit_event(
+        db,
+        user_id=membership.user_id,
+        org_id=org_id,
+        action=ACTION_SERVICE_KEY_CREATE,
+        resource_type="api_key",
+        resource_id=key.id,
+        details={"scopes": body.scopes},
+    )
+    await db.commit()
+    await db.refresh(key)
+    return {**_service_key_view(key), "key": raw_key}
+
+
+async def _service_keys(db: AsyncSession, org_id: str) -> list[ApiKey]:
+    rows = await db.execute(
+        select(ApiKey)
+        .where(ApiKey.org_id == org_id, ApiKey.user_id.is_(None))
+        .order_by(ApiKey.created_at.desc())
+    )
+    # ownerless keys with other scopes (such as `api`) are not service keys
+    return [
+        k for k in rows.scalars() if is_service_key(k.user_id, parse_scopes(k.scopes))
+    ]
+
+
+@router.get("/{org_id}/service-keys")
+async def list_service_keys(
+    org_id: str,
+    request: Request,
+    _membership: OrgMember = Depends(require_org_role("admin")),
+    db: AsyncSession = Depends(get_db),
+) -> list[dict]:
+    _refuse_key_caller(request)
+    return [_service_key_view(k) for k in await _service_keys(db, org_id)]
+
+
+@router.delete(
+    "/{org_id}/service-keys/{key_id}", status_code=status.HTTP_204_NO_CONTENT
+)
+async def revoke_service_key(
+    org_id: str,
+    key_id: str,
+    request: Request,
+    membership: OrgMember = Depends(require_org_role("admin")),
+    db: AsyncSession = Depends(get_db),
+) -> None:
+    _refuse_key_caller(request)
+    key = next((k for k in await _service_keys(db, org_id) if k.id == key_id), None)
+    if key is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Service key not found"
+        )
+    scopes = sorted(parse_scopes(key.scopes))
+    await db.delete(key)
+    await log_audit_event(
+        db,
+        user_id=membership.user_id,
+        org_id=org_id,
+        action=ACTION_SERVICE_KEY_REVOKE,
+        resource_type="api_key",
+        resource_id=key_id,
+        details={"scopes": scopes},
+    )
+    await db.commit()
+
+
+# ---------------------------------------------------------------------------
+# Registry read (#2194): the projects of an org and their repositories
+# ---------------------------------------------------------------------------
+
+REGISTRY_SCOPE = "registry:read"
+
+
+async def _registry_key(request: Request, org_id: str, db: AsyncSession) -> ApiKey:
+    """The calling service key of ``org_id``; the same 404 for everyone else.
+
+    No ``get_current_user`` and no role check: users, user keys, the legacy
+    token and dev-mode callers all get the answer an unknown org gets.
+    """
+    principal = getattr(request.state, "user", None)
+    key_id = principal.get("api_key_id") if isinstance(principal, dict) else None
+    key: ApiKey | None = None
+    if (
+        key_id
+        and principal.get("scoped_service")
+        and is_service_key(principal.get("id"), principal.get("scopes"))
+        and REGISTRY_SCOPE in principal["scopes"]
+        and principal.get("org_id") == org_id
+    ):
+        key = await db.get(ApiKey, key_id)
+        # the tenant comes from the key, never from a header the caller controls
+        if key is not None and multi_tenant_enabled() and not key.tenant_id:
+            key = None
+    if key is None:
+        if key_id:
+            # org_id stays NULL: an unknown org id would break the FK
+            await log_audit_event(
+                db,
+                action=ACTION_REGISTRY_READ,
+                resource_type="organization",
+                details={
+                    "api_key_id": key_id,
+                    "org_id": org_id[:64],
+                    "outcome": "denied",
+                },
+            )
+            await db.commit()
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not found")
+    return key
+
+
+@router.get("/{org_id}/registry")
+async def read_registry(
+    org_id: str,
+    request: Request,
+    include_archived: str = "false",
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    """Every project of the org with its repositories. No paths, no settings."""
+    # the query value is read as text and only after the caller is accepted:
+    # a typed parameter would answer 422 before the uniform 404
+    key = await _registry_key(request, org_id, db)
+    projects = await project_store.aregistry(
+        org_id, include_archived.strip().lower() in ("1", "true", "yes", "on")
+    )
+    if multi_tenant_enabled():
+        projects = [
+            p for p in projects if (p["tenant_id"] or DEFAULT_TENANT) == key.tenant_id
+        ]
+    for project in projects:
+        del project["tenant_id"]
+
+    now = datetime.now(UTC).replace(tzinfo=None)
+    await db.execute(
+        update(ApiKey)
+        .where(
+            ApiKey.id == key.id,
+            or_(
+                ApiKey.last_used_at.is_(None),
+                ApiKey.last_used_at < now - timedelta(seconds=60),
+            ),
+        )
+        .values(last_used_at=now)
+    )
+    await log_audit_event(
+        db,
+        org_id=org_id,
+        action=ACTION_REGISTRY_READ,
+        resource_type="organization",
+        resource_id=org_id,
+        details={
+            "api_key_id": key.id,
+            "project_count": len(projects),
+            "outcome": "ok",
+        },
+    )
+    await db.commit()
+    return {"org_id": org_id, "projects": projects}
+
+
+@router.get("/{org_id}/registry/conflicts")
+async def list_registry_conflicts(
+    org_id: str,
+    _membership: OrgMember = Depends(require_org_role("admin")),
+) -> list[dict]:
+    """Repository rows in conflict or with an unknown provider."""
+    return await project_store.aregistry_conflicts(org_id)

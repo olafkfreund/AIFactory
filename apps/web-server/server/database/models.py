@@ -108,7 +108,9 @@ class User(Base):
         back_populates="user",
         foreign_keys="OrgMember.user_id",
     )
-    api_keys: Mapped[list["ApiKey"]] = relationship("ApiKey", back_populates="user")
+    api_keys: Mapped[list["ApiKey"]] = relationship(
+        "ApiKey", back_populates="user", foreign_keys="ApiKey.user_id"
+    )
     # Epic #35 #41 PR-1b — per-IdP identity records. One row per
     # (kind, subject) pair the user has logged in with.
     external_identities: Mapped[list["ExternalIdentity"]] = relationship(
@@ -332,6 +334,11 @@ class Project(Base):
         String(36), ForeignKey("teams.id"), nullable=True
     )
     archived_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    # Set once the project's repos were derived (#2194), so a repo an admin
+    # removed is not created again at the next start.
+    repos_backfilled_at: Mapped[datetime | None] = mapped_column(
+        DateTime, nullable=True
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime, nullable=False, server_default=func.now()
     )
@@ -351,6 +358,61 @@ class Project(Base):
 
     def __repr__(self) -> str:
         return f"<Project id={self.id!r} name={self.name!r}>"
+
+
+class ProjectRepository(Base):
+    """One repository of a project (#2194). Written only by ``project_store``.
+
+    ``active_claim`` equals ``match_key`` while the project is active and the
+    row is not in conflict, so the unique constraint gives one holder per org;
+    ``primary_for`` equals ``project_id`` on the primary, one per project.
+    NULLs never collide, on SQLite and Postgres alike.
+    """
+
+    __tablename__ = "project_repositories"
+    __table_args__ = (
+        UniqueConstraint("org_id", "active_claim", name="uq_project_repos_org_claim"),
+        UniqueConstraint("primary_for", name="uq_project_repos_primary"),
+        UniqueConstraint(
+            "project_id", "match_key", name="uq_project_repos_project_match"
+        ),
+        Index("ix_project_repositories_project_id", "project_id"),
+    )
+
+    id: Mapped[str] = mapped_column(
+        String(36), primary_key=True, default=_generate_uuid
+    )
+    project_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("projects.id"), nullable=False
+    )
+    org_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("organizations.id"), nullable=False
+    )
+    provider: Mapped[str] = mapped_column(String(16), nullable=False)
+    instance: Mapped[str] = mapped_column(String(255), nullable=False)
+    namespace: Mapped[str] = mapped_column(String(512), nullable=False)
+    match_key: Mapped[str] = mapped_column(String(768), nullable=False)
+    default_branch: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    role: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="service", server_default="service"
+    )
+    status: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="ok", server_default="ok"
+    )
+    active_claim: Mapped[str | None] = mapped_column(String(768), nullable=True)
+    primary_for: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime, nullable=False, server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime, nullable=False, server_default=func.now(), onupdate=func.now()
+    )
+    created_by: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("users.id"), nullable=True
+    )
+
+    def __repr__(self) -> str:
+        return f"<ProjectRepository id={self.id!r} match_key={self.match_key!r}>"
 
 
 # ---------------------------------------------------------------------------
@@ -473,12 +535,20 @@ class ApiKey(Base):
     id: Mapped[str] = mapped_column(
         String(36), primary_key=True, default=_generate_uuid
     )
-    user_id: Mapped[str] = mapped_column(
-        String(36), ForeignKey("users.id"), nullable=False
+    # NULL on an ownerless key (a service key, #2194, or a legacy agent key).
+    user_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("users.id"), nullable=True
     )
     org_id: Mapped[str] = mapped_column(
         String(36), ForeignKey("organizations.id"), nullable=False
     )
+    # Who minted an ownerless key, and the tenant it reads (#2194).
+    created_by: Mapped[str | None] = mapped_column(
+        String(36),
+        ForeignKey("users.id", name="fk_api_keys_created_by_users"),
+        nullable=True,
+    )
+    tenant_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     key_hash: Mapped[str] = mapped_column(String(255), nullable=False)
     name: Mapped[str] = mapped_column(String(255), nullable=False)
     scopes: Mapped[str | None] = mapped_column(Text, nullable=True)
@@ -497,7 +567,9 @@ class ApiKey(Base):
         return f"agent:aifactory/{self.id}"
 
     # Relationships
-    user: Mapped["User"] = relationship("User", back_populates="api_keys")
+    user: Mapped["User | None"] = relationship(
+        "User", back_populates="api_keys", foreign_keys=[user_id]
+    )
     organization: Mapped["Organization"] = relationship(
         "Organization", back_populates="api_keys"
     )
