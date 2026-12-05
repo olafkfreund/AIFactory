@@ -590,6 +590,7 @@ def verify_evidence_block(
     *,
     head: str | None,
     allowed: bool,
+    stale: Mapping[str, object] | None = None,
 ) -> str:
     """The PR-body section recording the verify verdict, votes and floor (Factory#1963).
 
@@ -632,6 +633,16 @@ def verify_evidence_block(
             f"CI parity: {yn(signals.get('ci_parity'))}",
             f"- Merge gate: {'allowed' if allowed else 'held'}",
         ]
+        v, h = (stale or {}).get("verified_sha"), (stale or {}).get("head_sha")
+        if (
+            isinstance(v, str)
+            and _FULL_SHA.fullmatch(v)
+            and isinstance(h, str)
+            and _FULL_SHA.fullmatch(h)
+        ):
+            lines.append(
+                f"- Verification: stale (verified `{v[:12]}`, head `{h[:12]}`)"
+            )
     except Exception:  # noqa: BLE001 - a body section must never break the endgame
         logger.debug("[pr-endgame] verify evidence fell back", exc_info=True)
         lines = ["- Verdict: hold (TFactory, model-assisted)"]
@@ -1782,6 +1793,7 @@ async def watch_and_finish(  # noqa: PLR0911, PLR0915 - merge-gate human-stop (#
     merge_gate: Callable[[str], bool] | None = None,
     merge_body: str | None = None,
     spec_dir: Path | None = None,
+    stale_fn: Callable[[], Mapping[str, object] | None] | None = None,
 ) -> dict:
     """Poll the PR's reviews and merge only on a CLEAN Copilot approval.
 
@@ -1990,15 +2002,31 @@ async def watch_and_finish(  # noqa: PLR0911, PLR0915 - merge-gate human-stop (#
             }
         # else: pending (or approved-but-not-by-Copilot when require_copilot) → keep waiting
 
+    stale = (
+        await asyncio.to_thread(stale_fn)
+        if gate_held and stale_fn is not None
+        else None
+    )
+    if stale:
+        logger.info(
+            "[pr-endgame] pr=%d TFactory verified %s but the head is %s; "
+            "handing to a human",
+            pr,
+            sanitize_log(stale.get("verified_sha")),
+            sanitize_log(stale.get("head_sha")),
+        )
     return {
         "pr": pr,
         "verdict": "pending",
         "merged": False,
-        "reason": "merge_gate_timeout"
+        "reason": "verification_stale"
+        if stale
+        else "merge_gate_timeout"
         if gate_held
         else "review_timeout (no Copilot approval)"
         if require_copilot
         else "review_timeout",
+        **(stale or {}),
     }
 
 
@@ -2352,6 +2380,7 @@ def _build_merge_gate(  # noqa: PLR0913 - one-shot builder for run_pr_endgame
                     state["vote"],
                     head=state.get("verified", head),
                     allowed=ok,
+                    stale=state.get("stale"),
                 )
                 if block not in written and write_verify_evidence(
                     owner, name, pr, block, runner=runner
@@ -2686,6 +2715,23 @@ async def run_pr_endgame(  # noqa: PLR0911, PLR0912, PLR0915 - existing state ma
     )
     merge_gate = _with_receipt_veto(merge_gate, spec_dir, asyncio.get_running_loop())
 
+    def _stale() -> dict[str, object] | None:
+        try:
+            head = _pr_head(owner, name, pr, runner)
+            found = (
+                stale_verification(spec_dir, spec_id, head, owner, name, runner)
+                if head
+                else None
+            )
+            if not found or found.pop("compared") != "different":
+                return None  # unknown is not reported as stale
+            return {
+                **found,
+                "reverify": _reverify_path(spec_dir, spec_id, project_id, head),
+            }
+        except Exception:  # noqa: BLE001 - the reason is best-effort
+            return None
+
     # Kick off the chosen reviewer now that the PR exists. Copilot is requested
     # via GitHub; the aifactory reviewer is triggered by the caller's
     # on_pr_opened (it has the review engine + project id).
@@ -2725,6 +2771,7 @@ async def run_pr_endgame(  # noqa: PLR0911, PLR0912, PLR0915 - existing state ma
         merge_gate=merge_gate,
         merge_body=trailer_block(spec_dir) or None,
         spec_dir=spec_dir,
+        stale_fn=_stale if merge_gate is not None else None,
     )
     if background:
         # A strong reference, held until the watcher finishes. The event loop
