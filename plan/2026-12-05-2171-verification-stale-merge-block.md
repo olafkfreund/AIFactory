@@ -1,12 +1,12 @@
 ---
-status: draft
+status: approved
 issue: 2171
 spec: spec/2026-12-05-2171-verification-stale-merge-block.md
 coders:
   1: claude # wave rule: Fable-only; independent, passes its own check alone
   2: claude # wave rule: Fable-only; heavy gate change
   3: claude # wave rule: Fable-only
-  4: claude # wave rule: Fable-only; independent of step 3
+  4: claude # wave rule: Fable-only; needs step 2 only
 tiers:
   1: "standard — small fail-closed reader with a unit test"
   2: "heavy — loosens the merge gate by one case (identical-tree pass reuse); a security control"
@@ -47,11 +47,11 @@ Facts the design rests on:
 Decisions:
 
 - **D1** `tfactory_verified_sha(spec_dir, spec_id, *, getter=None) -> str | None` in `tfactory_client.py`: the task's `source_sha` only when the project is confirmed, the status is `triaged` and the value is 40 hex characters; otherwise `None`. `tfactory_verdict` is not changed.
-- **D2** `_same_tree(owner, repo, a, b, runner, cwd=None) -> bool` in `pr_endgame.py`, through `gh api /repos/{owner}/{repo}/git/commits/{sha} --jq .tree.sha`. Inputs must be full 40-hex SHAs. True only when both answers are 40 hex characters and equal. The GitHub API, not local git, because under kubejob the control plane may not hold the commits.
-- **D3** `stale_verification(spec_dir, spec_id, head, owner, repo, runner, cwd=None) -> dict[str, str] | None`: `{"verified_sha", "head_sha"}` when stale, else `None`; never raises. `_reverify_path(spec_dir, spec_id, project_id, head) -> str | None`: the handoff route only when `_locate_build_commit` reports the head as AIFactory's build commit.
-- **D4** In the merge gate's `fetch()`: verdict `None` and a verified commit other than the one asked about → equal trees and a `"pass"` there: reuse the pass, evidence at the verified SHA; equal trees and anything else: unchanged (holds); different trees: note both SHAs for the evidence line, verdict stays `None`. The QA gate, the handback veto, host CI, required checks and `--match-head-commit` are unchanged. An identical-tree head merges automatically only after QA approved that head.
-- **D5** `watch_and_finish(stale_fn=...)`: at the final timeout, when the gate was held, call `stale_fn` once; a non-empty answer gives `reason: "verification_stale"` with `verified_sha`, `head_sha`, `reverify` (path or `None`). Evaluated at the timeout for the then-current head, independent of the QA gate. `verify_evidence_block(stale=...)` appends ``- Verification: stale (verified `<12 hex>`, head `<12 hex>`)`` only with two valid SHAs. No automatic re-handoff.
-- **D6** Manual merge: `_open_pr` returns `(number, state, head_sha)` from the one `find_pr` lookup. `merge_pull_request` refuses a stale head (fixed sentence, SHAs into an optional `stale` out-parameter) and otherwise merges with `--match-head-commit <head>` for every open pull request with a known head. `merge_worktree` turns a filled `stale` into a `success: False` body with `reason`, both SHAs and `reverify` (HTTP 409 through the existing `@honest_status`). Only measured staleness is refused: no triaged result or an unreachable TFactory merges as today, and a pass is not required.
+- **D2** `_same_tree(owner, repo, a, b, runner, cwd=None) -> bool | None` in `pr_endgame.py`, through `gh api /repos/{owner}/{repo}/git/commits/{sha} --jq .tree.sha`. Both inputs must be full 40-hex SHAs, checked before any request. `True`: both answers are 40 hex characters and equal. `False`: both valid and different (measured). `None`: unknown (invalid input, failed request, exception). Only `True` allows reuse; only `False` counts as stale. The GitHub API, not local git, because under kubejob the control plane may not hold the commits.
+- **D3** `stale_verification(spec_dir, spec_id, head, owner, repo, runner, cwd=None) -> dict[str, str] | None`: `None` when the head is covered or no triaged result can be read; otherwise `{"verified_sha", "head_sha", "compared": "different" | "unknown"}`; never raises. `_reverify_path(spec_dir, spec_id, project_id, head) -> str | None`: the handoff route only when `_locate_build_commit` reports the head as AIFactory's build commit at the time the link is issued. The route itself is not changed and still force-pushes the local build commit (existing behaviour; follow-up).
+- **D4** In the merge gate's `fetch()`: verdict `None` and a verified commit other than the one asked about → equal trees and a `"pass"` there: reuse the pass, evidence at the verified SHA; equal trees and anything else: unchanged (holds); measured different trees: note both SHAs for the evidence line, verdict stays `None`; unknown comparison: nothing noted, holds. The QA gate, the handback veto, host CI, required checks and `--match-head-commit` are unchanged. An identical-tree head merges automatically only after QA approved that head.
+- **D5** `watch_and_finish(stale_fn=...)`: at the final timeout, when the gate was held, call `stale_fn` once; an answer (measured difference only) gives `reason: "verification_stale"` with `verified_sha`, `head_sha`, `reverify` (path or `None`). Evaluated at the timeout for the then-current head, independent of the QA gate. `verify_evidence_block(stale=...)` appends ``- Verification: stale (verified `<12 hex>`, head `<12 hex>`)`` only with two full 40-hex SHAs. No automatic re-handoff.
+- **D6** Manual merge: `_open_pr` returns `(number, state, head_sha)` from the one `find_pr` lookup. `merge_pull_request` refuses a stale head (fixed sentence, SHAs into an optional `stale` out-parameter), refuses an unknown comparison with another fixed sentence and without filling `stale`, and otherwise merges with `--match-head-commit <head>` for every open pull request with a known head. `merge_worktree` turns a filled `stale` into a `success: False` body with `reason`, both SHAs and `reverify` (HTTP 409 through the existing `@honest_status`). No triaged result or an unreachable TFactory merges as today, and a pass is not required.
 
 Not changed: `services/qa_gate.py`, `services/handback_receipt_store.py`, any migration, the handoff push, `_finish_adopted_pr`'s reason, `POST /prs/{n}/merge`, the frontend, TFactory, CFactory, charts.
 
@@ -87,24 +87,21 @@ Not changed: `services/qa_gate.py`, `services/handback_receipt_store.py`, any mi
 
 2. `apps/web-server/server/services/pr_endgame.py`, helpers and the merge gate (heavy).
 
-   a. Add directly after `_pr_head` (line 1199-1208):
+   a. Add `_FULL_SHA = re.compile(r"[0-9a-fA-F]{40}")` directly below `_HEAD_SHA` (line 553), and add directly after `_pr_head` (line 1199-1208):
 
    ```python
-   _FULL_SHA = re.compile(r"[0-9a-fA-F]{40}")
-
-
    def _same_tree(  # noqa: PLR0913 - one read per commit, runner and cwd injected
        owner: str, repo: str, a: str, b: str, runner: Runner, cwd: str | None = None
-   ) -> bool:
-       """True only when commits ``a`` and ``b`` have the same git tree (#2171).
+   ) -> bool | None:
+       """Whether commits ``a`` and ``b`` have the same git tree (#2171).
 
-       Never raises; an unreadable commit is not the same tree.
+       True equal, False measured different, None unknown. Never raises.
        """
        try:
+           if not all(isinstance(x, str) and _FULL_SHA.fullmatch(x) for x in (a, b)):
+               return None
            trees = []
            for sha in (a, b):
-               if not (isinstance(sha, str) and _FULL_SHA.fullmatch(sha)):
-                   return False
                res = runner(
                    [
                        "gh",
@@ -117,11 +114,11 @@ Not changed: `services/qa_gate.py`, `services/handback_receipt_store.py`, any mi
                )
                tree = res.out.strip().lower() if res.ok else ""
                if not _FULL_SHA.fullmatch(tree):
-                   return False
+                   return None
                trees.append(tree)
            return trees[0] == trees[1]
-       except Exception:  # noqa: BLE001 - fail closed
-           return False
+       except Exception:  # noqa: BLE001 - unknown, never equal
+           return None
 
 
    def stale_verification(  # noqa: PLR0913 - one question, its inputs injected
@@ -133,11 +130,12 @@ Not changed: `services/qa_gate.py`, `services/handback_receipt_store.py`, any mi
        runner: Runner = _default_runner,
        cwd: str | None = None,
    ) -> dict[str, str] | None:
-       """Both SHAs when TFactory verified another tree than ``head`` (#2171).
+       """None when ``head`` is covered by TFactory's triaged result (#2171).
 
-       None when ``head`` is the verified commit, TFactory's test write-back on
-       it, a commit with the same tree, or when no triaged result can be read.
-       Never raises.
+       Covered: ``head`` is the verified commit, TFactory's test write-back on
+       it, or a commit with the same tree. Also None when no triaged result can
+       be read. Otherwise both SHAs and ``compared``: "different" (measured,
+       stale) or "unknown" (the trees could not be compared). Never raises.
        """
        try:
            from pfactory.tfactory_client import (  # noqa: PLC0415
@@ -151,11 +149,17 @@ Not changed: `services/qa_gate.py`, `services/handback_receipt_store.py`, any mi
                not verified
                or verified == head
                or writeback_base(spec_dir, head) == verified
-               or _same_tree(owner, repo, verified, head, runner, cwd)
            ):
                return None
-           return {"verified_sha": verified, "head_sha": head}
-       except Exception:  # noqa: BLE001 - unknown is not a measured stale
+           same = _same_tree(owner, repo, verified, head, runner, cwd)
+           if same is True:
+               return None
+           return {
+               "verified_sha": verified,
+               "head_sha": head,
+               "compared": "different" if same is False else "unknown",
+           }
+       except Exception:  # noqa: BLE001 - nothing readable is not a measured stale
            return None
 
 
@@ -185,7 +189,8 @@ Not changed: `services/qa_gate.py`, `services/handback_receipt_store.py`, any mi
        tfactory_verified_sha(spec_dir, spec_id) if verdict is None else None
    )
    if source and source != verified:
-       if _same_tree(owner, name, source, head, runner):
+       same = _same_tree(owner, name, source, head, runner)
+       if same is True:
            reused: dict[str, Any] = {}
            # A pass covers an identical tree; nothing else is reused (#2171).
            if (
@@ -194,7 +199,7 @@ Not changed: `services/qa_gate.py`, `services/handback_receipt_store.py`, any mi
            ):
                verdict, verified = "pass", source
                vote.update(reused)
-       else:
+       elif same is False:
            state["stale"] = {"verified_sha": source, "head_sha": head}
    ```
 
@@ -203,12 +208,13 @@ Not changed: `services/qa_gate.py`, `services/handback_receipt_store.py`, any mi
    Tests in `apps/web-server/tests/test_pr_endgame_merge_gate.py`, built like `test_writeback_verdict_uses_base_while_ci_uses_head` (line 44: call `pe._build_merge_gate` directly; monkeypatch `pfactory.tfactory_client.tfactory_verdict`, `pe.host_ci_green`, `pe.required_checks_green`, `pe.merge_gate_signals`, `pe.write_verify_evidence`, `pe.verify_evidence_block`; `pe.merge_disposition` with a fake that calls `kwargs["fetch_signals"]()` and returns `AUTO_MERGE_DISPOSITION` only when the fetched `tfactory_verdict` is `"pass"`; also `wb.writeback_base` → `None`, `pfactory.tfactory_client.tfactory_verified_sha` → `"a" * 40`, and `pe._same_tree`). The verdict fake returns its configured value only for `head == "a" * 40`, else `None`. Gate head `"b" * 40`:
    - same tree + pass → `gate(head)` is true and the evidence fake saw `head="a" * 40`;
    - same tree + fail → false;
-   - different tree + pass → false (the evidence assertion for this case is in step 3);
+   - different tree (`_same_tree` → `False`) + pass → false (the evidence assertion for this case is in step 3);
+   - unknown comparison (`_same_tree` → `None`) + pass → false, and the evidence fake received `stale=None`;
    - verdict `"pass"` at the head itself → true and `tfactory_verified_sha` is not called.
-   Direct unit tests: `_same_tree` with a fake runner (equal 40-hex trees → true; different trees, `rc=1`, empty output, non-hex output, a 12-character input SHA and a non-hex input → false, and no runner call for an invalid input). `stale_verification` with `tfactory_verified_sha`, `wb.writeback_base` and `pe._same_tree` monkeypatched: no verified SHA → `None`; head equals verified → `None`; write-back base equals verified → `None`; same tree → `None`; different tree → both SHAs; `tfactory_verified_sha` raising → `None`. `_reverify_path` with `pfactory.tfactory_client._locate_build_commit` monkeypatched: build commit equals head and a project id → the path; another commit, `None`, no project id, or a raise → `None`.
+   Direct unit tests: `_same_tree` with a fake runner (equal 40-hex trees → `True`; two valid different trees → `False`; `rc=1`, empty output or non-hex output → `None`; a 12-character or non-hex SHA in either position → `None` with zero runner calls; a raising runner → `None`). `stale_verification` with `tfactory_verified_sha`, `wb.writeback_base` and `pe._same_tree` monkeypatched: no verified SHA → `None`; head equals verified → `None`; write-back base equals verified → `None`; `_same_tree` `True` → `None`; `False` → both SHAs with `compared == "different"`; `None` → both SHAs with `compared == "unknown"`; a head that is not a full SHA (real `_same_tree`, runner that fails the test if called) → `compared == "unknown"`; `tfactory_verified_sha` raising → `None`. `_reverify_path` with `pfactory.tfactory_client._locate_build_commit` monkeypatched: build commit equals head and a project id → the path; another commit, `None`, no project id, or a raise → `None`.
    → verify by `apps/backend/.venv/bin/pytest apps/web-server/tests/test_pr_endgame_merge_gate.py -q -o asyncio_mode=auto`. Red first: write the "same tree + pass" test before the code and record its failure for the Evidence section.
    Deps: 1
-   Traps: the imports in `fetch()` are lazy on purpose (`ImportError` → verdict `None`); keep the new name in the same `from` statement so the tests' module-level monkeypatch is seen, and for the same reason `stale_verification` must import `tfactory_verified_sha` and `writeback_base` inside the function. Use a separate `reused` dict so a non-pass at the verified SHA does not write its votes into the evidence. Compare the tree of `head` (the commit that merges), not of `verified`. `state` is the dict created at the top of `gate()`; `fetch()` already writes to it. Existing tests pass a runner `lambda *_a: CmdResult(0, "", "")`; `_same_tree` must return false for it. Do not log anything fetched from TFactory. If ruff reports a complexity rule on `gate`/`fetch`, extend the existing `# noqa` on that `def` rather than restructuring.
+   Traps: the imports in `fetch()` are lazy on purpose (`ImportError` → verdict `None`); keep the new name in the same `from` statement so the tests' module-level monkeypatch is seen, and for the same reason `stale_verification` must import `tfactory_verified_sha` and `writeback_base` inside the function. Use a separate `reused` dict so a non-pass at the verified SHA does not write its votes into the evidence. Compare the tree of `head` (the commit that merges), not of `verified`. `state` is the dict created at the top of `gate()`; `fetch()` already writes to it. Existing tests pass a runner `lambda *_a: CmdResult(0, "", "")`; `_same_tree` must return `None` for it. Test `same is True` / `same is False` explicitly: `None` is falsy and must not be read as "different". Do not log anything fetched from TFactory. If ruff reports a complexity rule on `gate`/`fetch`, extend the existing `# noqa` on that `def` rather than restructuring.
 
 3. `apps/web-server/server/services/pr_endgame.py`, reason and evidence.
 
@@ -218,14 +224,14 @@ Not changed: `services/qa_gate.py`, `services/handback_receipt_store.py`, any mi
    v, h = (stale or {}).get("verified_sha"), (stale or {}).get("head_sha")
    if (
        isinstance(v, str)
-       and _HEAD_SHA.fullmatch(v)
+       and _FULL_SHA.fullmatch(v)
        and isinstance(h, str)
-       and _HEAD_SHA.fullmatch(h)
+       and _FULL_SHA.fullmatch(h)
    ):
        lines.append(f"- Verification: stale (verified `{v[:12]}`, head `{h[:12]}`)")
    ```
 
-   In the gate's evidence call (line 2236) pass `stale=state.get("stale")`.
+   `_FULL_SHA` comes from step 2a. In the gate's evidence call (line 2236) pass `stale=state.get("stale")`.
 
    b. `watch_and_finish` (line 1670): add `stale_fn: Callable[[], Mapping[str, object] | None] | None = None` after `spec_dir` (line 1691). Rewrite the final return (line 1900-1909) without adding a `return` statement:
 
@@ -267,8 +273,8 @@ Not changed: `services/qa_gate.py`, `services/handback_receipt_store.py`, any mi
                if head
                else None
            )
-           if not found:
-               return None
+           if not found or found.pop("compared") != "different":
+               return None  # unknown is not reported as stale
            return {
                **found,
                "reverify": _reverify_path(spec_dir, spec_id, project_id, head),
@@ -286,8 +292,10 @@ Not changed: `services/qa_gate.py`, `services/handback_receipt_store.py`, any mi
    - **same tree, pass, QA green**: `merge_pr` called once with `match_head == "b" * 40`, `result["merged"] is True`;
    - **same tree, pass, QA holding** (`"qa_stale"`): not merged, `result["reason"] == "merge_gate_timeout"`;
    - **same tree, fail, QA green**: not merged, `result["reason"] == "merge_gate_timeout"`;
-   - **handback after stale**: QA green, `_same_tree` → false, and `hrs.on_record` patched to return true: not merged; the reason is `verification_stale` for the current head (documented: both hold, the fresh evaluation is reported).
-   In `apps/web-server/tests/test_pr_verify_evidence.py` add one test: the line is present with two valid SHAs (12 characters of each) and absent when either value is missing or not hex (for example `"<script>"`), and absent with `stale=None`.
+   - **unknown comparison**: QA green, `pe._same_tree` → `None`: not merged, `result["reason"] == "merge_gate_timeout"`, no `verified_sha` key, and no evidence block contains `Verification: stale`;
+   - **the reason follows the current head**: QA green, `pe._same_tree` → `False`, `_pr_head` returns `"b" * 40` on its first call and `"d" * 40` on every later call: not merged, `result["reason"] == "verification_stale"` and `result["head_sha"] == "d" * 40`;
+   - **handback appears after a stale poll**: QA green, `pe._same_tree` → `False`, `hrs.on_record` patched with an async fake that returns `False` on its first call and `True` afterwards (the first call is `run_pr_endgame`'s own read before it builds the gate, about line 2447; a fake that is true from the start turns auto-merge off and the watcher exits with `auto_merge_disabled` without reaching the gate): `merge_pr` not called; assert `result["merged"] is False` and that the reason is `verification_stale` with `head_sha == "b" * 40` (both conditions hold; the fresh evaluation is reported). Count the fake's calls and assert it was called more than once, so the test proves the veto was reached.
+   In `apps/web-server/tests/test_pr_verify_evidence.py` add one test: the line is present with two full SHAs (12 characters of each shown) and absent when either value is missing, shorter than 40 characters or not hex (for example `"<script>"`), and absent with `stale=None`.
    → verify by `apps/backend/.venv/bin/pytest apps/web-server/tests/test_pr_endgame_merge_gate.py apps/web-server/tests/test_pr_verify_evidence.py apps/web-server/tests/test_qa_gate.py -q -o asyncio_mode=auto`.
    Deps: 2
    Traps: the existing parametrized test asserts `reason == "merge_gate_timeout"` when the gate holds for CI, and `test_qa_gate.py::test_auto_merge_rechecks_qa_after_pr_head_moves` asserts it with no `stale_fn`; both must pass unchanged. `test_writeback_verdict_uses_base_while_ci_uses_head` replaces `verify_evidence_block` with a fake taking `head` and `**_kwargs`, so the new keyword is safe. `watch_and_finish` carries `# noqa: PLR0911, PLR0915`: do not add a `return`. `_stale` reads `pr`, which is assigned before this point in `run_pr_endgame`. The `_isolated_host` autouse fixture stubs `qa_gate.check` to green; the QA-holding tests must override it inside the test. `_gated_head` imports `qa_gate` lazily, so patch `server.services.qa_gate.check`. In background mode nobody reads the watcher's result: keep the log line.
@@ -302,23 +310,30 @@ Not changed: `services/qa_gate.py`, `services/handback_receipt_store.py`, any mi
      def _stale_head(
          project_path: Path, spec_dir: Path, head: str
      ) -> dict[str, str] | None:
-         """Both SHAs when TFactory verified another tree than this PR head (#2171)."""
+         """``stale_verification`` for this PR head; None when it is covered (#2171)."""
          try:
              from server.services import pr_endgame, tf_writeback  # noqa: PLC0415
 
-             # No readable GitHub remote: the tree cannot match, a differing SHA is stale.
+             # No readable GitHub remote: the comparison is unknown, which refuses.
              owner, name = tf_writeback._github_repo(project_path) or ("", "")
              return pr_endgame.stale_verification(
                  spec_dir, spec_dir.name, head, owner, name, cwd=str(project_path)
              )
-         except Exception:  # noqa: BLE001 - unknown is not a measured stale
+         except Exception:  # noqa: BLE001 - nothing readable: merge as before
              return None
      ```
 
    - `merge_pull_request` (line 132): add keyword-only `stale: dict[str, str] | None = None`; unpack `number, state, head = found`; after the `CLOSED` return (line 153) and before `argv = [...]` add
 
      ```python
-     found_stale = _stale_head(project_path, Path(spec_dir), head) if head and spec_dir else None
+     found_stale = (
+         _stale_head(project_path, Path(spec_dir), head) if head and spec_dir else None
+     )
+     if found_stale and found_stale.pop("compared") != "different":
+         return False, (
+             f"could not confirm that pull request #{number} head carries the "
+             "tree TFactory verified; try again"
+         )
      if found_stale:
          if stale is not None:
              stale.update(found_stale)
@@ -359,7 +374,7 @@ Not changed: `services/qa_gate.py`, `services/handback_receipt_store.py`, any mi
 
    The existing `if pr_detail:` block stays after it, unchanged.
 
-   Tests. `apps/web-server/tests/test_merge_trailers.py`: change the fixture's `_open_pr` fake to return `(7, "OPEN", None)` (existing assertions then hold unchanged: no head, no binding); add tests with `_open_pr` → `(7, "OPEN", "b" * 40)`: (i) `approval._stale_head` → `None`: argv is `["pr", "merge", "7", "--squash", "--match-head-commit", "b" * 40]` plus the body when trailers are on, body last; (ii) `approval._stale_head` → both SHAs: returns `(False, <sentence naming #7>)`, `run_gh_command` is not called, and a passed `stale` dict holds both SHAs; (iii) `_stale_head` itself with `pr_endgame.stale_verification` and `tf_writeback._github_repo` monkeypatched: passes owner, name and `cwd`; with `_github_repo` → `None` it still calls with `("", "")`; a raise → `None`. `apps/web-server/tests/test_merge_worktree_logger.py`: one test reusing that file's repository setup, with `worktree_merge.merge_pull_request` replaced by a fake that fills `stale` with `{"verified_sha": "a" * 40, "head_sha": "b" * 40}` and returns `(False, "stale")`, and `server.services.pr_endgame._reverify_path` → `"/api/tasks/proj-1:041-feat/handoff-tfactory"`: assert a `JSONResponse` with status `REFUSED_STATUS` (409) whose body has `reason == "verification_stale"`, both SHAs and that `reverify`.
+   Tests. `apps/web-server/tests/test_merge_trailers.py`: change the fixture's `_open_pr` fake to return `(7, "OPEN", None)` (existing assertions then hold unchanged: no head, no binding); add tests with `_open_pr` → `(7, "OPEN", "b" * 40)`: (i) `approval._stale_head` → `None`: argv is `["pr", "merge", "7", "--squash", "--match-head-commit", "b" * 40]` plus the body when trailers are on, body last; (ii) `approval._stale_head` → both SHAs with `compared: "different"`: returns `(False, <sentence naming #7>)`, `run_gh_command` is not called, and a passed `stale` dict holds exactly the two SHAs; (ii-b) `compared: "unknown"`: returns `(False, <the "could not confirm" sentence>)`, `run_gh_command` is not called and the passed `stale` dict stays empty; (iii) `_stale_head` itself with `pr_endgame.stale_verification` and `tf_writeback._github_repo` monkeypatched: passes owner, name and `cwd`; with `_github_repo` → `None` it still calls with `("", "")`; a raise → `None`. `apps/web-server/tests/test_merge_worktree_logger.py`: one test reusing that file's repository setup, with `worktree_merge.merge_pull_request` replaced by a fake that fills `stale` with `{"verified_sha": "a" * 40, "head_sha": "b" * 40}` and returns `(False, "stale")`, and `server.services.pr_endgame._reverify_path` → `"/api/tasks/proj-1:041-feat/handoff-tfactory"`: assert a `JSONResponse` with status `REFUSED_STATUS` (409) whose body has `reason == "verification_stale"`, both SHAs and that `reverify`.
    → verify by `apps/backend/.venv/bin/pytest apps/web-server/tests/test_merge_trailers.py apps/web-server/tests/test_merge_worktree_logger.py -q -o asyncio_mode=auto`.
    Deps: 2 (uses `stale_verification` and `_reverify_path`)
    Traps: `_open_pr` has one caller (`merge_pull_request`) and one test fake (`test_merge_trailers.py` fixture); both change together. `find_pr`'s return shape is used by `routes/pr.py:265`: do not change `find_pr`. Do not import `pr_endgame` at module top in `approval.py`. `merge_pull_request` already runs in a worker thread from the route; `_stale_head` does blocking HTTP and `gh`. The existing logger test runs the real handler with no pull request: `_open_pr` returns `None` before any TFactory call and the test must stay green. `project_id` and `spec_id` in the route were validated earlier in the handler (`safe_spec_component`). The `error` text is a fixed sentence plus the pull request number: no TFactory text. `--match-head-commit` must come before `--body` because `test_squash_body_carries_trailers_when_on` asserts `argv[0][-2:] == ["--body", BLOCK]`.
@@ -370,7 +385,7 @@ After step 4, the manager runs the full check in `## Tests`, commits, and gets t
 
 1. Nothing to deploy by hand: the change ships with the next AIFactory release through the normal pipeline. No chart, secret or gitops change.
 2. Follow-up issues to open (not part of this change):
-   - a re-verify that works when the head moved on GitHub: a handoff that fetches and verifies the remote pull request head instead of force-pushing the local build commit (today `reverify` is `null` in that case);
+   - a safe re-verify: a handoff that is bound to an expected head (lease) and can fetch and verify the remote pull request head instead of force-pushing the local build commit. Today `reverify` is `null` when the head moved on GitHub, and the route can still overwrite a head that moves after the link was issued (existing behaviour of the route);
    - owner decision: whether the QA gate may also accept an identical tree, so an identical-tree head merges without a new QA approval;
    - a TFactory verification receipt with test-bundle, approved-plan and environment digests checked at merge;
    - the CFactory "verification stale" card state reading the endgame reason;
@@ -405,7 +420,14 @@ Round 1, Codex (`codex exec --sandbox read-only`), verdict NOT READY, four findi
 - Claim REFUTED by the reviewer: `_same_tree` accepted 7-39 character SHAs. Fixed: full 40-hex inputs only, with a short-SHA test (step 2).
 - UNVERIFIED by the reviewer: the 55 and 83 baselines (its read-only sandbox had no writable temporary directory). The planner measured them; see `## Tests`.
 
-Round 2: pending.
+Round 2, Codex, verdict NOT READY, four findings. The round limit (two) is reached; no third review was run.
+
+- R2-F1 [blocker] CONFIRMED, not fixed here, deferred: `_reverify_path` checks the head when the link is issued, but the handoff route still force-pushes the local build commit, so a head that moves on GitHub after the link was issued can be overwritten by using it. This is the route's existing behaviour for every caller today, and this plan does not change the route or the push. The alternatives were to omit the link (fails the issue's "re-verify link") or to bind the handoff push to an expected head (a change to the handoff push path, outside this issue). Recorded as a spec risk and as the first follow-up. **Owner attention: decide whether the follow-up must land before this ships.**
+- R2-F2 [high] CONFIRMED, fixed: a failed tree lookup was reported as measured staleness. `_same_tree` is now three-valued and `stale_verification` carries `compared`; unknown is never reported as stale and never reused; the manual merge refuses it with its own sentence (D2, D3, D6, steps 2-4).
+- R2-F3 [high] CONFIRMED, fixed: the handback test never reached the gate because a receipt present from the start turns auto-merge off. The test now makes the receipt appear after the first read, and a second test moves the head before the timeout (step 3).
+- R2-F4 [medium] CONFIRMED, fixed: full 40-hex validation of both inputs before any request, for the stale result and for the evidence line (steps 2 and 3).
+- Round 1 fixes rechecked by the reviewer: F1, F3 and the short-SHA fix confirmed; F4 confirmed in the design (its test is R2-F3); F2 judged partial (it is R2-F1).
+- Still UNVERIFIED by the reviewer: the 55 and 83 baselines (planner-measured).
 
 ## Deviations
 
