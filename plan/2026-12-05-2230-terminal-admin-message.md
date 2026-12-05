@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 2230
 spec: spec/2026-12-05-2230-terminal-admin-message.md
 coders:
