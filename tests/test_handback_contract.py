@@ -788,7 +788,12 @@ async def test_new_handback_clears_old_pending_and_duplicate_retries_own_receipt
     assert delivered == [("c" * 40, "a")]
 
 
-async def test_publish_correction_pushes_task_branch(monkeypatch, tmp_path: Path):
+@pytest.mark.parametrize(
+    "receipt_overwritten", [False, True], ids=["ancestor", "overwritten"]
+)
+async def test_publish_correction_pushes_task_branch(
+    monkeypatch, tmp_path: Path, receipt_overwritten: bool
+):
     monkeypatch.delenv("GITHUB_TOKEN", raising=False)
     monkeypatch.delenv("GH_TOKEN", raising=False)
     project = tmp_path / "project"
@@ -845,9 +850,32 @@ async def test_publish_correction_pushes_task_branch(monkeypatch, tmp_path: Path
         capture_output=True,
         text=True,
     ).stdout.strip()
-    (spec / "handback_received.json").write_text(json.dumps({"pre_fix_sha": base}))
+    receipt = spec / "handback_received.json"
+    receipt.write_text(json.dumps({"pre_fix_sha": base}))
+    tested = base
+    if receipt_overwritten:
+        tested = subprocess.run(
+            [
+                "git",
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "commit-tree",
+                f"{base}^{{tree}}",
+                "-p",
+                base,
+                "-m",
+                "other handback",
+            ],
+            cwd=project,
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout.strip()
+        receipt.write_text(json.dumps({"pre_fix_sha": tested}))
     assert await publish_correction(spec, project, "factory/2172-test", ["app.py"])
-    assert (spec / "handback_superseded" / base).exists()
+    assert (spec / "handback_superseded" / tested).exists() == (not receipt_overwritten)
     remote_head = subprocess.run(
         ["git", "-C", str(remote), "rev-parse", "refs/heads/factory/2172-test"],
         check=True,

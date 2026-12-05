@@ -57,11 +57,17 @@ _GUARD_REPORT = "handback_assertion_guard.json"
 _log = logging.getLogger(__name__)
 
 
-def _mark_superseded(spec_dir: Path, pre_fix_sha: object) -> None:
+def _mark_superseded(
+    spec_dir: Path, repo: Path, pre_fix_sha: object, head: str
+) -> None:
     """Record that a pushed fix replaced the tested commit (#2178)."""
     pre_fix = str(pre_fix_sha or "").lower()
     # The value comes from a file: check its shape before it names one.
-    if re.fullmatch(r"[0-9a-f]{40}", pre_fix):
+    if (
+        re.fullmatch(r"[0-9a-f]{40}", pre_fix)
+        and pre_fix != head
+        and _head_moved_past(repo, pre_fix, head)
+    ):
         # A lost marker only loses the stale proof.
         with contextlib.suppress(OSError):
             (spec_dir / _SUPERSEDED_DIR).mkdir(exist_ok=True)
@@ -142,11 +148,13 @@ async def publish_correction(  # noqa: PLR0911, PLR0912 - distinct refusal and r
             "-m",
             "fix: apply TFactory correction",
         )
+        head = git("rev-parse", "HEAD").stdout.strip()
         url = git("remote", "get-url", "origin").stdout.strip()
         with authed_push_url(url) as (push_url, env):
-            git("push", push_url, f"HEAD:refs/heads/{branch}", env=env)
-        _mark_superseded(spec_dir, receipt.get("pre_fix_sha"))
-        head = git("rev-parse", "HEAD").stdout.strip()
+            git("push", push_url, f"{head}:refs/heads/{branch}", env=env)
+        await asyncio.to_thread(
+            _mark_superseded, spec_dir, project_dir, receipt.get("pre_fix_sha"), head
+        )
         pending = {
             "head_sha": head,
             "receipt_key": receipt_key,

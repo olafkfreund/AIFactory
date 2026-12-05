@@ -358,9 +358,29 @@ were not reviewed again; the diff review covers them.
 
 - Step 1 (review round 1): the ancestry probe now runs with `child_env()` like the
   neighbouring git calls.
-- Known limit (review round 1, not fixed): two concurrent handbacks for one spec overwrite the
-  shared receipt, so a Job's publish can mark the later handback's SHA. Binding the receipt to
-  the correction run needs a Job-contract change outside this issue; follow-up needed.
+- Step 1 (confirmed diff review finding): `publish_correction` pins the SHA used in
+  the push and callback. After a successful push, `_mark_superseded` checks in the
+  publishing repository that the receipt SHA is a strict ancestor of that SHA. A
+  failed or inconclusive check skips the marker. The real-push test now also covers
+  a shared receipt overwritten with the SHA of a divergent commit.
+- Known limit: concurrent handbacks for one spec can still overwrite the shared
+  receipt. Binding receipts to individual correction runs would need a Job-contract change.
+- Red before the fix: `apps/backend/.venv/bin/python -m pytest 'tests/test_handback_contract.py::test_publish_correction_pushes_task_branch[overwritten]' -q`
+  → exit 1, 1 failed. The marker existed for the divergent receipt SHA.
+- Green after the fix: `apps/backend/.venv/bin/python -m pytest tests/test_handback_contract.py::test_publish_correction_pushes_task_branch -q`
+  → exit 0, 2 passed.
+- `apps/backend/.venv/bin/python -m pytest tests/test_handback_contract.py tests/audit/test_task_action_audit.py -q`
+  → exit 0, 69 passed, 2 Starlette deprecation warnings.
+- `GRAPHITI_ENABLED=false APP_DISABLE_AUTH=true apps/backend/.venv/bin/python -m pytest apps/web-server/tests/test_correction_job_backend.py apps/web-server/tests/test_pr_endgame.py apps/web-server/tests/test_w2_approved_branch_handoff.py -q -o asyncio_mode=auto`
+  → exit 0, 144 passed, 2 Starlette deprecation warnings.
+- `apps/backend/.venv/bin/ruff check apps/backend/qa/correction.py tests/test_handback_contract.py`
+  → exit 0, 2 files checked, no findings.
+- `apps/backend/.venv/bin/ruff check apps/backend/qa/correction.py apps/web-server/server/routes/execution.py apps/web-server/server/services/pr_endgame.py tests/test_handback_contract.py apps/web-server/tests`
+  → exit 0, no findings.
+- `apps/backend/.venv/bin/ruff format --check apps/backend/qa/correction.py tests/test_handback_contract.py`
+  → exit 0, 2 files already formatted.
+- `git diff --stat origin/dev -- apps/web-server/openapi.yaml apps/web-server/openapi-optin.yaml`
+  → exit 0, no output.
 
 ## Evidence
 
