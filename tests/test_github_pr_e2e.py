@@ -10,7 +10,8 @@ import json
 import sys
 from datetime import datetime, timedelta
 from pathlib import Path
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -208,6 +209,81 @@ class TestFollowupReviewE2E:
         assert loaded.is_followup_review is True
         assert "finding-001" in loaded.resolved_findings
         assert "finding-002" in loaded.unresolved_findings
+
+    @pytest.mark.asyncio
+    async def test_followup_dispatches_to_parallel_reviewer(self, temp_github_dir):
+        """followup_review_pr hands the gathered context to the parallel reviewer."""
+        flat = ("orchestrator", "services", "models", "gh_client", "context_gatherer")
+        # Import the orchestrator flat with runners/github first, as the runner
+        # does; elsewhere in the suite `services` can mean apps/backend/services.
+        # patch.dict puts sys.modules back afterwards.
+        with patch.dict(sys.modules):
+            for name in [
+                k for k in sys.modules if k in flat or k.startswith("services.")
+            ]:
+                del sys.modules[name]
+            sys.path.insert(0, str(_github_dir))
+            try:
+                import context_gatherer
+                import orchestrator as orch
+                import services.parallel_followup_reviewer as parallel_followup
+            finally:
+                sys.path.remove(str(_github_dir))
+
+            await orch.PRReviewResult(
+                pr_number=42,
+                repo="test-owner/test-repo",
+                success=True,
+                reviewed_commit_sha="a" * 40,
+            ).save(temp_github_dir)
+
+            gathered = SimpleNamespace(
+                error=None, commits_since_review=["c1"], current_commit_sha="b" * 40
+            )
+            expected = orch.PRReviewResult(
+                pr_number=42,
+                repo="test-owner/test-repo",
+                success=True,
+                reviewed_commit_sha="b" * 40,
+                is_followup_review=True,
+            )
+            review = AsyncMock(return_value=expected)
+
+            class FakeGatherer:
+                def __init__(self, *_args, **_kwargs):
+                    pass
+
+                async def gather(self):
+                    return gathered
+
+            class FakeReviewer:
+                def __init__(self, **_kwargs):
+                    self.review = review
+
+            github = orch.GitHubOrchestrator.__new__(orch.GitHubOrchestrator)
+            github.project_dir = temp_github_dir
+            github.github_dir = temp_github_dir
+            github.progress_callback = None
+            # A bare config: the follow-up route reads no routing flag from it.
+            github.config = SimpleNamespace(repo="test-owner/test-repo")
+            github.gh_client = SimpleNamespace(
+                get_pr_checks=AsyncMock(return_value={"failed_checks": []})
+            )
+            github.bot_detector = MagicMock()
+
+            with (
+                patch.object(context_gatherer, "FollowupContextGatherer", FakeGatherer),
+                patch.object(
+                    parallel_followup, "ParallelFollowupReviewer", FakeReviewer
+                ),
+            ):
+                result = await github.followup_review_pr(42)
+
+        assert result.error is None
+        assert result is expected
+        assert result.success is True
+        review.assert_awaited_once_with(gathered)
+        github.bot_detector.mark_reviewed.assert_called_once_with(42, "b" * 40)
 
     @pytest.mark.asyncio
     async def test_followup_context_with_error(

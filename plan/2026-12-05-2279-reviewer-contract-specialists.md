@@ -371,6 +371,13 @@ re-reviewed. Review output is advice, not approval.
   `test_built_agents_are_read_only_and_inherit_model` (CI runs `tests/`
   and `apps/backend` separately).
 
+- Step 2: the dispatch test imports the orchestrator inside
+  `patch.dict(sys.modules)` after dropping the flat names (`services`,
+  `models`, ...), the way `tests/test_reviewer_contract.py` isolates them,
+  because `services` can already mean `apps/backend/services` in the root
+  suite. It builds the results from the orchestrator module's own
+  `PRReviewResult` and also asserts `mark_reviewed` was called.
+
 ## Evidence
 
 None yet.
