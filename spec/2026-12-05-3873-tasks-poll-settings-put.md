@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 3873
 intent: intent/2026-12-05-3873-tasks-poll-settings-put.md
 ---
