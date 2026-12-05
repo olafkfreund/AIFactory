@@ -32,6 +32,7 @@ import sys
 import threading
 import time
 from pathlib import Path
+from typing import Any
 
 # Backend seams (intake.poller, providers) — mirror execution.py's path shim.
 _BACKEND_DIR = Path(__file__).resolve().parents[3] / "backend"
@@ -163,7 +164,7 @@ def _declared_ref(cfg: RepoConfig) -> str:
     return qualify_repo(provider, project)
 
 
-def _run_async(coro):
+def _run_async(coro: Any) -> Any:
     """Run a coroutine to completion from the (sync) poller thread."""
     import asyncio
 
@@ -187,7 +188,9 @@ _discovery_warned: dict[str, str] = {}
 _discovery_lock = threading.Lock()
 
 
-def discover_repo_configs(projects, read_file, previous=()) -> list[RepoConfig]:
+def discover_repo_configs(
+    projects: Any, read_file: Any, previous: Any = ()
+) -> list[RepoConfig]:
     """The registry projects onboarded by a valid ``.factory.yml``.
 
     No I/O of its own: ``read_file(cfg)`` returns the file's text, ``None`` when
@@ -265,12 +268,12 @@ def discover_repo_configs(projects, read_file, previous=()) -> list[RepoConfig]:
     return out
 
 
-def _no_spelling(_repo):
+def _no_spelling(_repo: Any) -> None:
     return None
 
 
 def merge_repo_configs(
-    discovered, env_repos, spelling=_no_spelling
+    discovered: Any, env_repos: Any, spelling: Any = _no_spelling
 ) -> list[RepoConfig]:
     """Discovered repos, then the env repos discovery did not find.
 
@@ -297,13 +300,13 @@ def _is_not_found(exc: BaseException) -> bool:
     return status == _HTTP_NOT_FOUND or "HTTP 404" in str(exc)
 
 
-def _api_getter(provider):
+def _api_getter(provider: Any) -> Any:
     """An ``async get(endpoint)`` for ``provider`` that returns decoded JSON."""
     if hasattr(provider, "api_get"):
         return provider.api_get
     if hasattr(provider, "_client"):
 
-        async def get(endpoint: str):
+        async def get(endpoint: str) -> Any:
             # shortcut: reaches into HttpGitHubProvider._client because the vendored
             # provider has no api_get; switch to it when the Factory hub adds one.
             async with provider._client() as client:  # noqa: SLF001
@@ -379,7 +382,7 @@ def request_refresh() -> None:
     _refresh_requested.set()
 
 
-def resolve_repo_configs(env_repos, previous=()) -> list[RepoConfig]:
+def resolve_repo_configs(env_repos: Any, previous: Any = ()) -> list[RepoConfig]:
     """One discovery pass: registry projects, their files, merged with the env.
 
     Blocking (registry DB, provider calls, the processed store): run it in a
@@ -658,7 +661,9 @@ def build_deps() -> PollerDeps:
     )
 
 
-def _advance_discovery(discovery, started, repos, env_repos):
+def _advance_discovery(
+    discovery: Any, started: Any, repos: Any, env_repos: Any
+) -> tuple[Any, Any, Any]:
     """Collect a finished discovery pass and start the next one when due."""
     if discovery is not None and discovery.done():
         try:
@@ -707,7 +712,7 @@ async def poller_loop(
             "release; onboard repos with a .factory.yml on their default branch"
         )
     repos = list(env_repos) if discover else repos
-    discovery: asyncio.Task | None = None
+    discovery: asyncio.Task[Any] | None = None
     discovery_started: float | None = None
     poll_interval = interval if interval is not None else interval_s()
     # #868: a single poll must not be able to wedge the loop forever. poll_once
