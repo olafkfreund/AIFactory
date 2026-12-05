@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 2234
 spec: spec/2026-12-05-2234-token-pct-window.md
 coders:
