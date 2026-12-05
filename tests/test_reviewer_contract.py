@@ -32,6 +32,7 @@ sys.path.insert(0, str(_GITHUB))
 try:
     from services import parallel_followup_reviewer as _fu  # noqa: E402
     from services import parallel_orchestrator_reviewer as _orch  # noqa: E402
+    from services import specialist_reviewer as _sr  # noqa: E402
     from services.specialist_reviewer import contract_verdict  # noqa: E402
 finally:
     sys.path.remove(str(_GITHUB))
@@ -102,6 +103,21 @@ def test_followup_prompt_starts_with_contract() -> None:
     prompt = reviewer._build_orchestrator_prompt(context)
     assert prompt.startswith(CONTRACT)
     assert "READY_TO_MERGE (MERGE_WITH_CHANGES" in prompt
+
+
+@pytest.mark.parametrize("roster", ["ORCHESTRATOR_SPECIALISTS", "FOLLOWUP_SPECIALISTS"])
+def test_specialist_prompts_start_with_contract(
+    roster: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # tests/conftest.py replaces claude_agent_sdk with a MagicMock, so record
+    # the keyword arguments the builder passes instead.
+    monkeypatch.setattr(_sr, "AgentDefinition", lambda **kw: SimpleNamespace(**kw))
+    agents = _sr.build_specialist_agents(getattr(_sr, roster))
+    assert agents
+    for agent in agents.values():
+        assert agent.prompt.startswith(CONTRACT)
+        assert "Do not write a `Verdict:` line." in agent.prompt
+        assert _sr.contract_verdict(agent.prompt) is None
 
 
 @pytest.mark.parametrize(

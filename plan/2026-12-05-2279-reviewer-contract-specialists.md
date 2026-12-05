@@ -360,7 +360,16 @@ re-reviewed. Review output is advice, not approval.
 
 ## Deviations
 
-None yet.
+- Step 1: `tests/conftest.py` replaces `claude_agent_sdk` with a
+  `MagicMock`, so under `tests/` `AgentDefinition(...).prompt` is a mock and
+  the planned test could not read the prompt.
+  `test_specialist_prompts_start_with_contract` therefore patches
+  `_sr.AgentDefinition` with a stand-in that keeps the keyword arguments;
+  the assertions are the planned ones. For the same reason the two test
+  files of the step's check run as two pytest commands, not one: in one
+  process the mock from `tests/conftest.py` also breaks the untouched
+  `test_built_agents_are_read_only_and_inherit_model` (CI runs `tests/`
+  and `apps/backend` separately).
 
 ## Evidence
 
