@@ -299,8 +299,8 @@ export const useSettingsStore = create<SettingsState>((set) => ({
  * onboardingCompleted set to true to skip the onboarding wizard.
  */
 function migrateOnboardingCompleted(settings: AppSettings): AppSettings {
-  // Only migrate if onboardingCompleted is undefined (not explicitly set)
-  if (settings.onboardingCompleted !== undefined) {
+  // Only migrate if onboardingCompleted is undefined or null (the server sends null when unset)
+  if (settings.onboardingCompleted != null) {
     return settings;
   }
 
@@ -334,13 +334,6 @@ export async function loadSettings(): Promise<void> {
       // Apply migration for onboardingCompleted flag
       const migratedSettings = migrateOnboardingCompleted(result.data);
       store.setSettings(migratedSettings);
-
-      // If migration changed the settings, persist them
-      if (migratedSettings.onboardingCompleted !== result.data.onboardingCompleted) {
-        await window.API.saveSettings({
-          onboardingCompleted: migratedSettings.onboardingCompleted
-        });
-      }
     }
   } catch (error) {
     store.setError(error instanceof Error ? error.message : 'Failed to load settings');
