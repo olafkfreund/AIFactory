@@ -808,9 +808,10 @@ later commit. Only that later approval counts.
 - Step 5: `authenticate` keeps its one-argument signature, because more
   than twenty tests replace it with a one-argument stub. It raises
   `ServiceKeyRefusedError` (an `MCPAuthError` with the plan's message) for
-  a service key. `authenticate_rest` gains `allow_service_key` (default
-  false) and returns the refused key only when it is true; only the REST
-  middleware passes true. So `routes/files.py` (`/serve`, which also calls
+  a service key. `authenticate_rest` keeps its signature too
+  (`test_questions_api.py` stubs it) and refuses the key as well. The new
+  `authenticate_rest_or_service_key` returns the refused key, and only the
+  REST middleware calls it. So `routes/files.py` (`/serve`, which also calls
   `authenticate_rest` and is not in the plan) and the WebSocket path refuse
   a service key too. The definition is the function
   `is_service_key(user_id, scopes)`; the property delegates to it.
@@ -823,10 +824,33 @@ later commit. Only that later approval counts.
 - Step 6: the registry accepts a key only when it is a service key by the
   definition above (all scopes inside `SERVICE_SCOPES`) and holds
   `registry:read`; an ownerless key with `api,registry:read` gets the 404.
+- Step 7: the sweep uses a UUID as the placeholder for every path
+  parameter, so the pod routes the middleware exempts by UUID pattern are
+  reached and answer through their own token check. Routes outside `/api`
+  are compared with an explicit set, so a new one fails the test until it
+  is classified.
 
 ## Evidence
 
-None yet.
+Local run on 2026-12-05 (worktree, `PYTHONPATH=apps/backend`):
+
+- `ruff check apps/web-server tests/postgres`: exit 0.
+  `ruff format --check apps/web-server tests/postgres`: exit 0.
+- `pytest apps/web-server/tests -q -o asyncio_mode=auto`: 1791 passed, 4
+  failed. Three were `test_questions_api.py` tests that stub
+  `authenticate_rest` with one argument; fixed (see the step 5 deviation)
+  and passing. The fourth, `test_e2e_workflows.py::
+  test_project_onboarding_workflow`, needs `APP_DISABLE_AUTH=true`, which
+  CI sets (`ci.yml:179`); it passes with it.
+- `pytest tests/ -m "not slow" -q`: 8759 passed, 3 failed, none in code
+  this plan touches. `test_investigate_agent.py::test_options` and
+  `test_mcp_server.py::…test_initialize_and_list_seven_tools` fail on the
+  local MCP SDK (`'Server' object has no attribute 'list_tools'`);
+  `test_worktree_cleanup.py::test_failed_removal_is_returned_and_logged`
+  passes when run alone.
+- The new and changed test files, run with `APP_DISABLE_AUTH=true` as in
+  CI: all pass.
+- `tests/postgres/test_project_repositories_schema.py` runs in CI only.
 
 ## Review triage
 

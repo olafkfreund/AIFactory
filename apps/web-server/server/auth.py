@@ -393,10 +393,12 @@ class TokenAuthMiddleware(BaseHTTPMiddleware):
         # ``acw_`` prefix so JWT/legacy tokens never incur the DB lookup.
         if token.startswith("acw_"):
             try:
-                from .mcp_remote.auth import authenticate_rest as _authenticate_acw
+                from .mcp_remote.auth import (
+                    authenticate_rest_or_service_key as _authenticate_acw,
+                )
                 from .mcp_remote.auth import is_service_key as _is_service_key
 
-                key = await _authenticate_acw(f"Bearer {token}", allow_service_key=True)
+                key = await _authenticate_acw(f"Bearer {token}")
                 # A service key (#2194) reaches the registry read and no other
                 # route: refused here, before any handler or dependency runs.
                 if _is_service_key(key.user_id, key.scopes) and not (

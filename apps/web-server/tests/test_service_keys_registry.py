@@ -271,9 +271,7 @@ def test_only_the_rest_middleware_accepts_a_service_key(world):
             await key_auth.authenticate(f"Bearer {key}")
         with pytest.raises(key_auth.MCPAuthError):
             await key_auth.authenticate_rest(f"Bearer {key}")
-        allowed = await key_auth.authenticate_rest(
-            f"Bearer {key}", allow_service_key=True
-        )
+        allowed = await key_auth.authenticate_rest_or_service_key(f"Bearer {key}")
         assert allowed.is_service_key and allowed.user_id is None
         ownerless = await key_auth.authenticate(f"Bearer {OWNERLESS_API_KEY}")
         assert not ownerless.is_service_key
@@ -519,3 +517,67 @@ def test_the_conflict_report_needs_an_org_admin(world):
     r = world.client.get(url, headers=world.jwt("alice"))
     assert r.status_code == 200, r.text
     assert [(c["project_id"], c["status"]) for c in r.json()] == [("p-dup", "conflict")]
+
+
+# -- step 7: a service key reaches the registry read and nothing else ---------
+
+# Routes that ask for no credential at all (auth.py PUBLIC_PATHS and
+# PUBLIC_PREFIXES, and everything outside /api, which the middleware never
+# authenticates). A service key adds nothing there, so the sweep skips them,
+# each for the reason given. The MCP prefixes are public to the middleware
+# too, but validate keys themselves: they stay in the sweep.
+PUBLIC = {
+    "/": "the SPA shell",
+    "/metrics": "outside /api; Prometheus scrape",
+    "/.well-known/agent-skills/index.json": "outside /api; public discovery document",
+    "/api/health": "PUBLIC_PATHS",
+    "/api/logs/frontend": "PUBLIC_PATHS: frontend error logs",
+}
+PUBLIC_PREFIXES = {
+    "/api/auth/": "login, refresh and SSO callbacks: JWT or no credential, never a key",
+    "/api/email/auth/": "OAuth callbacks",
+}
+PLACEHOLDER = "00000000-0000-0000-0000-000000000000"
+
+
+def test_a_service_key_reaches_no_other_route(world):
+    import re
+
+    from fastapi.routing import APIRoute
+    from server import auth
+
+    minted = world.mint()
+    key = _bearer(minted["key"])
+    routes = [r for r in world.app.routes if isinstance(r, APIRoute)]
+    paths = {r.path for r in routes}
+    # the sweep must not pass because the MCP surfaces were not mounted
+    assert {"/api/mcp-remote/sse", "/api/mcp-remote/messages/"} <= paths
+    assert any(p.startswith("/api/mcp-stdio/") for p in paths)
+    assert "/mcp" in paths and set(PUBLIC) <= paths
+    outside_api = {p for p in paths if not p.startswith("/api")}
+    assert outside_api == {p for p in PUBLIC if not p.startswith("/api")} | {"/mcp"}
+
+    reached = []
+    for route in routes:
+        if route.path in PUBLIC or route.path.startswith(tuple(PUBLIC_PREFIXES)):
+            continue
+        path = re.sub(r"\{[^}]+\}", PLACEHOLDER, route.path)
+        for method in sorted(route.methods - {"HEAD", "OPTIONS"}):
+            r = within_deadline(
+                lambda m=method, p=path: world.client.request(
+                    m, p, headers=key, json=None if m == "GET" else {}
+                )
+            )
+            # 200, 422 or 500 here is a finding against the key's limits,
+            # never a reason for an allowlist entry
+            if r.status_code not in (401, 403, 404):
+                reached.append((method, route.path, r.status_code))
+    assert reached == []
+
+    # The Copilot MCP app at /mcp checks only AIFACTORY_MCP_SECRET (set by the
+    # fixture). With that variable unset, /mcp is open to callers with no
+    # credential at all (existing dev mode); a service key adds nothing there
+    # and #2194 does not change it.
+    assert world.client.post("/mcp", headers=key, json={}).status_code == 401
+    assert world.client.get(REGISTRY, headers=key).status_code == 200
+    assert asyncio.run(auth._ws_acw_principal(minted["key"])) is None

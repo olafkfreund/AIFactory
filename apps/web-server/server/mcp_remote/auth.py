@@ -84,8 +84,8 @@ class MCPAuthError(InputRejectedError):
 class ServiceKeyRefusedError(MCPAuthError):
     """A valid service key (#2194) where none is accepted.
 
-    Carries the key so ``authenticate_rest(allow_service_key=True)`` can hand it
-    to the one caller that accepts it without a second lookup.
+    Carries the key so ``authenticate_rest_or_service_key`` can hand it to the
+    one caller that accepts it without a second lookup.
     """
 
     def __init__(self, key: AuthenticatedKey) -> None:
@@ -125,7 +125,7 @@ async def authenticate(authorization_header: str | None) -> AuthenticatedKey:
     - Key with no scopes left after capping by the owner's current role
     - Expired key (``expires_at`` in the past)
     - A service key (#2194): refused on every entry point except the REST
-      middleware, which asks ``authenticate_rest`` for it explicitly
+      middleware, which calls ``authenticate_rest_or_service_key``
 
     Scope enforcement is the CALLER's job — this function only proves
     the key exists and is enabled. Use ``require_scope()`` after to
@@ -153,27 +153,33 @@ async def authenticate(authorization_header: str | None) -> AuthenticatedKey:
     raise MCPAuthError("Authentication is temporarily unavailable")
 
 
-async def authenticate_rest(
-    authorization_header: str | None, *, allow_service_key: bool = False
-) -> AuthenticatedKey:
+async def authenticate_rest(authorization_header: str | None) -> AuthenticatedKey:
     """``authenticate`` plus the explicit ``api`` scope REST access needs (#1913).
 
-    ``allow_service_key`` is for the REST middleware only, which then limits a
-    service key to the registry read; every other caller refuses it.
+    Refuses a service key (#2194), as ``authenticate`` does.
 
     MCP-only keys (``mcp:read`` etc.) must not act as their owner on REST.
     Service (M2M) keys have no owner and keep their pre-#1913 REST behaviour
     (Factory#312 scoped service tokens).
     """
-    try:
-        key = await authenticate(authorization_header)
-    except ServiceKeyRefusedError as refused:
-        if not allow_service_key:
-            raise
-        return refused.key
+    key = await authenticate(authorization_header)
     if key.user_id is not None and API_SCOPE not in key.scopes:
         raise MCPAuthError("API key lacks the 'api' scope")
     return key
+
+
+async def authenticate_rest_or_service_key(
+    authorization_header: str | None,
+) -> AuthenticatedKey:
+    """``authenticate_rest`` that also returns a service key (#2194).
+
+    For the REST middleware only, which then limits a service key to the
+    registry read. Every other caller refuses it.
+    """
+    try:
+        return await authenticate_rest(authorization_header)
+    except ServiceKeyRefusedError as refused:
+        return refused.key
 
 
 async def _lookup_by_digest(session: AsyncSession, digest: str) -> AuthenticatedKey:

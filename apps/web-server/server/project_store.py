@@ -279,9 +279,13 @@ def _repo_order() -> tuple[Any, ...]:
     )
 
 
-async def _attach_repos(s: AsyncSession, rows: list[Project]) -> None:
+async def _attach_repos(
+    s: AsyncSession, rows: list[Project], org_id: str | None = None
+) -> None:
     by_project: dict[str, list[dict[str, Any]]] = {row.id: [] for row in rows}
     query = select(ProjectRepository).order_by(*_repo_order())
+    if org_id is not None:
+        query = query.where(ProjectRepository.org_id == org_id)
     for repo in (await s.execute(query)).scalars():
         if repo.project_id in by_project:
             by_project[repo.project_id].append(_repo_dict(repo))
@@ -1074,7 +1078,7 @@ async def _registry(org_id: str, include_archived: bool) -> list[dict[str, Any]]
         if not include_archived:
             query = query.where(Project.archived_at.is_(None))
         rows = list((await s.execute(query)).scalars().all())
-        await _attach_repos(s, rows)
+        await _attach_repos(s, rows, org_id)
     out = []
     for row in rows:
         entry = _to_dict(row)
