@@ -119,7 +119,34 @@ def _as(env, who, method, path, **kw):
 
 def test_member_cannot_open_terminal(env):
     env.state["members_only"].add("alice")
-    assert _create(env, "alice", cwd=str(env.root / "a")).status_code == 403
+    a = str(env.root / "a")
+    denied = "Opening a terminal needs the admin role on this project"
+    for body in ({"cwd": a}, {"projectId": "a"}, {"projectPath": a}):
+        res = _create(env, "alice", **body)
+        assert (res.status_code, res.json()["detail"]) == (403, denied), body
+    # a worktree is not a terminal: its denial keeps the shared text
+    worktree = {"terminalId": "t", "name": "x", "projectPath": a}
+    res = _as(env, "alice", "post", "/api/terminals/worktrees", json=worktree)
+    assert (res.status_code, res.json()["detail"]) == (403, "Forbidden")
+    env.state["members_only"].clear()
+    assert _create(env, "alice", projectId="a").status_code == 201
+    env.state["error"] = True
+    res = _create(env, "alice", projectId="a")
+    assert (res.status_code, res.json()["detail"]) == (
+        403,
+        "Project authorization unavailable",
+    )
+    env.state["error"] = False
+    # 401 and 404 from the authorization helper pass through unchanged
+    for code, detail in ((401, "Authentication required"), (404, "Project not found")):
+
+        async def refuse(*_args, code=code, detail=detail):
+            raise HTTPException(code, detail)
+
+        env.monkeypatch.setattr(terminal, "require_project_role", refuse)
+        for body in ({"projectId": "a"}, {"projectPath": a}):
+            res = _create(env, "alice", **body)
+            assert (res.status_code, res.json()["detail"]) == (code, detail), body
 
 
 def test_terminal_symlink_uses_resolved_project(env):
