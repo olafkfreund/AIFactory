@@ -123,14 +123,32 @@ def find_pr(
     )
 
 
-def _open_pr(project_path: Path, branch: str) -> tuple[int, str] | None:
-    """The most recent PR for *branch* as (number, state), or None if there is none."""
+def _open_pr(project_path: Path, branch: str) -> tuple[int, str, str | None] | None:
+    """The most recent PR for *branch* as (number, state, head_sha), or None."""
     found = find_pr(project_path, branch)
-    return (found[0], found[1]) if found else None
+    return (found[0], found[1], found[3]) if found else None
+
+
+def _stale_head(project_path: Path, spec_dir: Path, head: str) -> dict[str, str] | None:
+    """``stale_verification`` for this PR head; None when it is covered (#2171)."""
+    try:
+        from server.services import pr_endgame, tf_writeback  # noqa: PLC0415
+
+        # No readable GitHub remote: the comparison is unknown, which refuses.
+        owner, name = tf_writeback._github_repo(project_path) or ("", "")
+        return pr_endgame.stale_verification(
+            spec_dir, spec_dir.name, head, owner, name, cwd=str(project_path)
+        )
+    except Exception:  # noqa: BLE001 - nothing readable: merge as before
+        return None
 
 
 def merge_pull_request(
-    project_path: Path, branch: str, spec_dir: Path | None = None
+    project_path: Path,
+    branch: str,
+    spec_dir: Path | None = None,
+    *,
+    stale: dict[str, str] | None = None,
 ) -> tuple[bool, str]:
     """Merge the open PR for *branch*. Returns ``(merged, detail)``.
 
@@ -141,18 +159,38 @@ def merge_pull_request(
     ``(False, "")``     -- no PR for this branch; the caller may fall back.
 
     ``spec_dir`` is the canonical spec dir; its agent trailers become the squash body.
+    A head TFactory did not verify is refused (its SHAs go into ``stale``), as is
+    one that cannot be compared; the merge is bound to the head looked up here (#2171).
     """
     found = _open_pr(project_path, branch)
     if found is None:
         return False, ""
-    number, state = found
+    number, state, head = found
 
     if state == "MERGED":
         return True, f"pull request #{number} was already merged"
     if state == "CLOSED":
         return False, f"pull request #{number} is closed; reopen it to merge"
 
+    found_stale = (
+        _stale_head(project_path, Path(spec_dir), head) if head and spec_dir else None
+    )
+    if found_stale and found_stale.pop("compared") != "different":
+        return False, (
+            f"could not confirm that pull request #{number} head carries the "
+            "tree TFactory verified; try again"
+        )
+    if found_stale:
+        if stale is not None:
+            stale.update(found_stale)
+        return False, (
+            f"pull request #{number} head is not the commit TFactory verified; "
+            "re-verify before merging"
+        )
+
     argv = ["pr", "merge", str(number), "--squash"]
+    if head:
+        argv += ["--match-head-commit", head]
     if body := trailer_block(spec_dir):
         argv += ["--body", body]
     merged = run_gh_command(argv, cwd=str(project_path))

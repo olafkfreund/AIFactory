@@ -437,6 +437,9 @@ None yet.
 
 - Step 1: `PYTHONPATH=apps/backend apps/backend/.venv/bin/pytest apps/backend/pfactory/test_tfactory_verdict.py -q -o asyncio_mode=auto` → 61 passed, exit 0 (55 before).
 - Step 2, red first: `pytest apps/web-server/tests/test_pr_endgame_merge_gate.py -k 2171_a_pass_is_reused` before the code → 1 failed (`AttributeError: module 'server.services.pr_endgame' has no attribute '_same_tree'`). After the code: the whole file → 92 passed, exit 0.
+- Step 3: `pytest test_pr_endgame_merge_gate.py test_pr_verify_evidence.py test_qa_gate.py` -> 150 passed, exit 0.
+- Step 4: `pytest test_merge_trailers.py test_merge_worktree_logger.py` -> 8 passed; `test_approve_existing_pr.py` 7 passed.
+- Full `## Tests` run: 61 passed (verdict), 267 passed (web-server six files), ruff check clean, ruff format clean, exit 0.
 
 ## Review triage
 
