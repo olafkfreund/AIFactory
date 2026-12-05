@@ -292,6 +292,10 @@ class TokenAuthMiddleware(BaseHTTPMiddleware):
         # middleware must let those requests through without checking
         # JWT/legacy first.
         "/api/mcp-stdio/",
+        # #2174: GitHub webhooks carry no portal token. The route authenticates
+        # each request by HMAC (routes/intake_webhook.py) and is 404 when
+        # AIFACTORY_INTAKE_WEBHOOK_SECRET is unset.
+        "/api/intake/webhook/",
     )
 
     async def dispatch(self, request: Request, call_next):
