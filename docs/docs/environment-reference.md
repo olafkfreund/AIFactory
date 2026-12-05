@@ -622,6 +622,7 @@ Baked into the static bundle at build time. Read in `apps/frontend-web/src/*`.
 | `AIFACTORY_TRUSTED_PLAN_RETIRED_KIDS` | (none) | no | Comma-separated `authority/kid` (or bare `kid`) to revoke; a retired kid is rejected at verify time even if its key material is still configured. |
 | `AIFACTORY_TRUSTED_PLAN_EXPIRY` | (none) | no | Comma-separated `authority/kid=DATE` (legacy key: `authority=DATE`); a key at or past DATE, or with an unparseable DATE, is rejected. See the key-rotation guide. |
 | `AIFACTORY_BASELINE_DRIFT` | `blast-radius` | no | Baseline-freshness policy on the trusted-plan path (#1109). `blast-radius` rejects with 422 only when a file in `baseline.blast_radius.files` changed between the approved commit and the target repo's HEAD, and records unrelated drift as a warning; `reject` rejects any divergence from `baseline.commit`; `warn` never rejects but still records the verdict on the spec's provenance; `off` skips the check. An unrecognised value falls back to `blast-radius` — a typo must not disable a supply-chain control. Read in `apps/backend/trusted_plan.py`. |
+| `AIFACTORY_SCOPE_POLICY` | `report` | no | What to do when a build changes files or dependencies its plan does not declare (#2277). `report` records the finding in `task_metadata.json` under `scopeCheck` and lists it in the PR body; `block` also withholds the PR (reason `out_of_scope`). An unrecognised value falls back to `report`. Checked by `apps/backend/artifact_scope.py`. |
 
 ### Baseline freshness (#1109)
 

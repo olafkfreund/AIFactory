@@ -390,6 +390,54 @@ def test_process_spec_opens_pr_for_stranded_branch(tmp_path, monkeypatch):
     assert r.saw("pr create")
 
 
+def _scope(**kw):
+    return {"policy": "report", "blocked": False, "findings": [], **kw}
+
+
+def test_process_spec_scope_blocked_skips_before_create_pr(tmp_path, monkeypatch):
+    monkeypatch.setenv("AIFACTORY_AUTO_PR", "true")
+    monkeypatch.setattr(
+        mg.pe, "run_scope_check", lambda *_a: _scope(policy="block", blocked=True)
+    )
+    r = FakeRunner(_routes())
+    out = mg._process_spec(
+        "proj", tmp_path, _spec(tmp_path, "001-x"), dry_run=False, runner=r
+    )
+    assert out["action"] == "skipped" and out["reason"] == "out_of_scope"
+    assert not r.saw("pr create")
+
+
+def test_process_spec_scope_finding_is_listed_in_the_pr_body(tmp_path, monkeypatch):
+    monkeypatch.setenv("AIFACTORY_AUTO_PR", "true")
+    finding = {"rule": "out-of-plan", "path": "a.py"}
+    monkeypatch.setattr(
+        mg.pe, "run_scope_check", lambda *_a: _scope(findings=[finding])
+    )
+    r = FakeRunner(_routes())
+    mg._process_spec(
+        "proj", tmp_path, _spec(tmp_path, "001-x"), dry_run=False, runner=r
+    )
+    create = next(c for c in r.calls if "create" in c and "pr" in c)
+    assert "**Scope check (report)**" in " ".join(create)
+
+
+def test_process_spec_no_scope_check_on_dry_run_or_open_pr(tmp_path, monkeypatch):
+    monkeypatch.setenv("AIFACTORY_AUTO_PR", "true")
+
+    def boom(*_a):
+        raise AssertionError("must not measure")
+
+    monkeypatch.setattr(mg.pe, "run_scope_check", boom)
+    spec = _spec(tmp_path, "001-x")
+    out = mg._process_spec(
+        "proj", tmp_path, spec, dry_run=True, runner=FakeRunner(_routes())
+    )
+    assert out["action"] == "would_open"
+    r = FakeRunner(_routes(**{"pr list": _prs((9, "OPEN", "2026-09-01"))}))
+    out = mg._process_spec("proj", tmp_path, spec, dry_run=False, runner=r)
+    assert out["action"] == "already_open"
+
+
 def test_process_spec_idempotent_when_pr_already_open(tmp_path, monkeypatch):
     monkeypatch.setenv("AIFACTORY_AUTO_PR", "true")
     spec_dir = _spec(tmp_path, "001-x")
