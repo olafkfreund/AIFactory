@@ -1,5 +1,5 @@
 ---
-status: approved
+status: draft
 issue: 2178
 intent: intent/2026-12-05-2178-handback-tested-sha.md
 ---
@@ -10,17 +10,28 @@ intent: intent/2026-12-05-2178-handback-tested-sha.md
 
 ### 1. Stale handback (`apps/backend/qa/correction.py`, `apply_correction`)
 
-**Rule.** A handback is stale when all of these hold:
+Revised after the second Codex plan review: the Job-based correction backend pushes its fix
+from a disposable clone, so the local branch does not move and ancestry alone misses it. A
+marker written at the push covers both backends.
 
-- `tested_sha` is given (it has already passed the 40-hex check);
-- `_locate_build_commit(spec, spec.name)` resolves `(repo, head)`;
-- `tested_sha.lower() != head.lower()`;
-- `git -C <repo> merge-base --is-ancestor <tested_sha> <head>` exits 0.
+**Rule.** A handback with a `tested_sha` (already 40-hex checked) is stale when either proof
+holds:
 
-So the handback is refused only when the local task head has provably moved past the tested
-commit. That is the fix-cycle case: the fixer commits on top of the head it was given. Every
-other outcome is accepted as today: the head cannot be resolved, git exits 1 (not an ancestor),
-git exits 128 (the commit is unknown locally), or git cannot run.
+- **Superseded marker.** The file `<spec>/handback_superseded/<tested_sha, lower case>` exists.
+  `publish_correction` creates it for the receipt's `pre_fix_sha` right after it pushes a fix
+  on top of that commit. Both correction backends push through `publish_correction`
+  (`correction.py:57`, `agent_job_backend.py:581`), so this does not depend on the local
+  branch.
+- **Ancestry.** `_locate_build_commit(spec, spec.name)` resolves `(repo, head)`,
+  `tested_sha.lower() != head.lower()`, and
+  `git -C <repo> merge-base --is-ancestor <tested_sha> <head>` exits 0. This covers a local
+  head moved by something other than a TFactory correction, for example the PR-review fixer.
+
+So the handback is refused only when AIFactory can prove the task head has moved past the
+tested commit. Every other outcome is accepted as today: no marker and the head cannot be
+resolved, git exits 1 (not an ancestor), git exits 128 (the commit is unknown locally), or
+git cannot run. The git reads run in a worker thread (`asyncio.to_thread`), so a slow
+repository does not block the web server's event loop.
 
 **Why ancestry and not plain inequality.** The local head is not always the commit TFactory
 was handed:
@@ -91,9 +102,14 @@ precondition, so the window cannot be closed. It can be detected.
 
 ## Risks
 
-- A stale handback is not detected when history was rewritten (the tested commit is no longer
-  an ancestor) or when the local repository does not hold the tested commit. This is today's
-  behaviour, not a regression.
+- A stale handback is not detected when no correction was pushed on top of the tested commit
+  and the local repository cannot prove ancestry: history was rewritten, or the head moved on
+  origin only (a human push, or the Job backend's PR-review fix). This is today's behaviour,
+  not a regression.
+- If the fix was pushed and its receipt was later released, a replay of that handback now
+  answers `stale` and no longer starts a second fixer.
+- If the head changes on the watcher's last poll and the undo succeeds, the PR stays draft
+  and the issue gets `factory:needs-human`; the new head is not verified in this run.
 - The check is dormant until TFactory sends `tested_sha` (TFactory#1744). TFactory must treat
   `stale: true` as "superseded", not as an error to retry; the issue says so.
 - One extra `git` process per handback that carries `tested_sha`.
@@ -105,6 +121,8 @@ precondition, so the window cannot be closed. It can be detected.
 
 - `tests/test_handback_contract.py`, new tests on a real two-commit git repository:
   stale ancestor is rejected with no `QA_FIX_REQUEST.md` and no `handback_receipts` entry;
+  a superseded marker rejects with no repository at all; `publish_correction` writes the
+  marker after a push;
   the head SHA starts the fixer, also in upper case; `retry=True` starts the fixer on a stale
   SHA; a SHA unknown to the repository starts the fixer; a replay of an accepted handback
   after the head moved answers `duplicate`.
