@@ -342,7 +342,16 @@ were not reviewed again; the diff review covers them.
 
 ## Deviations
 
-None yet.
+- Step 1: the marker write lives in a helper, `_mark_superseded(spec_dir, pre_fix_sha)`,
+  called from `publish_correction` at the planned place, not inline. Inline it took
+  `publish_correction` to 53 statements and the pre-commit cq ratchet refused the commit
+  (`PLR0915`, limit 50). Behaviour is as planned.
+- Step 1: the refusal is two nested `if`s and reads `tested = tested_sha.lower()` instead of
+  `pre_fix_sha` (the same value when `tested_sha` is set). As one condition on `pre_fix_sha`
+  the cq ratchet refused it: mypy --strict cannot tell `pre_fix_sha` is a `str` there. The
+  order of the tests (receipt, marker, git) is unchanged.
+- Step 1: the test cases are grouped into four tests (refused, accepted, replay, marker)
+  instead of one test per case; every planned case is present.
 
 ## Evidence
 
