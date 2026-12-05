@@ -28,12 +28,20 @@ dependencies: []
 
 Two small changes from #2178, both AIFactory-only. Approved decisions, copied from the spec:
 
-- **Stale rule.** A handback is refused only when `tested_sha` is given, the local task head
-  resolves, the two differ, and `git merge-base --is-ancestor <tested_sha> <head>` exits 0.
-  Any other outcome (head not resolved, exit 1, exit 128, git cannot run) is accepted as
-  today. Plain inequality is not used: on the adopted packed path the local branch can lag
-  the tested commit, and TFactory's write-back commit (#2258) is a child of the head. Neither
-  is an ancestor of the local head, so neither is refused.
+- **Stale rule.** A handback with a `tested_sha` is refused only when AIFactory can prove the
+  task head moved past that commit. Two proofs, either is enough:
+  - *Superseded marker*: `<spec>/handback_superseded/<tested_sha>` exists. `publish_correction`
+    writes it for the receipt's `pre_fix_sha` after it pushes a fix. Both correction backends
+    push through `publish_correction`; the Job backend pushes from a disposable clone and
+    never moves the local branch, so ancestry alone would miss it.
+  - *Ancestry*: the local task head resolves, differs from `tested_sha`, and
+    `git merge-base --is-ancestor <tested_sha> <head>` exits 0.
+
+  Any other outcome (no marker and: head not resolved, exit 1, exit 128, git cannot run) is
+  accepted as today. Plain inequality is not used: on the adopted packed path the local
+  branch can lag the tested commit, and TFactory's write-back commit (#2258) is a child of
+  the head. Neither has a marker or is an ancestor of the local head, so neither is refused.
+  The git reads run in `asyncio.to_thread`.
 - **Order.** The check runs before the receipt is created and is skipped when that receipt
   already exists, so a replay of an accepted handback still answers `duplicate`.
 - **Retry.** `apply_correction(..., retry=True)` skips the check. The route passes `True` only
@@ -48,9 +56,24 @@ Line numbers are for `origin/dev` at `34e19b4b`. Run every command from the repo
 
 ## Steps
 
-1. `apps/backend/qa/correction.py:518-532` and `:437-448`, `tests/test_handback_contract.py`
-   (new tests after the one at `:421`): refuse a provably stale `tested_sha` → verify by
+1. `apps/backend/qa/correction.py:133-135`, `:437-448` and `:518-532`,
+   `tests/test_handback_contract.py` (new tests after the one at `:421`, one assertion in the
+   test at `:644`): refuse a provably stale `tested_sha` → verify by
    `apps/backend/.venv/bin/pytest tests/test_handback_contract.py -q`
+   - Add the constant `_SUPERSEDED_DIR = "handback_superseded"` next to `_HANDBACK_RECORD`
+     (`:53`).
+   - In `publish_correction`, after the `with authed_push_url` block that holds the `git("push", ...)` line (`:134`) and before
+     `head = git("rev-parse", "HEAD")`, mark the fixed commit. The value comes from a file,
+     so check its shape before it becomes a file name:
+
+     ```python
+     pre_fix = str(receipt.get("pre_fix_sha") or "").lower()
+     if re.fullmatch(r"[0-9a-f]{40}", pre_fix):
+         with contextlib.suppress(OSError):  # a lost marker only loses the stale proof
+             (spec_dir / _SUPERSEDED_DIR).mkdir(exist_ok=True)
+             (spec_dir / _SUPERSEDED_DIR / pre_fix).touch()
+     ```
+
    - Add a module-level helper above `apply_correction`:
 
      ```python
@@ -80,7 +103,7 @@ Line numbers are for `origin/dev` at `34e19b4b`. Run every command from the repo
      ```python
      try:
          located = (
-             _locate_build_commit(spec, spec.name)
+             await asyncio.to_thread(_locate_build_commit, spec, spec.name)
              if tfactory_task_id or tested_sha
              else None
          )
@@ -95,16 +118,23 @@ Line numbers are for `origin/dev` at `34e19b4b`. Run every command from the repo
      `key = ...` and `reservation = ...` statements. Then add the refusal, then continue the
      rest of the old block, unchanged and at the same indentation, under
      `if reservation is not None:`. The receipt test comes before the git probe, so a replay
-     never runs it:
+     never runs it, and the marker test comes before git:
 
      ```python
      if (
          tested_sha
-         and located
          and not retry
          and not (reservation is not None and reservation.exists())
-         and pre_fix_sha != located[1].lower()
-         and _head_moved_past(located[0], pre_fix_sha, located[1])
+         and (
+             (spec / _SUPERSEDED_DIR / pre_fix_sha).exists()
+             or (
+                 located is not None
+                 and pre_fix_sha != located[1].lower()
+                 and await asyncio.to_thread(
+                     _head_moved_past, located[0], pre_fix_sha, located[1]
+                 )
+             )
+         )
      ):
          _log.warning(
              "handback REJECTED correlation_key=%s: stale tested SHA", correlation_key
@@ -139,12 +169,21 @@ Line numbers are for `origin/dev` at `34e19b4b`. Run every command from the repo
        and `qa.correction._head_moved_past` to fail the test if called. Send the same
        request again → `duplicate is True`, not `rejected`, and the callback was delivered.
      - `tested_sha=old` without `tfactory_task_id` → `rejected` and `stale`.
+     - Marker, no repository (the locator is not patched and resolves nothing): create
+       `spec / "handback_superseded" / ("a" * 40)`, send `tested_sha="A" * 40` → `rejected`
+       and `stale`; with `retry=True` → `started`.
+     - In `test_publish_correction_pushes_task_branch` (`:644`): before the call, write
+       `handback_received.json` with `{"pre_fix_sha": <the base commit SHA>}`; after it,
+       assert `spec / "handback_superseded" / <that SHA>` exists.
 
    Deps: none
    Traps: the import of `_locate_build_commit` at `:518` is function-local on purpose; keep
    it there so the tests can patch `tfactory_client._locate_build_commit`. Do not move the
    check above the `if not confirm:` preview return. Do not create `handback_receipts/`
-   before the refusal: `reservation.parent.mkdir` stays after it. `completion_orchestration.py:515`
+   before the refusal: `reservation.parent.mkdir` stays after it. `tested_sha` is 40-hex
+   checked at `:520` before `pre_fix_sha` is used as a file name; keep that order. The Job
+   backend's fixer runs in a pod and the web server process may restart meanwhile: the marker
+   is a file in the spec directory for that reason, not process state. `completion_orchestration.py:515`
    and `:613` call `apply_correction` without `tested_sha`; do not touch them. The function
    already carries `# noqa: PLR0912, PLR0915`; if ruff reports `PLR0911` (returns), add it to
    that comment instead of restructuring. The existing tests at `:421`, `:477` and `:595-640`
@@ -225,6 +264,10 @@ Line numbers are for `origin/dev` at `34e19b4b`. Run every command from the repo
        applied.
      - the same with the runner raising `subprocess.TimeoutExpired("gh", 1)` for `--undo` →
        the same outcome, and no exception leaves `_finish_adopted_pr`.
+     - last poll: `monkeypatch.setattr(pe, "_MAX_POLL_MINUTES", 0)` (one iteration), heads
+       `a, a, b`, undo succeeds → `ready is False`, the last label is `factory:needs-human`,
+       `events == [("gate", a), "ready", "undo"]`. This is the accepted bounded outcome: the
+       PR is left in draft for a human and the new head is not verified in this run.
 
    Deps: none
    Traps: `FakeRunner` matches by substring and the needle `pr ready` also matches the
@@ -280,6 +323,22 @@ findings and two refuted claims, all confirmed against the code and fixed in thi
   added), the route retry wiring, no OpenAPI change.
 - Unverified by the reviewer: pytest and ruff results (no implementation yet), TFactory
   behaviour, a live GitHub ready/draft round trip.
+
+Codex plan review, round 2 (same command, after the round-1 fixes): NOT READY, three new
+findings; all round-1 fixes confirmed. This was the last allowed round, so the fixes below
+were not reviewed again; the diff review covers them.
+
+- F1 (high, confirmed, cause: spec): the Job correction backend pushes from a disposable
+  clone, so the local branch stays on the tested commit and ancestry misses the stale case.
+  Fixed: the spec was reopened and re-approved with the superseded marker written in
+  `publish_correction`; step 1 carries it, with a test that needs no repository and an
+  assertion in the real-push test.
+- F2 (medium, confirmed): the git reads could block the event loop. Fixed: both run in
+  `asyncio.to_thread`. No event-loop responsiveness test was added: the change is two
+  `to_thread` calls.
+- F3 (low, confirmed): a head change on the last poll leaves the PR in draft with
+  `factory:needs-human`. Accepted as the bounded outcome, documented in the spec risks and
+  covered by a test.
 
 ## Deviations
 
