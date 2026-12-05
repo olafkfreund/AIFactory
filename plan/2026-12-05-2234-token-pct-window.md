@@ -164,7 +164,9 @@ Round 1, also taken from its checked claims: the regression fixture passes `dura
 
 ## Deviations
 
-None yet.
+- Step 1: the catalog is cached with `functools.cache` on a small loader (`_catalog_models`) in place of a module global. The commit hook's strict ratchet rejects a new `global` statement (`PLW0603`, 5 -> 6 violations on the file). `functools` is stdlib, so the module stays stdlib-only; behaviour is as planned (read once, unreadable reads as empty, never raises).
+- Step 1: the loader also suppresses `AttributeError`, for a catalog file whose top level is not an object (the plan's "wrong shape").
+- Step 1: three extra assertions beyond the plan's list: a non-int or `bool` `lastContextTokens` renders `pctOfWindow` `null`; a count without a stored window uses `maxTokens`; a negative per-call usage value reads as 0.
 
 ## Evidence
 

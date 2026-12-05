@@ -4,7 +4,7 @@
 Covers:
 - category attribution correctness (known segments -> expected split)
 - exact reconciliation of per-category integers to the real SDK total
-- cache-token -> system_instructions attribution
+- cache writes -> system_instructions, cache reads -> cache_reads (#2234)
 - %-of-window math
 - atomic aggregation persistence across turns
 """
@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 import sys
 from pathlib import Path
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -26,6 +27,7 @@ from agents.token_attribution import (  # noqa: E402
     PromptSegments,
     TurnUsage,
     attribute_turn,
+    context_tokens_of,
     context_window_for_model,
     estimate_tokens,
     read_breakdown,
@@ -45,8 +47,8 @@ def test_estimate_tokens_uses_char_heuristic():
     assert estimate_tokens("") == 0
 
 
-def test_cached_tokens_attributed_to_system_instructions():
-    """Cache read/creation tokens land wholly on system_instructions."""
+def test_cache_reads_and_writes_land_in_separate_categories():
+    """#2234: cache writes fund system_instructions, cache reads cache_reads."""
     segments = PromptSegments(user_prompt="u" * 400)
     usage = TurnUsage(
         input_tokens=100,
@@ -55,7 +57,8 @@ def test_cached_tokens_attributed_to_system_instructions():
         cache_creation_tokens=1000,
     )
     attr = attribute_turn(segments, usage)
-    assert attr.categories["system_instructions"].tokens == 6000
+    assert attr.categories["system_instructions"].tokens == 1000
+    assert attr.categories["cache_reads"].tokens == 5000
     # The 100 fresh input tokens go to user_messages (only fresh segment).
     assert attr.categories["user_messages"].tokens == 100
 
@@ -73,7 +76,8 @@ def test_fresh_input_split_proportional_to_segments():
         cache_read_tokens=1000,  # cache present -> system funded separately
     )
     attr = attribute_turn(segments, usage)
-    assert attr.categories["system_instructions"].tokens == 1000
+    assert attr.categories["cache_reads"].tokens == 1000
+    assert attr.categories["system_instructions"].tokens == 0
     # 400 fresh split 1:1:2 -> 100 / 100 / 200
     assert attr.categories["user_messages"].tokens == 100
     assert attr.categories["coordination_context"].tokens == 100
@@ -116,7 +120,8 @@ def test_no_segments_assigns_fresh_input_to_user():
     usage = TurnUsage(input_tokens=500, cache_read_tokens=100)
     attr = attribute_turn(segments, usage)
     assert attr.categories["user_messages"].tokens == 500
-    assert attr.categories["system_instructions"].tokens == 100
+    assert attr.categories["cache_reads"].tokens == 100
+    assert attr.categories["system_instructions"].tokens == 0
 
 
 def test_cost_apportioned_by_token_share():
@@ -130,33 +135,164 @@ def test_cost_apportioned_by_token_share():
     assert attr.categories["thinking_and_output"].cost_usd == pytest.approx(0.5)
 
 
-def test_pct_of_window_math():
+def test_cache_reads_cost_weighted_at_cache_rate():
+    """#2234 D4: 1000 cache reads weigh like 100 base tokens in the cost split."""
     segments = PromptSegments(user_prompt="u" * 400)
-    usage = TurnUsage(input_tokens=20_000)
+    usage = TurnUsage(
+        input_tokens=100, output_tokens=100, cache_read_tokens=1000, cost_usd=1.0
+    )
+    attr = attribute_turn(segments, usage)
+    for key in ("user_messages", "cache_reads", "thinking_and_output"):
+        assert attr.categories[key].cost_usd == pytest.approx(1 / 3)
+    assert sum(c.cost_usd for c in attr.categories.values()) == pytest.approx(1.0)
+
+
+def _window_agg(**extra) -> dict:
+    return {
+        "version": 1,
+        "turns": 1,
+        "totalInputTokens": 20_000,
+        "outputTokens": 0,
+        "totalCostUsd": 0.0,
+        "categories": {
+            "user_messages": {"tokens": 20_000, "costUsd": 0.0},
+        },
+        "model": "claude-sonnet-4-5",
+        "maxTokens": 200_000,
+        "updatedAt": None,
+        **extra,
+    }
+
+
+def test_pct_of_window_math():
     attr_dict = render_breakdown(
-        {
-            "version": 1,
-            "turns": 1,
-            "totalInputTokens": 20_000,
-            "outputTokens": 0,
-            "totalCostUsd": 0.0,
-            "categories": {
-                "user_messages": {"tokens": 20_000, "costUsd": 0.0},
-            },
-            "model": "claude-sonnet-4-5",
-            "maxTokens": 200_000,
-            "updatedAt": None,
-        }
+        _window_agg(lastContextTokens=20_000, lastContextWindow=200_000)
     )
     # 20k / 200k = 10%
     assert attr_dict["pctOfWindow"] == pytest.approx(10.0)
-    assert _cat(attr_dict, "user_messages")["pctOfWindow"] == pytest.approx(10.0)
+    assert attr_dict["contextTokens"] == 20_000
+    assert attr_dict["contextWindow"] == 200_000
+    user = _cat(attr_dict, "user_messages")
+    assert user["pctOfTotal"] == pytest.approx(100.0)
+    assert "pctOfWindow" not in user
+
+    # Not measured: no share at all, never the cumulative figure.
+    unknown = render_breakdown(_window_agg())
+    assert unknown["pctOfWindow"] is None
+    assert unknown["contextTokens"] is None
+    assert unknown["contextWindow"] is None
+    # A bad stored value renders null and cannot raise.
+    assert render_breakdown(_window_agg(lastContextTokens="x"))["pctOfWindow"] is None
+    assert render_breakdown(_window_agg(lastContextTokens=True))["pctOfWindow"] is None
+
+    # Capped at 100.
+    over = render_breakdown(
+        _window_agg(lastContextTokens=500_000, lastContextWindow=200_000)
+    )
+    assert over["pctOfWindow"] == pytest.approx(100.0)
+
+    # The window stored with the count wins over a later turn's maxTokens.
+    stored = render_breakdown(
+        _window_agg(
+            lastContextTokens=150_000, lastContextWindow=200_000, maxTokens=1_000_000
+        )
+    )
+    assert stored["pctOfWindow"] == pytest.approx(75.0)
+    # A count without a stored window falls back to maxTokens.
+    assert render_breakdown(_window_agg(lastContextTokens=50_000))["contextWindow"] == (
+        200_000
+    )
+
+
+def test_issue_2234_two_turn_incident(tmp_path: Path):
+    """#2234: 2 turns reported pctOfWindow 988.05 and 1.97M 'system' tokens."""
+    seg = PromptSegments(user_prompt="u" * 400)
+
+    def turn(spec_dir: Path, model: str, context_tokens: int = 150_000) -> dict:
+        usage = TurnUsage(
+            input_tokens=40,
+            output_tokens=500,
+            cache_read_tokens=958_000,
+            cache_creation_tokens=30_000,
+            cost_usd=0.565,
+            context_tokens=context_tokens,
+        )
+        return record_turn(spec_dir, seg, usage, model=model, duration_ms=1)
+
+    incident = tmp_path / "incident"
+    incident.mkdir()
+    turn(incident, "claude-sonnet-4-5")
+    b = turn(incident, "claude-sonnet-4-5")
+    assert b["turns"] == 2
+    assert b["totalInputTokens"] == 1_976_080
+    assert b["pctOfWindow"] == pytest.approx(75.0)
+    assert b["contextTokens"] == 150_000
+    assert _cat(b, "cache_reads")["tokens"] == 1_916_000
+    assert _cat(b, "system_instructions")["tokens"] == 60_000
+    assert b["totalCostUsd"] == pytest.approx(1.13)
+    assert sum(c["costUsd"] for c in b["categories"]) == pytest.approx(1.13, abs=1e-4)
+    on_disk = json.loads(usage_file_path(incident).read_text())
+    assert on_disk["lastContextTokens"] == 150_000
+
+    # D1b: an unsuffixed catalogued model gets its catalog window (1M).
+    fresh = tmp_path / "fresh"
+    fresh.mkdir()
+    opus = turn(fresh, "claude-opus-5-5")
+    assert opus["pctOfWindow"] == pytest.approx(15.0)
+    assert opus["contextWindow"] == 1_000_000
+
+    # An unmeasured later turn on a bigger window keeps the measured pair.
+    later = turn(incident, "claude-opus-5-5", context_tokens=0)
+    assert later["maxTokens"] == 1_000_000
+    assert later["contextTokens"] == 150_000
+    assert later["contextWindow"] == 200_000
+    assert later["pctOfWindow"] == pytest.approx(75.0)
 
 
 def test_context_window_for_model():
     assert context_window_for_model("claude-sonnet-4-5-20250929") == 200_000
     assert context_window_for_model("claude-opus-4-8[1m]") == 1_000_000
     assert context_window_for_model(None) == 200_000
+    # #2234 D1b: the model catalog wins over the suffix rule.
+    assert context_window_for_model("claude-opus-5-5") == 1_000_000
+    assert context_window_for_model("claude-sonnet-5-5") == 1_000_000
+    assert context_window_for_model("claude-haiku-4-5-20251001") == 200_000
+    assert context_window_for_model("no-such-model") == 200_000
+
+
+class _FakeAssistant:
+    def __init__(self, usage, parent_tool_use_id=None):
+        self.content = []
+        self.usage = usage
+        self.parent_tool_use_id = parent_tool_use_id
+
+
+class _FakeResult:
+    def __init__(self, usage):
+        self.usage = usage
+        self.total_cost_usd = 0.0
+        self.session_id = "s"
+        self.parent_tool_use_id = None
+
+
+# context_tokens_of matches on the class name, as the session loop does.
+_FakeAssistant.__name__ = "AssistantMessage"
+_FakeResult.__name__ = "ResultMessage"
+
+
+def test_context_tokens_of():
+    usage = {
+        "input_tokens": 5,
+        "cache_read_input_tokens": 100,
+        "cache_creation_input_tokens": 20,
+    }
+    assert context_tokens_of(_FakeAssistant(usage)) == 125
+    assert context_tokens_of(_FakeAssistant(usage, parent_tool_use_id="t1")) == 0
+    assert context_tokens_of(_FakeAssistant(None)) == 0
+    assert context_tokens_of(_FakeResult(usage)) == 0
+    assert context_tokens_of(MagicMock()) == 0
+    for bad in ("unavailable", float("inf"), [1], -5):
+        assert context_tokens_of(_FakeAssistant({"input_tokens": bad})) == 0
 
 
 def test_record_turn_persists_and_aggregates(tmp_path: Path):
@@ -411,11 +547,12 @@ def _split_turn(spec_dir: Path, read: int, creation: int, worker: str = "main"):
     )
 
 
-def test_cache_split_is_stored_and_system_instructions_is_still_the_sum(tmp_path):
+def test_cache_split_is_stored_and_system_instructions_holds_only_writes(tmp_path):
     b = _split_turn(tmp_path, read=900, creation=100)
     assert (b["cacheReadTokens"], b["cacheCreationTokens"]) == (900, 100)
     assert b["cacheHitRate"] == pytest.approx(0.9)
-    assert _cat(b, "system_instructions")["tokens"] == 1000
+    assert _cat(b, "system_instructions")["tokens"] == 100
+    assert _cat(b, "cache_reads")["tokens"] == 900
     assert sum(c["tokens"] for c in b["categories"]) == b["totalInputTokens"] + 10
     on_disk = json.loads(usage_file_path(tmp_path).read_text())
     assert (on_disk["cacheReadTokens"], on_disk["cacheCreationTokens"]) == (900, 100)
@@ -448,6 +585,9 @@ def test_legacy_file_without_the_split_loads_as_zero(tmp_path):
     b = read_breakdown(tmp_path)
     assert (b["cacheReadTokens"], b["cacheCreationTokens"]) == (0, 0)
     assert b["cacheHitRate"] is None
+    assert b["pctOfWindow"] is None
+    assert b["contextTokens"] is None
+    assert b["contextWindow"] is None
 
 
 def test_provider_without_cache_reports_zero_split_and_no_hit_rate(tmp_path):
