@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 2174
 spec: spec/2026-12-05-2174-factory-yml-onboarding.md
 coders:        # this wave is Fable-only (owner decision 2026-12-05): every step goes to the team's Claude implementer
