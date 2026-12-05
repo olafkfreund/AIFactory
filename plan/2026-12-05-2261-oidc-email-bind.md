@@ -403,11 +403,24 @@ sends for `email_verified` (see Post-merge).
 
 ## Deviations
 
-None yet.
+- Step 3: the tests use `local@example.com`, not TFactory's
+  `local@example.test`. `LoginRequest.email` is an `EmailStr` and the
+  validator rejects the reserved `.test` domain.
+- Step 3: the seeded user gets a `name`. A successful `login` builds a
+  `UserResponse`, whose `name` must be a string.
 
 ## Evidence
 
-None yet.
+- 1 red: `PYTHONPATH="$d/apps/web-server" apps/backend/.venv/bin/python red.py`
+  on an archive of `origin/dev` 34e19b4b: exit 1, last line
+  `AssertionError: RED: unverified email bound to existing account`.
+  The same script on the worktree after step 1: exit 0, `GREEN: refused`.
+- 2 red: the step 2 `_verify_password` command before the edit: exit 1,
+  `ValueError: Invalid salt`. After the edit: exit 0, `ok`.
+- 3 red: the base run under `1 red`. Also, with the `or_(...)` predicate
+  removed from the update, `test_oidc_email_bind.py` fails 3 tests,
+  among them `test_concurrent_bind_cannot_overwrite_another_subject`;
+  with it, 14 passed.
 
 ## Review triage
 
