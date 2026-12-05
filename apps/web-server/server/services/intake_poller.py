@@ -20,6 +20,7 @@ Env-gated and **off by default**:
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import contextlib
 import dataclasses
@@ -659,12 +660,10 @@ def build_deps() -> PollerDeps:
 
 def _advance_discovery(discovery, started, repos, env_repos):
     """Collect a finished discovery pass and start the next one when due."""
-    import asyncio
-
     if discovery is not None and discovery.done():
         try:
             found = discovery.result()
-        except Exception:
+        except Exception:  # noqa: BLE001 — discovery must never kill the poller
             logger.warning(
                 "intake discovery failed; keeping %d repos", len(repos), exc_info=True
             )
