@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 2261
 intent: intent/2026-12-05-2261-oidc-email-bind.md
 ---
