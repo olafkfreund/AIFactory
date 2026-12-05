@@ -1,5 +1,5 @@
 ---
-status: approved
+status: draft
 issue: 2279
 intent: intent/2026-12-05-2279-reviewer-contract-specialists.md
 ---
@@ -102,9 +102,8 @@ Paths are under `apps/backend/runners/github/` unless they start with
 - `tests/test_reviewer_contract.py`: for both rosters, every
   `AgentDefinition.prompt` from `build_specialist_agents` starts with the
   vendored contract and contains the mapping's "Do not write a `Verdict:`
-  line."; `contract_verdict()` of every built prompt with the fenced shape
-  block removed is `None` is not required (the function already ignores
-  fenced code); the fallback prompt is wrapped.
+  line."; a spec whose prompt file is missing gets its fallback prompt
+  wrapped the same way.
 - `test_specialist_reviewer.py`: the two exact-prompt assertions become
   `endswith`.
 - `tests/test_agent_sdk_env_blanks.py`: the `followup_reviewer.py` case is
