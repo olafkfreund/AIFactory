@@ -100,6 +100,8 @@ async def _team_grant(
         principal.get("scoped_service")
         and principal.get("org_id") == org_id
         and default_team
+        # a key without a project scope (a registry service key) gets no role
+        and scope_ceiling(principal.get("scopes")) is not None
     ):
         return "admin", team_id
 
