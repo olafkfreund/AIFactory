@@ -2,8 +2,9 @@
 
 Maps an IdP's ``userinfo`` claims onto AIFactory's User +
 OrganizationMember model. Stable lookup is by ``sub`` (subject
-identifier), which is the IdP's permanent ID for the user — falling
-back to email only when sub is unavailable from the IdP.
+identifier), which is the IdP's permanent ID for the user. An existing
+account with the same email is bound only when the IdP says the email is
+verified and the account has no conflicting subject (#2261).
 
 Role mapping: env var ``APP_OIDC_GROUP_TO_ROLE`` is a JSON object
 mapping IdP group names to internal roles. Highest mapped role wins. If no
@@ -22,8 +23,9 @@ import json
 import logging
 import os
 import re
+from typing import Any, cast
 
-from sqlalchemy import select
+from sqlalchemy import CursorResult, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from server.database import Organization, OrgMember, Team, TeamMembership, User
@@ -31,6 +33,10 @@ from server.services.audit_service import ACTION_MEMBER_ROLE_CHANGE, log_audit_e
 from server.utils.roles import ROLE_LEVELS
 
 logger = logging.getLogger(__name__)
+
+
+class OIDCBindRefused(Exception):  # noqa: N818
+    """An existing account cannot be linked to this OIDC sign-in."""
 
 
 def _slugify(text: str) -> str:
@@ -90,6 +96,41 @@ async def _get_or_create_default_org(db: AsyncSession, owner: User) -> Organizat
     return org
 
 
+async def _bind_by_email(db: AsyncSession, userinfo: dict[str, Any]) -> User | None:
+    """Link the account that has this email to the sign-in, or refuse.
+
+    Returns None when no account has the email.
+    """
+    sub = userinfo["sub"]
+    result = await db.execute(select(User).where(User.email == userinfo["email"]))
+    existing = result.scalar_one_or_none()
+    if existing is None:
+        return None
+    if userinfo.get("email_verified") is not True:
+        raise OIDCBindRefused("email not verified")
+    # One statement checks and writes, so a concurrent bind of another
+    # subject cannot be overwritten, and an account whose email changed
+    # since the lookup is not bound (#2261).
+    bound = cast(
+        "CursorResult[Any]",
+        await db.execute(
+            update(User)
+            .where(
+                User.id == existing.id,
+                User.email == userinfo["email"],
+                or_(User.oidc_sub.is_(None), User.oidc_sub == sub),
+            )
+            .values(oidc_sub=sub, password_hash="")
+            .execution_options(synchronize_session=False)
+        ),
+    )
+    if bound.rowcount != 1:
+        raise OIDCBindRefused("account already linked")
+    await db.refresh(existing)
+    logger.info("OIDC bound existing local user to sub=%s", sub)
+    return existing
+
+
 async def jit_provision_user(
     db: AsyncSession,
     userinfo: dict,
@@ -98,10 +139,9 @@ async def jit_provision_user(
 
     Lookup precedence:
       1. ``users.oidc_sub == userinfo['sub']``  (stable IdP identifier)
-      2. ``users.email == userinfo['email']``   (one-time bind for users
-                                                  who registered locally
-                                                  before SSO was enabled)
-      3. Create a new User.
+      2. Existing email match: bind only with a verified email and no
+         conflicting subject; otherwise raise ``OIDCBindRefused``.
+      3. Create a new User when the email has no match.
 
     Always ensures an OrganizationMember row exists in the configured
     default org with the claim-mapped role. Updates the role on every
@@ -117,13 +157,7 @@ async def jit_provision_user(
     user = result.scalar_one_or_none()
 
     if user is None:
-        # Fall back to email lookup so a user who pre-registered locally
-        # and now signs in via OIDC doesn't double-create.
-        result = await db.execute(select(User).where(User.email == email))
-        user = result.scalar_one_or_none()
-        if user is not None:
-            user.oidc_sub = sub  # bind for future logins
-            logger.info("OIDC bound existing local user %s to sub=%s", email, sub)
+        user = await _bind_by_email(db, userinfo)
 
     if user is None:
         # Genuine new user — JIT-provision.
