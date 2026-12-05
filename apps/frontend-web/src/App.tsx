@@ -107,6 +107,7 @@ function AuthenticatedApp() {
   const isSwitchingProject = useProjectStore((state) => state.isSwitchingProject);
   const tasks = useTaskStore((state) => state.tasks);
   const settings = useSettingsStore((state) => state.settings);
+  const settingsLoading = useSettingsStore((state) => state.isLoading);
   const updateStoreSettings = useSettingsStore((state) => state.updateSettings);
 
   // Set up IPC event listeners for real-time task updates via WebSocket
@@ -393,8 +394,13 @@ function AuthenticatedApp() {
   }, []);
 
   useEffect(() => {
-    if (settings.onboardingCompleted !== false) return;
+    // getState: on a remount loadSettings() above has just set isLoading, this render's value is stale
+    const loaded = useSettingsStore.getState();
+    // error: the default `false` of a failed read is not an answer, so neither save nor open the wizard
+    if (settingsLoading || loaded.isLoading || loaded.error || settings.onboardingCompleted !== false) return;
 
+    // A reload (Preferences opening) reruns this effect; the older check must not save a second time.
+    let stale = false;
     const checkSetup = async () => {
       try {
         const [versionResult, authResult] = await Promise.all([
@@ -404,6 +410,8 @@ function AuthenticatedApp() {
 
         const cliInstalled = versionResult.success && versionResult.data?.installed;
         const hasToken = authResult.success && authResult.data?.hasToken;
+        // isLoading: a reload has started but this effect's cleanup may not have run yet
+        if (stale || useSettingsStore.getState().isLoading) return;
 
         if (cliInstalled && hasToken) {
           const { updateSettings } = useSettingsStore.getState();
@@ -413,12 +421,15 @@ function AuthenticatedApp() {
           setIsOnboardingOpen(true);
         }
       } catch {
-        setIsOnboardingOpen(true);
+        if (!stale) setIsOnboardingOpen(true);
       }
     };
 
     void checkSetup();
-  }, [settings.onboardingCompleted]);
+    return () => {
+      stale = true;
+    };
+  }, [settingsLoading, settings.onboardingCompleted]);
 
   const { t, i18n } = useTranslation();
   useEffect(() => {
@@ -427,19 +438,19 @@ function AuthenticatedApp() {
     }
   }, [settings.language, i18n]);
 
-  // Load tasks when URL project changes
+  // Selection follows the URL; without a project, load the fleet list or clear.
   useEffect(() => {
     setSelectedTaskId(taskIdFromPath(pathname));
     setMissionControlId(null);
-    if (!urlProjectId) {
-      if ((pathname === '/tasks' || pathname === '/needs-input') && projectsLoaded && !projectError) void loadFleetTasks(projects.map((project) => project.id));
-      else clearLoadedTasks();
-      return;
-    }
-    if (inSync) {
-      void loadTasks(urlProjectId);
-    }
-  }, [urlProjectId, inSync, pathname, projectsLoaded, projectError, projects]);
+    if (urlProjectId) return;
+    if ((pathname === '/tasks' || pathname === '/needs-input') && projectsLoaded && !projectError) void loadFleetTasks(projects.map((project) => project.id));
+    else clearLoadedTasks();
+  }, [urlProjectId, pathname, projectsLoaded, projectError, projects]);
+
+  // Load a project's tasks when the project changes, not on every view change.
+  useEffect(() => {
+    if (urlProjectId && inSync) void loadTasks(urlProjectId);
+  }, [urlProjectId, inSync]);
 
   useEffect(() => {
     if (!isSwitchingProject) return;
