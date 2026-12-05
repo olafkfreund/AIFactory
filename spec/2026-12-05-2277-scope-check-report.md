@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 2277
 intent: intent/2026-12-05-2277-scope-check-report.md
 ---
