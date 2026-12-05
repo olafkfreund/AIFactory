@@ -1,0 +1,269 @@
+---
+status: draft
+issue: 3873
+spec: spec/2026-12-05-3873-tasks-poll-settings-put.md
+coders:
+  1: claude  # independent: no Deps, passes its own vitest file alone; this wave is Fable-only
+  2: claude  # independent: no Deps, passes its own vitest file alone; this wave is Fable-only
+  3: claude  # Deps 1 and 2 done; this wave is Fable-only
+  4: claude  # Deps 1-3 done; this wave is Fable-only
+tiers:
+  1: "standard — local new async logic in one store function, with a new regression test"
+  2: "light — two small edits in one file (about 10 lines), with a new vitest file as its check"
+  3: "standard — splits one effect and gates another in App.tsx, with routing regression tests"
+  4: "light — runs the existing suite, typecheck, lint and format check; no code"
+reviewers:
+  - codex    # plan review (team policy)
+  - codex    # diff review: a provider other than the implementer, Claude (team policy)
+files:
+  - apps/frontend-web/src/stores/task-store.ts
+  - apps/frontend-web/src/stores/task-store.shell.test.ts
+  - apps/frontend-web/src/stores/settings-store.ts
+  - apps/frontend-web/src/stores/settings-store.test.ts   # new
+  - apps/frontend-web/src/App.tsx
+  - apps/frontend-web/src/__tests__/project-routing.test.tsx
+  - plan/2026-12-05-3873-tasks-poll-settings-put.md
+dependencies: []
+---
+
+# Plan: one task-list request and no settings write on a page view
+
+Tracks olafkfreund/Factory#3873 (umbrella; this PR says `Refs olafkfreund/Factory#3873`, never
+`Closes`). Repo: olafkfreund/AIFactory, branch `fix/3873-tasks-poll-settings-put`, base
+`origin/main` a71383e7. All code paths are under `apps/frontend-web/src/`. Line numbers are from
+a71383e7; re-find by the quoted code if they moved.
+
+## Approved decisions
+
+**Problem.** Opening a project page sends about 9 `GET /api/projects/{id}/tasks` in 2 s, and any
+page load sends `PUT /api/settings`.
+
+**Task list (steps 1 and 3).**
+
+- `loadTasks(projectId)` coalesces: while a load for the same project is running and still
+  current, further calls send nothing, set a `rerun` flag and get the same promise. When the
+  running GET settles with `rerun` set, one follow-up GET is sent; the shared promise resolves
+  after it. N concurrent calls → at most 2 requests, and no caller gets an answer requested
+  before its own call (needed by `stores/github/investigation-store.ts:117`, which reloads right
+  after creating a task).
+- "Current" means the load's request number equals `latestTasksRequest`. A call for another
+  project, `loadFleetTasks` and `clearLoadedTasks` bump that counter as today; the old load's
+  answer is dropped, it does not rerun, and a later call for its project starts fresh.
+- `loadTasks` still never rejects and still calls `useProjectStore.getState().clearSwitchingState()`
+  after each GET.
+- The App route effect is split: the project task load depends only on `[urlProjectId, inSync]`.
+  View changes inside a project and a new `projects` array no longer reload the list.
+- `lib/api-adapter.ts` is not changed.
+
+**Settings (steps 2 and 3).**
+
+- Main cause: the store starts with `onboardingCompleted: false`
+  (`shared/constants/config.ts:27`) and `isLoading: true`; the App onboarding effect
+  (`App.tsx:395-421`) runs before `GET /api/settings` answers, and for a user with CLI and token
+  sends `PUT {onboardingCompleted: true}` on every page load.
+- The App onboarding effect waits until the settings store's `isLoading` is false.
+- `migrateOnboardingCompleted` treats `null` like `undefined` (the backend returns `null` for an
+  unset value).
+- `loadSettings()` no longer saves. The migrated value lives in the store only. Writes stay in
+  the App effect after the CLI/token check and in the onboarding wizard.
+
+**Rejected:** sharing the promise with no follow-up (stale list after a create); debounce
+(timer, slower first paint); dedupe in `api-adapter.ts`; removing the WebSocket refetch; keeping
+save-on-load; changing the `onboardingCompleted` default; any backend change.
+
+**Out of scope:** AIF-3/4/6/9/10/11/14 (AIFactory#2198), PF-5, TF-6, X-2, 390px (Factory#3876),
+the `e2e-*` sweeper (Factory#3882). Do not fix anything else you see in these files.
+
+## Setup (not a step)
+
+The worktree has no `node_modules`. Run `npm ci` at the repo root once (CI does the same; Node
+version from `.nvmrc`). Do not commit anything it changes. Single test file:
+`npm -w apps/frontend-web run test -- src/stores/task-store.shell.test.ts`.
+
+## Steps
+
+1. `stores/task-store.ts:476-503` (`let latestTasksRequest` and `loadTasks`): coalesce
+   concurrent loads → verify by `npm -w apps/frontend-web run test -- src/stores/task-store.shell.test.ts src/__tests__/project-routing.test.tsx`
+   - Write the tests first, in `stores/task-store.shell.test.ts` (add `loadTasks` to the import
+     from `./task-store`; reuse the `task()` helper and the `window.API = {...} as unknown as
+     typeof window.API` pattern already in the file), and see them fail:
+     - **coalesce:** `getTasks` is a `vi.fn` returning a new pending promise per call (keep the
+       resolvers in an array). Call `loadTasks('alpha')` 5 times without awaiting. Expect
+       `getTasks` called 1 time. Resolve call 1 with `[task('alpha')]`, flush
+       (`await Promise.resolve()` a few times or `await vi.waitFor(...)`); expect 2 calls.
+       Resolve call 2 with a list whose task has a different title; `await Promise.all` of the 5
+       promises; expect exactly 2 calls and the store to hold the second list.
+     - **no rerun without a second caller:** one `loadTasks('alpha')`, resolve → 1 call.
+     - **project switch wins:** `loadTasks('alpha')` twice (pending, `rerun` set), then
+       `await loadTasks('beta')` (beta resolves at once), then resolve alpha. Expect the store to
+       hold beta's tasks and `getTasks` not called a second time for `'alpha'`.
+     - **fresh after settle:** after a load fully settles, a new `loadTasks('alpha')` sends a
+       new request.
+   - Then change the code. Shape (adapt names, keep the behaviour):
+     ```ts
+     let latestTasksRequest = 0;
+     // The running load. Calls for the same project join it and ask for one follow-up GET,
+     // so a burst sends at most two requests and no caller gets an answer older than its call.
+     let runningTasksLoad: { projectId: string; request: number; rerun: boolean; promise: Promise<void> } | null = null;
+
+     export function loadTasks(projectId: string): Promise<void> {
+       const running = runningTasksLoad;
+       if (running && running.projectId === projectId && running.request === latestTasksRequest) {
+         running.rerun = true;
+         return running.promise;
+       }
+       const load = { projectId, request: 0, rerun: false, promise: Promise.resolve() };
+       runningTasksLoad = load;
+       load.promise = (async () => {
+         do {
+           load.rerun = false;
+           load.request = ++latestTasksRequest;
+           await fetchTasks(projectId, load.request);
+         } while (load.rerun && load.request === latestTasksRequest);
+       })().finally(() => {
+         if (runningTasksLoad === load) runningTasksLoad = null;
+       });
+       return load.promise;
+     }
+     ```
+     `fetchTasks(projectId, request)` is today's body of `loadTasks` from `store.setLoading(true)`
+     to the end of `finally`, unchanged, with `request` passed in instead of
+     `const request = ++latestTasksRequest`. Take `useTaskStore.getState()` inside it.
+   - Do not touch `loadFleetTasks` or `clearLoadedTasks`.
+   Deps: none
+   Traps: `fetchTasks` must never throw (keep its try/catch/finally), or the loop and the shared
+   promise reject for every joined caller. `runningTasksLoad = load` must be assigned before the
+   async body runs (as in the shape), because the body runs synchronously up to its first
+   `await`. The `load.request === latestTasksRequest` check in the `while` is what stops a
+   rerun after a project switch; do not drop it. `__tests__/project-routing.test.tsx:443-453`
+   ("an old response for project A cannot overwrite project B tasks") must stay green
+   unchanged. Module state leaks between tests: each new test must leave no pending load
+   (resolve every promise it created and await the result). `eslint` runs with
+   `--max-warnings 2039`: add no warnings.
+
+2. `stores/settings-store.ts:301-343`: stop writing on load → verify by
+   `npm -w apps/frontend-web run test -- src/stores/settings-store.test.ts`
+   - Write the test first: new file `stores/settings-store.test.ts`, first line
+     `/** @vitest-environment jsdom */`, same style as `task-store.shell.test.ts`. In
+     `beforeEach` reset with `useSettingsStore.setState({ settings: DEFAULT_APP_SETTINGS, isLoading: true })`
+     (`DEFAULT_APP_SETTINGS` from `../shared/constants`). Set
+     `window.API = { getSettings, saveSettings } as unknown as typeof window.API` with `vi.fn`s.
+     Cases, each `await loadSettings()` then assert:
+     - GET `{ onboardingCompleted: null, globalClaudeOAuthToken: 'x' }` → `saveSettings` not
+       called; store `onboardingCompleted === true`. (Cast the data: the TS type has no `null`.)
+     - GET `{ onboardingCompleted: null }` → not called; store `false`.
+     - GET `{}` (undefined) with `autoBuildPath: '/x'` → not called; store `true`.
+     - GET `{ onboardingCompleted: true }` and `{ onboardingCompleted: false }` → not called;
+       store keeps the value.
+     - after every case `useSettingsStore.getState().isLoading === false`.
+     The `undefined` cases fail before the change (save is called); the `null` cases fail on
+     the store value.
+   - `:303`: change `if (settings.onboardingCompleted !== undefined)` to
+     `if (settings.onboardingCompleted != null)` and update the comment above it to say
+     "undefined or null (the server sends null when unset)".
+   - `:338-343`: delete the comment `// If migration changed the settings, persist them` and
+     the whole `if (...) { await window.API.saveSettings({...}); }` block. Keep
+     `store.setSettings(migratedSettings)`.
+   Deps: none
+   Traps: `!= null` is deliberate (covers both); if eslint `eqeqeq` rejects it, write
+   `!== undefined && !== null` instead. Do not change `saveSettings()` (`:355`), the default in
+   `shared/constants/config.ts`, or `shared/types/settings.ts`.
+
+3. `App.tsx:109`, `:395-421`, `:430-442`: gate the onboarding effect and split the route effect
+   → verify by `npm -w apps/frontend-web run test -- src/__tests__/project-routing.test.tsx src/__tests__/app-shell.test.tsx`
+   - Write the tests first in `__tests__/project-routing.test.tsx` (uses `setApi`, `renderAt`,
+     `nav`, `act` and the `tasksFor` fixtures already there; `setApi` builds `window.API` as a
+     Proxy, so override single methods the way lines 435 and 426 do):
+     - **one task request per project page:** replace `getTasks` with a `vi.fn` that returns
+       `{ success: true, data: tasksFor[id] ?? [] }`; `renderAt('/p/alpha')`; wait until the
+       alpha task is shown (as neighbouring tests do); expect `getTasks` called exactly once,
+       with `'id-alpha'`.
+     - **no reload on a view change:** then `act(() => { void nav('/p/alpha/insights'); })`
+       (or another project view the file already navigates to); wait for the location probe;
+       the call count is unchanged. Then `nav('/p/beta')` → one more call, with `'id-beta'`.
+     - **no settings write for an onboarded user:** before rendering, reset
+       `useSettingsStore.setState({ settings: DEFAULT_APP_SETTINGS, isLoading: true })`, set
+       `saveSettings = vi.fn(() => Promise.resolve({ success: true }))`,
+       `checkClaudeCodeVersion` → `{ success: true, data: { installed: '1.0.0' } }`,
+       `getAuthStatus` → `{ success: true, data: { hasToken: true } }` (`setApi`'s
+       `getSettings` already returns `onboardingCompleted: true`). `renderAt('/p/alpha')`, wait
+       for the alpha task, flush once more; expect `saveSettings` not called. This fails before
+       the change.
+     - **set-up user with an unset value is saved once:** same mocks but `getSettings` →
+       `{ success: true, data: { onboardingCompleted: null, theme: 'dark' } }`; expect
+       `saveSettings` called exactly once with `{ onboardingCompleted: true }`. (No token in the
+       settings data, so the migration gives `false` and the CLI/token check runs.)
+   - `:109-110`: add `const settingsLoading = useSettingsStore((state) => state.isLoading);`.
+   - `:395-396`: first line of the onboarding effect becomes
+     `if (settingsLoading || settings.onboardingCompleted !== false) return;`; deps (`:421`)
+     become `[settingsLoading, settings.onboardingCompleted]`. Nothing else in the effect changes.
+   - `:430-442`: replace the one effect by two:
+     ```tsx
+     // Selection follows the URL; without a project, load the fleet list or clear.
+     useEffect(() => {
+       setSelectedTaskId(taskIdFromPath(pathname));
+       setMissionControlId(null);
+       if (urlProjectId) return;
+       if ((pathname === '/tasks' || pathname === '/needs-input') && projectsLoaded && !projectError) void loadFleetTasks(projects.map((project) => project.id));
+       else clearLoadedTasks();
+     }, [urlProjectId, pathname, projectsLoaded, projectError, projects]);
+
+     // Load a project's tasks when the project changes, not on every view change.
+     useEffect(() => {
+       if (urlProjectId && inSync) void loadTasks(urlProjectId);
+     }, [urlProjectId, inSync]);
+     ```
+   Deps: 1, 2
+   Traps: the settings store is module-global and earlier tests leave it loaded with
+   `onboardingCompleted: true`; without the reset in the test, the "no settings write" test
+   passes before the fix too. If the "one task request" test sees 2 calls, a second caller joined
+   the load (rerun): find it (log the stack in the `vi.fn`), and record it under
+   `## Deviations` instead of loosening the assertion silently. Do not add `pathname` back to
+   the project-load effect. `App.tsx` may be edited by AIFactory#2198 teams in this wave: touch
+   only these three places, and rebase rather than merge if `origin/main` moved. The existing
+   test "clearing tasks invalidates a pending request on a route change" (`:432-440`) must stay
+   green unchanged.
+
+4. Whole-package checks → verify by, from the repo root:
+   `npm -w apps/frontend-web run test && npm -w apps/frontend-web run typecheck && npm -w apps/frontend-web run lint && npm -w apps/frontend-web run format:check`
+   All four pass. Fill `## Evidence`, open the PR.
+   Deps: 1, 2, 3
+   Traps: never skip hooks. The PR body says `Refs olafkfreund/Factory#3873`, links
+   `intent/`, `spec/` and `plan/` for this slug, and says who did which step. Do not merge.
+   `OnboardingWizard.test.tsx` and `AuthChoiceStep.test.tsx` must pass unchanged.
+
+## Post-merge
+
+1. After the next AIFactory release reaches prod (owner or release lead deploys; this plan does
+   not): open `/p/<slug>` with the browser network panel. Expect 1 `GET …/tasks` (2 at most) on
+   load, none on switching to `/p/<slug>/agent-tools`, and no `PUT /api/settings`. Then tick the
+   two findings in the Factory#3873 follow-up comment. Leave #3873 open.
+
+## Tests
+
+- `npm -w apps/frontend-web run test` → all files pass, including the new cases in
+  `task-store.shell.test.ts`, `settings-store.test.ts` and `project-routing.test.tsx`.
+- `npm -w apps/frontend-web run typecheck`, `run lint`, `run format:check` → exit 0.
+- Red before the fix: the coalesce case (5 calls → 5 requests), the `loadSettings` `undefined`
+  case (save called), the "no settings write for an onboarded user" case.
+
+## Rollback
+
+Revert the PR's code commit. No data, API, schema or deployment change; a `true` already saved
+on the server stays valid.
+
+## Draft review
+
+Pending.
+
+## Deviations
+
+None yet.
+
+## Evidence
+
+None yet.
+
+## Review triage
+
+None yet.
