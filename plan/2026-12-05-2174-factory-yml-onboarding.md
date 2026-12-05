@@ -128,7 +128,7 @@ Issue olafkfreund/AIFactory#2174, part of olafkfreund/Factory#3864 (W3). Base br
    Traps:
    - Unlike its neighbours, this function does **not** swallow `sqlite3.Error`. "The store could not be read" must not look like "no claims": the caller (step 3) lets it fail the whole discovery pass, the loop keeps its current list, and the next pass retries.
    - Known limit, recorded under Deviations: when claims for one repo exist under two spellings (an operator re-spelled the env entry in the past), only the latest spelling is used and the older claims are not found. That is the state such a deployment is already in today, because the store has always looked up the exact string.
-   - The module has a `logger` already if `grep -n "^logger" apps/backend/intake/processed_store.py` prints a line; otherwise add `logger = logging.getLogger(__name__)`.
+   - The module already has `logger` (`processed_store.py:25`).
    - Read-only. Do not change the schema, the primary key or any existing query: this table is the exactly-once guard.
    - `processed_at` is ISO text written by `_iso()` (`processed_store.py:97`), so `ORDER BY processed_at DESC` is chronological.
    - Existing tests pass `path=tmp_path / "x.db"`; do the same.
