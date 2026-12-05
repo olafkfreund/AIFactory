@@ -2170,11 +2170,16 @@ def _build_merge_gate(  # noqa: PLR0913 - one-shot builder for run_pr_endgame
     *,
     pr: int | None = None,
     verdict_only: bool = False,
+    evidence_host: tuple[Callable[[str], bool | None], Callable[[str], bool]]
+    | None = None,
 ) -> Callable[[str], bool]:
     """The merge-time gate for every auto-merge task.
 
     With ``pr``, each poll records the verify verdict as evidence in the PR body
     (Factory#1963); the verdict never decides, the floor does.
+
+    ``evidence_host`` (``(host_ci, write_evidence)``) is for a non-GitHub host:
+    no ``gh``, no write-back mapping, the verdict is for the exact head.
     """
     owner, name = repo_parts
     written: list[str] = []  # the last evidence block this gate wrote
@@ -2190,19 +2195,25 @@ def _build_merge_gate(  # noqa: PLR0913 - one-shot builder for run_pr_endgame
                     tfactory_verdict,
                 )
 
-                from server.services.tf_writeback import writeback_base  # noqa: PLC0415
+                if evidence_host is None:
+                    from server.services.tf_writeback import (  # noqa: PLC0415
+                        writeback_base,
+                    )
 
-                verified = writeback_base(spec_dir, head) or head
+                    verified = writeback_base(spec_dir, head) or head
                 verdict = tfactory_verdict(spec_dir, spec_id, head=verified, vote=vote)
             except ImportError:
                 verdict = None
-            ci = (
-                None
-                if verdict_only
-                else host_ci_green(owner, name, head, runner=runner)
-            )
-            if ci is True:
-                ci = required_checks_green(owner, name, base, head, runner=runner)
+            if evidence_host is not None:
+                ci = evidence_host[0](head)
+            else:
+                ci = (
+                    None
+                    if verdict_only
+                    else host_ci_green(owner, name, head, runner=runner)
+                )
+                if ci is True:
+                    ci = required_checks_green(owner, name, base, head, runner=runner)
             fetched: dict[str, object] = {
                 "tfactory_verdict": verdict,
                 "host_ci_green": ci,
@@ -2239,8 +2250,10 @@ def _build_merge_gate(  # noqa: PLR0913 - one-shot builder for run_pr_endgame
                     head=state.get("verified", head),
                     allowed=ok,
                 )
-                if block not in written and write_verify_evidence(
-                    owner, name, pr, block, runner=runner
+                if block not in written and (
+                    evidence_host[1](block)
+                    if evidence_host is not None
+                    else write_verify_evidence(owner, name, pr, block, runner=runner)
                 ):
                     written[:] = [block]
             except Exception:  # noqa: BLE001 - evidence never changes the gate
