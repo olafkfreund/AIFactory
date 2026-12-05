@@ -167,6 +167,7 @@ Round 1, also taken from its checked claims: the regression fixture passes `dura
 - Step 1: the catalog is cached with `functools.cache` on a small loader (`_catalog_models`) in place of a module global. The commit hook's strict ratchet rejects a new `global` statement (`PLW0603`, 5 -> 6 violations on the file). `functools` is stdlib, so the module stays stdlib-only; behaviour is as planned (read once, unreadable reads as empty, never raises).
 - Step 1: the loader also suppresses `AttributeError`, for a catalog file whose top level is not an object (the plan's "wrong shape").
 - Step 1: three extra assertions beyond the plan's list: a non-int or `bool` `lastContextTokens` renders `pctOfWindow` `null`; a count without a stored window uses `maxTokens`; a negative per-call usage value reads as 0.
+- Step 1 follow-on: the autonomy-matrix generator records the line of a dynamic import in `agents/token_attribution.py` (675 -> 778), so `docs/docs/compliance/autonomy-matrix.md` and `docs/static/compliance/autonomy-matrix.json` are regenerated (CI check `autonomy matrix matches the policy`).
 
 ## Evidence
 
