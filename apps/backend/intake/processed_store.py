@@ -31,6 +31,7 @@ __all__ = [
     "is_processed",
     "mark_processed",
     "processed_count",
+    "repo_spelling",
     "unmark_processed",
 ]
 
@@ -235,6 +236,33 @@ def claimed_at(
         return datetime.fromisoformat(row[0]).timestamp()
     except ValueError:
         return None
+
+
+def repo_spelling(repo: str, *, path: Path | None = None) -> str | None:
+    """The spelling of ``repo`` on its most recent claim, or None.
+
+    Claims are keyed by the exact repo string. Discovery (#2174) names a repo
+    in lower case, so it asks here first and reuses the spelling the claims
+    already carry, with or without a ``github:`` prefix.
+
+    Unlike its neighbours this does NOT swallow ``sqlite3.Error``: "the store
+    could not be read" must not look like "no claims", or a discovered repo
+    would be polled under a new spelling and its issues routed a second time.
+    """
+    key = repo.lower()
+    with _connect(path) as conn:
+        rows = conn.execute(
+            "SELECT repo, MAX(processed_at) FROM intake_processed "
+            "WHERE lower(repo) IN (?, ?) GROUP BY repo ORDER BY 2 DESC",
+            (key, f"github:{key}"),
+        ).fetchall()
+    if len(rows) > 1:
+        logger.warning(
+            "intake claims for %s exist under %d spellings; using the latest",
+            key,
+            len(rows),
+        )
+    return rows[0][0] if rows else None
 
 
 def processed_count(*, path: Path | None = None) -> int:
