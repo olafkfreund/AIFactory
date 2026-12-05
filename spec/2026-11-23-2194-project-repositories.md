@@ -1,5 +1,5 @@
 ---
-status: approved
+status: draft
 issue: 2194
 intent: intent/2026-11-23-2194-project-repositories.md
 ---
@@ -306,6 +306,38 @@ decides where the Service keys section goes: the likely place is next to
   with a copy button.
 - **Plumbing.** `lib/api-adapter.ts` calls, `shared/types/project.ts`
   `ProjectRepository`, and vitest tests for both sections.
+
+### Amendments after the plan review (2026-12-05)
+
+The Codex plan review found gaps in D2, D3, D5 and the rollback. These
+rules replace the text above where they differ. The plan carries them in
+full.
+
+- **D2.** `projects` gains `repos_backfilled_at` (nullable DateTime).
+- **D2, claims.** Every path that archives a project releases its claims,
+  including the overwrite import. Reactivating a project or moving it to
+  another org re-claims its repos in the project's current org. If the
+  primary is lost to a conflict, the oldest non-conflict repo is promoted.
+  Repo changes of one project are serialized.
+- **D3, input.** The repo is parsed from the original URL where one
+  exists: `clonedFrom`, or the folder's git remote for a new local
+  project, with userinfo dropped. Only legacy rows without a URL are
+  parsed from `repo_identity`, which has lost the port.
+- **D3, repeat runs.** The backfill selects projects whose
+  `repos_backfilled_at` is NULL and stamps each one, so a repo an admin
+  removed does not come back at the next start. The clone branch is kept.
+- **D5, limits.** A "service key" is an ownerless key whose scopes are a
+  non-empty subset of `SERVICE_SCOPES`. `mcp_remote.auth.authenticate`
+  refuses service keys, which closes the remote and stdio MCP endpoints
+  that bypass the middleware. `authenticate_rest` accepts them, and the
+  middleware then allows only the registry read.
+- **D5, management.** Mint, list and revoke all refuse API-key callers.
+  List and revoke cover service keys only, never other ownerless keys.
+- **D7.** `project_repo.conflict` is written by the store, in its own
+  session, wherever a row is flagged.
+- **Rollback.** A new `export-repositories` command writes the repo rows
+  of active and archived projects. The order is: export, downgrade, then
+  the previous release.
 
 ## Alternatives rejected
 
