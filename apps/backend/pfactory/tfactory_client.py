@@ -1398,6 +1398,26 @@ def tfactory_verdict(  # noqa: PLR0911 - each refusal is an explicit fail-closed
     return verdict
 
 
+def tfactory_verified_sha(
+    spec_dir: Path, spec_id: str, *, getter: Getter | None = None
+) -> str | None:
+    """The commit TFactory's triaged result is for, or None (#2171). Never raises."""
+    try:
+        task = tfactory_task(spec_dir, spec_id, getter=getter)
+        status = task.get("status_json") if task else None
+        sha = task.get("source_sha") if task else None
+        if (
+            isinstance(status, dict)
+            and status.get("status") == "triaged"
+            and isinstance(sha, str)
+            and re.fullmatch(r"[0-9a-fA-F]{40}", sha)
+        ):
+            return sha
+    except Exception:  # noqa: BLE001 - no trusted result is not a verified commit
+        return None
+    return None
+
+
 def wants_auto_handoff(spec_dir: Path) -> bool:
     """True if the task opted into auto-handover to TFactory on completion.
 
