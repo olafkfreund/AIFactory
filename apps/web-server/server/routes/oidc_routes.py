@@ -37,7 +37,7 @@ from ..database import User
 from ..database.engine import get_db
 from ..database.models import OidcRefreshSession
 from ..oidc import get_oauth_client, is_oidc_enabled
-from ..oidc.provisioning import jit_provision_user
+from ..oidc.provisioning import OIDCBindRefused, jit_provision_user
 from ..oidc.userinfo_cache import get_cached, invalidate
 from ..oidc.userinfo_cache import put as cache_put
 from .auth_routes import create_access_token
@@ -45,6 +45,11 @@ from .auth_routes import create_access_token
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/auth/oidc", tags=["Auth (OIDC)"])
+
+OIDC_BIND_REFUSED_DETAIL = (
+    "This email belongs to an existing account that can't be linked to this sign-in. "
+    "Sign in the way you did before, or ask an admin."
+)
 
 
 # ---------------------------------------------------------------------------
@@ -217,7 +222,14 @@ async def oidc_callback(request: Request, db: AsyncSession = Depends(get_db)):
 
     # JIT provisioning: stable sub-based User lookup + claim-mapped role
     # + OrganizationMember row in the configured default org.
-    user = await jit_provision_user(db, userinfo)
+    try:
+        user = await jit_provision_user(db, userinfo)
+    except OIDCBindRefused as exc:
+        logger.warning("OIDC account bind refused for sub=%s: %s", sub, exc)
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=OIDC_BIND_REFUSED_DETAIL,
+        ) from exc
 
     # Epic #35 #43 PR-1b4 — stamp last successful login time. Read by
     # the /api/admin/access-review endpoint (SOC2 CC6.2 / ISO 27001
