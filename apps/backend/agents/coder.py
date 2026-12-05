@@ -1188,6 +1188,7 @@ async def run_autonomous_agent(  # noqa: PLR0911 - distinct terminal states exit
                         "cache_creation_input_tokens": usage_payload.get(
                             "cache_creation_tokens", 0
                         ),
+                        "context_tokens": usage_payload.get("context_tokens", 0),
                     },
                     cost_usd=usage_payload.get("cost_usd", 0.0),
                 )
