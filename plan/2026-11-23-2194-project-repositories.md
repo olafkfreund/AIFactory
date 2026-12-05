@@ -874,7 +874,16 @@ Local run on 2026-12-05 (worktree, `PYTHONPATH=apps/backend`):
   passes when run alone.
 - The new and changed test files, run with `APP_DISABLE_AUTH=true` as in
   CI: all pass.
+- After the three review rounds (commit `66364d53`), with
+  `APP_DISABLE_AUTH=true`: `pytest apps/web-server/tests -q -o
+  asyncio_mode=auto`: 1800 passed, exit 0. The root tests that touch keys,
+  auth, the MCP proxy, WebSockets and the project store (`pytest tests/ -m
+  "not slow" -k "acw or auth or mcp_stdio or ws_ or auto_fix or
+  legacy_token or project_store or registry"`): 606 passed, exit 0. Both
+  ruff commands: exit 0. The whole root suite was not run again.
 - `tests/postgres/test_project_repositories_schema.py` runs in CI only.
+  Nothing here was run against Postgres: the row locks, the advisory lock
+  and the savepoint paths are covered on SQLite and by review only.
 
 ## Review triage
 
