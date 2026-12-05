@@ -13,7 +13,7 @@ author: olafkfreund
 - REST routes that take the project from the body, the query or a task id (69 routes on `dev` today);
 - WebSocket routes (7).
 
-The source check passes when a guard's name appears anywhere in the handler or in up to three levels of helpers. A guard named only in a comment, or a call to a resolver such as `resolve_owner_org_id` that authorizes nothing, passes the gate. The public allowlist (`NON_PROJECT_ROUTES`, about 160 entries) carries no reason per entry, so nobody can tell why a route is exempt.
+The source check passes when a guard's name appears as an identifier anywhere in the handler or in up to three levels of helpers. A bare reference to a guard that is never called, or a call to a resolver such as `resolve_owner_org_id` that authorizes nothing, passes the gate. (Corrected after the plan review: a name in a comment does not pass today, because the check reads the syntax tree; the new test still proves a comment-only handler fails.) The public allowlist (`NON_PROJECT_ROUTES`, about 160 entries) carries no reason per entry, so nobody can tell why a route is exempt.
 
 ## Proposed outcome
 
