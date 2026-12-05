@@ -1,5 +1,5 @@
 ---
-status: approved
+status: draft
 issue: 2261
 intent: intent/2026-12-05-2261-oidc-email-bind.md
 ---
@@ -11,7 +11,7 @@ intent: intent/2026-12-05-2261-oidc-email-bind.md
 Mirror TFactory PR #1705 (commit fb1438bd); the provisioning code has the
 same shape. Three source files change. No schema change. Items 1b and
 4 go beyond TFactory's fix; the plan review (Codex, 2026-12-05) found
-the two gaps they close.
+the gaps they close, in two rounds.
 
 1. `apps/web-server/server/oidc/provisioning.py`
    - Add `class OIDCBindRefused(Exception)`.
@@ -21,19 +21,22 @@ the two gaps they close.
        `userinfo.get("email_verified") is True`. The identity check is
        deliberate: the strings `"true"` and `"True"`, the integer `1`,
        `None` and a missing claim are all refused;
-     - raise `OIDCBindRefused("account already linked")` when the
-       account's `oidc_sub` is set and differs from the token's `sub`;
-     - otherwise set `oidc_sub = sub` and `password_hash = ""`, so the
-       account is SSO-only from then on.
-   - The check runs before any write, so a refusal leaves the database
-     unchanged and creates no user.
-   - 1b. The email lookup is
-     `select(User).where(User.email == email).with_for_update()`. On
-     Postgres two callbacks for the same email then run one after the
-     other: the second one reads the row after the first has committed,
-     sees the new `oidc_sub` and is refused. Without the lock both read
-     an unbound row and the later write replaces the earlier subject.
-     SQLite ignores `FOR UPDATE` (it has one writer at a time anyway).
+     - otherwise write `oidc_sub = sub` and `password_hash = ""` (the
+       account is SSO-only from then on) with one conditional statement,
+       see 1b;
+     - raise `OIDCBindRefused("account already linked")` when that
+       statement changes no row, which is the case when the account's
+       `oidc_sub` is set and differs from the token's `sub`.
+   - A refusal leaves the database unchanged and creates no user.
+   - 1b. The write is
+     `UPDATE users SET oidc_sub = :sub, password_hash = '' WHERE id = :id
+     AND (oidc_sub IS NULL OR oidc_sub = :sub)`, and the bind counts
+     only when it changed exactly one row. The check and the write are
+     one statement, so of two callbacks for the same email with
+     different subjects only the first can bind, on Postgres and on
+     SQLite (the default database when `DATABASE_URL` is unset). A
+     separate read followed by an ORM assignment would let the later
+     write replace the earlier subject.
    - The bind log line no longer contains the email.
    - A token whose `sub` already matches a user is not affected: no
      `email_verified` check, no password change. A new email still
@@ -81,8 +84,14 @@ the two gaps they close.
   after" timestamp.** It would also end the attacker's access token at
   once, but it needs a new column and a check on every request. Refusing
   the local refresh for SSO accounts needs neither.
-- **Conditional `UPDATE ... WHERE oidc_sub IS NULL` instead of the row
-  lock.** Same effect, more code, and the ORM object would be stale.
+- **A row lock (`SELECT ... FOR UPDATE`) on the email lookup.** SQLite
+  ignores it, and it is harder to test than the conditional update.
+- **Delete the account's API keys and other stored credentials on
+  bind.** A key made before the bind keeps working for the orgs the
+  account was in. Deleting user data, or refusing to bind any account
+  with a local password, is an owner decision: #2297.
+- **Require `email_verified` for a new account too.** Users of a realm
+  that does not send the claim could no longer sign in at all. #2297.
 
 - **Move the OIDC binding to `external_identities`** (the issue's note).
   The OIDC path does not use `ExternalIdentity`; only `saml/routes.py`
@@ -125,8 +134,14 @@ the two gaps they close.
   `/api/auth/refresh` instead of `/api/auth/oidc/refresh` gets a 401
   after this change. That path skipped the identity provider check, so
   the 401 is the correct answer.
-- The row lock is held until the first commit in `jit_provision_user`.
-  It only affects sign-ins that fall back to the email lookup.
+- API keys, git credentials, email accounts and LLM endpoints stored on
+  the account before the bind stay. If someone else registered the
+  email, their API key keeps working for the account's personal org.
+  Open, owner decision: #2297.
+- A first SSO sign-in with an unverified email still creates an account
+  for that email, and a later sign-in by another subject with the same
+  email is refused. Needs an identity provider that gives two subjects
+  the same email. Open: #2297.
 
 ## Verification
 
@@ -147,10 +162,9 @@ the two gaps they close.
     `bad_credentials` audit event;
   - a local refresh token issued before the bind is refused with 401
     after it; a local user without `oidc_sub` can still refresh.
-- New `tests/postgres/test_oidc_bind_lock_pg.py` (runs in the
-  `postgres-acceptance` CI job): while one session holds the row lock,
-  a second `jit_provision_user` for another subject waits; after the
-  first commits its subject, the second is refused.
+  - race: a second subject binds the same account between this
+    sign-in's read and its write; this sign-in is refused and the first
+    subject stays.
 - Existing callers still pass without fixture changes (none of them
   seeds a user that is found by email only):
   `apps/web-server/tests/test_oidc_provisioning_roles.py`,
