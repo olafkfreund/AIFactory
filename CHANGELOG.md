@@ -1,5 +1,7 @@
 ## [Unreleased]
 
+- Intake: a repo is onboarded by a `.factory.yml` (schema v1) on its default branch, discovered every 5 minutes and on a signed GitHub webhook (`AIFACTORY_INTAKE_WEBHOOK_SECRET`). `AIFACTORY_INTAKE_REPOS` is deprecated. (#2174)
+
 ## 3.21.11 - 2026-11-25
 
 Merged to `dev` since 3.21.10.
