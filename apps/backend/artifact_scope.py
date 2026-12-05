@@ -369,7 +369,8 @@ def _subtask_entries(implementation_plan: object) -> list[str]:
     if not isinstance(implementation_plan, dict):
         return []
     entries: list[str] = []
-    for phase in implementation_plan.get("phases") or []:
+    phases = implementation_plan.get("phases")
+    for phase in phases if isinstance(phases, list) else []:
         subtasks = phase.get("subtasks") if isinstance(phase, dict) else None
         for subtask in subtasks if isinstance(subtasks, list) else []:
             if not isinstance(subtask, dict):

@@ -85,7 +85,14 @@ def _measure(  # noqa: PLR0913 - mirrors check()
     if not _is_sha(head) or base.startswith("-") or re.search(r"\s|\.\.", base):
         return
     rng = f"origin/{base}...{head}"
-    diff = ["git", "diff", "--no-ext-diff", "--no-textconv"]
+    diff = [
+        "git",
+        "--literal-pathspecs",
+        "diff",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--text",
+    ]
     names = runner([*diff, "--name-status", "-M", "-z", rng], cwd)
     if not names.ok:
         return
@@ -117,7 +124,7 @@ def _record(spec_dir: Path, result: dict[str, Any]) -> None:
         if isinstance(meta, dict):
             meta["scopeCheck"] = result
             write_json_atomic(path, meta)
-    except (OSError, ValueError, TypeError) as exc:
+    except (OSError, ValueError, TypeError, RecursionError) as exc:
         logger.debug("[scope-check] record not written: %s", type(exc).__name__)
 
 

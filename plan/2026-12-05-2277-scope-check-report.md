@@ -476,6 +476,14 @@ monkeypatch `pe.run_scope_check`:
 - `dry_run=True` → `pe.run_scope_check` is not called (the stub raises if called).
 - existing open PR (`already_open`) → `pe.run_scope_check` is not called.
 
+- Codex diff review round 1 (builder): the git diff calls now pass `--literal-pathspecs` and
+  `--text` so a workflow Git calls binary is still scanned for pins (finding 1);
+  `_record` also catches `RecursionError` (3); non-list `phases` is skipped (4).
+- Known, not fixed here (plan-caused, recorded for the owner): vendored-dir detection reads
+  `.hub-sha` from the working tree rather than the selected commit (2); deviation `files:` are
+  not unioned when the plan has no top-level `files:` (5). Step 3 tests stub `create_pr`
+  rather than asserting on the `gh pr create` argv.
+
 ## Post-merge
 
 1. Nothing to deploy by hand and no setting to add: the default is `report`. After the next

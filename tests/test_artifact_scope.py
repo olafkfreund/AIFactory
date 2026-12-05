@@ -270,3 +270,9 @@ def test_dependency_rule_can_be_switched_off() -> None:
 )
 def test_scope_policy(env: dict[str, str], expected: str) -> None:
     assert scope.scope_policy(env) == expected
+
+
+def test_non_list_phases_are_skipped() -> None:
+    from artifact_scope import _subtask_entries  # noqa: PLC0415
+
+    assert _subtask_entries({"phases": 1}) == []
