@@ -1,5 +1,5 @@
 ---
-status: approved
+status: draft
 issue: 2234
 intent: intent/2026-12-05-2234-token-pct-window.md
 ---
@@ -18,8 +18,10 @@ The only figure that is a share of one window is the input of one model call. Th
 
 - `session.py` keeps the latest main-thread `AssistantMessage.usage` (where `parent_tool_use_id is None`, so a subagent's own context is not mistaken for the main one). Context tokens are `input_tokens + cache_read_input_tokens + cache_creation_input_tokens` of that one call. It is added to the session's usage payload as `context_tokens` (0 when no such message carried usage).
 - `TurnUsage` gets `context_tokens: int = 0`; `from_sdk_usage` reads the `context_tokens` key. `coder.py` and `parallel_integration.py` pass the key through.
-- `record_turn` stores `lastContextTokens` in `token_usage.json` when the turn's value is above 0. A turn without the figure leaves the stored value as it is. New files start with `lastContextTokens: null`.
-- `render_breakdown` emits `contextTokens` (the stored value or `null`) and `pctOfWindow = min(100, contextTokens / maxTokens * 100)`, or `null` when `contextTokens` is `null`. The clamp covers a model whose real window is larger than `context_window_for_model` guesses; `contextTokens` next to `maxTokens` keeps that case visible.
+- `record_turn` stores `lastContextTokens` and, with it, `lastContextWindow` (that turn's window) in `token_usage.json` when the turn's value is above 0. `maxTokens` is overwritten by every turn, so the count keeps its own window. A turn without the figure leaves both stored values as they are. New files start with both `null`.
+- `render_breakdown` emits `contextTokens` and `contextWindow` (the stored values or `null`) and `pctOfWindow = min(100, contextTokens / contextWindow * 100)`, or `null` when `contextTokens` is `null`. The clamp covers a model whose real window is larger than `context_window_for_model` guesses; `contextTokens` next to `contextWindow` keeps that case visible.
+- The window comes from the repo's model catalog first (`apps/backend/core/model-catalog.json`, `caps.context`, exact model id), then the existing suffix rule, then 200k. Without this, `claude-opus-5-5` (1M in the catalog) is taken as 200k and a 150k call reads 75% where 15% is right.
+- Per-call usage that cannot be read as numbers counts as not measured; it must never fail the session.
 - Files written before this change have no `lastContextTokens`, so they render `pctOfWindow: null`. `null` follows the existing `cacheHitRate` rule in the same function: unknown is not zero.
 - Cumulative `totalInputTokens`, `totalTokens` and the rest are unchanged.
 
@@ -43,8 +45,7 @@ A category's cumulative tokens divided by the window has the same defect. The pe
 
 `apps/frontend-web/src/components/task-detail/TokenUsagePanel.tsx`:
 
-- The header shows total tokens and cost. The window line and bar use `contextTokens`, `maxTokens` and `pctOfWindow` from the API and are hidden when `pctOfWindow` is `null`. The local `totalTokens / maxTokens` calculation is removed.
-- A small exported pure function turns the API value into the displayed percent, so it can be tested without rendering.
+- The header shows total tokens and cost. The window line and bar use `contextTokens`, `contextWindow` and `pctOfWindow` from the API and are hidden when `pctOfWindow` or `contextTokens` is missing or `null` (a backend from before this change sends a cumulative `pctOfWindow` and no `contextTokens`). The local `totalTokens / maxTokens` calculation is removed.
 - The category list is rendered from the API, so `cache_reads` appears without further change. The type drops the unused per-category `pctOfWindow`.
 - One new translated string for the context line, in `en`, `fr` and `pt-BR`.
 
@@ -73,6 +74,6 @@ A category's cumulative tokens divided by the window has the same defect. The pe
 ## Verification
 
 - `apps/backend/.venv/bin/pytest tests/test_token_attribution.py -q` from `apps/backend` with `PYTHONPATH=.`, including a new regression test for the incident shape: 2 turns, about 1.97M cumulative input, mostly cache reads, last call's context 150k of 200k. Expect `pctOfWindow` 75.0, `cache_reads` holding the reads, `system_instructions` without them, category costs summing to the SDK total.
-- A session test that the payload's `context_tokens` comes from the last main-thread assistant message.
-- `npx vitest run src/components/task-detail/TokenUsagePanel.test.tsx` and `npm run typecheck` in `apps/frontend-web`.
-- The repo's pre-commit suite.
+- A test that drives the real session loop and checks that the payload's `context_tokens` comes from the last main-thread assistant message.
+- A rendered-panel test for a measured and an unknown response: `npm -w apps/frontend-web run test -- src/components/task-detail/TokenUsagePanel.test.tsx` and `npm -w apps/frontend-web run typecheck`, under Node 24.
+- CI on the PR.
