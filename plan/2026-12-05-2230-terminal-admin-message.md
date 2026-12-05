@@ -69,20 +69,42 @@ Approved decisions (from the spec):
        env.state["error"] = True
        res = _create(env, "alice", projectId="a")
        assert res.json()["detail"] == "Project authorization unavailable"
+       env.state["error"] = False
+       # 401 and 404 from the authorization helper pass through unchanged
+       for code, detail in ((401, "Authentication required"), (404, "Project not found")):
+
+           async def refuse(*_args, code=code, detail=detail):
+               raise HTTPException(code, detail)
+
+           env.monkeypatch.setattr(terminal, "require_project_role", refuse)
+           for body in ({"projectId": "a"}, {"projectPath": a}):
+               res = _create(env, "alice", **body)
+               assert (res.status_code, res.json()["detail"]) == (code, detail), body
    ```
 
    Deps: none
    Traps: the file is at the repo root `tests/`, not `apps/web-server/tests`.
-   The worktree has no venv: `ln -sfn /mnt/code/Source-home/GitHub/AIFactory/apps/backend/.venv apps/backend/.venv`
+   If `apps/backend/.venv` is missing in the worktree: `ln -sfn /mnt/code/Source-home/GitHub/AIFactory/apps/backend/.venv apps/backend/.venv`
    (git-ignored). The `env` fixture replaces `terminal.require_project_role`
-   with a fake that raises `HTTPException(403, "Forbidden")`; leave the
-   fixture alone. The test pins the wording as a literal on purpose: do not
+   with a fake that raises `HTTPException(403, "Forbidden")` and never
+   returns 401 or 404 for a named project, which is why the test swaps in
+   `refuse` for those two cases; leave the fixture alone. `HTTPException` is
+   already imported in the test file (line 9). Let `ruff format` reflow the
+   snippet if it asks. The test pins the wording as a literal on purpose: do not
    import the constant from step 2. Do not commit step 1 alone (red test);
    commit it with step 2.
 
 2. `apps/web-server/server/routes/terminal.py`: three edits → verify by
    `apps/backend/.venv/bin/pytest tests/test_terminal_ownership.py -q`
-   (all 19 pass) and `ruff check apps/web-server/server/routes/terminal.py tests/test_terminal_ownership.py`.
+   (all 19 pass), `ruff check apps/web-server/server/routes/terminal.py tests/test_terminal_ownership.py`,
+   and the audit check: the test suite fakes `require_project_role`, so it
+   cannot see the audit record. The record is written inside
+   `require_project_role` before it raises (`project_authz.py:175-187`), so
+   prove by diff that nothing upstream moved:
+   `git diff origin/dev --stat -- apps/web-server/server/routes/project_authz.py apps/web-server/server/services/audit_service.py`
+   prints nothing, and
+   `grep -c '_authorize_project(user, .*"admin", TERMINAL_ADMIN_DENIED)' apps/web-server/server/routes/terminal.py`
+   prints `2`.
 
    a. Lines 181-192, `_authorize_project`: add the keyword argument and
       rewrite only a 403:
@@ -136,6 +158,7 @@ Approved decisions (from the spec):
 
 - `apps/backend/.venv/bin/pytest tests/test_terminal_ownership.py -q` → 19 passed.
 - `ruff check apps/web-server/server/routes/terminal.py tests/test_terminal_ownership.py` → no findings.
+- `git diff origin/dev --stat -- apps/web-server/server/routes/project_authz.py apps/web-server/server/services/audit_service.py` → empty (audit path untouched).
 - No frontend build or test: no frontend file changes.
 
 ## Rollback
