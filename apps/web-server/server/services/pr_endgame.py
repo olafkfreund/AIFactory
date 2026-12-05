@@ -2334,7 +2334,9 @@ async def _finish_adopted_pr(  # noqa: PLR0913 - one bounded watcher
         if head and verified:
             if head != await asyncio.to_thread(_pr_head, owner, repo, pr, runner):
                 continue
-            # shortcut: GitHub cannot flip on an expected head, so a head change is only detected after the flip (the PR is briefly ready); use a conditional API when one exists.
+            # shortcut: GitHub cannot flip on an expected head, so a head change is only
+            # detected after the flip (the PR is briefly ready); use a conditional API
+            # when one exists.
             ready = await asyncio.to_thread(
                 mark_pr_ready, owner, repo, pr, runner=runner
             )

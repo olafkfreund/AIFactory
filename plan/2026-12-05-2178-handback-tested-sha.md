@@ -353,6 +353,8 @@ were not reviewed again; the diff review covers them.
 - Step 1: the test cases are grouped into four tests (refused, accepted, replay, marker)
   instead of one test per case; every planned case is present.
 - Step 3: the five ready-race cases are one parametrized test; every planned case is present.
+- Step 3: the `shortcut:` comment is wrapped over three lines. On one line it is 178
+  characters and the CI cq ratchet (strict ruff, `E501`, limit 100) counts it as a regression.
 
 ## Evidence
 
