@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -232,6 +233,8 @@ def test_callback_refusals_return_identical_responses(
                 record.name == oidc_routes.__name__
                 and record.levelno == logging.WARNING
                 and reason in record.getMessage()
+                and f"sub_hash={hashlib.sha256(subject.encode()).hexdigest()[:12]}"
+                in record.getMessage()
                 for record in caplog.records
             )
             await _assert_only_user(db, user_id, existing_sub, LOCAL_HASH)
