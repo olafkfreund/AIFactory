@@ -32,7 +32,7 @@ from typing import Any
 
 from factory_common.logsafe import sanitize_log
 
-from server.services import github_app, project_settings_store
+from server.services import github_app, project_settings_store, scope_check
 from server.services.build_backend import task_repo_dir
 from server.services.task_branch import resolve_task_branch
 from server.utils.subprocess_env import (
@@ -1909,13 +1909,14 @@ async def watch_and_finish(  # noqa: PLR0911, PLR0915 - merge-gate human-stop (#
     }
 
 
-def _artifact_lines(prov: object) -> list[str]:
+def _artifact_paths(prov: object) -> dict[str, str]:
+    """``{stage: path}`` for the first valid source artifact of each stage."""
     if not isinstance(prov, dict):
-        return []
+        return {}
     items = prov.get("source_artifacts")
     if not isinstance(items, list):
-        return []
-    lines = []
+        return {}
+    paths: dict[str, str] = {}
     for stage in ("intent", "spec", "plan"):
         for item in items:
             if not isinstance(item, dict) or item.get("stage") != stage:
@@ -1926,9 +1927,40 @@ def _artifact_lines(prov: object) -> list[str]:
                 and _ARTIFACT_PATH.fullmatch(path)
                 and path.startswith(f"{stage}/")
             ):
-                lines.append(f"- {stage}: `{path}`")
+                paths[stage] = path
                 break
-    return lines
+    return paths
+
+
+def _artifact_lines(prov: object) -> list[str]:
+    return [f"- {stage}: `{path}`" for stage, path in _artifact_paths(prov).items()]
+
+
+def run_scope_check(  # noqa: PLR0913 - one record per PR head
+    spec_dir: Path,
+    spec_id: str,
+    base: str,
+    worktree: Path,
+    head: str | None,
+    runner: Runner = _default_runner,
+) -> dict[str, Any]:
+    """Measure the declared-scope check (#2277) for the commit about to be published."""
+    prov: object = None
+    try:
+        req = json.loads((spec_dir / "requirements.json").read_text())
+        prov = req.get("provenance") if isinstance(req, dict) else None
+    except (OSError, ValueError):
+        pass
+    return scope_check.check(
+        spec_dir,
+        spec_id,
+        base,
+        worktree,
+        head,
+        plan_path=_artifact_paths(prov).get("plan"),
+        approved_head=prov.get("approved_head_sha") if isinstance(prov, dict) else None,
+        runner=runner,
+    )
 
 
 def _pr_title_body(spec_dir: Path, spec_id: str) -> tuple[str, str]:
@@ -2495,6 +2527,10 @@ async def run_pr_endgame(  # noqa: PLR0911, PLR0912, PLR0915 - existing state ma
         return {"ok": False, "reason": "no_repo", "repo": repo}
     owner, name = parts
 
+    scope = await asyncio.to_thread(
+        run_scope_check, spec_dir, spec_id, base, worktree, expected_head, runner
+    )
+
     if adopted_pr:
         # The build handoff owns the leased push; PR endgame only observes origin.
         try:
@@ -2536,6 +2572,18 @@ async def run_pr_endgame(  # noqa: PLR0911, PLR0912, PLR0915 - existing state ma
             f"{body}\n\n> {PATH_RISK_FLOOR_NOTE} "
             f"{_describe_tier(review_tier)} -> {_describe_tier(review_tier_floor)}."
         )
+    if scope["blocked"]:
+        logger.info(
+            "[pr-endgame] %s: PR withheld, scope policy is block", sanitize_log(spec_id)
+        )
+        return {
+            "ok": False,
+            "reason": "out_of_scope",
+            "findings": len(scope["findings"]),
+        }
+    note = scope_check.scope_note(scope)
+    if note:
+        body = f"{body}\n\n{note}"
     try:
         pr = await asyncio.to_thread(
             lambda: create_pr(

@@ -331,3 +331,89 @@ def test_scope_note_stops_at_fifty_findings() -> None:
     lines = scope_note({"policy": "report", "findings": findings}).split("\n")
     assert len([line for line in lines if line.startswith("- ")]) == 50
     assert lines[-1] == "… and 10 more"
+
+
+def _endgame(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, result: dict, **kw):
+    """Run the endgame with the check stubbed; returns (result, checks, creates)."""
+    checks: list[str | None] = []
+    creates: list[dict[str, Any]] = []
+
+    def fake_check(*_a: Any, head: str | None = None, **_k: Any) -> dict:
+        checks.append(_a[4] if len(_a) > 4 else head)
+        return result
+
+    def fake_create(**k: Any) -> None:
+        creates.append(k)
+
+    monkeypatch.setattr(pe.scope_check, "check", fake_check)
+    monkeypatch.setattr(pe, "create_pr", fake_create)
+    import asyncio  # noqa: PLC0415
+
+    out = asyncio.run(
+        pe.run_pr_endgame(
+            spec_dir=tmp_path,
+            spec_id="001-x",
+            worktree=tmp_path,
+            branch="factory/1-x",
+            base="dev",
+            repo="o/r",
+            auto_merge=False,
+            background=False,
+            trusted=None,
+            **kw,
+        )
+    )
+    return out, checks, creates
+
+
+def test_endgame_report_adds_the_note_and_passes_the_head(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    res = {"policy": "report", "blocked": False, "findings": [_FINDING]}
+    out, checks, creates = _endgame(tmp_path, monkeypatch, res, expected_head=_HEAD)
+    assert checks == [_HEAD]
+    assert out["reason"] == "pr_not_created"
+    assert "**Scope check (report)**" in creates[0]["body"]
+
+
+def test_endgame_without_a_head_still_opens_the_pr_in_report_mode(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    res = {"policy": "report", "blocked": False, "findings": []}
+    out, checks, creates = _endgame(tmp_path, monkeypatch, res)
+    assert checks == [None] and len(creates) == 1
+
+
+def test_endgame_blocked_withholds_the_pr(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    res = {"policy": "block", "blocked": True, "findings": [_FINDING]}
+    out, _checks, creates = _endgame(tmp_path, monkeypatch, res, expected_head=_HEAD)
+    assert out == {"ok": False, "reason": "out_of_scope", "findings": 1}
+    assert creates == []
+
+
+def test_endgame_adopted_pr_is_measured_but_never_blocked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "task_metadata.json").write_text(json.dumps({"pr_number": 27}))
+    monkeypatch.setattr(
+        "server.services.trusted_contract.adopted_handoff",
+        lambda *_a: {"source_branch": "factory/1-x", "pr_number": 27, "repo": "o/r"},
+    )
+
+    async def _noop(*_a: Any) -> None:
+        return None
+
+    monkeypatch.setattr("pfactory.tfactory_client.send_pr_attach", _noop)
+    monkeypatch.setattr(pe, "_adopted_issue_label", _noop)
+    monkeypatch.setattr(pe, "_build_merge_gate", lambda *_a, **_k: lambda head: True)
+    monkeypatch.setattr(pe, "merge_pr", lambda *_a, **_k: pytest.fail("no merge"))
+
+    def runner(argv: list[str], cwd: str | None = None) -> pe.CmdResult:
+        return pe.CmdResult(0, "a" * 40, "")
+
+    res = {"policy": "block", "blocked": True, "findings": [_FINDING]}
+    out, checks, creates = _endgame(tmp_path, monkeypatch, res, runner=runner)
+    assert len(checks) == 1 and creates == []
+    assert out.get("reason") != "out_of_scope"
