@@ -893,6 +893,10 @@ Local run on 2026-12-05 (worktree, `PYTHONPATH=apps/backend`):
   "not slow" -k "acw or auth or mcp_stdio or ws_ or auto_fix or
   legacy_token or project_store or registry"`): 606 passed, exit 0. Both
   ruff commands: exit 0. The whole root suite was not run again.
+- After the CI gate fixes and the merge of `origin/dev`:
+  `pytest apps/web-server/tests` 1800 passed, exit 0; the same root
+  subset passed, exit 0; `scripts/cq_ratchet.py` (ruff and mypy) against
+  `origin/dev`: no regression, exit 0.
 - `tests/postgres/test_project_repositories_schema.py` runs in CI only.
   Nothing here was run against Postgres: the row locks, the advisory lock
   and the savepoint paths are covered on SQLite and by review only.
