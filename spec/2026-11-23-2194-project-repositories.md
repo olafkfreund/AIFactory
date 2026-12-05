@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 2194
 intent: intent/2026-11-23-2194-project-repositories.md
 ---
