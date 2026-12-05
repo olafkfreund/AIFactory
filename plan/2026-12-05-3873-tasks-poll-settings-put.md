@@ -346,10 +346,31 @@ re-reviewed.
   `saveSettings` was never called. Red before the App change, green after.
 - Step 3, tests "one task request per project page" and "no reload on a view change" are one
   test (the second continues from the first's state).
+- Step 4: the implementer pushes the branch; the PR is opened by the team's PR step in this
+  wave, not by the implementer.
 
 ## Evidence
 
-None yet.
+Run 2026-12-05 in the worktree at b2056e09 (steps 1-3 committed), local Node v22.23.0 (`.nvmrc` says 24; CI runs 24), after `npm ci`:
+
+| Command | Exit | Result |
+| ------- | ---- | ------ |
+| `npm -w apps/frontend-web run test` | 0 | 38 files passed; 360 tests passed, 6 skipped |
+| `npm -w apps/frontend-web run typecheck` | 0 | `tsc --noEmit` clean |
+| `npm -w apps/frontend-web run lint` | 0 | 0 errors, 2004 warnings (limit 2039); per-file counts for the touched files equal the base |
+| `npm -w apps/frontend-web run format:check` | 0 | all matched files formatted |
+
+Red before each change, green after:
+
+- Step 1: coalesce, caller-during-follow-up and project-switch cases failed on the old `loadTasks`.
+- Step 2: the two `null` cases failed on the store value, the `undefined` case on `saveSettings` called.
+- Step 3: with the old `App.tsx`, 4 of the 5 new routing tests failed (2 task GETs on one page
+  view; `saveSettings` called for an onboarded user; setup check on a remount; wizard open before
+  the settings answer). "Saved once for a set-up user" passes before and after: it guards the
+  write that must stay.
+
+Not checked: the 9-requests-in-2-s figure from prod (post-merge step), and the
+`OnboardingWizard`/`AuthChoiceStep` tests are in the 38 passing files, unchanged.
 
 ## Review triage
 
