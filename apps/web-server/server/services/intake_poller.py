@@ -264,8 +264,12 @@ def discover_repo_configs(projects, read_file, previous=()) -> list[RepoConfig]:
     return out
 
 
+def _no_spelling(_repo):
+    return None
+
+
 def merge_repo_configs(
-    discovered, env_repos, spelling=lambda repo: None
+    discovered, env_repos, spelling=_no_spelling
 ) -> list[RepoConfig]:
     """Discovered repos, then the env repos discovery did not find.
 
@@ -382,7 +386,7 @@ def resolve_repo_configs(env_repos, previous=()) -> list[RepoConfig]:
     is already running, and lets a store error through, so the caller keeps the
     list it has instead of polling a repo under a new spelling.
     """
-    from .. import project_registry  # noqa: PLC0415
+    from server import project_registry  # noqa: PLC0415
 
     if not _discovery_lock.acquire(blocking=False):
         raise RuntimeError("intake discovery is already running")
@@ -653,6 +657,36 @@ def build_deps() -> PollerDeps:
     )
 
 
+def _advance_discovery(discovery, started, repos, env_repos):
+    """Collect a finished discovery pass and start the next one when due."""
+    import asyncio
+
+    if discovery is not None and discovery.done():
+        try:
+            found = discovery.result()
+        except Exception:
+            logger.warning(
+                "intake discovery failed; keeping %d repos", len(repos), exc_info=True
+            )
+        else:
+            if len(found) != len(repos):
+                logger.info("intake discovery: %d repos", len(found))
+            repos = found
+        discovery = None
+    if discovery is None and (
+        started is None
+        or _refresh_requested.is_set()
+        or time.monotonic() - started >= _DISCOVERY_TTL_S
+    ):
+        _refresh_requested.clear()  # at start: a request during a pass re-runs
+        started = time.monotonic()
+        # One pass at a time, off the loop; polling does not wait for it.
+        discovery = asyncio.create_task(
+            asyncio.to_thread(resolve_repo_configs, env_repos, tuple(repos))
+        )
+    return discovery, started, repos
+
+
 async def poller_loop(
     *, interval=None, stop=None, deps=None, repos=None, poll_timeout=None
 ) -> None:
@@ -698,31 +732,9 @@ async def poller_loop(
     try:
         while not stop.is_set():
             if discover:
-                if discovery is not None and discovery.done():
-                    try:
-                        found = discovery.result()
-                    except Exception:  # noqa: BLE001 — discovery must never kill the poller
-                        logger.warning(
-                            "intake discovery failed; keeping %d repos",
-                            len(repos),
-                            exc_info=True,
-                        )
-                    else:
-                        if len(found) != len(repos):
-                            logger.info("intake discovery: %d repos", len(found))
-                        repos = found
-                    discovery = None
-                if discovery is None and (
-                    discovery_started is None
-                    or _refresh_requested.is_set()
-                    or time.monotonic() - discovery_started >= _DISCOVERY_TTL_S
-                ):
-                    _refresh_requested.clear()  # at start: a request during a pass re-runs
-                    discovery_started = time.monotonic()
-                    # One pass at a time, off the loop; polling does not wait for it.
-                    discovery = asyncio.create_task(
-                        asyncio.to_thread(resolve_repo_configs, env_repos, tuple(repos))
-                    )
+                discovery, discovery_started, repos = _advance_discovery(
+                    discovery, discovery_started, repos, env_repos
+                )
             tick += 1
             try:
                 counts = await asyncio.wait_for(
@@ -742,7 +754,7 @@ async def poller_loop(
                     "provider/network call likely hung; continuing to the next tick",
                     poll_timeout,
                 )
-            except Exception:  # noqa: BLE001 — never let the poller die
+            except Exception:
                 logger.exception("intake poll tick failed (best-effort)")
             # ponytail: timeout is the normal loop tick, not an error -- it just
             # means the stop event hasn't fired yet
