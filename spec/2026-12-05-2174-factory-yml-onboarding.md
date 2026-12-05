@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 2174
 intent: intent/2026-12-05-2174-factory-yml-onboarding.md
 ---
