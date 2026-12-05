@@ -348,6 +348,13 @@ re-reviewed.
   test (the second continues from the first's state).
 - Step 4: the implementer pushes the branch; the PR is opened by the team's PR step in this
   wave, not by the implementer.
+- Step 2 (added after the plan): `loadSettings` shares one GET between concurrent callers
+  (`settingsLoad` promise, cleared in `finally`). Reason: `App.tsx` and
+  `components/settings/hooks/useSettings.ts` both call it on mount; a second, older answer could
+  put back the pre-save onboarding flag and repeat the setup check's `PUT /api/settings`. Test
+  "shares one GET between concurrent callers, then loads again" in `settings-store.test.ts`.
+  Checks at this commit: the three touched vitest files (58 tests), `typecheck`, `lint` (0 errors,
+  2004 warnings, unchanged) and `format:check`, all exit 0.
 
 ## Evidence
 

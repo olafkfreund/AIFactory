@@ -29,4 +29,14 @@ describe('loadSettings', () => {
     expect(state.settings.onboardingCompleted).toBe(expected);
     expect(state.isLoading).toBe(false);
   });
+
+  it('shares one GET between concurrent callers, then loads again', async () => {
+    const getSettings = vi.fn(() => Promise.resolve({ success: true, data: { onboardingCompleted: true } }));
+    window.API = { getSettings, saveSettings } as unknown as typeof window.API;
+    await Promise.all([loadSettings(), loadSettings()]);
+    expect(getSettings).toHaveBeenCalledTimes(1);
+    expect(useSettingsStore.getState().isLoading).toBe(false);
+    await loadSettings();
+    expect(getSettings).toHaveBeenCalledTimes(2);
+  });
 });

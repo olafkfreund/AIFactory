@@ -324,7 +324,16 @@ function migrateOnboardingCompleted(settings: AppSettings): AppSettings {
 /**
  * Load settings from main process
  */
-export async function loadSettings(): Promise<void> {
+export function loadSettings(): Promise<void> {
+  // One GET for concurrent callers (App and Preferences both load on mount): a second, older
+  // answer would put back the pre-save onboarding flag and repeat the setup check's save.
+  settingsLoad ??= fetchSettings();
+  return settingsLoad;
+}
+
+let settingsLoad: Promise<void> | null = null;
+
+async function fetchSettings(): Promise<void> {
   const store = useSettingsStore.getState();
   store.setLoading(true);
 
@@ -338,6 +347,7 @@ export async function loadSettings(): Promise<void> {
   } catch (error) {
     store.setError(error instanceof Error ? error.message : 'Failed to load settings');
   } finally {
+    settingsLoad = null;
     store.setLoading(false);
   }
 }
