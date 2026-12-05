@@ -1420,11 +1420,12 @@ def test_2171_a_handback_after_a_stale_poll_still_reaches_the_veto(
 
     async def on_record(_spec: object) -> bool:
         calls.append(1)
-        return len(calls) > 1
+        return len(calls) > 2  # the veto lets the first gate poll through
 
     monkeypatch.setattr(hrs, "on_record", on_record)
-    result, merges, _ = _endgame_2171(tmp_path, monkeypatch, same=False)
+    result, merges, blocks = _endgame_2171(tmp_path, monkeypatch, same=False)
     assert merges == []
     assert result["merged"] is False
     assert (result["reason"], result["head_sha"]) == ("verification_stale", _B)
-    assert len(calls) > 1
+    assert len(calls) > 2
+    assert any("Verification: stale" in b for b in blocks)  # a poll ran before the veto

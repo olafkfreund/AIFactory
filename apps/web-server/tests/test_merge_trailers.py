@@ -119,6 +119,13 @@ def test_2171_stale_head_passes_the_repo_and_never_raises(tmp_path, monkeypatch)
     approval._stale_head(tmp_path, spec, _B)
     assert seen[-1][3:5] == ("", "")
 
+    def timeout(_p: object) -> None:
+        raise TimeoutError
+
+    monkeypatch.setattr(tf_writeback, "_github_repo", timeout)
+    approval._stale_head(tmp_path, spec, _B)
+    assert seen[-1][3:5] == ("", "")
+
     def boom(*_a: object, **_k: object) -> None:
         raise RuntimeError("boom")
 

@@ -443,4 +443,8 @@ None yet.
 
 ## Review triage
 
-None yet.
+Codex diff review, round 1 (NOT READY):
+- F1 [blocker] CONFIRMED, deferred, owner decision: the re-verify link can overwrite a head that moves after issue; same as R2-F1 (route's existing force-push, follow-up).
+- F2 [high] CONFIRMED, fixed: a timed-out `_github_repo` made `_stale_head` return None (merge as before); it now falls back to `("", "")` so the comparison is unknown and the merge refuses.
+- F3 [medium] CONFIRMED, not fixed: the stale diagnosis at the watcher timeout has no shared deadline; each read has the runner's own timeout and the work runs once.
+- F4 [medium] CONFIRMED, fixed: the handback test now lets one gate poll through before the receipt appears and asserts the stale evidence line was written.

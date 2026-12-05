@@ -135,7 +135,10 @@ def _stale_head(project_path: Path, spec_dir: Path, head: str) -> dict[str, str]
         from server.services import pr_endgame, tf_writeback  # noqa: PLC0415
 
         # No readable GitHub remote: the comparison is unknown, which refuses.
-        owner, name = tf_writeback._github_repo(project_path) or ("", "")
+        try:
+            owner, name = tf_writeback._github_repo(project_path) or ("", "")
+        except Exception:  # noqa: BLE001 - a timed-out lookup is unknown, not covered
+            owner, name = "", ""
         return pr_endgame.stale_verification(
             spec_dir, spec_dir.name, head, owner, name, cwd=str(project_path)
         )
