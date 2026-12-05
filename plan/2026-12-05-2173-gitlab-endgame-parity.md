@@ -653,3 +653,12 @@ Filled during implementation.
 ## Review triage
 
 Filled after the diff review.
+
+## Deviations
+
+- Diff review round 1 (Codex): (1) GitLab runs `/quick actions` found in a new
+  MR description, so issue text could retarget the MR. Step 4 now prefixes every
+  line that starts with `/` with a zero-width space in the GitLab body, and
+  (2) the new MR's read-back must show `target_branch == base`,
+  `source_branch == branch` and a draft, else `create_pr_error`; this also
+  covers a recovered MR whose detail response is no longer a draft.

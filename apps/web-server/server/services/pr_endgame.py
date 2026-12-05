@@ -2410,6 +2410,9 @@ async def _gitlab_open_mr(  # noqa: PLR0911, PLR0913 - one linear flow
             f"{body}\n\n> {PATH_RISK_FLOOR_NOTE} "
             f"{_describe_tier(review_tier)} -> {_describe_tier(review_tier_floor)}."
         )
+    # GitLab runs "/quick actions" found in a new MR description (e.g. a
+    # `/target_branch` line from issue text): keep every line inert.
+    body = re.sub(r"(?m)^([ \t]*)/", "\\1\u200b/", body)
     iid: Any = None
     try:
         created = await client.create_pr(
@@ -2446,6 +2449,13 @@ async def _gitlab_open_mr(  # noqa: PLR0911, PLR0913 - one linear flow
         sha = None
     if not isinstance(sha, str) or not sha:
         return None, {"ok": False, "reason": "head_unavailable", "pr": iid}
+    # Trust the read-back, not the create or list response: right base, still a draft.
+    if (
+        mr.get("target_branch") != base
+        or mr.get("source_branch") != branch
+        or not (mr.get("draft") or mr.get("work_in_progress"))
+    ):
+        return None, {"ok": False, "reason": "create_pr_error", "pr": iid}
     if expected_head and sha != expected_head:
         return None, {"ok": False, "reason": "head_mismatch", "pr": iid}
     return iid, None

@@ -38,7 +38,13 @@ BRANCH = "aifactory/001-gl"
 
 
 def _mr(sha: str = HEAD, *, draft: bool = True, pipeline: Any = "success") -> dict:
-    mr: dict[str, Any] = {"iid": 7, "sha": sha, "draft": draft}
+    mr: dict[str, Any] = {
+        "iid": 7,
+        "sha": sha,
+        "draft": draft,
+        "source_branch": BRANCH,
+        "target_branch": "main",
+    }
     if pipeline is not None:
         mr["head_pipeline"] = {"sha": sha, "status": pipeline}
     return mr
@@ -311,6 +317,27 @@ async def test_a_failed_create_adopts_nothing_ambiguous(world, opened):
     assert res["ok"] is False
     assert res["reason"] == "create_pr_error"
     assert world.client.posts == []
+
+
+async def test_a_new_mr_read_back_on_another_base_or_ready_is_refused(world):
+    world.client = FakeGitLab({**_mr(), "target_branch": "release"})
+    res = await _run(world)
+    assert res["reason"] == "create_pr_error"
+    assert world.client.posts == []
+
+    world.client = FakeGitLab(_mr(draft=False))
+    res = await _run(world)
+    assert res["reason"] == "create_pr_error"
+    assert world.client.posts == []
+
+
+async def test_quick_actions_in_the_description_are_inert(world, monkeypatch):
+    monkeypatch.setattr(
+        pe, "_pr_title_body", lambda *_: ("t", "x\n/target_branch evil")
+    )
+    await _run(world)
+    lines = world.client.created[0]["body"].splitlines()
+    assert not any(line.lstrip().startswith("/") for line in lines)
 
 
 async def test_an_unreadable_new_mr_is_head_unavailable(world):
