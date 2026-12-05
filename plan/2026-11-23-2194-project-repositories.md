@@ -779,6 +779,26 @@ later commit. Only that later approval counts.
   the `repos/` segment as the `/api/v3/repos/` form does. Local test runs
   need `PYTHONPATH=apps/backend` in front of the plan's pytest commands
   (the web-server conftest imports `core`); CI sets it up itself.
+- Step 3: SQLAlchemy's pysqlite recipe was tried and not kept: with it
+  `test_slug_collision_on_commit_is_rederived_not_treated_as_requested`
+  fails with `database is locked` (a deferred `BEGIN` cannot write after
+  another connection committed). Instead `_open_transaction` runs a no-op
+  `UPDATE projects … WHERE 0` on SQLite before the savepoints, which opens
+  the transaction and takes the write lock. A second connection can then
+  not write between the query and the insert, so that SQLite test became
+  `test_a_claim_the_query_missed_is_caught_by_the_constraint`: the first
+  claim query is made to answer "free" while another project holds the
+  repo, and the unique constraint reports the conflict.
+- Step 3: the repo lock is taken for the whole transaction of `_save`,
+  `_import_file`, `_archive` and the backfill as well as the four repo
+  operations, always before any row is touched, so the lock and the
+  Postgres row lock are taken in one order. `_claim_and_insert` takes
+  `source`. `_repo_source` returns the parsed ref and the clone branch, and
+  reads the git remote only when given a path (a new project).
+  `alist_repositories(project_id)` was added for the list route.
+  `aadd_repository` sets `projects.repo_identity` when the added repo
+  becomes the primary. A repo operation on an archived project raises
+  `LookupError`.
 
 ## Evidence
 
