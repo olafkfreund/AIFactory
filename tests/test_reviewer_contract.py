@@ -6,6 +6,7 @@ The GitHub reviewers are imported the way the runner imports them:
 
 from __future__ import annotations
 
+import asyncio
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -32,6 +33,7 @@ sys.path.insert(0, str(_GITHUB))
 try:
     from services import parallel_followup_reviewer as _fu  # noqa: E402
     from services import parallel_orchestrator_reviewer as _orch  # noqa: E402
+    from services import pr_review_engine as _engine  # noqa: E402
     from services import specialist_reviewer as _sr  # noqa: E402
     from services.specialist_reviewer import contract_verdict  # noqa: E402
 finally:
@@ -231,3 +233,36 @@ def test_orchestrator_safeguard_survives_deduplication() -> None:
         {**finding, "id": "f2", "severity": "medium"},
     ]
     assert _orchestrator_verdict(structured, "") == MergeVerdict.NEEDS_REVISION
+
+
+def test_review_engine_dispatches_to_parallel_orchestrator(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    finding = object()
+
+    class _Fake:
+        def __init__(self, **_kwargs: object) -> None:
+            pass
+
+        async def review(self, _context: object) -> SimpleNamespace:
+            return SimpleNamespace(
+                findings=[finding], verdict=MergeVerdict.NEEDS_REVISION
+            )
+
+    monkeypatch.setattr(_orch, "ParallelOrchestratorReviewer", _Fake)
+    # The engine imports the reviewer relatively at call time; the
+    # isolated import above removed it from sys.modules.
+    monkeypatch.setitem(sys.modules, "services.parallel_orchestrator_reviewer", _orch)
+    # A bare config: the engine reads no routing flag from it.
+    engine = _engine.PRReviewEngine(Path("."), Path("."), SimpleNamespace())
+    result = asyncio.run(engine.run_multi_pass_review(SimpleNamespace(pr_number=1)))
+    assert result == (
+        [finding],
+        [],
+        [],
+        {
+            "verdict": MergeVerdict.NEEDS_REVISION.value,
+            "findings_count": 1,
+            "strategy": "parallel_orchestrator",
+        },
+    )
