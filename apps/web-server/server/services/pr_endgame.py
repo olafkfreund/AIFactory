@@ -551,6 +551,7 @@ _EVIDENCE_LINE = (
     "a pass cannot lift a red floor."
 )
 _HEAD_SHA = re.compile(r"[0-9a-fA-F]{7,40}")
+_FULL_SHA = re.compile(r"[0-9a-fA-F]{40}")
 _ARTIFACT_PATH = re.compile(r"(intent|spec|plan)/[A-Za-z0-9][A-Za-z0-9._-]{0,200}\.md")
 
 
@@ -1206,6 +1207,98 @@ def _pr_head(owner: str, repo: str, pr: int, runner: Runner) -> str | None:
         return (res.out.strip() or None) if res.ok else None
     except Exception:  # noqa: BLE001 - fail closed
         return None
+
+
+def _same_tree(  # noqa: PLR0913 - one read per commit, runner and cwd injected
+    owner: str, repo: str, a: str, b: str, runner: Runner, cwd: str | None = None
+) -> bool | None:
+    """Whether commits ``a`` and ``b`` have the same git tree (#2171).
+
+    True equal, False measured different, None unknown. Never raises.
+    """
+    try:
+        if not all(isinstance(x, str) and _FULL_SHA.fullmatch(x) for x in (a, b)):
+            return None
+        trees = []
+        for sha in (a, b):
+            res = runner(
+                [
+                    "gh",
+                    "api",
+                    f"/repos/{owner}/{repo}/git/commits/{sha}",
+                    "--jq",
+                    ".tree.sha",
+                ],
+                cwd,
+            )
+            tree = res.out.strip().lower() if res.ok else ""
+            if not _FULL_SHA.fullmatch(tree):
+                return None
+            trees.append(tree)
+        return trees[0] == trees[1]
+    except Exception:  # noqa: BLE001 - unknown, never equal
+        return None
+
+
+def stale_verification(  # noqa: PLR0913 - one question, its inputs injected
+    spec_dir: Path,
+    spec_id: str,
+    head: str,
+    owner: str,
+    repo: str,
+    runner: Runner = _default_runner,
+    cwd: str | None = None,
+) -> dict[str, str] | None:
+    """None when ``head`` is covered by TFactory's triaged result (#2171).
+
+    Covered: ``head`` is the verified commit, TFactory's test write-back on
+    it, or a commit with the same tree. Also None when no triaged result can
+    be read. Otherwise both SHAs and ``compared``: "different" (measured,
+    stale) or "unknown" (the trees could not be compared). Never raises.
+    """
+    try:
+        from pfactory.tfactory_client import (  # noqa: PLC0415
+            tfactory_verified_sha,
+        )
+
+        from server.services.tf_writeback import writeback_base  # noqa: PLC0415
+
+        verified = tfactory_verified_sha(spec_dir, spec_id)
+        if (
+            not verified
+            or verified == head
+            or writeback_base(spec_dir, head) == verified
+        ):
+            return None
+        same = _same_tree(owner, repo, verified, head, runner, cwd)
+        if same is True:
+            return None
+        return {
+            "verified_sha": verified,
+            "head_sha": head,
+            "compared": "different" if same is False else "unknown",
+        }
+    except Exception:  # noqa: BLE001 - nothing readable is not a measured stale
+        return None
+
+
+def _reverify_path(
+    spec_dir: Path, spec_id: str, project_id: str | None, head: str
+) -> str | None:
+    """The re-handoff route, only when AIFactory holds ``head`` as its build.
+
+    The handoff force-pushes the local build commit, so it must not be offered
+    for a head AIFactory does not hold (#2171).
+    """
+    try:
+        from pfactory.tfactory_client import _locate_build_commit  # noqa: PLC0415
+
+        located = _locate_build_commit(Path(spec_dir), spec_id)
+        if project_id and located and located[1] == head:
+            return f"/api/tasks/{project_id}:{spec_id}/handoff-tfactory"
+    except Exception:  # noqa: BLE001 - no link is the safe answer
+        return None
+    return None
 
 
 _GREEN_CONCLUSIONS = frozenset({"success", "neutral", "skipped"})
@@ -2188,12 +2281,33 @@ def _build_merge_gate(  # noqa: PLR0913 - one-shot builder for run_pr_endgame
             try:
                 from pfactory.tfactory_client import (  # noqa: PLC0415
                     tfactory_verdict,
+                    tfactory_verified_sha,
                 )
 
                 from server.services.tf_writeback import writeback_base  # noqa: PLC0415
 
                 verified = writeback_base(spec_dir, head) or head
                 verdict = tfactory_verdict(spec_dir, spec_id, head=verified, vote=vote)
+                source = (
+                    tfactory_verified_sha(spec_dir, spec_id)
+                    if verdict is None
+                    else None
+                )
+                if source and source != verified:
+                    same = _same_tree(owner, name, source, head, runner)
+                    if same is True:
+                        reused: dict[str, Any] = {}
+                        # A pass covers an identical tree; nothing else is reused (#2171).
+                        if (
+                            tfactory_verdict(
+                                spec_dir, spec_id, head=source, vote=reused
+                            )
+                            == "pass"
+                        ):
+                            verdict, verified = "pass", source
+                            vote.update(reused)
+                    elif same is False:
+                        state["stale"] = {"verified_sha": source, "head_sha": head}
             except ImportError:
                 verdict = None
             ci = (
