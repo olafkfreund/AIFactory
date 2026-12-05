@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 2171
 intent: intent/2026-12-05-2171-verification-stale-merge-block.md
 ---
