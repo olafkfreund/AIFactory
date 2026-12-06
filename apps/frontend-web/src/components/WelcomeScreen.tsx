@@ -101,14 +101,16 @@ export function WelcomeScreen({
                           {project.name}
                         </span>
                         {project.autoBuildPath && (
-                          <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-success/20 text-success shrink-0">
+                          <span className="text-xs px-1.5 py-0.5 rounded-full bg-success/20 text-success shrink-0">
                             Initialized
                           </span>
                         )}
                       </div>
-                      <p className="text-xs text-muted-foreground truncate mt-0.5">
-                        {project.path}
-                      </p>
+                      {project.slug && (
+                        <p className="font-mono text-xs text-muted-foreground truncate mt-0.5">
+                          {project.slug}
+                        </p>
+                      )}
                     </div>
                     <div className="flex items-center gap-2 shrink-0">
                       <span className="text-xs text-muted-foreground">

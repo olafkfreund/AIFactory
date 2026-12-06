@@ -435,6 +435,17 @@ async def test_route_carries_task_id_but_ignores_callback_url(route) -> None:
     assert "tfactory_callback_url" not in route[0]
 
 
+async def test_route_passes_retry_only_after_a_rejected_approval(
+    monkeypatch, route
+) -> None:
+    await execution.apply_task_correction("p:s", _req(), _access={})
+    assert route[0]["retry"] is False
+    monkeypatch.setattr(execution, "approval_rejected", lambda _d: True)
+    monkeypatch.setattr(execution, "require_approval_clear", lambda *_a, **_k: None)
+    await execution.apply_task_correction("p:s", _req(), _access={})
+    assert route[1]["retry"] is True
+
+
 async def test_route_preview_is_not_refused(monkeypatch, route) -> None:
     monkeypatch.setenv("AIFACTORY_FORBID_INPOD_AGENTS", "1")
     await execution.apply_task_correction("p:s", _req(confirm=False), _access={})

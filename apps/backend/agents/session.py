@@ -45,6 +45,7 @@ from ui import (
 
 from .base import sanitize_error_message
 from .memory_manager import save_session_memory
+from .token_attribution import context_tokens_of
 from .utils import (
     commit_uncommitted_changes,
     find_subtask_in_plan,
@@ -471,6 +472,8 @@ async def run_agent_session(
               "cache_creation_tokens": summed across the session's turns
             - "cost_usd": summed ``ResultMessage.total_cost_usd``
             - "tool_output_chars": observed tool-result character volume
+            - "context_tokens": input of the latest main-thread model call
+              (0 when the SDK reported no per-call usage, #2234)
     """
     debug_section("session", f"Agent Session - {phase.value}")
     debug(
@@ -507,9 +510,12 @@ async def run_agent_session(
         _output_tokens_total = 0
         _cost_usd_total = 0.0
         _tool_output_chars = 0
+        _context_tokens = 0
         debug("session", "Starting to receive response stream...")
         async for msg in safe_receive_messages(client, caller="session"):
             msg_type = type(msg).__name__
+            # #2234: context share is one model call's input, not the session sum.
+            _context_tokens = context_tokens_of(msg) or _context_tokens
             message_count += 1
             debug_detailed(
                 "session",
@@ -729,6 +735,7 @@ async def run_agent_session(
             "cache_creation_tokens": _cache_write_total,
             "cost_usd": _cost_usd_total,
             "tool_output_chars": _tool_output_chars,
+            "context_tokens": _context_tokens,
         }
 
         # Check if build is complete

@@ -273,6 +273,9 @@ export function GeneralSettings({
           {/* Notifications */}
           <section className="space-y-4">
             <h3 className="text-sm font-semibold text-foreground">Notifications</h3>
+            <p className="text-xs text-muted-foreground">
+              {t('projectSections.general.notificationsHint')}
+            </p>
             <div className="space-y-4">
               <div className="flex items-center justify-between">
                 <Label className="font-normal text-foreground">On Task Complete</Label>
