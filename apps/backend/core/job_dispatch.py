@@ -630,6 +630,8 @@ def build_job_manifest(spec: JobSpec) -> dict[str, Any]:
     pod_spec: dict[str, Any] = {
         "restartPolicy": "Never",
         "automountServiceAccountToken": spec.automount_service_account_token,
+        # No <SVC>_PORT=tcp://… per namespace Service (TFactory#1625).
+        "enableServiceLinks": False,
         # #812: non-root enforced by the kubelet (not just the image USER) and
         # the default seccomp profile pinned.
         #
@@ -789,6 +791,7 @@ def _selftest_service_account(spec: JobSpec, ps: dict[str, Any]) -> None:
     """
     _require(ps["serviceAccountName"] == "aifactory-sandbox", "SA")
     _require(ps["automountServiceAccountToken"] is False, "no token automount")
+    _require(ps.get("enableServiceLinks") is False, "no service-link env (TFactory#1625)")
     # A token with no explicit SA would mount the namespace default's token —
     # a wider grant than the caller asked for, so the builder must refuse.
     try:
