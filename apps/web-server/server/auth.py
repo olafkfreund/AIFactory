@@ -213,7 +213,11 @@ def _try_decode_jwt(token: str) -> dict | None:
 
 # Existing callers still pass this flag; scopes are always exposed.
 # The only route a service key (#2194) may call. Anchored: no sub-paths.
-_SERVICE_KEY_PATH = re.compile(r"/api/orgs/[^/]+/registry")
+# The only (method, path) pairs a service key may reach (#2194, #2315).
+_SERVICE_KEY_ROUTES = (
+    ("GET", re.compile(r"/api/orgs/[^/]+/registry")),
+    ("POST", re.compile(r"/api/orgs/[^/]+/grants")),
+)
 
 
 def _acw_principal(key, *, scoped_service_tokens_enabled: bool = False) -> dict:  # noqa: ARG001
@@ -311,9 +315,9 @@ class TokenAuthMiddleware(BaseHTTPMiddleware):
             key = await authenticate_rest_or_service_key(f"Bearer {token}")
             # A service key (#2194) reaches the registry read and no other
             # route: refused here, before any handler or dependency runs.
-            if is_service_key(key.user_id, key.scopes) and not (
-                request.method == "GET"
-                and _SERVICE_KEY_PATH.fullmatch(request.url.path)
+            if is_service_key(key.user_id, key.scopes) and not any(
+                request.method == method and pattern.fullmatch(request.url.path)
+                for method, pattern in _SERVICE_KEY_ROUTES
             ):
                 return JSONResponse(
                     {"error": "Forbidden"},

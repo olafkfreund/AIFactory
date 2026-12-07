@@ -19,6 +19,7 @@ files:
   - apps/web-server/tests/test_user_grants_read.py
   - apps/web-server/tests/test_project_authz_route_table.py # classify the grants route
   - apps/web-server/openapi.yaml # regenerated API contract
+  - apps/web-server/openapi-optin.yaml # the opt-in snapshot techdocs.yml also checks
   - docs/docs/environment-reference.md # only if service-key docs live there
   - plan/2026-12-07-2315-user-grants-read.md
 dependencies: []
@@ -127,4 +128,7 @@ and Rollback.
 
 ## Deviations
 
-None yet.
+- Step 1: `_service_key` also takes the audit `action`, so a denied grants
+  read is logged as `grants.read`. `openapi-optin.yaml` is added to
+  `files:` (the review named only `openapi.yaml`; CI checks both).
+

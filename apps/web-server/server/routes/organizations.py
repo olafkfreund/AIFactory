@@ -1005,10 +1005,17 @@ async def revoke_service_key(
 # ---------------------------------------------------------------------------
 
 REGISTRY_SCOPE = "registry:read"
+GRANTS_SCOPE = "grants:read"
 
 
-async def _registry_key(request: Request, org_id: str, db: AsyncSession) -> ApiKey:
-    """The calling service key of ``org_id``; the same 404 for everyone else.
+async def _service_key(
+    request: Request,
+    org_id: str,
+    db: AsyncSession,
+    scope: str = REGISTRY_SCOPE,
+    action: str = ACTION_REGISTRY_READ,
+) -> ApiKey:
+    """The calling service key of ``org_id`` holding ``scope``; the same 404 for everyone else.
 
     No ``get_current_user`` and no role check: users, user keys, the legacy
     token and dev-mode callers all get the answer an unknown org gets.
@@ -1021,7 +1028,7 @@ async def _registry_key(request: Request, org_id: str, db: AsyncSession) -> ApiK
         key_id
         and principal.get("scoped_service")
         and is_service_key(principal.get("id"), principal.get("scopes"))
-        and REGISTRY_SCOPE in (principal.get("scopes") or ())
+        and scope in (principal.get("scopes") or ())
         and principal.get("org_id") == org_id
     ):
         key = await db.get(ApiKey, key_id)
@@ -1033,7 +1040,7 @@ async def _registry_key(request: Request, org_id: str, db: AsyncSession) -> ApiK
             # org_id stays NULL: an unknown org id would break the FK
             await log_audit_event(
                 db,
-                action=ACTION_REGISTRY_READ,
+                action=action,
                 resource_type="organization",
                 details={
                     "api_key_id": key_id,
@@ -1056,7 +1063,7 @@ async def read_registry(
     """Every project of the org with its repositories. No paths, no settings."""
     # the query value is read as text and only after the caller is accepted:
     # a typed parameter would answer 422 before the uniform 404
-    key = await _registry_key(request, org_id, db)
+    key = await _service_key(request, org_id, db)
     projects = await project_store.aregistry(
         org_id, include_archived.strip().lower() in ("1", "true", "yes", "on")
     )
