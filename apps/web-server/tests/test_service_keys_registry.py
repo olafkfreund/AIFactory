@@ -126,17 +126,20 @@ def world(tmp_path, monkeypatch):
 
         return asyncio.run(go())
 
-    def mint(org: str = "org-a", who: str = "alice", **body) -> dict:
+    def mint(org: str = "org-a", who: str = "alice", *, tenant=None, **body) -> dict:
         payload = {
             "name": "cfactory",
             "scopes": ["registry:read"],
             "expires_in_days": 30,
             **body,
         }
+        headers = _bearer(create_access_token(users[who]))
+        if tenant is not None:
+            headers["X-Tenant-Id"] = tenant
         r = client.post(
             f"/api/orgs/{org}/service-keys",
             json=payload,
-            headers=_bearer(create_access_token(users[who])),
+            headers=headers,
         )
         assert r.status_code == 201, r.text
         return r.json()
@@ -256,6 +259,41 @@ def test_list_and_revoke_only_touch_service_keys(world):
         "service_key.create",
         "service_key.revoke",
     ]
+
+
+@pytest.mark.parametrize("header", [{}, {"X-Tenant-Id": " \t "}])
+def test_mint_requires_a_tenant_when_enabled(world, monkeypatch, header):
+    monkeypatch.setenv("AIFACTORY_MULTI_TENANT", "1")
+    response = world.client.post(
+        "/api/orgs/org-a/service-keys",
+        json={"name": "tenant key", "scopes": ["registry:read"], "expires_in_days": 1},
+        headers={**world.jwt("alice"), **header},
+    )
+    assert (response.status_code, response.json()) == (
+        422,
+        {"detail": "Tenant required"},
+    )
+    assert _audit_actions(world, "service_key.") == []
+
+
+def test_service_key_management_is_tenant_scoped(world, monkeypatch):
+    monkeypatch.setenv("AIFACTORY_MULTI_TENANT", "1")
+    minted = world.mint(tenant=" t1 ")
+    url = "/api/orgs/org-a/service-keys"
+    tenant_a = {**world.jwt("alice"), "X-Tenant-Id": "t1"}
+    tenant_b = {**world.jwt("alice"), "X-Tenant-Id": "t2"}
+
+    assert [k["id"] for k in world.client.get(url, headers=tenant_a).json()] == [
+        minted["id"]
+    ]
+    response = world.client.get(url, headers=tenant_b)
+    assert (response.status_code, response.json()) == (200, [])
+    response = world.client.delete(f"{url}/{minted['id']}", headers=tenant_b)
+    assert (response.status_code, response.json()) == (
+        404,
+        {"detail": "Service key not found"},
+    )
+    assert world.db(lambda s: s.get(ApiKey, minted["id"])).tenant_id == "t1"
 
 
 # -- step 5: what a service key cannot reach ----------------------------------
@@ -449,7 +487,9 @@ def test_everyone_else_gets_the_same_404(world, monkeypatch):
 
 
 def test_the_tenant_comes_from_the_key_not_from_a_header(world, monkeypatch):
-    untenanted = _bearer(world.mint()["key"])
+    monkeypatch.delenv("AIFACTORY_MULTI_TENANT", raising=False)
+    untenanted = world.mint(tenant="t1")
+    assert world.db(lambda s: s.get(ApiKey, untenanted["id"])).tenant_id is None
     monkeypatch.setenv("AIFACTORY_MULTI_TENANT", "true")
     _projects(beta="t1", alpha="t2")
     r = world.client.post(
@@ -467,7 +507,7 @@ def test_the_tenant_comes_from_the_key_not_from_a_header(world, monkeypatch):
         got = world.client.get(REGISTRY, headers=headers).json()["projects"]
         assert [p["slug"] for p in got] == ["beta"]
     # a key minted without a tenant reads nothing once tenants are on
-    r = world.client.get(REGISTRY, headers=untenanted)
+    r = world.client.get(REGISTRY, headers=_bearer(untenanted["key"]))
     assert (r.status_code, r.content) == (404, NOT_FOUND)
 
 
@@ -517,6 +557,35 @@ def test_the_conflict_report_needs_an_org_admin(world):
     r = world.client.get(url, headers=world.jwt("alice"))
     assert r.status_code == 200, r.text
     assert [(c["project_id"], c["status"]) for c in r.json()] == [("p-dup", "conflict")]
+
+
+def test_the_conflict_report_is_tenant_scoped(world, monkeypatch):
+    from server import project_registry
+
+    monkeypatch.setenv("AIFACTORY_MULTI_TENANT", "1")
+    _projects(beta="t2")
+    project_registry.save_projects(
+        {
+            "p-dup": {
+                "path": "/srv/dup",
+                "name": "dup",
+                "org_id": "org-a",
+                "tenant_id": "t1",
+                "clonedFrom": "git@github.com:owner/beta.git",
+            }
+        }
+    )
+    url = f"{REGISTRY}/conflicts"
+    tenant_a = {**world.jwt("alice"), "X-Tenant-Id": "t1"}
+    tenant_b = {**world.jwt("alice"), "X-Tenant-Id": "t2"}
+
+    response = world.client.get(url, headers=tenant_a)
+    assert response.status_code == 200
+    (conflict,) = response.json()
+    assert (conflict["project_id"], conflict["status"]) == ("p-dup", "conflict")
+    assert "tenant_id" not in conflict
+    response = world.client.get(url, headers=tenant_b)
+    assert (response.status_code, response.json()) == (200, [])
 
 
 # -- step 7: a service key reaches the registry read and nothing else ---------

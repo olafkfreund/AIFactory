@@ -1196,26 +1196,34 @@ async def aremove_repository(
 async def _registry(org_id: str, include_archived: bool) -> list[dict[str, Any]]:
     sessions = await _get_sessions()
     async with sessions() as s:
-        query = select(Project).where(Project.org_id == org_id).order_by(Project.slug)
+        query = (
+            select(Project, ProjectRepository)
+            .outerjoin(
+                ProjectRepository,
+                (ProjectRepository.project_id == Project.id)
+                & (ProjectRepository.org_id == Project.org_id),
+            )
+            .where(Project.org_id == org_id)
+            .order_by(Project.slug, *_repo_order())
+        )
         if not include_archived:
             query = query.where(Project.archived_at.is_(None))
-        rows = list((await s.execute(query)).scalars().all())
-        await _attach_repos(s, rows, org_id)
-    out = []
-    for row in rows:
-        entry = _to_dict(row)
-        out.append(
-            {
+        rows = (await s.execute(query)).all()
+    projects: dict[str, dict[str, Any]] = {}
+    for row, repo in rows:
+        if row.id not in projects:
+            projects[row.id] = {
                 "id": row.id,
                 "name": row.name,
                 "slug": row.slug,
                 "team_id": row.team_id,
                 "archived": row.archived_at is not None,
-                "tenant_id": entry.get("tenant_id"),
-                "repositories": entry["repositories"],
+                "tenant_id": _to_dict(row).get("tenant_id"),
+                "repositories": [],
             }
-        )
-    return out
+        if repo is not None:
+            projects[row.id]["repositories"].append(_repo_dict(repo))
+    return list(projects.values())
 
 
 async def aregistry(
@@ -1229,7 +1237,12 @@ async def _registry_conflicts(org_id: str) -> list[dict[str, Any]]:
     sessions = await _get_sessions()
     async with sessions() as s:
         query = (
-            select(ProjectRepository)
+            select(ProjectRepository, Project)
+            .join(
+                Project,
+                (Project.id == ProjectRepository.project_id)
+                & (Project.org_id == ProjectRepository.org_id),
+            )
             .where(
                 ProjectRepository.org_id == org_id,
                 ProjectRepository.status.in_(("conflict", "unresolved")),
@@ -1237,8 +1250,12 @@ async def _registry_conflicts(org_id: str) -> list[dict[str, Any]]:
             .order_by(ProjectRepository.project_id, *_repo_order())
         )
         return [
-            {**_repo_dict(r), "project_id": r.project_id}
-            for r in (await s.execute(query)).scalars()
+            {
+                **_repo_dict(repo),
+                "project_id": project.id,
+                "tenant_id": _to_dict(project).get("tenant_id"),
+            }
+            for repo, project in await s.execute(query)
         ]
 
 

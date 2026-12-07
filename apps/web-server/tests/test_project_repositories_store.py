@@ -14,7 +14,7 @@ from pathlib import Path
 import pytest
 from server import project_registry, project_store
 from server.repo_ref import parse_repo_ref
-from sqlalchemy import text
+from sqlalchemy import event, text
 
 R1 = "https://github.com/Owner/One.git"
 R2 = "https://github.com/Owner/Two.git"
@@ -276,6 +276,32 @@ def test_repositories_of_another_org_than_the_project_read_are_not_attached():
     _save("o", org_id="org2")
     _sql("UPDATE project_repositories SET org_id = 'org2'")
     assert _repos("a") == []
+
+
+def test_registry_reads_projects_and_repositories_in_one_select():
+    _save("beta", R1)
+    _add("beta", R2)
+    _save("alpha")
+    engine = project_store._engine.sync_engine
+    selects = []
+
+    def count_select(conn, cursor, statement, parameters, context, executemany):
+        if statement.lstrip().upper().startswith("SELECT"):
+            selects.append(statement)
+
+    event.listen(engine, "before_cursor_execute", count_select)
+    try:
+        projects = asyncio.run(project_store.aregistry("default"))
+    finally:
+        event.remove(engine, "before_cursor_execute", count_select)
+
+    assert len(selects) == 1
+    assert [p["slug"] for p in projects] == ["alpha", "beta"]
+    assert projects[0]["repositories"] == []
+    assert [r["namespace"] for r in projects[1]["repositories"]] == [
+        "Owner/One",
+        "Owner/Two",
+    ]
 
 
 def test_a_stale_project_copy_does_not_put_the_old_identity_back():

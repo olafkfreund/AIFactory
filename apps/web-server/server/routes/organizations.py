@@ -39,7 +39,9 @@ from server.services.audit_service import (
     log_audit_event,
 )
 from server.tenancy import (
+    TENANT_HEADER,
     multi_tenant_enabled,
+    project_in_tenant,
     resolve_tenant,
     tenant_matches,
 )
@@ -898,6 +900,11 @@ async def create_service_key(
 ) -> dict[str, Any]:
     """Mint a service key. The raw key is in this response and nowhere else."""
     _refuse_key_caller(request)
+    tenant_id = None
+    if multi_tenant_enabled():
+        if not request.headers.get(TENANT_HEADER, "").strip():
+            raise HTTPException(status_code=422, detail="Tenant required")
+        tenant_id = resolve_tenant(request)
     from server.routes.api_keys import (  # noqa: PLC0415 - import cycle
         KEY_PREFIX,
         _store_key_hash,
@@ -908,7 +915,7 @@ async def create_service_key(
         user_id=None,
         created_by=membership.user_id,
         org_id=org_id,
-        tenant_id=resolve_tenant(request) if multi_tenant_enabled() else None,
+        tenant_id=tenant_id,
         key_hash=_store_key_hash(raw_key),
         name=body.name,
         scopes=",".join(body.scopes),
@@ -933,12 +940,15 @@ async def create_service_key(
     return {**_service_key_view(key), "key": raw_key}
 
 
-async def _service_keys(db: AsyncSession, org_id: str) -> list[ApiKey]:
-    rows = await db.execute(
+async def _service_keys(db: AsyncSession, org_id: str, tenant_id: str) -> list[ApiKey]:
+    query = (
         select(ApiKey)
         .where(ApiKey.org_id == org_id, ApiKey.user_id.is_(None))
         .order_by(ApiKey.created_at.desc())
     )
+    if multi_tenant_enabled():
+        query = query.where(ApiKey.tenant_id == tenant_id)
+    rows = await db.execute(query)
     # ownerless keys with other scopes (such as `api`) are not service keys
     return [
         k for k in rows.scalars() if is_service_key(k.user_id, parse_scopes(k.scopes))
@@ -953,7 +963,10 @@ async def list_service_keys(
     db: AsyncSession = _DB,
 ) -> list[dict[str, Any]]:
     _refuse_key_caller(request)
-    return [_service_key_view(k) for k in await _service_keys(db, org_id)]
+    return [
+        _service_key_view(k)
+        for k in await _service_keys(db, org_id, resolve_tenant(request))
+    ]
 
 
 @router.delete(
@@ -967,7 +980,8 @@ async def revoke_service_key(
     db: AsyncSession = _DB,
 ) -> None:
     _refuse_key_caller(request)
-    key = next((k for k in await _service_keys(db, org_id) if k.id == key_id), None)
+    keys = await _service_keys(db, org_id, resolve_tenant(request))
+    key = next((k for k in keys if k.id == key_id), None)
     if key is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail="Service key not found"
@@ -1081,7 +1095,11 @@ async def read_registry(
 @router.get("/{org_id}/registry/conflicts")
 async def list_registry_conflicts(
     org_id: str,
+    request: Request,
     _membership: OrgMember = _ORG_ADMIN,
 ) -> list[dict[str, Any]]:
     """Repository rows in conflict or with an unknown provider."""
-    return await project_store.aregistry_conflicts(org_id)
+    conflicts = await project_store.aregistry_conflicts(org_id)
+    return [
+        row for row in conflicts if project_in_tenant(row.pop("tenant_id"), request)
+    ]
