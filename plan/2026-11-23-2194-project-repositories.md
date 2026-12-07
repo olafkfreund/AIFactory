@@ -827,20 +827,34 @@ R1. `tenancy.py` (after `resolve_tenant`, line 46-58): add
     R5 needs the header itself, not this fallback.
 
 R2. Tenant inside authorization, and an authorized scope snapshot (T1, T4).
-    - `routes/project_authz.py:28-37` `ProjectAccess` gains
-      `tenant_id: str | None` and `archived: bool`, read from the same
-      loaded entry as `org_id` and `team_id`.
-    - `routes/project_authz.py:165-189` `require_project_access(min_role,
-      *, tenant_scoped: bool = False)`: when `tenant_scoped`, right after
-      the `project is None` check and before `_effective_role`, a project
-      that fails `project_in_tenant` raises the identical
-      `404 Project not found`. So a foreign-tenant viewer and a
-      foreign-tenant admin both get 404, never 403. Default False keeps
-      every other route as it is (AIFactory#2314 flips them later).
+    - `routes/project_authz.py:28-37` `ProjectAccess` gains three fields
+      after `principal`, all with defaults so positional construction
+      (`tests/audit/test_task_action_audit.py:71`) keeps working:
+      `stored_team_id: str | None = None` (the entry's raw `team_id`,
+      which may be NULL; `team_id` stays the effective grant team from
+      `_team_grant`, `project_authz.py:82-88`), `tenant_id: str | None =
+      None` and `archived: bool = False`, all read from the one entry that
+      `require_project_role` loads.
+    - `routes/project_authz.py:149-195` `require_project_role(user,
+      project_id, min_role, db, *, tenant: str | None = None)`: when
+      `tenant` is given, right after the `project is None` check and
+      before `_effective_role`, a project failing
+      `tenant_matches(project.get("tenant_id"), tenant)` raises the
+      identical `404 Project not found`, from the same loaded entry (no
+      second lookup). A foreign-tenant viewer and admin both get 404,
+      never 403.
+    - `routes/project_authz.py:295-345`: `ProjectAccessChecker` takes
+      `tenant_scoped: bool = False`; `_authorize` passes
+      `tenant=resolve_tenant(request)` when it is set and multi-tenant is
+      on. `require_project_access(minimum_role, *, tenant_scoped=False)`
+      forwards it. Default False keeps every other route as it is
+      (AIFactory#2314 flips them later).
     - `routes/projects.py:1087-1089`: `_REPO_VIEWER` and `_REPO_ADMIN`
       use `tenant_scoped=True`.
     - `project_store.py`: new `ProjectScope(org_id, team_id, tenant_id)`
-      and `ProjectScopeChangedError`. `_locked_project` (958-963) takes the
+      and `ProjectScopeChangedError`; `ProjectScope.team_id` is
+      `ProjectAccess.stored_team_id`, never the effective team, so an
+      unchanged NULL-team project matches. `_locked_project` (958-963) takes the
       scope and raises `ProjectScopeChangedError` when the locked row's
       org, team or tenant differs, or the row is now archived.
       `_list_repositories` (989-1004) adds `Project.team_id` and tenant
@@ -857,7 +871,8 @@ R2. Tenant inside authorization, and an authorized scope snapshot (T1, T4).
     move, a tenant change and an archive committed after authorization
     each give 409 on a write and an empty list on the read, with no row
     changes. The tests patch the store call so the move lands between the
-    dependency and the store operation.
+    dependency and the store operation. One case uses a NULL-team project
+    under real authorization and must list and write normally.
     Traps: the 404 body must equal today's unknown-project body; the repo
     lock is always taken before the row lock (Deviations, step 3).
 
@@ -885,6 +900,15 @@ R4. Stale save and archive (T4).
     - `project_store.py:738-790` `_save`: when `_snap` holds the entry,
       parse the original `org_id`, `team_id`, `tenant_id` and archived
       state from it and pass them to `_upsert` as `loaded_scope`.
+    - `asave_projects`/`save_projects` (and `_save`) take an optional
+      `authorized: dict[str, ProjectScope]`. Every handler in
+      `routes/projects.py` that saves a project it authorized through
+      `require_project_access` (for example `update_project`, 978-1020,
+      which reloads at 984 after authorization) passes the scope built
+      from `_access`. `_upsert` checks the locked row against it as well
+      as against `loaded_scope`, so a move before the handler's reload is
+      caught too. Find the handlers with
+      `grep -n "save_projects" routes/projects.py`.
     - `project_store.py:640-652` `_upsert`: when `loaded_scope` is given
       and the locked row's org, team, tenant or archived state differs from
       it, raise `ProjectScopeChangedError` before applying any field,
@@ -895,8 +919,11 @@ R4. Stale save and archive (T4).
       `aarchive_project` take `scope: ProjectScope`; under the lock a
       mismatch or an already-archived row raises
       `ProjectScopeChangedError` and releases no claim.
-      `routes/projects.py:1050` passes the scope from `_access`; grep shows
-      no other caller of either wrapper.
+      `routes/projects.py:1050` passes the scope from `_access`.
+      `remove_project` (1026-1050) drops its post-authorization
+      `aload_projects` existence check, so an archive by another request
+      after authorization gives 409, not 404; an unknown project still gets
+      the dependency's 404.
     - Map `ProjectScopeChangedError` to `409 Project changed; retry` at
       every save and archive call in `routes/projects.py` (the sync
       `save_projects` at 1018 and the others found by
@@ -910,7 +937,12 @@ R4. Stale save and archive (T4).
     claims untouched; an archive after a team move returns 409 and
     releases no claim.
     Traps: the existing `loaded_org` test that a moved project "stays where
-    it is" now expects 409; record that test change in Deviations.
+    it is" now expects 409. Callers that need migrating:
+    `test_service_keys_registry.py:361` and `test_project_store.py:72`
+    (archive without scope), and `test_project_repositories_store.py:149-159`
+    (passes `org_id=` and expects `LookupError` on a scope mismatch: it now
+    passes `scope=` and expects `ProjectScopeChangedError`, while a missing
+    repository stays `LookupError`). Record each in Deviations.
 
 R5. Service keys in a tenant (T5), `routes/organizations.py:887-990`.
     - Mint, flag off: `tenant_id` is NULL whatever headers arrive (as now,
@@ -948,6 +980,18 @@ SQLite read transaction, so R3 now uses one statement; the stale-save
 guard only saw an org move, so R4 compares the full loaded scope; archive
 and the sync save path now map to 409; and R5 stores NULL with the flag
 off.
+
+### Plan review (revision, round 2)
+
+Codex `gpt-6-luna` round 2 confirmed R3 and R5 closed and found five more
+(all confirmed against the code and folded in above): the tenant check
+belongs in `require_project_role` (the dependency factory is at
+`project_authz.py:341`, the role check at 149); the scope must use the
+stored team, not the effective default team; metadata saves need the
+authorized scope because `update_project` reloads after authorization;
+`remove_project`'s reload turned a concurrent archive into 404; and the
+direct test callers of the changed interfaces are now listed. This is the
+last review round before owner approval (review cap).
 
 ### Tests (revision)
 
