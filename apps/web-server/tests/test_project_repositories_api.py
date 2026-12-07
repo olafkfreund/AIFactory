@@ -198,11 +198,11 @@ def test_create_with_a_taken_repository_is_refused_before_the_clone(api):  # noq
     ],
 )
 def test_authorization_is_the_same_404_and_writes_need_admin(
-    api,
+    api,  # noqa: F811
     method,
     suffix,
     multi_tenant,
-    monkeypatch,  # noqa: F811
+    monkeypatch,
 ):
     client, tmp = api
     monkeypatch.setenv("AIFACTORY_MULTI_TENANT", "1")
@@ -248,10 +248,10 @@ def test_authorization_is_the_same_404_and_writes_need_admin(
 @pytest.mark.parametrize("change", ["team", "tenant", "archive"])
 @pytest.mark.parametrize("write", [False, True])
 def test_repositories_recheck_scope_after_authorization(
-    api,
+    api,  # noqa: F811
     change,
     write,
-    monkeypatch,  # noqa: F811
+    monkeypatch,
 ):
     client, tmp = api
     monkeypatch.setenv("AIFACTORY_MULTI_TENANT", "1")

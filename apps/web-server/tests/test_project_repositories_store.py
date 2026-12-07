@@ -285,7 +285,7 @@ def test_registry_reads_projects_and_repositories_in_one_select():
     engine = project_store._engine.sync_engine
     selects = []
 
-    def count_select(conn, cursor, statement, parameters, context, executemany):
+    def count_select(_conn, _cursor, statement, *_rest):
         if statement.lstrip().upper().startswith("SELECT"):
             selects.append(statement)
 

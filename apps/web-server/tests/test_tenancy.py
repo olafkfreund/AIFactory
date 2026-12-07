@@ -244,17 +244,20 @@ def test_completion_event_tenant_optional(tmp_path):
 # --- #2194 R1: the one project/tenant comparison -----------------------------
 
 
-def test_tenant_matches_flag_off_always_true(flag_off):
+@pytest.mark.usefixtures("flag_off")
+def test_tenant_matches_flag_off_always_true():
     assert tenancy.tenant_matches("acme", "other") is True
     assert tenancy.project_in_tenant("acme", _Req({"X-Tenant-Id": "other"})) is True
 
 
-def test_tenant_matches_unstamped_project_is_default(flag_on):
+@pytest.mark.usefixtures("flag_on")
+def test_tenant_matches_unstamped_project_is_default():
     assert tenancy.tenant_matches(None, tenancy.DEFAULT_TENANT) is True
     assert tenancy.tenant_matches(None, "acme") is False
 
 
-def test_project_in_tenant_match_and_mismatch(flag_on):
+@pytest.mark.usefixtures("flag_on")
+def test_project_in_tenant_match_and_mismatch():
     assert tenancy.project_in_tenant("acme", _Req({"X-Tenant-Id": "acme"})) is True
     assert tenancy.project_in_tenant("acme", _Req({"X-Tenant-Id": "globex"})) is False
     # no header resolves to the default tenant
