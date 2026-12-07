@@ -400,6 +400,7 @@ Read in `apps/web-server/server/mcp_remote/*`, `routes/copilot_mcp.py`,
 | `AIFACTORY_MCP_LOOPBACK_URL` | `http://localhost:3101` | no | Loopback URL MCP tools call back into. |
 | `AIFACTORY_MCP_SECRET` | `""` | conditional | Shared secret for the Copilot MCP endpoint. |
 | `AIFACTORY_MCP_KEY` | `""` | no | Scoped MCP key (`acw_`) the agent HTTP client presents. |
+| `AIFACTORY_TENANT` | _(unset)_ | no | Tenant the agent HTTP client (stdio MCP) sends as `X-Tenant-Id`. Set it when the server runs with `AIFACTORY_MULTI_TENANT` and your projects are not in the default tenant; unset means the default tenant. |
 | `AIFACTORY_API_URL` | `http://localhost:3101` | no | Base URL the agent tools call the web server on. |
 | `AIFACTORY_API_TOKEN_FILE` | `~/.aifactory/.token` | no | File the agent tools read the API token from. |
 | `AIFACTORY_SPEC_DIR` | (none) | no | Spec directory the MCP server serves (`mcp_server/aifactory_server.py`). |
@@ -504,7 +505,7 @@ Read in `apps/web-server/server/tenancy.py`, `services/tenant_reconciler.py`,
 
 | Variable | Default | Required | Purpose |
 |----------|---------|----------|---------|
-| `AIFACTORY_MULTI_TENANT` | off | no | Enable multi-tenant isolation (`tenancy.py`). Precondition: the ingress must overwrite any client-sent `X-Tenant-Id` header. Every tenant check trusts it, including the tenant stamped on a new service key. Service keys minted while it was off have no tenant: once it is on they can neither read nor be listed or revoked through the API, so revoke them before turning it on. |
+| `AIFACTORY_MULTI_TENANT` | off | no | Enable multi-tenant isolation (`tenancy.py`). Precondition: the ingress must overwrite any client-sent `X-Tenant-Id` header. Every tenant check trusts it, including the tenant stamped on a new service key. Service keys minted while it was off have no tenant: once it is on they can neither read nor be listed or revoked through the API, so revoke them before turning it on. Every project route, task route, MCP tool and WebSocket answers `404 Project not found` for a project of another tenant (AIFactory#2314). |
 | `TENANT_ISOLATION_ENABLED` | off | no | Gate tenant-teardown isolation logic. |
 | `TENANT_NAMESPACE_PREFIX` | `aifactory-tenant` | no | Namespace prefix for per-tenant namespaces. |
 | `TENANT_DELETION_GRACE_DAYS` | `30` | no | Grace period before tenant deletion. |
