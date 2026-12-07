@@ -131,4 +131,5 @@ and Rollback.
 - Step 1: `_service_key` also takes the audit `action`, so a denied grants
   read is logged as `grants.read`. `openapi-optin.yaml` is added to
   `files:` (the review named only `openapi.yaml`; CI checks both).
+- Step 2: the spec's 'other tenant gives the identical 404' means a key without a tenant (flag on) gets 404; a valid key's answer is filtered to its own tenant, never chosen by a header.
 

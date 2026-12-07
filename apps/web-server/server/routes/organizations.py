@@ -15,9 +15,11 @@ Provides:
 - GET    /api/orgs/{org_id}/service-keys    - List service keys
 - DELETE /api/orgs/{org_id}/service-keys/{key_id} - Revoke a service key
 - GET    /api/orgs/{org_id}/registry        - Projects and repositories, for a service key
+- POST   /api/orgs/{org_id}/grants          - One user's project grants, for a service key
 - GET    /api/orgs/{org_id}/registry/conflicts - Repository rows an admin has to fix
 """
 
+import hashlib
 import logging
 import secrets
 from datetime import UTC, datetime, timedelta
@@ -33,6 +35,7 @@ from server import project_store
 from server.database import ApiKey
 from server.mcp_remote.auth import SERVICE_SCOPES, is_service_key, parse_scopes
 from server.services.audit_service import (
+    ACTION_GRANTS_READ,
     ACTION_REGISTRY_READ,
     ACTION_SERVICE_KEY_CREATE,
     ACTION_SERVICE_KEY_REVOKE,
@@ -51,6 +54,7 @@ from ..database import Organization, OrgMember, User
 from ..database.engine import get_db
 from ..utils.slug import slugify
 from .auth_routes import get_current_user
+from .project_authz import _team_grant
 
 logger = logging.getLogger(__name__)
 
@@ -1097,6 +1101,121 @@ async def read_registry(
     )
     await db.commit()
     return {"org_id": org_id, "projects": projects}
+
+
+class GrantsLookup(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    email: str = Field(min_length=3, max_length=320)
+
+
+@router.post(
+    "/{org_id}/grants",
+    responses={
+        422: {
+            "description": "Invalid request",
+            "content": {
+                "application/json": {
+                    "schema": {
+                        "type": "object",
+                        "properties": {"detail": {"const": "Invalid request"}},
+                        "required": ["detail"],
+                    },
+                },
+            },
+        },
+    },
+    openapi_extra={
+        "requestBody": {
+            "required": True,
+            "content": {
+                "application/json": {"schema": GrantsLookup.model_json_schema()}
+            },
+        }
+    },
+)
+async def read_grants(
+    org_id: str,
+    request: Request,
+    db: AsyncSession = _DB,
+) -> dict[str, Any]:
+    """Read one user's project roles in the service key's org and tenant."""
+    key = await _service_key(request, org_id, db, GRANTS_SCOPE, ACTION_GRANTS_READ)
+    try:
+        email = GrantsLookup.model_validate(await request.json()).email
+    except (ValueError, RecursionError):
+        await log_audit_event(
+            db,
+            org_id=org_id,
+            action=ACTION_GRANTS_READ,
+            resource_type="organization",
+            resource_id=org_id,
+            details={
+                "api_key_id": key.id,
+                "project_count": 0,
+                "org_admin": False,
+                "outcome": "invalid_request",
+            },
+        )
+        await db.commit()
+        raise HTTPException(status_code=422, detail="Invalid request") from None
+
+    membership = (
+        await db.execute(
+            select(User.id, OrgMember.role)
+            .join(OrgMember, OrgMember.user_id == User.id)
+            .where(
+                User.email == email,
+                User.is_active.is_(True),
+                OrgMember.org_id == org_id,
+            )
+        )
+    ).one_or_none()
+    org_admin = False
+    projects: list[dict[str, str]] = []
+    if membership is not None:
+        user_id, org_role = membership
+        org_admin = org_role in ("admin", "owner")
+        for project in await project_store.aregistry(org_id, include_archived=False):
+            if not tenant_matches(project["tenant_id"], key.tenant_id):
+                continue
+            role, _ = await _team_grant(
+                {"id": user_id, "org_id": org_id},
+                {"org_id": org_id, "team_id": project["team_id"]},
+                db,
+            )
+            if role is not None and _role_level(role) >= ROLE_LEVELS["viewer"]:
+                projects.append({"id": project["id"], "role": role})
+        projects.sort(key=lambda project: project["id"])
+
+    now = datetime.now(UTC).replace(tzinfo=None)
+    await db.execute(
+        update(ApiKey)
+        .where(
+            ApiKey.id == key.id,
+            or_(
+                ApiKey.last_used_at.is_(None),
+                ApiKey.last_used_at < now - timedelta(seconds=60),
+            ),
+        )
+        .values(last_used_at=now)
+    )
+    await log_audit_event(
+        db,
+        org_id=org_id,
+        action=ACTION_GRANTS_READ,
+        resource_type="organization",
+        resource_id=org_id,
+        details={
+            "api_key_id": key.id,
+            "project_count": len(projects),
+            "org_admin": org_admin,
+            "subject": hashlib.sha256(email.lower().encode()).hexdigest()[:16],
+            "outcome": "ok",
+        },
+    )
+    await db.commit()
+    return {"org_id": org_id, "org_admin": org_admin, "projects": projects}
 
 
 @router.get("/{org_id}/registry/conflicts")
