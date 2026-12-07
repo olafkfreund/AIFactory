@@ -1916,7 +1916,9 @@ async def apply_task_correction(
     fixer: Callable[[Path], Awaitable[dict[str, Any]]] | None = (
         dispatch_correction_fixer if use_job else None
     )
+    retry = False
     if request.confirm and approval_rejected(spec_dir):
+        retry = True  # #2178: a rejected-approval retry skips the stale check
         retry_fixer = fixer or _default_fixer
 
         async def retry_after_rejection(directory: Path) -> dict[str, Any]:
@@ -1935,6 +1937,7 @@ async def apply_task_correction(
         correlation_key=request.correlation_key,
         tfactory_task_id=request.tfactory_task_id,
         tested_sha=request.tested_sha,
+        retry=retry,
     )
     # A confirm=False preview and a rejected triage write nothing: not an action.
     if result.get("success") and result.get("confirm") and result.get("started"):

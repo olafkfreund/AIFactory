@@ -443,6 +443,15 @@ sends for `email_verified` (see Post-merge).
   validator rejects the reserved `.test` domain.
 - Step 3: the seeded user gets a `name`. A successful `login` builds a
   `UserResponse`, whose `name` must be a string.
+- Steps 1 and 3 follow-up: the refused-bind warning logs the first 12 hex
+  characters of the subject's SHA-256 digest. The callback test also
+  uses an email as the subject and checks that it is absent from the log.
+- Rollback follow-up: keep `test_password_login_after_bind_is_401` with
+  its direct setup of the post-bind state. After confirming the local
+  password works, set `oidc_sub` to `SUB` and `password_hash` to `""`,
+  then commit the row before asserting the next password login returns
+  401. The restored provisioner sets the subject but leaves the
+  password hash in place.
 
 ## Evidence
 

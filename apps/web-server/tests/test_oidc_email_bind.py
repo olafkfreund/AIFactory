@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -185,8 +186,11 @@ def test_concurrent_change_between_read_and_write_refuses_the_bind(
     asyncio.run(run())
 
 
+@pytest.mark.parametrize(
+    "subject", [SUB, EMAIL], ids=["opaque-subject", "email-subject"]
+)
 def test_callback_refusals_return_identical_responses(
-    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, subject: str
 ) -> None:
     monkeypatch.setattr(oidc_routes, "is_oidc_enabled", lambda: True)
     monkeypatch.setattr(
@@ -205,7 +209,7 @@ def test_callback_refusals_return_identical_responses(
         async with _session() as db:
             user_id = (await _seed_user(db, existing_sub)).id
             authorize.return_value = {
-                "userinfo": {"sub": SUB, "email": EMAIL, "email_verified": verified}
+                "userinfo": {"sub": subject, "email": EMAIL, "email_verified": verified}
             }
 
             async def override_db() -> AsyncIterator[AsyncSession]:
@@ -229,7 +233,8 @@ def test_callback_refusals_return_identical_responses(
                 record.name == oidc_routes.__name__
                 and record.levelno == logging.WARNING
                 and reason in record.getMessage()
-                and SUB in record.getMessage()
+                and f"sub_hash={hashlib.sha256(subject.encode()).hexdigest()[:12]}"
+                in record.getMessage()
                 for record in caplog.records
             )
             await _assert_only_user(db, user_id, existing_sub, LOCAL_HASH)
@@ -245,6 +250,7 @@ def test_callback_refusals_return_identical_responses(
     asyncio.run(run())
     assert caplog.records
     assert all(EMAIL not in record.getMessage() for record in caplog.records)
+    assert all(subject not in record.getMessage() for record in caplog.records)
     cache_put.assert_not_called()
 
 
@@ -262,10 +268,14 @@ def test_password_login_after_bind_is_401(monkeypatch: pytest.MonkeyPatch) -> No
 
     async def run() -> None:
         async with _session() as db:
-            await _seed_user(db, password_hash=auth_routes._hash_password(password))
+            user = await _seed_user(
+                db, password_hash=auth_routes._hash_password(password)
+            )
             body = auth_routes.LoginRequest(email=EMAIL, password=password)
             assert (await auth_routes.login(body, _conn(), db)).user.email == EMAIL
-            await jit_provision_user(db, VERIFIED)
+            user.oidc_sub = SUB
+            user.password_hash = ""
+            await db.commit()
             with pytest.raises(HTTPException) as refused:
                 await auth_routes.login(body, _conn(), db)
             assert refused.value.status_code == 401
