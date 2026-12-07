@@ -51,6 +51,26 @@ in a request, with no call-site edits.
 - **T4. Tests use the real update method** (`PUT /api/projects/{id}`,
   `routes/projects.py:976`) and check list contents, not just by-id denials.
 
+### Amendments after review round 2 (2026-12-07, manager decisions; cap reached)
+
+- **T5. Remote MCP sessions are bound to key and tenant.**
+  `mcp_remote/server.py` records `(key_id, tenant)` per SSE session
+  (`_session_keys`, lines 138-185); a message POST whose key or tenant differs
+  is rejected before dispatch.
+- **T6. The local stdio MCP client can name its tenant.**
+  `apps/backend/agents/tools_pkg/http_client.py` sends `X-Tenant-Id` from the
+  optional `AIFACTORY_TENANT` environment variable (set in the user's MCP
+  config, beside `AIFACTORY_MCP_KEY`); unset keeps today's default tenant.
+  Documented.
+- **T7. Single-tenant behaviour is unchanged.** The running-task filter in
+  `mcp_stdio/router.py:402-414` uses the tenant-filtered project ids only when
+  multi-tenant mode is on; otherwise the org filter stays.
+- **T8. Project-less terminal sessions carry a tenant.** A terminal created
+  without a project (`routes/terminal.py` `create_terminal`, legacy
+  full-access or auth-disabled callers) stores the creator's request tenant
+  on the session; attach requires the same tenant, so its creator can attach
+  and another tenant cannot.
+
 ## Alternatives rejected
 
 - **Flip `tenant_scoped` to default True.** Covers the dependencies only; the

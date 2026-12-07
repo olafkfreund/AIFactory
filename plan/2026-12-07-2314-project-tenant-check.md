@@ -18,7 +18,12 @@ files:
   - apps/web-server/server/routes/project_authz.py
   - apps/web-server/server/mcp_remote/tools.py # T1 loopback header
   - apps/web-server/server/mcp_stdio/router.py # T2 running-task filter
-  - apps/web-server/server/pty/access.py # T3
+  - apps/web-server/server/pty/access.py # T3, T8
+  - apps/web-server/server/mcp_remote/server.py # T5
+  - apps/backend/agents/tools_pkg/http_client.py # T6
+  - apps/web-server/server/routes/terminal.py # T8
+  - apps/web-server/server/pty/*.py # T8 session tenant field, if the session class lives there
+  - apps/backend/tests/**/test_http_client*.py # T6
   - apps/web-server/server/websockets/task_access.py # T3
   - apps/web-server/tests/test_project_tenant_check.py # new
   - apps/web-server/tests/conftest.py # only if a two-tenant fixture is needed
@@ -59,7 +64,13 @@ changes nothing; `tenant_scoped` stays. No call-site edits.
      current_request_tenant())` (when multi-tenant and the variable is set)
      before the full-access return and the grant loop;
      `mcp_stdio/router.py:402-414` filters running tasks by those ids, not by
-     org.
+     org, only when multi-tenant mode is on (T7).
+   - T5: `mcp_remote/server.py` binds each SSE session to `(key_id, tenant)`
+     and rejects a message POST whose key or tenant differs, before dispatch.
+   - T6: `apps/backend/agents/tools_pkg/http_client.py:158-180` adds
+     `X-Tenant-Id` from `AIFACTORY_TENANT` when set.
+   - T8: a project-less terminal session stores its creator's request tenant;
+     `pty/access.py` attach requires a matching tenant.
    - T3: `pty/access.py:33-43` and `websockets/task_access.py:22-29,137-144`:
      before the legacy/service shortcuts return true or every id, require the
      project's tenant to match the handshake tenant (look the project up in
@@ -85,6 +96,14 @@ changes nothing; `tenant_scoped` stays. No call-site edits.
      full-access token) returns only the request tenant's projects.
    - WebSocket: terminal attach and task-stream visibility with A and B
      handshakes, including the legacy full-access and service shortcuts.
+   - T5: SSE session opened with tenant A, message POST with tenant B (same
+     key) → rejected, nothing dispatched.
+   - T6: the stdio client sends `X-Tenant-Id` iff `AIFACTORY_TENANT` is set
+     (`apps/backend` test).
+   - T7: multi-tenant off, an org member without a team grant still sees the
+     same running-task ids as before.
+   - T8: project-less terminal: create then attach succeeds for the creator's
+     tenant, fails for another.
    - multi-tenant off: the same calls behave as before.
    - unit: `require_project_role` uses the context tenant only when `tenant`
      is not passed; outside a request (variable unset) no tenant check.
@@ -92,7 +111,8 @@ changes nothing; `tenant_scoped` stays. No call-site edits.
    the full web-server suite, and `scripts/cq_ratchet.py` (as CI runs it).
 
 3. Docs (manager): if a multi-tenant doc exists, one paragraph that every
-   project route is tenant-checked and answers 404 across tenants.
+   project route is tenant-checked and answers 404 across tenants, and the
+   optional `AIFACTORY_TENANT` for the stdio MCP client (T6).
    → verify by reading.
 
 ## Tests
@@ -108,7 +128,8 @@ Revert the commit. No data or schema change.
 
 Codex `gpt-6-luna` round 1 (2026-12-07): NOT READY, three P1 and one P2, all
 confirmed against the code; folded in as spec amendments T1-T4 and the
-steps above.
+steps above. Round 2: NOT READY, one P1 and three P2, confirmed; folded in
+as T5-T8 by the manager (review cap reached).
 
 ## Deviations
 
