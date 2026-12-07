@@ -26,6 +26,9 @@ files:
   - apps/frontend-web/src/components/settings/sections/ServiceKeysSettings.tsx # new
   - apps/frontend-web/src/components/settings/sections/ServiceKeysSettings.test.tsx # new
   - apps/frontend-web/src/components/settings/sections/McpApiKeysSettings.tsx # renders ServiceKeysSettings below the MCP list
+  - apps/frontend-web/src/lib/__tests__/api-adapter-repositories.test.ts # new: HTTP-boundary tests
+  - apps/frontend-web/src/components/settings/AppSettings.test.tsx # Save hidden on the Repositories tab
+  - apps/frontend-web/src/**/locales/locale-parity.test.ts # new, if no parity check exists
   - apps/frontend-web/src/**/locales/{en,fr,pt-BR}/settings.json
   - docs/**/*.md # step 4: where project repositories / service keys are documented
   - plan/2026-12-07-2194-project-repositories-frontend.md
@@ -68,7 +71,12 @@ Approved decisions:
   - `PATCH /api/projects/{id}/repositories/{repo_id}` `{role?, default_branch?, provider?}`.
   - `POST /api/projects/{id}/repositories/{repo_id}:primary` (no body).
   - `DELETE /api/projects/{id}/repositories/{repo_id}` → 204.
-  - `role` ∈ `service|lib|docs|infra`; `provider` ∈ `github|gitlab|azure_devops`.
+  - Writable `role` ∈ `service|lib|docs|infra`; writable `provider` ∈
+    `github|gitlab|azure_devops`. Rows may also carry role `primary`
+    (`project_store.py:542-545,1179`), provider `unresolved` (`repo_ref.py:71`)
+    and `defaultBranch: null`: row types include them, mutation inputs do not.
+  - Service key summaries use `key_preview`, `created_by` and snake_case
+    timestamps; the raw `key` exists only in the create response.
   - `POST /api/orgs/{org}/service-keys` `{name, scopes, expires_in_days}` →
     includes the raw `key` once; `GET` lists; `DELETE .../{key_id}` → 204.
 
@@ -77,10 +85,15 @@ Approved decisions:
 1. Plumbing: `shared/types/project.ts` `ProjectRepository` and the role,
    provider and status unions; `shared/types/ipc.ts` service-key types next
    to `ApiKeySummary` (line 161); `lib/api-adapter.ts` calls next to
-   `listApiKeys` (line 375) using its `get/post/patch/del` helpers. Read the
-   real response models in the two route files before typing them; if a
-   field differs from this plan, follow the code and record it.
-   → verify by `npm -w apps/frontend-web run typecheck`.
+   `listApiKeys` (line 375) using its `get/post/patch/del` helpers, and the
+   methods declared on the `API` interface (`shared/types/ipc.ts:191`). Read
+   the real response models in the two route files before typing them; if
+   a field differs from this plan, follow the code and record it.
+   `lib/__tests__/api-adapter-repositories.test.ts` (pattern:
+   `lib/__tests__/api-adapter-version.test.ts`) asserts at the fetch level:
+   method, exact path (one `/api`, `:primary` not `/primary`), JSON body,
+   204 handling and error wrapping for every new call.
+   → verify by `npm -w apps/frontend-web run typecheck` and that test.
 
 2. Repositories section (above). Strings in `settings.json` for en, fr and
    pt-BR (same keys in all three; English text may be reused in fr and pt-BR
