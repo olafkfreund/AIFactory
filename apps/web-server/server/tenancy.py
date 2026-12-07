@@ -58,6 +58,22 @@ def resolve_tenant(request: Any = None) -> str:
         return DEFAULT_TENANT
 
 
+def tenant_matches(project_tenant: str | None, tenant: str | None) -> bool:
+    """Whether a project stamped ``project_tenant`` belongs to ``tenant``.
+
+    An unstamped project belongs to ``DEFAULT_TENANT``. Always True when
+    multi-tenant mode is off.
+    """
+    if not multi_tenant_enabled():
+        return True
+    return (project_tenant or DEFAULT_TENANT) == tenant
+
+
+def project_in_tenant(project_tenant: str | None, request: Any) -> bool:
+    """Whether a project stamped ``project_tenant`` is in the request's tenant."""
+    return tenant_matches(project_tenant, resolve_tenant(request))
+
+
 # Returned by :func:`spec_tenant` when ``task_metadata.json`` exists but could
 # not be read or parsed (permission error, I/O error, corrupt JSON) -- fixed
 # fleet-wide, factory-gitops#13/#14-adjacent finding, generalised from #1554

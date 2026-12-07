@@ -83,8 +83,8 @@ DataClassification = Literal["public", "internal", "confidential", "regulated"]
 
 
 from ..tenancy import (
-    DEFAULT_TENANT,
     multi_tenant_enabled,
+    project_in_tenant,
     resolve_tenant,
     spec_tenant,
     stamp_spec_tenant,
@@ -513,14 +513,9 @@ async def _visible_projects(
     items = [(pid, p) for pid, p in projects.items() if pid in allowed]
     # Multi-tenancy (#925): scope to the caller's tenant when the flag is on;
     # a project with no stamp belongs to the default tenant.
-    if multi_tenant_enabled():
-        tenant = resolve_tenant(request)
-        items = [
-            (pid, p)
-            for pid, p in items
-            if (p.get("tenant_id") or DEFAULT_TENANT) == tenant
-        ]
-    return items
+    return [
+        (pid, p) for pid, p in items if project_in_tenant(p.get("tenant_id"), request)
+    ]
 
 
 @router.get("")

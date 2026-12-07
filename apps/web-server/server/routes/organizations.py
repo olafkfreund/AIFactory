@@ -38,7 +38,11 @@ from server.services.audit_service import (
     ACTION_SERVICE_KEY_REVOKE,
     log_audit_event,
 )
-from server.tenancy import DEFAULT_TENANT, multi_tenant_enabled, resolve_tenant
+from server.tenancy import (
+    multi_tenant_enabled,
+    resolve_tenant,
+    tenant_matches,
+)
 from server.utils.roles import ROLE_LEVELS, _role_level
 
 from ..database import Organization, OrgMember, User
@@ -1042,10 +1046,7 @@ async def read_registry(
     projects = await project_store.aregistry(
         org_id, include_archived.strip().lower() in ("1", "true", "yes", "on")
     )
-    if multi_tenant_enabled():
-        projects = [
-            p for p in projects if (p["tenant_id"] or DEFAULT_TENANT) == key.tenant_id
-        ]
+    projects = [p for p in projects if tenant_matches(p["tenant_id"], key.tenant_id)]
     for project in projects:
         del project["tenant_id"]
 
