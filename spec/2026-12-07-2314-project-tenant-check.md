@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 2314
 intent: intent/2026-12-07-2314-project-tenant-check.md
 ---
