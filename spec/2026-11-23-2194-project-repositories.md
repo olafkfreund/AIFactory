@@ -1,5 +1,5 @@
 ---
-status: approved
+status: draft
 issue: 2194
 intent: intent/2026-11-23-2194-project-repositories.md
 ---
@@ -338,6 +338,66 @@ full.
 - **Rollback.** A new `export-repositories` command writes the repo rows
   of active and archived projects. The order is: export, downgrade, then
   the previous release.
+
+### Amendments after the diff review (2026-12-07)
+
+The final Codex diff review of #2305 (gpt-6.2-astra, 2026-12-05) was NOT
+READY with seven tenant-isolation findings. The cause is in this spec: it
+scopes every new route by org and team (`require_project_access`,
+`require_org_role`) and never by tenant, while only the list route
+`_visible_projects` (`routes/projects.py:507-523`) applies the tenant
+filter. These rules replace the text above where they differ. With
+multi-tenant off, every tenant below is `DEFAULT_TENANT` and behaviour is
+unchanged.
+
+- **T0. One tenant rule.** A project's tenant is its registry entry's
+  `tenant_id`, else `DEFAULT_TENANT`. A request's tenant is
+  `resolve_tenant(request)`. One helper, `project_in_tenant(project,
+  request)`, in `tenancy.py`, is the only place that compares them, and
+  every check below uses it.
+- **T1. Repository routes (D4).** After `require_project_access`, all five
+  routes check T0. A project in another tenant gives the same
+  `404 Project not found` as an unknown project. The check runs before any
+  repo lookup.
+- **T2. Registry read (D6).** Projects and their repo rows come from one
+  read: one DB session and one transaction, and on Postgres
+  `REPEATABLE READ`, so a project and its repos are never from two
+  snapshots. `_registry` and `_attach_repos` do not read separately.
+- **T3. Conflicts report (D3).** `GET /api/orgs/{org_id}/registry/conflicts`
+  returns only rows whose project passes T0.
+- **T4. Writes re-check scope (D2, D4).** Every repo write and every claim
+  change re-reads the project's org, team, tenant and archive state inside
+  the per-project serialized section, and compares them with what was
+  authorized. If any changed, the write gives
+  `409 {"detail": "Project changed; retry"}` and writes nothing. This
+  covers a stale save after a scope move (it never writes into the
+  destination project) and archive releasing claims (it releases only
+  claims of the project as it is now, in the org it is in now).
+- **T5. Service keys in a tenant (D5).**
+  - Mint: when multi-tenant is on, the key's `tenant_id` is the caller's
+    tenant, and a request without an `X-Tenant-Id` header gives 422
+    instead of silently using `DEFAULT_TENANT`.
+  - List and revoke return and accept only keys whose `tenant_id` equals
+    the caller's tenant. Another tenant's key gives 404 on revoke.
+  - Trust: like every other tenant check in AIFactory, this trusts the
+    `X-Tenant-Id` header that the ingress stamps (`tenancy.py:1-10`). The
+    plan adds a test that a header the ingress did not stamp is not
+    possible in the documented deployment, or records that as a
+    precondition (open question 2).
+- **T6. Tests.** For each of T1 to T5, one test with multi-tenant on and
+  two tenants in one org: tenant B's caller gets 404 (or an empty list) for
+  tenant A's project, repos, conflicts and keys, and nothing is written.
+
+**Open questions for the owner**
+
+1. Existing single-project routes (`GET`, `PATCH`, `DELETE
+   /api/projects/{id}`) have the same missing tenant check today. The
+   default is to leave them out of this slice and open a follow-up issue
+   that applies T0 to them. The alternative is to fix them here.
+2. Key tenant source. The default is the ingress header, as the rest of
+   the app does, documented as a precondition. The alternative is a
+   server-side user-to-tenant mapping, which is its own issue and would
+   block this slice.
 
 ## Alternatives rejected
 
