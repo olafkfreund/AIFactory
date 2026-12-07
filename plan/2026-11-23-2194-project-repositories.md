@@ -23,7 +23,7 @@ tiers:
   6: "heavy — security: cross-org and cross-tenant isolation"
   7: "heavy — security: route sweep is the only check of the least-privilege invariant"
   R1: "heavy — security: the one tenant comparison every check uses (manager-executed, small)"
-  R2: "heavy — security: tenant and scope checks on the repository routes"
+  R2: "heavy — security: tenant inside authorization and a scope snapshot"
   R3: "heavy — security and concurrency: one snapshot, tenant-filtered conflicts"
   R4: "heavy — concurrency: stale save and archive after a scope move"
   R5: "heavy — security: service keys in a tenant"
@@ -826,86 +826,128 @@ R1. `tenancy.py` (after `resolve_tenant`, line 46-58): add
     Traps: `resolve_tenant` returns `DEFAULT_TENANT` for a missing header;
     R5 needs the header itself, not this fallback.
 
-R2. Repository routes and store writes (T1, T4).
-    - `routes/projects.py:1087-1215`: a dependency
-      `_repo_scope(viewer|admin)` wraps `require_project_access`, loads the
-      project's `tenant_id` and `team_id`, and raises the identical
-      `404 Project not found` when `project_in_tenant` is False, before any
-      repo lookup. All five routes use it instead of `_REPO_VIEWER` and
-      `_REPO_ADMIN`.
-    - `project_store.py:958-963` `_locked_project(s, project_id, org_id)`
-      gains keyword `team_id` and `tenant_id` and raises a new
-      `ProjectScopeChangedError` when the locked row's org, team or tenant
-      differs from them; archived stays a `LookupError`. The four write
-      functions (`aadd_repository`, `aupdate_repository`,
-      `aset_primary_repository`, `aremove_repository`) and
-      `alist_repositories` pass them through.
+R2. Tenant inside authorization, and an authorized scope snapshot (T1, T4).
+    - `routes/project_authz.py:28-37` `ProjectAccess` gains
+      `tenant_id: str | None` and `archived: bool`, read from the same
+      loaded entry as `org_id` and `team_id`.
+    - `routes/project_authz.py:165-189` `require_project_access(min_role,
+      *, tenant_scoped: bool = False)`: when `tenant_scoped`, right after
+      the `project is None` check and before `_effective_role`, a project
+      that fails `project_in_tenant` raises the identical
+      `404 Project not found`. So a foreign-tenant viewer and a
+      foreign-tenant admin both get 404, never 403. Default False keeps
+      every other route as it is (AIFactory#2314 flips them later).
+    - `routes/projects.py:1087-1089`: `_REPO_VIEWER` and `_REPO_ADMIN`
+      use `tenant_scoped=True`.
+    - `project_store.py`: new `ProjectScope(org_id, team_id, tenant_id)`
+      and `ProjectScopeChangedError`. `_locked_project` (958-963) takes the
+      scope and raises `ProjectScopeChangedError` when the locked row's
+      org, team or tenant differs, or the row is now archived.
+      `_list_repositories` (989-1004) adds `Project.team_id` and tenant
+      conditions from the scope to its one query (no lock needed: one
+      SELECT). All five repo functions take `scope=` built from
+      `ProjectAccess`, never re-read after authorization.
     - `_repo_error` (1079-1084) maps `ProjectScopeChangedError` to
       `409 Project changed; retry`; add it to `_REPO_ERRORS`.
     → verify by `pytest apps/web-server/tests/test_project_repositories_api.py
-    apps/web-server/tests/test_project_repositories_store.py -q`, with new
-    cases: tenant B gets 404 on all five routes for a tenant-A project and
-    no row changes; a team move between authorization and the locked write
-    gives 409 and no row changes.
-    Traps: the 404 body must equal today's unknown-project body; the
-    repo lock is always taken before the row lock (Deviations, step 3).
+    apps/web-server/tests/test_project_repositories_store.py
+    apps/web-server/tests/test_project_authz_route_table.py -q`, with new
+    cases: a tenant-B viewer and a tenant-B admin both get 404 (not 403)
+    on all five routes for a tenant-A project and no row changes; a team
+    move, a tenant change and an archive committed after authorization
+    each give 409 on a write and an empty list on the read, with no row
+    changes. The tests patch the store call so the move lands between the
+    dependency and the store operation.
+    Traps: the 404 body must equal today's unknown-project body; the repo
+    lock is always taken before the row lock (Deviations, step 3).
 
 R3. Registry read and conflicts report (T2, T3).
-    - `project_store.py:1164-1186` `_registry`: run the project query and
-      `_attach_repos` inside one `s.begin()`; on Postgres first execute
-      `SET TRANSACTION ISOLATION LEVEL REPEATABLE READ`. SQLite needs
-      nothing (one connection, one transaction).
+    - `project_store.py:1164-1186` `_registry`: replace the two reads
+      (project query, then `_attach_repos`) with one SELECT of `Project`
+      outer-joined to `ProjectRepository` on the project and org, ordered
+      by slug then `_repo_order()`, grouped in Python. One statement is one
+      snapshot on SQLite and Postgres alike, so no isolation-level or
+      legacy-`BEGIN` handling is needed (`project_store.py:208-219`).
     - `project_store.py:1196-1210` `_registry_conflicts`: join `Project`
       and return each row's project `tenant_id`.
     - `routes/organizations.py:1080-1087` `list_registry_conflicts`: take
       `request` and keep only rows where `project_in_tenant` holds; drop
       `tenant_id` from the response.
     → verify by `pytest apps/web-server/tests/test_service_keys_registry.py
-    apps/web-server/tests/test_project_repositories_store.py -q` and
-    `pytest tests/postgres/test_project_repositories_schema.py -q` where
-    Postgres is available, with new cases: conflicts of tenant A are not
-    listed for tenant B; a repo added between the two reads in a patched
-    `_attach_repos` is either fully present or absent.
-    Traps: `_attach_repos(s, rows, org_id)` must use the same session `s`.
+    apps/web-server/tests/test_project_repositories_store.py -q`, with new
+    cases: tenant A's conflicts are not listed for tenant B; a test asserts
+    `_registry` issues exactly one SELECT (SQLAlchemy `before_cursor_execute`
+    counter), which is what makes the result one snapshot.
+    Traps: archived filtering stays on `Project.archived_at` in the same
+    statement; a project with no repos still appears (outer join).
 
 R4. Stale save and archive (T4).
-    - `project_store.py:640-652` `_upsert`: when `moved_since_load` is
-      True, raise `ProjectScopeChangedError` instead of writing the entry
-      into the moved project. `_save` (738-790) lets it propagate after
-      rolling back; it must not enter the `IntegrityError` retry.
-    - `project_store.py:935-952` `_archive`/`aarchive_project` gain
-      keyword `org_id`, `team_id`, `tenant_id`; under the lock the row must
-      match them, else `ProjectScopeChangedError`, and no claim is released.
-      `routes/projects.py:1050` passes the authorized scope.
-    - Routes that call `asave_projects` map the error to
-      `409 Project changed; retry`.
+    - `project_store.py:738-790` `_save`: when `_snap` holds the entry,
+      parse the original `org_id`, `team_id`, `tenant_id` and archived
+      state from it and pass them to `_upsert` as `loaded_scope`.
+    - `project_store.py:640-652` `_upsert`: when `loaded_scope` is given
+      and the locked row's org, team, tenant or archived state differs from
+      it, raise `ProjectScopeChangedError` before applying any field,
+      whatever the entry requests. This replaces the `moved_since_load`
+      branch. `_save` lets it propagate; it is not an `IntegrityError`, so
+      it never enters the slug retry.
+    - `project_store.py:935-952` `_archive`, `archive_project`,
+      `aarchive_project` take `scope: ProjectScope`; under the lock a
+      mismatch or an already-archived row raises
+      `ProjectScopeChangedError` and releases no claim.
+      `routes/projects.py:1050` passes the scope from `_access`; grep shows
+      no other caller of either wrapper.
+    - Map `ProjectScopeChangedError` to `409 Project changed; retry` at
+      every save and archive call in `routes/projects.py` (the sync
+      `save_projects` at 1018 and the others found by
+      `grep -n "save_projects\|archive_project" routes/projects.py`).
     → verify by `pytest apps/web-server/tests/test_project_repositories_store.py
-    apps/web-server/tests/test_project_store.py -q`, with new cases: a save
-    from a snapshot taken before an org move writes nothing; an archive
-    after a team move releases no claim and gives 409.
+    apps/web-server/tests/test_project_store.py
+    apps/web-server/tests/test_projects_registry_api.py -q`, with new
+    cases asserting the HTTP response, not only the store exception: a
+    save from a snapshot taken before an org move, a team move, a tenant
+    change or an archive returns 409 and leaves name, settings, scope and
+    claims untouched; an archive after a team move returns 409 and
+    releases no claim.
     Traps: the existing `loaded_org` test that a moved project "stays where
-    it is" now expects the error; record that test change in Deviations.
+    it is" now expects 409; record that test change in Deviations.
 
 R5. Service keys in a tenant (T5), `routes/organizations.py:887-990`.
-    - Mint: when multi-tenant is on and the request has no non-empty
-      `X-Tenant-Id` header, `422 {"detail": "Tenant required"}`; else the
-      key's `tenant_id` is the header value.
+    - Mint, flag off: `tenant_id` is NULL whatever headers arrive (as now,
+      line 907).
+    - Mint, flag on: a missing or whitespace-only `X-Tenant-Id` header
+      gives `422 {"detail": "Tenant required"}`; else `tenant_id =
+      resolve_tenant(request)` (it strips the value).
     - `_service_keys(db, org_id)` (932-941) takes `tenant_id` and, when
       multi-tenant is on, filters `ApiKey.tenant_id == tenant_id`. List
       passes `resolve_tenant(request)`.
     - Revoke looks the key up through the same filter; another tenant's
       key gives the existing 404.
     → verify by `pytest apps/web-server/tests/test_service_keys_registry.py -q`,
-    with new cases: mint without header 422; tenant B lists none of
-    tenant A's keys and cannot revoke one (key still present).
+    with new cases: flag on, mint without header or with a blank one gives
+    422; flag off, mint with a header stores NULL, and after enabling the
+    flag that key's registry read gives 404; tenant B lists none of tenant
+    A's keys and cannot revoke one (key still present).
     Traps: `resolve_tenant` defaults a missing header to `DEFAULT_TENANT`;
-    read the header directly for the mint check.
+    read the header directly for the 422 check.
 
 R6. `docs/docs/environment-reference.md:507`: extend the
     `AIFACTORY_MULTI_TENANT` row: when on, the ingress must overwrite any
     client-sent `X-Tenant-Id` header; every tenant check, including
     service-key minting, trusts it. → verify by reading the rendered row.
     Traps: none.
+
+### Plan review (revision, round 1)
+
+Codex `gpt-6-luna` (read-only, 2026-12-07) rated the first draft NOT READY.
+All six findings were confirmed against the code and are folded into
+R2-R5: a foreign-tenant viewer got 403 before any tenant check
+(`project_authz.py:174-187`); `ProjectAccess` carried no tenant, so the
+scope was re-read after authorization; `s.begin()` does not start a
+SQLite read transaction, so R3 now uses one statement; the stale-save
+guard only saw an org move, so R4 compares the full loaded scope; archive
+and the sync save path now map to 409; and R5 stores NULL with the flag
+off.
 
 ### Tests (revision)
 
