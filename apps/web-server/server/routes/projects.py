@@ -929,6 +929,8 @@ async def add_project(  # noqa: PLR0912, PLR0915 - one flow: clone or local, the
     projects[project_id] = project_data
     try:
         await asave_projects(projects, strict_repo_claim=True)
+    except ProjectScopeChangedError as e:
+        raise _project_changed() from e
     except SlugConflictError as e:
         raise _slug_error(e) from e
     except RepoClaimConflictError as e:
@@ -980,10 +982,7 @@ async def update_project(
     """Update a project's metadata."""
     projects = load_projects()
     if not _still_in_org(projects, project_id, _access):
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Project not found",
-        )
+        raise _project_changed()
 
     # Update fields
     project_data = projects[project_id]
@@ -1012,7 +1011,9 @@ async def update_project(
 
     projects[project_id] = project_data
     try:
-        save_projects(projects)
+        save_projects(projects, authorized={project_id: _project_scope(_access)})
+    except ProjectScopeChangedError as e:
+        raise _project_changed() from e
     except SlugConflictError as e:
         raise _slug_error(e) from e
 
@@ -1025,13 +1026,6 @@ async def remove_project(
     _access: ProjectAccess = Depends(require_project_access("admin")),
 ):
     """Archive a project: it leaves every list and lookup, files and history stay."""
-    projects = await aload_projects()
-    if project_id not in projects:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Project not found",
-        )
-
     from server.services.agent_service import get_agent_service  # noqa: PLC0415
 
     running = [
@@ -1044,7 +1038,10 @@ async def remove_project(
             status_code=status.HTTP_409_CONFLICT,
             detail=f"Project has {len(running)} running task(s); stop them first",
         )
-    await aarchive_project(project_id)
+    try:
+        await aarchive_project(project_id, scope=_project_scope(_access))
+    except ProjectScopeChangedError as e:
+        raise _project_changed() from e
 
 
 # --------------------------------------------------------------------------
@@ -1073,9 +1070,13 @@ class RepositoryUpdate(BaseModel):
     provider: _Provider | None = None
 
 
+def _project_changed() -> HTTPException:
+    return HTTPException(status.HTTP_409_CONFLICT, detail="Project changed; retry")
+
+
 def _repo_error(exc: Exception) -> HTTPException:
     if isinstance(exc, ProjectScopeChangedError):
-        return HTTPException(status.HTTP_409_CONFLICT, detail="Project changed; retry")
+        return _project_changed()
     if isinstance(exc, RepoClaimConflictError):
         return HTTPException(status.HTTP_409_CONFLICT, detail=_REPO_TAKEN)
     if isinstance(exc, RepoRuleError):
@@ -1094,7 +1095,9 @@ _REPO_ADMIN = Depends(require_project_access("admin", tenant_scoped=True))
 
 
 def _project_scope(access: ProjectAccess) -> ProjectScope:
-    return ProjectScope(access.org_id, access.stored_team_id, access.tenant_id)
+    return ProjectScope(
+        access.org_id, access.stored_team_id, access.tenant_id, access.archived
+    )
 
 
 def _human_id(principal: dict[str, object]) -> str | None:
@@ -1266,6 +1269,8 @@ async def initialize_project(
 
         # Return nested format expected by frontend
         return {"success": True, "data": {"success": True}}
+    except ProjectScopeChangedError as e:
+        raise _project_changed() from e
     except Exception as e:
         return {
             "success": False,
@@ -1461,6 +1466,8 @@ async def update_project_settings(
 
         return {"success": True, "message": "Project settings updated successfully"}
 
+    except ProjectScopeChangedError as e:
+        raise _project_changed() from e
     except HTTPException:
         raise
     except Exception as e:

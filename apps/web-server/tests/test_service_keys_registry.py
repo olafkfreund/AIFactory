@@ -396,7 +396,9 @@ def _projects(**tenants) -> None:
             ),
         }
     )
-    project_store.archive_project("p-gone")
+    gone = project_registry.load_projects()["p-gone"]
+    scope = project_store.ProjectScope(gone["org_id"], gone["team_id"], None)
+    project_store.archive_project("p-gone", scope=scope)
 
 
 def test_a_service_key_reads_the_registry_of_its_org(world):

@@ -188,7 +188,7 @@ def test_update_sets_provider_and_wrong_org_changes_nothing():
 def test_archive_releases_and_reactivation_restores(tmp_path):
     a = _save("a", R1)
     scope = _scope("a")
-    project_store.archive_project("a")
+    project_store.archive_project("a", scope=scope)
     assert not _claimed(R1)
     assert asyncio.run(project_store.alist_repositories("a", scope=scope)) == []
     with pytest.raises(project_store.ProjectScopeChangedError):
@@ -201,7 +201,7 @@ def test_archive_releases_and_reactivation_restores(tmp_path):
 def test_reactivation_with_the_primary_taken_promotes_the_next_repo(tmp_path):
     a = _save("a", R1)
     _add("a", R2)
-    project_store.archive_project("a")
+    project_store.archive_project("a", scope=_scope("a"))
     b = _save("b", R1)
     assert b["repositories"][0]["status"] == "ok"
     _import(tmp_path, {"a": a, "b": b})
@@ -219,7 +219,7 @@ def test_reactivation_with_the_primary_taken_promotes_the_next_repo(tmp_path):
 
 def test_reactivation_with_every_repo_taken_leaves_no_primary(tmp_path):
     a = _save("a", R1)
-    project_store.archive_project("a")
+    project_store.archive_project("a", scope=_scope("a"))
     b = _save("b", R1)
     _import(tmp_path, {"a": a, "b": b})
     got = project_registry.load_projects()["a"]
@@ -251,8 +251,7 @@ def test_moving_a_project_to_another_org_moves_its_claims():
     assert not _claimed(R1) and _claimed(R1, "org2")
 
 
-def test_a_stale_project_copy_does_not_move_the_project_back():
-    """A save that did not ask for an org change keeps the org the project has now."""
+def test_a_stale_project_copy_is_rejected_after_an_org_move():
     _save("a", R1)
     stale = project_registry.load_projects()
     moved = project_registry.load_projects()
@@ -261,9 +260,10 @@ def test_a_stale_project_copy_does_not_move_the_project_back():
     _add("a", R2)
 
     stale["a"]["name"] = "renamed"
-    project_registry.save_projects(stale)
+    with pytest.raises(project_store.ProjectScopeChangedError):
+        project_registry.save_projects(stale)
     got = project_registry.load_projects()["a"]
-    assert (got["name"], got["org_id"]) == ("renamed", "org2")
+    assert (got["name"], got["org_id"]) == ("a", "org2")
     assert got["team_id"] == moved["a"]["team_id"]
     assert _claimed(R1, "org2") and _claimed(R2, "org2")
     assert not _claimed(R1) and not _claimed(R2)
@@ -341,7 +341,7 @@ def test_backfill_oldest_wins_and_runs_once(monkeypatch):
     _save("plain")
     _save("selfhosted", repo_identity="git.example.com/o/r")
     _save("bad", R2)
-    project_store.archive_project("gone")
+    project_store.archive_project("gone", scope=_scope("gone"))
     _unbackfill()
     _sql("UPDATE projects SET created_at = '2020-01-01' WHERE id IN ('old', 'gone')")
 
@@ -459,7 +459,7 @@ def test_repositories_stay_out_of_the_settings_blob_and_exports(tmp_path):
     blob = _sql("SELECT settings_json FROM projects WHERE id = 'a'")[0][0]
     assert "repositories" not in json.loads(blob)
 
-    project_store.archive_project("b")
+    project_store.archive_project("b", scope=_scope("b"))
     out = tmp_path / "projects.json"
     project_store.export_projects_json(out)
     exported = json.loads(out.read_text())

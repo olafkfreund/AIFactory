@@ -5,6 +5,8 @@
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import pytest
 from server import project_store
 from server.database.models import OrgMember, Project, Team, User
@@ -60,6 +62,22 @@ def _repo_rows(project_id: str) -> list[tuple]:
         return [tuple(r) for r in rows]
 
     return _store(work)
+
+
+def _scope(project) -> project_store.ProjectScope:
+    return project_store.ProjectScope(
+        project["org_id"], project["team_id"], project.get("tenant_id")
+    )
+
+
+def _move_team(pid):
+    async def work(s):
+        s.add(Team(id="team-other", org_id="org-a", name="Other", slug="other"))
+        await s.flush()
+        row = await s.get(Project, pid)
+        row.team_id = "team-other"
+
+    _store(work)
 
 
 def test_repository_operations_errors_and_audit(api):  # noqa: F811
@@ -243,25 +261,21 @@ def test_repositories_recheck_scope_after_authorization(
     added = client.post(base, json={"url": R1}, headers=headers)
     assert added.status_code == 201, added.text
 
-    async def move_team(s):
-        s.add(Team(id="team-other", org_id="org-a", name="Other", slug="other"))
-        await s.flush()
-        row = await s.get(Project, pid)
-        row.team_id = "team-other"
-
     operation = "aadd_repository" if write else "alist_repositories"
     real = getattr(projects_mod, operation)
     after_change = []
 
     async def change_then_call(*args, **kwargs):
         if change == "team":
-            _store(move_team)
+            _move_team(pid)
         elif change == "tenant":
             projects = project_store.load_projects()
             projects[pid]["tenant_id"] = "tenant-b"
             project_store.save_projects(projects)
         else:
-            archived = await project_store.aarchive_project(pid)
+            archived = await project_store.aarchive_project(
+                pid, scope=_scope(project_store.get_project(pid))
+            )
             assert archived
         after_change.extend(_repo_rows(pid))
         return await real(*args, **kwargs)
@@ -279,6 +293,85 @@ def test_repositories_recheck_scope_after_authorization(
     assert len(after_change) == 1
     assert _repo_rows(pid) == after_change
     assert len(_audits()) == 1
+
+
+@pytest.mark.parametrize("change", ["org", "team", "tenant", "archive"])
+@pytest.mark.parametrize("stale_snapshot", [True, False])
+def test_metadata_save_rejects_scope_changes(api, change, stale_snapshot, monkeypatch):  # noqa: F811
+    client, tmp = api
+    monkeypatch.setenv("AIFACTORY_MULTI_TENANT", "1")
+    headers = ALICE | {"X-Tenant-Id": "tenant-a"}
+    pid = _project(client, tmp, "app", headers=headers)
+    base = f"/api/projects/{pid}"
+    added = client.post(f"{base}/repositories", json={"url": R1}, headers=headers)
+    assert added.status_code == 201, added.text
+    initial = project_store.load_projects()
+    initial[pid]["settings"] = {"model": "original"}
+    project_store.save_projects(initial)
+    after_change = []
+
+    def change_then_load():
+        snapshot = project_store.load_projects()
+        if change == "team":
+            _move_team(pid)
+        elif change == "archive":
+            project_store.archive_project(pid, scope=_scope(snapshot[pid]))
+        else:
+            current = project_store.load_projects()
+            if change == "org":
+                current[pid].update(org_id="org-b", team_id="team-b")
+            else:
+                current[pid]["tenant_id"] = "tenant-b"
+            project_store.save_projects(current)
+        after_change.append(
+            (project_store.get_project(pid, include_archived=True), _repo_rows(pid))
+        )
+        return snapshot if stale_snapshot else project_store.load_projects()
+
+    monkeypatch.setattr(projects_mod, "load_projects", change_then_load)
+    response = client.put(base, json={"name": "renamed"}, headers=headers)
+    assert (response.status_code, response.json()) == (
+        409,
+        {"detail": "Project changed; retry"},
+    )
+    assert (project_store.get_project(pid, include_archived=True), _repo_rows(pid)) == (
+        after_change[0]
+    )
+    assert (project_store.get_project(pid) is None) == (change == "archive")
+
+
+@pytest.mark.parametrize("change", ["team", "archive"])
+def test_project_archive_rejects_scope_changes(api, change, monkeypatch):  # noqa: F811
+    client, tmp = api
+    monkeypatch.setenv("AIFACTORY_MULTI_TENANT", "1")
+    headers = ALICE | {"X-Tenant-Id": "tenant-a"}
+    pid = _project(client, tmp, "app", headers=headers)
+    base = f"/api/projects/{pid}"
+    added = client.post(f"{base}/repositories", json={"url": R1}, headers=headers)
+    assert added.status_code == 201, added.text
+    after_change = []
+
+    def change_before_archive():
+        if change == "team":
+            _move_team(pid)
+        else:
+            project_store.archive_project(
+                pid, scope=_scope(project_store.get_project(pid))
+            )
+        after_change.extend(_repo_rows(pid))
+        return []
+
+    monkeypatch.setattr(
+        "server.services.agent_service.get_agent_service",
+        lambda: SimpleNamespace(get_running_task_ids=change_before_archive),
+    )
+    response = client.delete(base, headers=headers)
+    assert (response.status_code, response.json()) == (
+        409,
+        {"detail": "Project changed; retry"},
+    )
+    assert _repo_rows(pid) == after_change
+    assert (project_store.get_project(pid) is None) == (change == "archive")
 
 
 def test_a_null_team_project_uses_the_default_team_grant(api, monkeypatch):  # noqa: F811
@@ -317,8 +410,10 @@ def test_a_project_moved_to_another_org_after_the_access_check_is_not_shown(
         return projects
 
     monkeypatch.setattr(projects_mod, "load_projects", moved)
-    for call in (
-        client.get(f"/api/projects/{pid}", headers=ALICE),
-        client.put(f"/api/projects/{pid}", json={"name": "x"}, headers=ALICE),
-    ):
-        assert (call.status_code, call.json()["detail"]) == (404, "Project not found")
+    read = client.get(f"/api/projects/{pid}", headers=ALICE)
+    assert (read.status_code, read.json()) == (404, {"detail": "Project not found"})
+    write = client.put(f"/api/projects/{pid}", json={"name": "x"}, headers=ALICE)
+    assert (write.status_code, write.json()) == (
+        409,
+        {"detail": "Project changed; retry"},
+    )

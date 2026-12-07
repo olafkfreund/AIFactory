@@ -1016,6 +1016,18 @@ Revert the R commits; no schema change is involved.
   because R2 changes that argument. The tenant stamp is read from
   `settings_json` with `json_extract` on SQLite and a JSON cast on
   Postgres in `_list_repositories`.
+- Step R4: by manager decision, only the metadata PUT supplies an authorized
+  scope to the save. Settings and initialization map stale registry saves to
+  409, with their earlier settings-store and filesystem writes deferred to
+  AIFactory#2314.
+- Step R4: migrated archive callers in `test_service_keys_registry.py`,
+  `test_project_store.py`, `test_project_repositories_store.py` and
+  `test_project_repositories_api.py` to pass the stored scope. The
+  manager-authorized direct DELETE call in `test_e2e_workflows.py` now
+  supplies `ProjectAccess`. The old stale-org save test now expects
+  `ProjectScopeChangedError`. The existing org-move API case keeps the
+  read's 404 and expects 409 for the metadata write, as do the new stale
+  write cases.
 
 - Step 1: `ssh.dev.azure.com` gives instance `dev.azure.com` (the plan
   only named the provider and the `v3/` prefix), so the SSH and HTTPS forms

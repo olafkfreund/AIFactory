@@ -144,7 +144,10 @@ def resolve_project_id(project_id: str) -> str | None:
 
 
 def save_projects(
-    projects: dict[str, dict[str, Any]], *, strict_repo_claim: bool = False
+    projects: dict[str, dict[str, Any]],
+    *,
+    strict_repo_claim: bool = False,
+    authorized: dict[str, project_store.ProjectScope] | None = None,
 ) -> None:
     """Upsert the entries changed since :func:`load_projects` returned them.
 
@@ -155,10 +158,17 @@ def save_projects(
     (see ``project_authz``: ``org_id is None`` -> 403). Never removes a
     project: use ``project_store.archive_project``.
     """
-    project_store.save_projects(projects, strict_repo_claim=strict_repo_claim)
+    project_store.save_projects(
+        projects, strict_repo_claim=strict_repo_claim, authorized=authorized
+    )
 
 
 async def asave_projects(
-    projects: dict[str, dict[str, Any]], *, strict_repo_claim: bool = False
+    projects: dict[str, dict[str, Any]],
+    *,
+    strict_repo_claim: bool = False,
+    authorized: dict[str, project_store.ProjectScope] | None = None,
 ) -> None:
-    await project_store.asave_projects(projects, strict_repo_claim=strict_repo_claim)
+    await project_store.asave_projects(
+        projects, strict_repo_claim=strict_repo_claim, authorized=authorized
+    )

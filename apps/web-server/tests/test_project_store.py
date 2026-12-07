@@ -69,7 +69,9 @@ def test_save_is_upsert_only_and_archive_hides_but_reserves_slug():
         {"a": project_registry.load_projects()["a"]}
     )  # partial dict: b survives
     assert set(project_registry.load_projects()) == {"a", "b"}
-    assert project_store.archive_project("b") is True
+    beta = project_registry.load_projects()["b"]
+    scope = project_store.ProjectScope(beta["org_id"], beta["team_id"], None)
+    assert project_store.archive_project("b", scope=scope) is True
     assert set(project_registry.load_projects()) == {"a"}
     assert project_store.get_project("b") is None
     assert project_store.get_project("b", include_archived=True)["slug"] == "beta"
@@ -222,7 +224,13 @@ def test_slug_collision_on_commit_is_rederived_not_treated_as_requested(monkeypa
 
 def test_overwrite_import_reactivates_an_archived_project(tmp_path):
     project_registry.save_projects({"a": _entry("/tmp/a", "alpha")})
-    project_store.archive_project("a")
+    entry = project_registry.load_projects()["a"]
+    project_store.archive_project(
+        "a",
+        scope=project_store.ProjectScope(
+            entry["org_id"], entry["team_id"], entry.get("tenant_id")
+        ),
+    )
     out = tmp_path / "snap.json"
     out.write_text(json.dumps({"a": _entry("/tmp/a", "alpha")}))
     assert project_store.import_projects_json(out, overwrite=True) == 1

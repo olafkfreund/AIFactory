@@ -100,6 +100,7 @@ class ProjectScope:
     org_id: str
     team_id: str | None
     tenant_id: str | None
+    archived: bool = False
 
 
 class ProjectScopeChangedError(ValueError):
@@ -319,7 +320,7 @@ async def _attach_repos(
 class _Projects(dict[str, dict[str, Any]]):
     """``load_projects()`` result: remembers what it loaded so saves can diff."""
 
-    _snap: dict[str, str]
+    _snap: dict[str, tuple[str, bool]]
 
 
 def _wrap(rows: list[Project]) -> _Projects:
@@ -327,7 +328,7 @@ def _wrap(rows: list[Project]) -> _Projects:
     out._snap = {}
     for row in rows:
         out[row.id] = _to_dict(row)
-        out._snap[row.id] = _dump(out[row.id])
+        out._snap[row.id] = (_dump(out[row.id]), row.archived_at is not None)
     return out
 
 
@@ -631,6 +632,15 @@ async def _reclaim(s: AsyncSession, project: Project, source: str) -> None:
         await s.flush()
 
 
+def _row_scope(row: Project) -> ProjectScope:
+    return ProjectScope(
+        row.org_id,
+        row.team_id,
+        _to_dict(row).get("tenant_id"),
+        row.archived_at is not None,
+    )
+
+
 async def _upsert(  # noqa: PLR0912, PLR0913, PLR0915 - one flow: identity, row, then repos
     s: AsyncSession,
     pid: str,
@@ -639,29 +649,22 @@ async def _upsert(  # noqa: PLR0912, PLR0913, PLR0915 - one flow: identity, row,
     reactivate: bool = False,
     strict_repo_claim: bool = False,
     source: str = "create",
-    loaded_org: str | None = None,
+    loaded_scope: ProjectScope | None = None,
+    authorized_scope: ProjectScope | None = None,
 ) -> None:
-    """Insert or update one project; writes identity values back into ``entry``.
-
-    ``loaded_org`` is the org the caller loaded the project with. An entry
-    that still carries it did not ask for an org change, so a project moved
-    since then stays where it is (and keeps its team and its repo claims).
-    """
+    """Insert or update one project; writes identity values back into ``entry``."""
     row = await _lock_project(s, pid)
+    if loaded_scope is not None or authorized_scope is not None:
+        current_scope = _row_scope(row) if row is not None else None
+        if any(
+            scope is not None and scope != current_scope
+            for scope in (loaded_scope, authorized_scope)
+        ):
+            raise ProjectScopeChangedError(pid)
     new = row is None
     old_org = row.org_id if row else None
     was_archived = row is not None and row.archived_at is not None
     org_id = entry.get("org_id") or (row.org_id if row else None) or DEFAULT_ORG_ID
-    current_team: str | None = None
-    moved_since_load = False
-    if (
-        row is not None
-        and loaded_org is not None
-        and org_id == loaded_org
-        and row.org_id != loaded_org
-    ):
-        moved_since_load = True
-        org_id, current_team = row.org_id, row.team_id
     await _ensure_org(s, org_id)
 
     wanted = entry.get("slug")
@@ -705,8 +708,6 @@ async def _upsert(  # noqa: PLR0912, PLR0913, PLR0915 - one flow: identity, row,
     if repo and len(repo) > _REPO_IDENTITY_MAX:
         repo = None  # wider than the column: no identity rather than a failed save
     team_id = entry.get("team_id") or (row.team_id if row else None)
-    if moved_since_load:
-        team_id = current_team  # the entry's team belongs to the org it left
     # an exported id may name a team that no longer exists (schema rollback)
     if not team_id or await s.get(Team, team_id) is None:
         team_id = await _default_team(s, org_id)
@@ -748,11 +749,14 @@ async def _upsert(  # noqa: PLR0912, PLR0913, PLR0915 - one flow: identity, row,
 
 
 async def _save(
-    projects: dict[str, dict[str, Any]], *, strict_repo_claim: bool = False
+    projects: dict[str, dict[str, Any]],
+    *,
+    strict_repo_claim: bool = False,
+    authorized: dict[str, ProjectScope] | None = None,
 ) -> None:
     await _import_pending()
     sessions = await _get_sessions()
-    snap = getattr(projects, "_snap", None)
+    snap = projects._snap if isinstance(projects, _Projects) else None
     # identity values are written back into the entries; a retry must derive them
     # again (the rolled-back team row, a taken slug), not treat them as requested
     original = {
@@ -766,13 +770,19 @@ async def _save(
                 for pid, entry in projects.items():
                     if not isinstance(entry, dict):
                         continue
-                    loaded_org = None
-                    if snap is not None:
-                        if snap.get(pid) == _dump(entry):
+                    loaded_scope = None
+                    if snap is not None and pid in snap:
+                        saved, archived = snap[pid]
+                        if saved == _dump(entry):
                             continue
-                        if pid in snap:
-                            loaded_org = json.loads(snap[pid]).get("org_id")
-                    else:
+                        previous = json.loads(saved)
+                        loaded_scope = ProjectScope(
+                            previous["org_id"],
+                            previous["team_id"],
+                            previous.get("tenant_id"),
+                            archived,
+                        )
+                    elif snap is None:
                         row = await s.get(Project, pid)
                         # repo rows are not saved from here: leave them out
                         if row is not None and _dump(
@@ -784,7 +794,8 @@ async def _save(
                         pid,
                         entry,
                         strict_repo_claim=strict_repo_claim,
-                        loaded_org=loaded_org,
+                        loaded_scope=loaded_scope,
+                        authorized_scope=authorized.get(pid) if authorized else None,
                     )
             return
         except IntegrityError:
@@ -932,36 +943,44 @@ async def aload_projects() -> dict[str, dict[str, Any]]:
 
 
 def save_projects(
-    projects: dict[str, dict[str, Any]], *, strict_repo_claim: bool = False
+    projects: dict[str, dict[str, Any]],
+    *,
+    strict_repo_claim: bool = False,
+    authorized: dict[str, ProjectScope] | None = None,
 ) -> None:
     """Upsert the entries changed since they were loaded. Never removes."""
-    _run(_save(projects, strict_repo_claim=strict_repo_claim))
+    _run(_save(projects, strict_repo_claim=strict_repo_claim, authorized=authorized))
 
 
 async def asave_projects(
-    projects: dict[str, dict[str, Any]], *, strict_repo_claim: bool = False
+    projects: dict[str, dict[str, Any]],
+    *,
+    strict_repo_claim: bool = False,
+    authorized: dict[str, ProjectScope] | None = None,
 ) -> None:
-    await _arun(_save(projects, strict_repo_claim=strict_repo_claim))
+    await _arun(
+        _save(projects, strict_repo_claim=strict_repo_claim, authorized=authorized)
+    )
 
 
-async def _archive(project_id: str) -> bool:
+async def _archive(project_id: str, scope: ProjectScope) -> bool:
     sessions = await _get_sessions()
     async with _repo_lock(), sessions() as s, s.begin():
         row = await _lock_project(s, project_id)
-        if row is None or row.archived_at is not None:
-            return False
+        if row is None or row.archived_at is not None or _row_scope(row) != scope:
+            raise ProjectScopeChangedError(project_id)
         row.archived_at = _now()
         await _release_claims(s, project_id)
         return True
 
 
-def archive_project(project_id: str) -> bool:
+def archive_project(project_id: str, *, scope: ProjectScope) -> bool:
     """Hide a project from every list and lookup. Row, id and slug stay."""
-    return _run(_archive(project_id))
+    return _run(_archive(project_id, scope))
 
 
-async def aarchive_project(project_id: str) -> bool:
-    return await _arun(_archive(project_id))
+async def aarchive_project(project_id: str, *, scope: ProjectScope) -> bool:
+    return await _arun(_archive(project_id, scope))
 
 
 # -- repositories: every change is one transaction on the store's loop --------
