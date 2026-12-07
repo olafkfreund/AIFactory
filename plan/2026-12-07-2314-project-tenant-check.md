@@ -147,3 +147,5 @@ Step 2 (T6): the stdio client test lives at `tests/test_mcp_http_client_tenant.p
 
 Diff review round 1: events WebSocket, rmux console sessions and the SSE mismatch message were also tenant-checked (outside T1-T8; manager decision, intent covers every project authorization).
 This includes the tenant stamp in `apps/web-server/server/rmux/session.py` and the existing routing test updates in `tests/test_ws_org_routing.py`.
+
+Diff review round 2 (P2): the events WebSocket caches a project's org and tenant together under the existing 30 s TTL instead of reading the registry for every event (manager); regression test in `tests/test_ws_org_routing.py`.

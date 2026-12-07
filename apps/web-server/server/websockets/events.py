@@ -44,7 +44,7 @@ logger = logging.getLogger(__name__)
 SERVICE_ONLY_ORG = ""
 _ORG_CACHE_SECONDS = 30.0
 _KEY_RECHECK_SECONDS = 300
-_org_cache: dict[str, tuple[float, str | None]] = {}
+_org_cache: dict[str, tuple[float, str | None, bool, str | None]] = {}
 
 router = APIRouter()
 
@@ -108,14 +108,20 @@ def _event_org(payload: dict[str, Any]) -> str | None:
             return None
         now = time.monotonic()
         cached = _org_cache.get(pid)
-        # A cached org can be stale briefly. A tenant stamp must be current.
-        if not stamp_tenant and cached and now - cached[0] < _ORG_CACHE_SECONDS:
-            return cached[1]
-        project = load_projects().get(pid)
-        if stamp_tenant and project is not None:
-            payload[event_bus.PROJECT_TENANT_FIELD] = project.get("tenant_id")
-        org = (project or {}).get("org_id") or None
-        _org_cache[pid] = (now, org)
+        # A project's org and tenant may be up to 30 s stale here; delivery
+        # re-checks the receiver's project role, and a tenant rarely changes.
+        if cached is None or now - cached[0] >= _ORG_CACHE_SECONDS:
+            project = load_projects().get(pid)
+            cached = (
+                now,
+                (project or {}).get("org_id") or None,
+                project is not None,
+                (project or {}).get("tenant_id"),
+            )
+            _org_cache[pid] = cached
+        _, org, found, tenant = cached
+        if stamp_tenant and found:
+            payload[event_bus.PROJECT_TENANT_FIELD] = tenant
         return org
     except Exception:  # noqa: BLE001 - unreadable registry must fail closed
         return None

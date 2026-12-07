@@ -229,6 +229,26 @@ def test_event_org_caches_none_and_reassignment(monkeypatch):
     assert events._event_org({"projectId": "p"}) == "B"
 
 
+def test_event_tenant_stamp_is_cached_in_multi_tenant_mode(monkeypatch):
+    # One registry read per project per TTL even with tenant stamping (AIF#2314):
+    # insights streams emit one event per token.
+    events._org_cache.clear()
+    now = [10.0]
+    reads = []
+    projects = {"p": {"org_id": "A", "tenant_id": "t1"}}
+    monkeypatch.setattr(events, "multi_tenant_enabled", lambda: True)
+    monkeypatch.setattr(events.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(events, "load_projects", lambda: reads.append(1) or projects)
+    stamped = [{"projectId": "p"} for _ in range(3)]
+    orgs = [events._event_org(payload) for payload in stamped]
+    assert orgs == ["A", "A", "A"]
+    assert [p[event_bus.PROJECT_TENANT_FIELD] for p in stamped] == ["t1"] * 3
+    assert len(reads) == 1
+    missing = {"projectId": "gone"}
+    assert events._event_org(missing) is None
+    assert event_bus.PROJECT_TENANT_FIELD not in missing
+
+
 @pytest.mark.parametrize("validator", [None, RuntimeError("validator failed")])
 def test_key_revocation_closes_socket(sockets, monkeypatch, validator):
     client, _memberships, _sent = sockets
