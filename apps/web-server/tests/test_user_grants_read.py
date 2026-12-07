@@ -7,8 +7,10 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+from collections.abc import Callable
 from datetime import timedelta
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
@@ -52,7 +54,7 @@ def world(tmp_path, monkeypatch):
     sessions = async_sessionmaker(engine, expire_on_commit=False)
     users = {}
 
-    async def seed():
+    async def seed() -> None:
         async with engine.begin() as conn:
             await conn.run_sync(Base.metadata.create_all)
         async with sessions() as s:
@@ -109,8 +111,8 @@ def world(tmp_path, monkeypatch):
     app = create_app()
     client = TestClient(app, raise_server_exceptions=False)
 
-    def db(work):
-        async def go():
+    def db(work: Callable[[Any], Any]) -> Any:
+        async def go() -> Any:
             async with sessions() as s:
                 result = await work(s)
                 await s.commit()
@@ -118,7 +120,13 @@ def world(tmp_path, monkeypatch):
 
         return asyncio.run(go())
 
-    def mint(org: str = "org-a", who: str = "alice", *, tenant=None, **body) -> dict:
+    def mint(
+        org: str = "org-a",
+        who: str = "alice",
+        *,
+        tenant: str | None = None,
+        **body: Any,
+    ) -> Any:
         payload = {
             "name": "cfactory",
             "scopes": ["grants:read"],
@@ -144,8 +152,13 @@ def world(tmp_path, monkeypatch):
     )
 
 
-def _projects(*, default_tenant=None, team_tenant=None, two_default=True):
-    def entry(name, **extra):
+def _projects(
+    *,
+    default_tenant: str | None = None,
+    team_tenant: str | None = None,
+    two_default: bool = True,
+) -> None:
+    def entry(name: str, **extra: Any) -> dict[str, Any]:
         return {"path": f"/srv/{name}", "name": name, "org_id": "org-a", **extra}
 
     projects = {
@@ -316,9 +329,8 @@ def test_grants_keys_can_be_minted_listed_and_revoked(world, scopes):
         assert response.status_code == 200
     else:
         assert (response.status_code, response.content) == (404, NOT_FOUND)
-    assert (
-        world.client.delete(f"{url}/{minted['id']}", headers=admin).status_code == 204
-    )
+    revoked = world.client.delete(f"{url}/{minted['id']}", headers=admin)
+    assert revoked.status_code == 204
     assert world.client.post(GRANTS, headers=key, json=ALICE).status_code == 401
     assert world.client.get(url, headers=admin).json() == []
 
@@ -328,7 +340,7 @@ def test_grants_audit_hashes_the_email_and_throttles_last_used(world):
     minted = world.mint()
     key = _bearer(minted["key"])
 
-    def last_used():
+    def last_used() -> Any:
         return world.db(lambda s: s.get(ApiKey, minted["id"])).last_used_at
 
     assert last_used() is None
