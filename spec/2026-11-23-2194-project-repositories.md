@@ -307,6 +307,20 @@ decides where the Service keys section goes: the likely place is next to
 - **Plumbing.** `lib/api-adapter.ts` calls, `shared/types/project.ts`
   `ProjectRepository`, and vitest tests for both sections.
 
+### Amendments for the D8 plan (2026-12-07)
+
+- **E1. Service key scopes.** Since AIFactory#2315 a service key may carry
+  `registry:read` and/or `grants:read` (`SERVICE_SCOPES`). The Service keys
+  form offers both as checkboxes (at least one), instead of a fixed
+  `registry:read`, because CFactory#575 needs `grants:read` keys.
+- **E2. Where Service keys live.** In the app-level **API keys** settings
+  section, below the existing MCP keys list (`McpApiKeysSettings.tsx`),
+  reusing its org id (`aifactory.apiKeys.orgId` in local storage) and its
+  show-once-and-copy pattern; there is no organization settings page.
+- **E3. Role-unaware controls.** The frontend does not know the caller's
+  project or org role. Admin controls are always shown; a `403` from the
+  server is shown as an error, as the existing key screens do.
+
 ### Amendments after the plan review (2026-12-05)
 
 The Codex plan review found gaps in D2, D3, D5 and the rollback. These

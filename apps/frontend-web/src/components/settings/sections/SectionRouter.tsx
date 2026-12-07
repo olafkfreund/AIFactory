@@ -4,6 +4,7 @@ import { SettingsSection } from '../SettingsSection';
 import { GeneralSettings } from '../../project-settings/GeneralSettings';
 import { SecuritySettings } from '../../project-settings/SecuritySettings';
 import { MCPServersTab } from '../../project-settings/MCPServersTab';
+import { RepositoriesSection } from '../../project-settings/RepositoriesSection';
 import { GitHubIntegration } from '../integrations/GitHubIntegration';
 import { InitializationGuard } from '../common/InitializationGuard';
 import type { ProjectSettingsSection } from '../ProjectSettingsContent';
@@ -100,6 +101,9 @@ export function SectionRouter({
           </InitializationGuard>
         </SettingsSection>
       );
+
+    case 'repositories':
+      return <RepositoriesSection key={project.id} projectId={project.id} />;
 
     case 'mcp':
       return (
