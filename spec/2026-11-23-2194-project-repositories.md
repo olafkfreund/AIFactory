@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 2194
 intent: intent/2026-11-23-2194-project-repositories.md
 ---
@@ -381,23 +381,20 @@ unchanged.
     the caller's tenant. Another tenant's key gives 404 on revoke.
   - Trust: like every other tenant check in AIFactory, this trusts the
     `X-Tenant-Id` header that the ingress stamps (`tenancy.py:1-10`). The
-    plan adds a test that a header the ingress did not stamp is not
-    possible in the documented deployment, or records that as a
-    precondition (open question 2).
+    plan records as a deployment precondition that the ingress overwrites
+    any client-sent header (owner decision 2).
 - **T6. Tests.** For each of T1 to T5, one test with multi-tenant on and
   two tenants in one org: tenant B's caller gets 404 (or an empty list) for
   tenant A's project, repos, conflicts and keys, and nothing is written.
 
-**Open questions for the owner**
+**Owner decisions (2026-12-07)**
 
 1. Existing single-project routes (`GET`, `PATCH`, `DELETE
-   /api/projects/{id}`) have the same missing tenant check today. The
-   default is to leave them out of this slice and open a follow-up issue
-   that applies T0 to them. The alternative is to fix them here.
-2. Key tenant source. The default is the ingress header, as the rest of
-   the app does, documented as a precondition. The alternative is a
-   server-side user-to-tenant mapping, which is its own issue and would
-   block this slice.
+   /api/projects/{id}`) stay out of this slice. A follow-up issue applies
+   T0 to them.
+2. The key's tenant comes from the ingress-stamped `X-Tenant-Id` header,
+   as in the rest of the app. The plan records this as a deployment
+   precondition. No server-side user-to-tenant mapping in this slice.
 
 ## Alternatives rejected
 
