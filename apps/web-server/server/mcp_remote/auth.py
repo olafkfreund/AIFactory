@@ -36,8 +36,9 @@ MCP_READ_SCOPE = "mcp:read"
 MCP_WRITE_SCOPE = "mcp:write"
 API_SCOPE = "api"
 # Scopes of a service key (#2194): an ownerless key whose scopes are all in
-# this set. It may call the registry read and nothing else.
-SERVICE_SCOPES = frozenset({"registry:read"})
+# this set. It may call the registry read (#2194) and the user grants read
+# (#2315), each only with its own scope, and nothing else.
+SERVICE_SCOPES = frozenset({"registry:read", "grants:read"})
 
 
 def is_service_key(user_id: object, scopes: object) -> bool:

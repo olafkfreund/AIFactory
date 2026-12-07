@@ -152,6 +152,7 @@ NON_PROJECT_ROUTES: frozenset[tuple[str, str]] = frozenset(
         ("GET", "/api/orgs/{org_id}/members"),
         ("POST", "/api/orgs/{org_id}/service-keys"),
         ("GET", "/api/orgs/{org_id}/registry"),
+        ("POST", "/api/orgs/{org_id}/grants"),
         ("GET", "/api/orgs/{org_id}/registry/conflicts"),
         ("GET", "/api/orgs/{org_id}/service-keys"),
         ("DELETE", "/api/orgs/{org_id}/service-keys/{key_id}"),

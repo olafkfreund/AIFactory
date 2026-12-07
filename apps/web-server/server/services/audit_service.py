@@ -91,6 +91,7 @@ ACTION_PROJECT_REPO_CONFLICT = "project_repo.conflict"
 ACTION_SERVICE_KEY_CREATE = "service_key.create"
 ACTION_SERVICE_KEY_REVOKE = "service_key.revoke"
 ACTION_REGISTRY_READ = "registry.read"
+ACTION_GRANTS_READ = "grants.read"
 
 # Security-relevant negative events (Factory#313 — audit COMPLETENESS gap).
 # The hash chain was strong but auth/authz rejections were never recorded, so a

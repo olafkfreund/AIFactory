@@ -332,6 +332,8 @@ def test_the_middleware_limits_a_service_key_to_the_registry_read(world):
     for method, path in (
         ("GET", "/api/projects"),
         ("POST", "/api/orgs/org-a/registry"),
+        ("GET", "/api/orgs/org-a/grants"),
+        ("POST", "/api/orgs/org-a/grants/"),
         ("GET", "/api/orgs/org-a/registry/conflicts"),
         ("GET", "/api/orgs/org-a/registry/"),
         ("GET", "/api/orgs/org-a"),
@@ -590,7 +592,7 @@ def test_the_conflict_report_is_tenant_scoped(world, monkeypatch):
     assert (response.status_code, response.json()) == (200, [])
 
 
-# -- step 7: a service key reaches the registry read and nothing else ---------
+# -- step 7: a service key reaches only the read allowed by its scope ---------
 
 # Routes that ask for no credential at all (auth.py PUBLIC_PATHS and
 # PUBLIC_PREFIXES, and everything outside /api, which the middleware never
@@ -611,13 +613,20 @@ PUBLIC_PREFIXES = {
 PLACEHOLDER = "00000000-0000-0000-0000-000000000000"
 
 
-def test_a_service_key_reaches_no_other_route(world):
+@pytest.mark.parametrize(
+    ("scope", "allowed_route"),
+    [
+        ("registry:read", ("GET", "/api/orgs/{org_id}/registry")),
+        ("grants:read", ("POST", "/api/orgs/{org_id}/grants")),
+    ],
+)
+def test_a_service_key_reaches_no_other_route(world, scope, allowed_route):
     import re
 
     from fastapi.routing import APIRoute
     from server import auth
 
-    minted = world.mint()
+    minted = world.mint(scopes=[scope])
     key = _bearer(minted["key"])
     routes = [r for r in world.app.routes if isinstance(r, APIRoute)]
     paths = {r.path for r in routes}
@@ -632,23 +641,30 @@ def test_a_service_key_reaches_no_other_route(world):
     for route in routes:
         if route.path in PUBLIC or route.path.startswith(tuple(PUBLIC_PREFIXES)):
             continue
-        path = re.sub(r"\{[^}]+\}", PLACEHOLDER, route.path)
+        path = re.sub(
+            r"\{[^}]+\}", PLACEHOLDER, route.path.replace("{org_id}", "org-a")
+        )
         for method in sorted(route.methods):
+            body = {"email": "alice@x.test"} if route.path.endswith("/grants") else {}
             r = within_deadline(
-                lambda m=method, p=path: world.client.request(
-                    m, p, headers=key, json=None if m == "GET" else {}
+                lambda m=method, p=path, b=body: world.client.request(
+                    m, p, headers=key, json=None if m == "GET" else b
                 )
             )
-            # 200, 422 or 500 here is a finding against the key's limits,
-            # never a reason for an allowlist entry
             if r.status_code not in (401, 403, 404):
                 reached.append((method, route.path, r.status_code))
-    assert reached == []
+    assert reached == [(*allowed_route, 200)]
 
     # The Copilot MCP app at /mcp checks only AIFACTORY_MCP_SECRET (set by the
     # fixture). With that variable unset, /mcp is open to callers with no
     # credential at all (existing dev mode); a service key adds nothing there
     # and #2194 does not change it.
     assert world.client.post("/mcp", headers=key, json={}).status_code == 401
-    assert world.client.get(REGISTRY, headers=key).status_code == 200
+    if scope == "registry:read":
+        refused = world.client.post(
+            "/api/orgs/org-a/grants", headers=key, json={"email": "alice@x.test"}
+        )
+    else:
+        refused = world.client.get(REGISTRY, headers=key)
+    assert (refused.status_code, refused.content) == (404, NOT_FOUND)
     assert asyncio.run(auth._ws_acw_principal(minted["key"])) is None
