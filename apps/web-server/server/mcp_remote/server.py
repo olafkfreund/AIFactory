@@ -193,11 +193,7 @@ async def messages_endpoint(request: Request) -> Response:
     if session_key != key.key_id or session_tenant != current_request_tenant():
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail=(
-                "This MCP session belongs to another API key"
-                if session_key != key.key_id
-                else "This MCP session belongs to another tenant"
-            ),
+            detail="MCP session access denied",
         )
     # mcp 2.x gives each message the POSTer's contextvars, so tools read the
     # session owner's key from here.

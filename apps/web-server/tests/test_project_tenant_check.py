@@ -35,9 +35,10 @@ from server.pty.manager import PTYManager
 from server.pty.session import PTYSession
 from server.routes import execution, project_authz, tasks, terminal
 from server.services import agent_service, task_control
-from server.websockets import progress
+from server.websockets import event_bus, events, progress
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.pool import NullPool
+from starlette.testclient import WebSocketTestSession
 from starlette.types import Message, Scope
 from starlette.websockets import WebSocketDisconnect
 
@@ -51,6 +52,63 @@ MCP_STDIO = "/api/mcp-stdio"
 
 def headers(tenant: str, bearer: str = "member") -> dict[str, str]:
     return {"X-Tenant-Id": tenant, "Authorization": f"Bearer {bearer}"}
+
+
+def ping_events(socket: WebSocketTestSession) -> None:
+    socket.send_text("ping")
+    message = socket.receive_text()
+    assert message == "pong"
+
+
+@pytest.mark.usefixtures("tenant_app")
+@pytest.mark.parametrize("multi_tenant", [True, False])
+def test_event_socket_filters_project_events_by_handshake_tenant(
+    monkeypatch: pytest.MonkeyPatch, multi_tenant: bool
+) -> None:
+    if not multi_tenant:
+        monkeypatch.delenv("AIFACTORY_MULTI_TENANT")
+    monkeypatch.setattr(event_bus, "_get_redis_publisher", lambda: None)
+    app = FastAPI()
+    app.add_middleware(tenancy.RequestTenantMiddleware)
+    app.include_router(events.router)
+
+    async def emit() -> None:
+        token = tenancy._request_tenant.set("B" if multi_tenant else None)
+        try:
+            await events.broadcast_event("project", {"taskId": TASK_A})
+            await events.send_to_user(
+                "member", "notification", {"data": {"project_id": PROJECT_A}}
+            )
+            await events.send_to_user("member", "personal", {})
+        finally:
+            tenancy._request_tenant.reset(token)
+
+    with (
+        TestClient(app) as client,
+        client.websocket_connect("/ws/events", headers=headers("A")) as member_a,
+        client.websocket_connect("/ws/events", headers=headers("B")) as member_b,
+        client.websocket_connect(
+            "/ws/events", headers=headers("B", "legacy")
+        ) as legacy,
+    ):
+        for socket in (member_a, member_b, legacy):
+            ping_events(socket)
+        portal = client.portal
+        assert portal is not None
+        portal.call(emit)
+        for socket in (member_a,) if multi_tenant else (member_a, member_b, legacy):
+            message = socket.receive_json()
+            assert message == {"type": "project", "payload": {"taskId": TASK_A}}
+        for socket in (member_a,) if multi_tenant else (member_a, member_b):
+            message = socket.receive_json()
+            assert message == {
+                "type": "notification",
+                "payload": {"data": {"project_id": PROJECT_A}},
+            }
+        for socket in (member_a, member_b):
+            message = socket.receive_json()
+            assert message == {"type": "personal", "payload": {}}
+        ping_events(legacy)
 
 
 @pytest.fixture
@@ -514,6 +572,7 @@ async def check_mcp_session(  # noqa: PLR0913 - explicit integration fixtures an
                     "B",
                 )
                 assert wrong_tenant.status_code == 403
+                assert wrong_tenant.json() == {"detail": "MCP session access denied"}
                 dispatch.assert_not_awaited()
                 assert requests == []
 

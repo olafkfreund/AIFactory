@@ -144,3 +144,6 @@ The PTY manager stamps project-less sessions at creation. Both terminal
 creation and CLI login terminals use that manager.
 
 Step 2 (T6): the stdio client test lives at `tests/test_mcp_http_client_tenant.py`, beside `tests/test_mcp_http_client.py`, because `apps/backend/tests/` is gitignored and never runs in CI (manager).
+
+Diff review round 1: events WebSocket, rmux console sessions and the SSE mismatch message were also tenant-checked (outside T1-T8; manager decision, intent covers every project authorization).
+This includes the tenant stamp in `apps/web-server/server/rmux/session.py` and the existing routing test updates in `tests/test_ws_org_routing.py`.

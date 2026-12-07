@@ -18,21 +18,28 @@ from server.routes.project_authz import (
     authorize_project_for_user,
     is_service_principal,
     project_matches_request_tenant,
+    require_project_role,
 )
 from server.tenancy import current_request_tenant, multi_tenant_enabled, tenant_matches
 
 _KEY_RECHECK_SECONDS = 300
 
 
-async def _project_authorized(user: dict[str, Any], project_id: str | None) -> bool:
+async def _project_authorized(
+    user: dict[str, Any], project_id: str | None, *, tenant: str | None = None
+) -> bool:
     if (
-        user.get("is_legacy_shared_token")
+        tenant is None
+        and user.get("is_legacy_shared_token")
         and get_settings().LEGACY_SHARED_TOKEN_FULL_ACCESS
     ):
         return await project_matches_request_tenant(project_id)
     try:
         async with engine.async_session_factory() as db:
-            await authorize_project_for_user(user, project_id, db)
+            if tenant is None:
+                await authorize_project_for_user(user, project_id, db)
+            else:
+                await require_project_role(user, project_id, db=db, tenant=tenant)
     except Exception:  # noqa: BLE001 - denial or lookup failure fails closed
         return False
     return True

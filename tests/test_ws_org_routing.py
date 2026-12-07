@@ -70,7 +70,7 @@ def sockets(monkeypatch):
     monkeypatch.setattr(events, "_ws_acw_principal", auth._ws_acw_principal)
     monkeypatch.setattr(event_bus, "_get_redis_publisher", lambda: None)
 
-    async def project_authorized(user, project_id):
+    async def project_authorized(user, project_id, **_kwargs):
         return project_id in {"p-a", "p-b"} or user.get("is_legacy_shared_token", False)
 
     monkeypatch.setattr(event_bus, "_project_authorized", project_authorized)
@@ -431,8 +431,8 @@ def test_legacy_socket_with_key_like_token_is_not_rechecked(sockets, monkeypatch
 
 def test_org_bound_key_without_owner_is_not_a_service_client():
     client = event_bus.ConnectedClient(websocket=None, user_id=None, key_org_id="A")
-    assert not event_bus._may_receive(client, "B")
-    assert not event_bus._may_receive(client, None)
+    assert not event_bus._may_receive(client, OrgScope("B"), {}, False)
+    assert not event_bus._may_receive(client, BroadcastScope(), {}, False)
 
 
 def test_jwt_socket_follows_membership_on_recheck(sockets, monkeypatch):

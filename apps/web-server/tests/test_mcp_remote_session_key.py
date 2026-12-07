@@ -92,6 +92,7 @@ async def test_post_from_another_key_is_refused(monkeypatch):
     assert other.status_code == 403
     assert own.status_code == 202
     assert unknown.status_code == 403
+    assert other.json() == unknown.json() == {"detail": "MCP session access denied"}
     assert len(delivered) == 1  # only the session's own key got through
 
 
