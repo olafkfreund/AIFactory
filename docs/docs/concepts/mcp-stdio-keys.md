@@ -61,6 +61,10 @@ export AIFACTORY_MCP_KEY="acw_..."  # paste the value once
 
 For persistent use, drop it in `~/.aifactory/.mcp-key` (`chmod 600`).
 
+On a multi-tenant server, also set `AIFACTORY_TENANT` to your tenant; without
+it the client acts in the default tenant and other tenants' projects answer
+`404`.
+
 ## What gets recorded
 
 Every call carries the bearer token. The web-server's audit log

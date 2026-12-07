@@ -51,6 +51,7 @@ from typing import Any
 
 from fastapi import WebSocket
 
+from server.tenancy import current_request_tenant, multi_tenant_enabled, tenant_matches
 from server.websockets.task_access import _project_authorized
 
 from ..config import get_settings
@@ -65,6 +66,7 @@ self_replica_id: str = str(uuid.uuid4())
 # readers shouldn't silently ignore. Older readers logged a warning
 # and skip on mismatch.
 ENVELOPE_VERSION = 1
+PROJECT_TENANT_FIELD = "_project_tenant_id"
 
 # ---------------------------------------------------------------------------
 # Client registry (moved from events.py — unchanged shape)
@@ -80,6 +82,7 @@ class ConnectedClient:
     org_ids: set[str] = field(default_factory=set)
     key_org_id: str | None = None
     principal: dict[str, Any] | None = None
+    tenant_id: str | None = None
 
 
 _clients: dict[WebSocket, ConnectedClient] = {}
@@ -101,6 +104,7 @@ def register_client(ws: WebSocket, user_info: dict | None) -> ConnectedClient:
         user_id=user_info["id"] if user_info else None,
         key_org_id=(user_info or {}).get("org_id"),
         principal=user_info,
+        tenant_id=current_request_tenant(),
     )
     _clients[ws] = client
     active_connections.add(ws)
@@ -159,7 +163,41 @@ def _payload_org(payload: dict[str, Any]) -> str | None:
     return org or nested
 
 
-def _may_receive(client: ConnectedClient, org: str | None) -> bool:
+def event_project_id(payload: dict[str, Any]) -> str | None:
+    # Task notifications carry the project in their data object.
+    candidates = (
+        (payload, payload.get("data")) if multi_tenant_enabled() else (payload,)
+    )
+    for candidate in candidates:
+        if not isinstance(candidate, dict):
+            continue
+        project_id = candidate.get("projectId") or candidate.get("project_id")
+        if isinstance(project_id, str) and project_id:
+            return project_id
+        task_id = candidate.get("taskId") or candidate.get("task_id")
+        if isinstance(task_id, str) and ":" in task_id:
+            return task_id.partition(":")[0] or None
+    return None
+
+
+def _may_receive(
+    client: ConnectedClient, scope: Scope, payload: dict[str, Any], tenant_scoped: bool
+) -> bool:
+    if tenant_scoped and (
+        PROJECT_TENANT_FIELD not in payload
+        or not tenant_matches(payload[PROJECT_TENANT_FIELD], client.tenant_id)
+    ):
+        return False
+    if isinstance(scope, UserScope):
+        return client.user_id == scope.user_id and (
+            client.key_org_id is None or _may_receive_org(client, _payload_org(payload))
+        )
+    if isinstance(scope, OrgScope):
+        return _may_receive_org(client, scope.org_id or None)
+    return isinstance(scope, BroadcastScope) and _may_receive_org(client, None)
+
+
+def _may_receive_org(client: ConnectedClient, org: str | None) -> bool:
     if (
         client.principal
         and client.principal.get("is_legacy_shared_token")
@@ -287,36 +325,22 @@ def _parse_envelope(raw: bytes | str) -> tuple[str, Scope, str, dict] | None:
 async def deliver_local(scope: Scope, event_type: str, payload: dict) -> None:
     """Deliver an event to local clients matching ``scope``.
 
-    Every delivery path enforces the socket's org boundary.
+    Project events enforce the socket's tenant before scope or role checks.
     """
-    message = json.dumps({"type": event_type, "payload": payload})
+    project_id = event_project_id(payload)
+    tenant_scoped = project_id is not None and multi_tenant_enabled()
+    public_payload = {
+        key: value for key, value in payload.items() if key != PROJECT_TENANT_FIELD
+    }
+    message = json.dumps({"type": event_type, "payload": public_payload})
     disconnected: list[WebSocket] = []
 
-    if isinstance(scope, BroadcastScope):
-        targets = [
-            (ws, client)
-            for ws, client in list(_clients.items())
-            if _may_receive(client, None)
-        ]
-    elif isinstance(scope, UserScope):
-        targets = [
-            (ws, client)
-            for ws, client in list(_clients.items())
-            if client.user_id == scope.user_id
-            and (
-                client.key_org_id is None or _may_receive(client, _payload_org(payload))
-            )
-        ]
-    elif isinstance(scope, OrgScope):
-        targets = [
-            (ws, client)
-            for ws, client in list(_clients.items())
-            if _may_receive(client, scope.org_id or None)
-        ]
-    else:
-        targets = []
+    targets = [
+        (ws, client)
+        for ws, client in list(_clients.items())
+        if _may_receive(client, scope, payload, tenant_scoped)
+    ]
 
-    project_id = payload.get("projectId") or payload.get("project_id")
     task_id = payload.get("taskId") or payload.get("task_id")
     if not project_id and isinstance(task_id, str):
         project_id = task_id.partition(":")[0]
@@ -325,7 +349,9 @@ async def deliver_local(scope: Scope, event_type: str, payload: dict) -> None:
             if not client.principal and not get_settings().DISABLE_AUTH:
                 continue
             if client.principal and not await _project_authorized(
-                client.principal, project_id
+                client.principal,
+                project_id,
+                tenant=client.tenant_id if tenant_scoped else None,
             ):
                 continue
         try:

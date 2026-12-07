@@ -16,10 +16,16 @@ no-op (returns None / {} / does nothing), preserving pod-local behaviour.
 from __future__ import annotations
 
 import asyncio
+from pathlib import Path
 
 import pytest
+import server.rmux.redis_transport as rt
+from fastapi import HTTPException
+from server import tenancy
 from server.config import get_settings
-from server.rmux import redis_transport as rt
+from server.rmux import bridge
+from server.rmux.session import SessionRegistry
+from sqlalchemy.ext.asyncio import AsyncSession
 
 pytestmark = pytest.mark.asyncio
 
@@ -182,6 +188,45 @@ async def test_session_lifecycle_mirrors_redis_index(fake_redis, tmp_path):
 
     await reg.reap_for_task("007")
     assert await rt.get_pane("007") is None
+
+
+@pytest.mark.usefixtures("fake_redis")
+async def test_projectless_tenant_survives_redis_index(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("AIFACTORY_MULTI_TENANT", "1")
+    registry = SessionRegistry(panes_dir=tmp_path / "panes")
+    token = tenancy._request_tenant.set("A")
+    try:
+        await registry.create_passive_for_task("stamped")
+    finally:
+        tenancy._request_tenant.reset(token)
+    await rt.register_pane("legacy", {"spec_id": "legacy", "project_id": None})
+    stamped_entry = await rt.get_pane("stamped")
+    legacy_entry = await rt.get_pane("legacy")
+    assert stamped_entry is not None
+    assert legacy_entry is not None
+
+    service = {"id": "default", "is_service": True}
+    async with AsyncSession() as db:
+        for entry, allowed, denied in (
+            (stamped_entry, "A", "B"),
+            (legacy_entry, tenancy.DEFAULT_TENANT, "A"),
+        ):
+            state = bridge._remote_authz_state(entry["spec_id"], entry)
+            token = tenancy._request_tenant.set(allowed)
+            try:
+                authorized = await bridge._authorize_console(service, state, db)
+                assert authorized is None
+            finally:
+                tenancy._request_tenant.reset(token)
+            token = tenancy._request_tenant.set(denied)
+            try:
+                with pytest.raises(HTTPException) as refused:
+                    await bridge._authorize_console(service, state, db)
+                assert refused.value.status_code == 403
+            finally:
+                tenancy._request_tenant.reset(token)
 
 
 async def test_feed_publishes_to_redis_channel(fake_redis, tmp_path):
