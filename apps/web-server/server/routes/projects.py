@@ -31,14 +31,36 @@ from server.project_registry import (
     overlaps_other_org,
     save_projects,
 )
-from server.project_store import SlugConflictError, aarchive_project
+from server.project_store import (
+    ProjectScope,
+    ProjectScopeChangedError,
+    RepoClaimConflictError,
+    RepoRuleError,
+    SlugConflictError,
+    aadd_repository,
+    aarchive_project,
+    alist_repositories,
+    aremove_repository,
+    arepo_claimed,
+    aset_primary_repository,
+    aupdate_repository,
+)
 from server.pty.access import project_id_for_path
+from server.repo_ref import parse_repo_ref
 from server.services import (
     github_app,
     project_settings_store,
     project_workspace_service,
 )
-from server.services.audit_service import ACTION_TASK_CREATE, audit_task_action
+from server.services.audit_service import (
+    ACTION_PROJECT_REPO_ADD,
+    ACTION_PROJECT_REPO_PRIMARY,
+    ACTION_PROJECT_REPO_REMOVE,
+    ACTION_PROJECT_REPO_UPDATE,
+    ACTION_TASK_CREATE,
+    audit_task_action,
+    log_audit_event,
+)
 from server.services.http_verdict import honest_status
 from server.services.originator import principal_attribution
 from server.specpath import (
@@ -63,8 +85,8 @@ DataClassification = Literal["public", "internal", "confidential", "regulated"]
 
 
 from ..tenancy import (
-    DEFAULT_TENANT,
     multi_tenant_enabled,
+    project_in_tenant,
     resolve_tenant,
     spec_tenant,
     stamp_spec_tenant,
@@ -384,6 +406,22 @@ def analyze_project(path: str) -> dict:
     }
 
 
+_REPO_TAKEN = "Repository already belongs to another project in this organization"
+
+
+def _repo_response(repo: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "id": repo["id"],
+        "provider": repo["provider"],
+        "instance": repo["instance"],
+        "namespace": repo["namespace"],
+        "defaultBranch": repo["default_branch"],
+        "role": repo["role"],
+        "primary": repo["primary"],
+        "status": repo["status"],
+    }
+
+
 def project_to_response(project_id: str, project_data: dict) -> dict:
     """Convert stored project data to response dict matching frontend expectations."""
     analysis = analyze_project(project_data["path"])
@@ -430,6 +468,9 @@ def project_to_response(project_id: str, project_data: dict) -> dict:
         "slug": project_data.get("slug"),
         "teamId": project_data.get("team_id"),
         "repoIdentity": project_data.get("repo_identity"),
+        "repositories": [
+            _repo_response(r) for r in project_data.get("repositories") or []
+        ],
     }
 
 
@@ -474,14 +515,9 @@ async def _visible_projects(
     items = [(pid, p) for pid, p in projects.items() if pid in allowed]
     # Multi-tenancy (#925): scope to the caller's tenant when the flag is on;
     # a project with no stamp belongs to the default tenant.
-    if multi_tenant_enabled():
-        tenant = resolve_tenant(request)
-        items = [
-            (pid, p)
-            for pid, p in items
-            if (p.get("tenant_id") or DEFAULT_TENANT) == tenant
-        ]
-    return items
+    return [
+        (pid, p) for pid, p in items if project_in_tenant(p.get("tenant_id"), request)
+    ]
 
 
 @router.get("")
@@ -790,6 +826,10 @@ async def add_project(  # noqa: PLR0912, PLR0915 - one flow: clone or local, the
         credential: tuple[str, str] | None = None
         if project.gitCredentialId:
             credential = await _resolve_git_credential(project.gitCredentialId)
+        # before the clone: a repo another project of the org holds is refused
+        claimed_ref = parse_repo_ref(project.gitUrl, allow_userinfo=True)
+        if claimed_ref and await arepo_claimed(org_id, claimed_ref.match_key):
+            raise HTTPException(status.HTTP_409_CONFLICT, detail=_REPO_TAKEN)
         _refuse_clone_overlap(project.gitUrl)
         try:
             await asyncio.to_thread(github_app.token_for_org, org_id)
@@ -888,14 +928,33 @@ async def add_project(  # noqa: PLR0912, PLR0915 - one flow: clone or local, the
 
     projects[project_id] = project_data
     try:
-        await asave_projects(projects)
+        await asave_projects(projects, strict_repo_claim=True)
+    except ProjectScopeChangedError as e:
+        raise _project_changed() from e
     except SlugConflictError as e:
         raise _slug_error(e) from e
+    except RepoClaimConflictError as e:
+        raise HTTPException(status.HTTP_409_CONFLICT, detail=_REPO_TAKEN) from e
 
     response = project_to_response(project_id, project_data)
     if created_directory:
         response["createdDirectory"] = True
     return response
+
+
+def _still_in_org(
+    projects: dict[str, Any], project_id: str, access: ProjectAccess
+) -> bool:
+    """The project as loaded now is still in the org the caller was authorized in.
+
+    An overwrite import can move a project between the access check and this
+    load; its repositories and settings then belong to the other org.
+    """
+    project = projects.get(project_id)
+    if not isinstance(access, ProjectAccess):
+        # called in-process without the dependency: there was no access check
+        return project is not None
+    return project is not None and project.get("org_id") == access.org_id
 
 
 @router.get("/{project_id}")
@@ -905,7 +964,7 @@ async def get_project(
 ):
     """Get a specific project by ID."""
     projects = load_projects()
-    if project_id not in projects:
+    if not _still_in_org(projects, project_id, _access):
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Project not found",
@@ -922,11 +981,8 @@ async def update_project(
 ):
     """Update a project's metadata."""
     projects = load_projects()
-    if project_id not in projects:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Project not found",
-        )
+    if not _still_in_org(projects, project_id, _access):
+        raise _project_changed()
 
     # Update fields
     project_data = projects[project_id]
@@ -955,7 +1011,9 @@ async def update_project(
 
     projects[project_id] = project_data
     try:
-        save_projects(projects)
+        save_projects(projects, authorized={project_id: _project_scope(_access)})
+    except ProjectScopeChangedError as e:
+        raise _project_changed() from e
     except SlugConflictError as e:
         raise _slug_error(e) from e
 
@@ -968,13 +1026,6 @@ async def remove_project(
     _access: ProjectAccess = Depends(require_project_access("admin")),
 ):
     """Archive a project: it leaves every list and lookup, files and history stay."""
-    projects = await aload_projects()
-    if project_id not in projects:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Project not found",
-        )
-
     from server.services.agent_service import get_agent_service  # noqa: PLC0415
 
     running = [
@@ -987,7 +1038,194 @@ async def remove_project(
             status_code=status.HTTP_409_CONFLICT,
             detail=f"Project has {len(running)} running task(s); stop them first",
         )
-    await aarchive_project(project_id)
+    try:
+        await aarchive_project(project_id, scope=_project_scope(_access))
+    except ProjectScopeChangedError as e:
+        raise _project_changed() from e
+
+
+# --------------------------------------------------------------------------
+# Repositories of a project (#2194). The store owns the rules; these routes
+# authorize, translate errors and audit.
+# --------------------------------------------------------------------------
+
+_SecondaryRole = Literal["service", "lib", "docs", "infra"]
+_Provider = Literal["github", "gitlab", "azure_devops"]
+
+
+class RepositoryCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    url: str = Field(min_length=1, max_length=2048)
+    role: _SecondaryRole | None = None
+    default_branch: str | None = Field(default=None, min_length=1, max_length=255)
+    provider: _Provider | None = None
+
+
+class RepositoryUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    role: _SecondaryRole | None = None
+    default_branch: str | None = Field(default=None, min_length=1, max_length=255)
+    provider: _Provider | None = None
+
+
+def _project_changed() -> HTTPException:
+    return HTTPException(status.HTTP_409_CONFLICT, detail="Project changed; retry")
+
+
+def _repo_error(exc: Exception) -> HTTPException:
+    if isinstance(exc, ProjectScopeChangedError):
+        return _project_changed()
+    if isinstance(exc, RepoClaimConflictError):
+        return HTTPException(status.HTTP_409_CONFLICT, detail=_REPO_TAKEN)
+    if isinstance(exc, RepoRuleError):
+        return HTTPException(status.HTTP_409_CONFLICT, detail=exc.message)
+    return HTTPException(status.HTTP_404_NOT_FOUND, detail="Repository not found")
+
+
+_REPO_ERRORS = (
+    ProjectScopeChangedError,
+    RepoClaimConflictError,
+    RepoRuleError,
+    LookupError,
+)
+_REPO_VIEWER = Depends(require_project_access("viewer", tenant_scoped=True))
+_REPO_ADMIN = Depends(require_project_access("admin", tenant_scoped=True))
+
+
+def _project_scope(access: ProjectAccess) -> ProjectScope:
+    return ProjectScope(
+        access.org_id, access.stored_team_id, access.tenant_id, access.archived
+    )
+
+
+def _human_id(principal: dict[str, object]) -> str | None:
+    """The caller's user id; None for an API key or a service principal."""
+    if (
+        principal.get("api_key_id")
+        or principal.get("is_service")
+        or principal.get("scoped_service")
+    ):
+        return None
+    user_id = principal.get("id")
+    return str(user_id) if user_id else None
+
+
+async def _audit_repo_change(
+    db: AsyncSession, access: ProjectAccess, action: str, repo: dict[str, Any]
+) -> None:
+    details: dict[str, Any] = {
+        "project_id": access.project_id,
+        "match_key": repo["match_key"],
+    }
+    if access.principal.get("api_key_id"):
+        details["api_key_id"] = access.principal["api_key_id"]
+    await log_audit_event(
+        db,
+        user_id=_human_id(access.principal),
+        org_id=access.org_id,
+        action=action,
+        resource_type="project_repository",
+        resource_id=repo["id"],
+        details=details,
+    )
+    await db.commit()
+
+
+@router.get("/{project_id}/repositories")
+async def list_project_repositories(
+    project_id: str,
+    _access: ProjectAccess = _REPO_VIEWER,
+) -> list[dict[str, Any]]:
+    repos = await alist_repositories(project_id, scope=_project_scope(_access))
+    return [_repo_response(r) for r in repos]
+
+
+@router.post("/{project_id}/repositories", status_code=status.HTTP_201_CREATED)
+async def add_project_repository(
+    project_id: str,
+    body: RepositoryCreate,
+    db: AsyncSession = _DB_DEP,
+    _access: ProjectAccess = _REPO_ADMIN,
+) -> dict[str, Any]:
+    # userinfo is refused: a credential typed here is never stored
+    ref = parse_repo_ref(body.url, provider_hint=body.provider)
+    if ref is None:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Unrecognized repository URL"
+        )
+    try:
+        repo = await aadd_repository(
+            project_id,
+            ref,
+            scope=_project_scope(_access),
+            role=body.role,
+            default_branch=body.default_branch,
+            created_by=_human_id(_access.principal),
+        )
+    except _REPO_ERRORS as e:
+        raise _repo_error(e) from e
+    await _audit_repo_change(db, _access, ACTION_PROJECT_REPO_ADD, repo)
+    return _repo_response(repo)
+
+
+@router.patch("/{project_id}/repositories/{repo_id}")
+async def update_project_repository(
+    project_id: str,
+    repo_id: str,
+    body: RepositoryUpdate,
+    db: AsyncSession = _DB_DEP,
+    _access: ProjectAccess = _REPO_ADMIN,
+) -> dict[str, Any]:
+    try:
+        repo = await aupdate_repository(
+            project_id,
+            repo_id,
+            scope=_project_scope(_access),
+            role=body.role,
+            default_branch=body.default_branch,
+            provider=body.provider,
+        )
+    except _REPO_ERRORS as e:
+        raise _repo_error(e) from e
+    await _audit_repo_change(db, _access, ACTION_PROJECT_REPO_UPDATE, repo)
+    return _repo_response(repo)
+
+
+@router.post("/{project_id}/repositories/{repo_id}:primary")
+async def set_primary_project_repository(
+    project_id: str,
+    repo_id: str,
+    db: AsyncSession = _DB_DEP,
+    _access: ProjectAccess = _REPO_ADMIN,
+) -> dict[str, Any]:
+    try:
+        repo = await aset_primary_repository(
+            project_id, repo_id, scope=_project_scope(_access)
+        )
+    except _REPO_ERRORS as e:
+        raise _repo_error(e) from e
+    await _audit_repo_change(db, _access, ACTION_PROJECT_REPO_PRIMARY, repo)
+    return _repo_response(repo)
+
+
+@router.delete(
+    "/{project_id}/repositories/{repo_id}", status_code=status.HTTP_204_NO_CONTENT
+)
+async def remove_project_repository(
+    project_id: str,
+    repo_id: str,
+    db: AsyncSession = _DB_DEP,
+    _access: ProjectAccess = _REPO_ADMIN,
+) -> None:
+    try:
+        repo = await aremove_repository(
+            project_id, repo_id, scope=_project_scope(_access)
+        )
+    except _REPO_ERRORS as e:
+        raise _repo_error(e) from e
+    await _audit_repo_change(db, _access, ACTION_PROJECT_REPO_REMOVE, repo)
 
 
 @router.post("/{project_id}/initialize")
@@ -1031,6 +1269,8 @@ async def initialize_project(
 
         # Return nested format expected by frontend
         return {"success": True, "data": {"success": True}}
+    except ProjectScopeChangedError as e:
+        raise _project_changed() from e
     except Exception as e:
         return {
             "success": False,
@@ -1226,6 +1466,8 @@ async def update_project_settings(
 
         return {"success": True, "message": "Project settings updated successfully"}
 
+    except ProjectScopeChangedError as e:
+        raise _project_changed() from e
     except HTTPException:
         raise
     except Exception as e:

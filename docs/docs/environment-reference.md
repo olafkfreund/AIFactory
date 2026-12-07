@@ -504,7 +504,7 @@ Read in `apps/web-server/server/tenancy.py`, `services/tenant_reconciler.py`,
 
 | Variable | Default | Required | Purpose |
 |----------|---------|----------|---------|
-| `AIFACTORY_MULTI_TENANT` | off | no | Enable multi-tenant isolation (`tenancy.py`). |
+| `AIFACTORY_MULTI_TENANT` | off | no | Enable multi-tenant isolation (`tenancy.py`). Precondition: the ingress must overwrite any client-sent `X-Tenant-Id` header. Every tenant check trusts it, including the tenant stamped on a new service key. Service keys minted while it was off have no tenant: once it is on they can neither read nor be listed or revoked through the API, so revoke them before turning it on. |
 | `TENANT_ISOLATION_ENABLED` | off | no | Gate tenant-teardown isolation logic. |
 | `TENANT_NAMESPACE_PREFIX` | `aifactory-tenant` | no | Namespace prefix for per-tenant namespaces. |
 | `TENANT_DELETION_GRACE_DAYS` | `30` | no | Grace period before tenant deletion. |
