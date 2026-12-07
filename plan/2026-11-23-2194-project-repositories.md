@@ -1,5 +1,5 @@
 ---
-status: approved
+status: draft
 issue: 2194
 spec: spec/2026-11-23-2194-project-repositories.md
 coders:
@@ -10,6 +10,10 @@ coders:
   5: claude # Fable-only wave; heavy: new credential type and auth middleware
   6: claude # Fable-only wave; heavy: tenant isolation of the registry read
   7: claude # Fable-only wave; heavy: proves the service key reaches nothing else
+  R2: codex # owner: cheapest capable coder (gpt-6.2-sol); independent of R3 once R1 is in
+  R3: codex # same; independent store/read change
+  R4: codex # same; owner chose gpt-6.2-sol for the CF#618 transaction fix after gpt-6-luna failed twice
+  R5: codex # same; independent route change
 tiers:
   1: "standard — new local parser for untrusted URLs, with unit tests"
   2: "heavy — migration; api_keys.user_id becomes nullable"
@@ -18,9 +22,17 @@ tiers:
   5: "heavy — security: ownerless credentials and the auth middleware"
   6: "heavy — security: cross-org and cross-tenant isolation"
   7: "heavy — security: route sweep is the only check of the least-privilege invariant"
+  R1: "heavy — security: the one tenant comparison every check uses (manager-executed, small)"
+  R2: "heavy — security: tenant and scope checks on the repository routes"
+  R3: "heavy — security and concurrency: one snapshot, tenant-filtered conflicts"
+  R4: "heavy — concurrency: stale save and archive after a scope move"
+  R5: "heavy — security: service keys in a tenant"
+  R6: "light — documentation of the ingress precondition (manager-executed)"
 reviewers:
   - codex (plan) # default plan reviewer; heavy steps
   - codex (diff) # this wave implements with Claude only, so Codex reads the diff
+  - codex (plan, R revision) # agent-team default plan reviewer for the 2026-12-07 revision
+  - claude (diff, R revision) # R2-R5 are implemented by Codex, so Claude reads that diff
 files:
   - apps/web-server/server/repo_ref.py
   - apps/web-server/server/database/models.py
@@ -46,6 +58,9 @@ files:
   - apps/web-server/tests/test_org_installation_wiring.py # its asave_projects stub must accept the new keyword
   - tests/test_auto_fix_pull_on_poll.py # same
   - tests/postgres/test_project_repositories_schema.py
+  - apps/web-server/server/tenancy.py # R1 project_in_tenant
+  - apps/web-server/tests/test_tenancy.py # R1
+  - docs/docs/environment-reference.md # R6 ingress precondition
   - plan/2026-11-23-2194-project-repositories.md
 dependencies: []
 ---
@@ -770,6 +785,143 @@ round 2 fixes were written to the file (an edit script failed and the
 approval ran anyway). Its message is wrong on that point. The plan was
 set back to `draft`, the fixes were added, and it was approved again in a
 later commit. Only that later approval counts.
+
+## Revision 2026-12-07: tenant isolation (spec amendment T0-T6)
+
+The final Codex diff review of PR #2305 was NOT READY with seven
+tenant-isolation findings. The owner approved the spec amendment "after the
+diff review (2026-12-07)" with both default decisions: the existing
+single-project routes go to AIFactory#2314, and the key tenant comes from
+the ingress-stamped `X-Tenant-Id` header, recorded as a deployment
+precondition. Steps R1-R6 run on the existing branch after step 7. Line
+numbers were read on the branch at `c3b9610e`. Paths are under
+`apps/web-server/server/` unless they start with `apps/`, `docs/` or
+`tests/`.
+
+Rules carried from the spec, which every step applies:
+
+- **T0.** A project's tenant is its entry's `tenant_id`, else
+  `DEFAULT_TENANT`. A request's tenant is `resolve_tenant(request)`. Only
+  `project_in_tenant` compares them. With `AIFACTORY_MULTI_TENANT` off
+  every check passes and behaviour is unchanged.
+- A project in another tenant is indistinguishable from an unknown one:
+  same status and same body as today's not-found answer.
+- A write whose project changed scope since it was authorized writes
+  nothing and gives `409 {"detail": "Project changed; retry"}`.
+
+### Steps
+
+R1. `tenancy.py` (after `resolve_tenant`, line 46-58): add
+    `project_in_tenant(project_tenant: str | None, request) -> bool`
+    returning True when multi-tenant is off, else
+    `(project_tenant or DEFAULT_TENANT) == resolve_tenant(request)`.
+    Replace the inline comparisons at `routes/projects.py:516-522`
+    (`_visible_projects`) and `routes/organizations.py:1046-1049`
+    (`read_registry`, which compares with `key.tenant_id` and so uses
+    `(p["tenant_id"] or DEFAULT_TENANT) == key.tenant_id` through a second
+    helper `tenant_matches(project_tenant, tenant)` that `project_in_tenant`
+    calls). → verify by
+    `PYTHONPATH=apps/backend pytest apps/web-server/tests/test_tenancy.py -q`
+    with new cases: flag off, unstamped project, match, mismatch.
+    Traps: `resolve_tenant` returns `DEFAULT_TENANT` for a missing header;
+    R5 needs the header itself, not this fallback.
+
+R2. Repository routes and store writes (T1, T4).
+    - `routes/projects.py:1087-1215`: a dependency
+      `_repo_scope(viewer|admin)` wraps `require_project_access`, loads the
+      project's `tenant_id` and `team_id`, and raises the identical
+      `404 Project not found` when `project_in_tenant` is False, before any
+      repo lookup. All five routes use it instead of `_REPO_VIEWER` and
+      `_REPO_ADMIN`.
+    - `project_store.py:958-963` `_locked_project(s, project_id, org_id)`
+      gains keyword `team_id` and `tenant_id` and raises a new
+      `ProjectScopeChangedError` when the locked row's org, team or tenant
+      differs from them; archived stays a `LookupError`. The four write
+      functions (`aadd_repository`, `aupdate_repository`,
+      `aset_primary_repository`, `aremove_repository`) and
+      `alist_repositories` pass them through.
+    - `_repo_error` (1079-1084) maps `ProjectScopeChangedError` to
+      `409 Project changed; retry`; add it to `_REPO_ERRORS`.
+    → verify by `pytest apps/web-server/tests/test_project_repositories_api.py
+    apps/web-server/tests/test_project_repositories_store.py -q`, with new
+    cases: tenant B gets 404 on all five routes for a tenant-A project and
+    no row changes; a team move between authorization and the locked write
+    gives 409 and no row changes.
+    Traps: the 404 body must equal today's unknown-project body; the
+    repo lock is always taken before the row lock (Deviations, step 3).
+
+R3. Registry read and conflicts report (T2, T3).
+    - `project_store.py:1164-1186` `_registry`: run the project query and
+      `_attach_repos` inside one `s.begin()`; on Postgres first execute
+      `SET TRANSACTION ISOLATION LEVEL REPEATABLE READ`. SQLite needs
+      nothing (one connection, one transaction).
+    - `project_store.py:1196-1210` `_registry_conflicts`: join `Project`
+      and return each row's project `tenant_id`.
+    - `routes/organizations.py:1080-1087` `list_registry_conflicts`: take
+      `request` and keep only rows where `project_in_tenant` holds; drop
+      `tenant_id` from the response.
+    → verify by `pytest apps/web-server/tests/test_service_keys_registry.py
+    apps/web-server/tests/test_project_repositories_store.py -q` and
+    `pytest tests/postgres/test_project_repositories_schema.py -q` where
+    Postgres is available, with new cases: conflicts of tenant A are not
+    listed for tenant B; a repo added between the two reads in a patched
+    `_attach_repos` is either fully present or absent.
+    Traps: `_attach_repos(s, rows, org_id)` must use the same session `s`.
+
+R4. Stale save and archive (T4).
+    - `project_store.py:640-652` `_upsert`: when `moved_since_load` is
+      True, raise `ProjectScopeChangedError` instead of writing the entry
+      into the moved project. `_save` (738-790) lets it propagate after
+      rolling back; it must not enter the `IntegrityError` retry.
+    - `project_store.py:935-952` `_archive`/`aarchive_project` gain
+      keyword `org_id`, `team_id`, `tenant_id`; under the lock the row must
+      match them, else `ProjectScopeChangedError`, and no claim is released.
+      `routes/projects.py:1050` passes the authorized scope.
+    - Routes that call `asave_projects` map the error to
+      `409 Project changed; retry`.
+    → verify by `pytest apps/web-server/tests/test_project_repositories_store.py
+    apps/web-server/tests/test_project_store.py -q`, with new cases: a save
+    from a snapshot taken before an org move writes nothing; an archive
+    after a team move releases no claim and gives 409.
+    Traps: the existing `loaded_org` test that a moved project "stays where
+    it is" now expects the error; record that test change in Deviations.
+
+R5. Service keys in a tenant (T5), `routes/organizations.py:887-990`.
+    - Mint: when multi-tenant is on and the request has no non-empty
+      `X-Tenant-Id` header, `422 {"detail": "Tenant required"}`; else the
+      key's `tenant_id` is the header value.
+    - `_service_keys(db, org_id)` (932-941) takes `tenant_id` and, when
+      multi-tenant is on, filters `ApiKey.tenant_id == tenant_id`. List
+      passes `resolve_tenant(request)`.
+    - Revoke looks the key up through the same filter; another tenant's
+      key gives the existing 404.
+    → verify by `pytest apps/web-server/tests/test_service_keys_registry.py -q`,
+    with new cases: mint without header 422; tenant B lists none of
+    tenant A's keys and cannot revoke one (key still present).
+    Traps: `resolve_tenant` defaults a missing header to `DEFAULT_TENANT`;
+    read the header directly for the mint check.
+
+R6. `docs/docs/environment-reference.md:507`: extend the
+    `AIFACTORY_MULTI_TENANT` row: when on, the ingress must overwrite any
+    client-sent `X-Tenant-Id` header; every tenant check, including
+    service-key minting, trusts it. → verify by reading the rendered row.
+    Traps: none.
+
+### Tests (revision)
+
+- `PYTHONPATH=apps/backend pytest apps/web-server/tests/test_tenancy.py
+  apps/web-server/tests/test_project_repositories_api.py
+  apps/web-server/tests/test_project_repositories_store.py
+  apps/web-server/tests/test_service_keys_registry.py
+  apps/web-server/tests/test_project_store.py
+  apps/web-server/tests/test_project_authz_route_table.py -q`: all pass.
+- `ruff check` and `mypy --strict` on the touched modules, as CI runs them.
+- Every new case sets `AIFACTORY_MULTI_TENANT=1` with two tenants in one
+  org, plus one flag-off case proving the old behaviour.
+
+### Rollback (revision)
+
+Revert the R commits; no schema change is involved.
 
 ## Deviations
 
