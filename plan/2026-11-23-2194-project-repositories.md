@@ -1011,6 +1011,13 @@ Revert the R commits; no schema change is involved.
 
 ## Deviations
 
+- Step R6, after the Claude diff review (READY, three P3): the env row
+  also says to revoke service keys minted with multi-tenant off before
+  turning it on. The auto-fix save race (`auto_fix_service.py:102,127`,
+  a 500 instead of a silent save after a concurrent move) is noted on
+  AIFactory#2314. Postgres runtime of the tenant expression is left to
+  CI's Postgres job.
+
 - Step R2: the repository store test callers that R4's Traps list
   (`test_project_repositories_store.py`) were migrated to `scope=` in R2,
   because R2 changes that argument. The tenant stamp is read from
