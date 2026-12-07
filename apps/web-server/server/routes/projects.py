@@ -32,6 +32,8 @@ from server.project_registry import (
     save_projects,
 )
 from server.project_store import (
+    ProjectScope,
+    ProjectScopeChangedError,
     RepoClaimConflictError,
     RepoRuleError,
     SlugConflictError,
@@ -1072,6 +1074,8 @@ class RepositoryUpdate(BaseModel):
 
 
 def _repo_error(exc: Exception) -> HTTPException:
+    if isinstance(exc, ProjectScopeChangedError):
+        return HTTPException(status.HTTP_409_CONFLICT, detail="Project changed; retry")
     if isinstance(exc, RepoClaimConflictError):
         return HTTPException(status.HTTP_409_CONFLICT, detail=_REPO_TAKEN)
     if isinstance(exc, RepoRuleError):
@@ -1079,9 +1083,18 @@ def _repo_error(exc: Exception) -> HTTPException:
     return HTTPException(status.HTTP_404_NOT_FOUND, detail="Repository not found")
 
 
-_REPO_ERRORS = (RepoClaimConflictError, RepoRuleError, LookupError)
-_REPO_VIEWER = Depends(require_project_access("viewer"))
-_REPO_ADMIN = Depends(require_project_access("admin"))
+_REPO_ERRORS = (
+    ProjectScopeChangedError,
+    RepoClaimConflictError,
+    RepoRuleError,
+    LookupError,
+)
+_REPO_VIEWER = Depends(require_project_access("viewer", tenant_scoped=True))
+_REPO_ADMIN = Depends(require_project_access("admin", tenant_scoped=True))
+
+
+def _project_scope(access: ProjectAccess) -> ProjectScope:
+    return ProjectScope(access.org_id, access.stored_team_id, access.tenant_id)
 
 
 def _human_id(principal: dict[str, object]) -> str | None:
@@ -1122,7 +1135,7 @@ async def list_project_repositories(
     project_id: str,
     _access: ProjectAccess = _REPO_VIEWER,
 ) -> list[dict[str, Any]]:
-    repos = await alist_repositories(project_id, org_id=_access.org_id)
+    repos = await alist_repositories(project_id, scope=_project_scope(_access))
     return [_repo_response(r) for r in repos]
 
 
@@ -1143,7 +1156,7 @@ async def add_project_repository(
         repo = await aadd_repository(
             project_id,
             ref,
-            org_id=_access.org_id,
+            scope=_project_scope(_access),
             role=body.role,
             default_branch=body.default_branch,
             created_by=_human_id(_access.principal),
@@ -1166,7 +1179,7 @@ async def update_project_repository(
         repo = await aupdate_repository(
             project_id,
             repo_id,
-            org_id=_access.org_id,
+            scope=_project_scope(_access),
             role=body.role,
             default_branch=body.default_branch,
             provider=body.provider,
@@ -1185,7 +1198,9 @@ async def set_primary_project_repository(
     _access: ProjectAccess = _REPO_ADMIN,
 ) -> dict[str, Any]:
     try:
-        repo = await aset_primary_repository(project_id, repo_id, org_id=_access.org_id)
+        repo = await aset_primary_repository(
+            project_id, repo_id, scope=_project_scope(_access)
+        )
     except _REPO_ERRORS as e:
         raise _repo_error(e) from e
     await _audit_repo_change(db, _access, ACTION_PROJECT_REPO_PRIMARY, repo)
@@ -1202,7 +1217,9 @@ async def remove_project_repository(
     _access: ProjectAccess = _REPO_ADMIN,
 ) -> None:
     try:
-        repo = await aremove_repository(project_id, repo_id, org_id=_access.org_id)
+        repo = await aremove_repository(
+            project_id, repo_id, scope=_project_scope(_access)
+        )
     except _REPO_ERRORS as e:
         raise _repo_error(e) from e
     await _audit_repo_change(db, _access, ACTION_PROJECT_REPO_REMOVE, repo)

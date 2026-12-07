@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import pytest
 from server import project_store
-from server.database.models import OrgMember, User
+from server.database.models import OrgMember, Project, Team, User
 from server.routes import projects as projects_mod
 from sqlalchemy import text
 from test_projects_registry_api import api  # noqa: F401 - the shared fixture
@@ -29,10 +29,10 @@ def _store(work):
     return project_store._run(go())
 
 
-def _project(client, tmp, name: str) -> str:
+def _project(client, tmp, name: str, *, headers=ALICE) -> str:
     (tmp / name).mkdir(exist_ok=True)
     r = client.post(
-        "/api/projects", json={"path": str(tmp / name), "name": name}, headers=ALICE
+        "/api/projects", json={"path": str(tmp / name), "name": name}, headers=headers
     )
     assert r.status_code == 201, r.text
     assert r.json()["repositories"] == []
@@ -43,6 +43,19 @@ def _audits() -> list[tuple]:
     async def work(s):
         rows = await s.execute(
             text("SELECT action, user_id, resource_id FROM audit_logs ORDER BY rowid")
+        )
+        return [tuple(r) for r in rows]
+
+    return _store(work)
+
+
+def _repo_rows(project_id: str) -> list[tuple]:
+    async def work(s):
+        rows = await s.execute(
+            text(
+                "SELECT * FROM project_repositories WHERE project_id = :pid ORDER BY id"
+            ),
+            {"pid": project_id},
         )
         return [tuple(r) for r in rows]
 
@@ -155,6 +168,7 @@ def test_create_with_a_taken_repository_is_refused_before_the_clone(api):  # noq
     assert [p["id"] for p in client.get("/api/projects", headers=ALICE).json()] == [pid]
 
 
+@pytest.mark.parametrize("multi_tenant", [False, True])
 @pytest.mark.parametrize(
     ("method", "suffix"),
     [
@@ -165,8 +179,17 @@ def test_create_with_a_taken_repository_is_refused_before_the_clone(api):  # noq
         ("delete", "/{repo}"),
     ],
 )
-def test_authorization_is_the_same_404_and_writes_need_admin(api, method, suffix):  # noqa: F811
+def test_authorization_is_the_same_404_and_writes_need_admin(
+    api,
+    method,
+    suffix,
+    multi_tenant,
+    monkeypatch,  # noqa: F811
+):
     client, tmp = api
+    monkeypatch.setenv("AIFACTORY_MULTI_TENANT", "1")
+    tenant_a = {"X-Tenant-Id": "tenant-a"}
+    tenant_b = {"X-Tenant-Id": "tenant-b"}
 
     async def seed(s):
         s.add(User(id="carol", email="carol@x.test", password_hash="x"))
@@ -174,10 +197,13 @@ def test_authorization_is_the_same_404_and_writes_need_admin(api, method, suffix
         s.add(OrgMember(org_id="org-a", user_id="carol", role="viewer"))
 
     _store(seed)
-    pid = _project(client, tmp, "app")
+    pid = _project(client, tmp, "app", headers=ALICE | tenant_a)
     repo = client.post(
-        f"/api/projects/{pid}/repositories", json={"url": R1}, headers=ALICE
+        f"/api/projects/{pid}/repositories", json={"url": R1}, headers=ALICE | tenant_a
     ).json()["id"]
+    before = _repo_rows(pid)
+    if not multi_tenant:
+        monkeypatch.setenv("AIFACTORY_MULTI_TENANT", "0")
     body = {"url": R2} if suffix == "" else {}
 
     def call(project: str, headers: dict):
@@ -188,9 +214,91 @@ def test_authorization_is_the_same_404_and_writes_need_admin(api, method, suffix
     assert unknown.status_code == invisible.status_code == 404
     assert unknown.content == invisible.content
 
-    viewer = call(pid, CAROL)
+    if multi_tenant:
+        for principal in (CAROL, ALICE):
+            unknown = call("no-such-project", principal | tenant_b)
+            foreign = call(pid, principal | tenant_b)
+            assert unknown.status_code == foreign.status_code == 404
+            assert foreign.content == unknown.content
+
+    viewer = call(pid, CAROL | (tenant_a if multi_tenant else tenant_b))
     assert viewer.status_code == (200 if method == "get" else 403), viewer.text
+    assert _repo_rows(pid) == before
     assert len(_audits()) == 1  # only alice's add: a refused call changes nothing
+
+
+@pytest.mark.parametrize("change", ["team", "tenant", "archive"])
+@pytest.mark.parametrize("write", [False, True])
+def test_repositories_recheck_scope_after_authorization(
+    api,
+    change,
+    write,
+    monkeypatch,  # noqa: F811
+):
+    client, tmp = api
+    monkeypatch.setenv("AIFACTORY_MULTI_TENANT", "1")
+    headers = ALICE | {"X-Tenant-Id": "tenant-a"}
+    pid = _project(client, tmp, "app", headers=headers)
+    base = f"/api/projects/{pid}/repositories"
+    added = client.post(base, json={"url": R1}, headers=headers)
+    assert added.status_code == 201, added.text
+
+    async def move_team(s):
+        s.add(Team(id="team-other", org_id="org-a", name="Other", slug="other"))
+        await s.flush()
+        row = await s.get(Project, pid)
+        row.team_id = "team-other"
+
+    operation = "aadd_repository" if write else "alist_repositories"
+    real = getattr(projects_mod, operation)
+    after_change = []
+
+    async def change_then_call(*args, **kwargs):
+        if change == "team":
+            _store(move_team)
+        elif change == "tenant":
+            projects = project_store.load_projects()
+            projects[pid]["tenant_id"] = "tenant-b"
+            project_store.save_projects(projects)
+        else:
+            archived = await project_store.aarchive_project(pid)
+            assert archived
+        after_change.extend(_repo_rows(pid))
+        return await real(*args, **kwargs)
+
+    monkeypatch.setattr(projects_mod, operation, change_then_call)
+    if write:
+        response = client.post(base, json={"url": R2}, headers=headers)
+        assert (response.status_code, response.json()) == (
+            409,
+            {"detail": "Project changed; retry"},
+        )
+    else:
+        response = client.get(base, headers=headers)
+        assert (response.status_code, response.json()) == (200, [])
+    assert len(after_change) == 1
+    assert _repo_rows(pid) == after_change
+    assert len(_audits()) == 1
+
+
+def test_a_null_team_project_uses_the_default_team_grant(api, monkeypatch):  # noqa: F811
+    client, tmp = api
+    monkeypatch.setenv("AIFACTORY_MULTI_TENANT", "1")
+    headers = ALICE | {"X-Tenant-Id": "tenant-a"}
+    pid = _project(client, tmp, "app", headers=headers)
+    base = f"/api/projects/{pid}/repositories"
+    first = client.post(base, json={"url": R1}, headers=headers)
+    assert first.status_code == 201, first.text
+
+    async def clear_team(s):
+        row = await s.get(Project, pid)
+        row.team_id = None
+
+    _store(clear_team)
+    listed = client.get(base, headers=headers)
+    assert (listed.status_code, listed.json()) == (200, [first.json()])
+    second = client.post(base, json={"url": R2}, headers=headers)
+    assert second.status_code == 201, second.text
 
 
 def test_a_project_moved_to_another_org_after_the_access_check_is_not_shown(

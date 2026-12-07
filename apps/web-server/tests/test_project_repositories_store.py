@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import json
 import subprocess
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -43,9 +44,18 @@ def _repos(pid: str) -> list[dict]:
     return project_registry.load_projects()[pid]["repositories"]
 
 
-def _add(pid: str, url: str, org_id: str = "default", **kwargs) -> dict:
+def _scope(pid: str) -> project_store.ProjectScope:
+    entry = project_registry.load_projects()[pid]
+    return project_store.ProjectScope(
+        entry["org_id"], entry["team_id"], entry.get("tenant_id")
+    )
+
+
+def _add(pid: str, url: str, **kwargs) -> dict:
     return asyncio.run(
-        project_store.aadd_repository(pid, parse_repo_ref(url), org_id=org_id, **kwargs)
+        project_store.aadd_repository(
+            pid, parse_repo_ref(url), scope=_scope(pid), **kwargs
+        )
     )
 
 
@@ -72,6 +82,7 @@ def _backfill() -> dict:
 
 def test_primary_invariant_and_repo_identity_follows():
     entry = _save("a", R1)
+    scope = _scope("a")
     (first,) = entry["repositories"]
     assert first["primary"] and first["role"] == "primary" and first["status"] == "ok"
     second = _add("a", R2, role="docs", default_branch="main")
@@ -79,9 +90,7 @@ def test_primary_invariant_and_repo_identity_follows():
     with pytest.raises(project_store.RepoRuleError):
         _add("a", R2)
 
-    asyncio.run(
-        project_store.aset_primary_repository("a", second["id"], org_id="default")
-    )
+    asyncio.run(project_store.aset_primary_repository("a", second["id"], scope=scope))
     got = project_registry.load_projects()["a"]
     assert got["repo_identity"] == "github.com/owner/two"
     assert [(r["role"], r["primary"]) for r in got["repositories"]] == [
@@ -90,16 +99,12 @@ def test_primary_invariant_and_repo_identity_follows():
     ]
     with pytest.raises(project_store.RepoRuleError):
         asyncio.run(
-            project_store.aupdate_repository(
-                "a", second["id"], org_id="default", role="lib"
-            )
+            project_store.aupdate_repository("a", second["id"], scope=scope, role="lib")
         )
     with pytest.raises(project_store.RepoRuleError):
-        asyncio.run(
-            project_store.aremove_repository("a", second["id"], org_id="default")
-        )
-    asyncio.run(project_store.aremove_repository("a", first["id"], org_id="default"))
-    asyncio.run(project_store.aremove_repository("a", second["id"], org_id="default"))
+        asyncio.run(project_store.aremove_repository("a", second["id"], scope=scope))
+    asyncio.run(project_store.aremove_repository("a", first["id"], scope=scope))
+    asyncio.run(project_store.aremove_repository("a", second["id"], scope=scope))
     got = project_registry.load_projects()["a"]
     assert got["repositories"] == [] and got["repo_identity"] is None
     # an admin removed the last repo: the next start must not bring it back
@@ -134,7 +139,7 @@ def test_claim_is_unique_in_an_org_and_free_across_orgs():
     assert "c" not in project_registry.load_projects()
     _save("p", org_id="org2")
     with pytest.raises(project_store.RepoClaimConflictError):
-        _add("p", R1.replace("One", "one"), org_id="org2")
+        _add("p", R1.replace("One", "one"))
 
 
 def test_update_sets_provider_and_wrong_org_changes_nothing():
@@ -145,27 +150,32 @@ def test_update_sets_provider_and_wrong_org_changes_nothing():
         "status"
     ] == ("unresolved")  # another port is another repository
 
+    scope = _scope("a")
+    wrong_org = replace(scope, org_id="org2")
     for call in (
-        project_store.aadd_repository("a", parse_repo_ref(R2), org_id="org2"),
+        project_store.aadd_repository("a", parse_repo_ref(R2), scope=wrong_org),
         project_store.aupdate_repository(
-            "a", repo["id"], org_id="org2", provider="gitlab"
+            "a", repo["id"], scope=wrong_org, provider="gitlab"
         ),
-        project_store.aset_primary_repository("a", repo["id"], org_id="org2"),
-        project_store.aremove_repository("a", repo["id"], org_id="org2"),
-        project_store.aremove_repository("b", repo["id"], org_id="default"),
-        project_store.aremove_repository("a", "nope", org_id="default"),
+        project_store.aset_primary_repository("a", repo["id"], scope=wrong_org),
+        project_store.aremove_repository("a", repo["id"], scope=wrong_org),
+    ):
+        with pytest.raises(project_store.ProjectScopeChangedError):
+            asyncio.run(call)
+    for call in (
+        project_store.aremove_repository("b", repo["id"], scope=_scope("b")),
+        project_store.aremove_repository("a", "nope", scope=scope),
     ):
         with pytest.raises(LookupError):
             asyncio.run(call)
     assert _repos("a") == [repo]
-    # a read names the authorized org too: nothing for another org or an archive
     listed = project_store.alist_repositories
-    assert asyncio.run(listed("a", org_id="default")) == [repo]
-    assert asyncio.run(listed("a", org_id="org2")) == []
+    assert asyncio.run(listed("a", scope=scope)) == [repo]
+    assert asyncio.run(listed("a", scope=wrong_org)) == []
 
     done = asyncio.run(
         project_store.aupdate_repository(
-            "a", repo["id"], org_id="default", provider="gitlab", default_branch="dev"
+            "a", repo["id"], scope=scope, provider="gitlab", default_branch="dev"
         )
     )
     assert (done["status"], done["provider"], done["default_branch"]) == (
@@ -177,11 +187,12 @@ def test_update_sets_provider_and_wrong_org_changes_nothing():
 
 def test_archive_releases_and_reactivation_restores(tmp_path):
     a = _save("a", R1)
+    scope = _scope("a")
     project_store.archive_project("a")
     assert not _claimed(R1)
-    assert asyncio.run(project_store.alist_repositories("a", org_id="default")) == []
-    with pytest.raises(LookupError):
-        _add("a", R2)
+    assert asyncio.run(project_store.alist_repositories("a", scope=scope)) == []
+    with pytest.raises(project_store.ProjectScopeChangedError):
+        asyncio.run(project_store.aadd_repository("a", parse_repo_ref(R2), scope=scope))
     _import(tmp_path, {"a": a})
     assert _claimed(R1)
     assert _repos("a")[0]["status"] == "ok"
@@ -247,7 +258,7 @@ def test_a_stale_project_copy_does_not_move_the_project_back():
     moved = project_registry.load_projects()
     moved["a"]["org_id"], moved["a"]["team_id"] = "org2", None
     project_registry.save_projects(moved)
-    _add("a", R2, org_id="org2")
+    _add("a", R2)
 
     stale["a"]["name"] = "renamed"
     project_registry.save_projects(stale)
@@ -272,7 +283,7 @@ def test_a_stale_project_copy_does_not_put_the_old_identity_back():
     stale = project_registry.load_projects()
     second = _add("a", R2)
     asyncio.run(
-        project_store.aset_primary_repository("a", second["id"], org_id="default")
+        project_store.aset_primary_repository("a", second["id"], scope=_scope("a"))
     )
     stale["a"]["name"] = "renamed"
     project_registry.save_projects(stale)
@@ -283,11 +294,12 @@ def test_a_stale_project_copy_does_not_put_the_old_identity_back():
 def test_two_concurrent_first_adds_leave_one_primary():
     _save("a")
     assert _repos("a") == []
+    scope = _scope("a")
 
     async def both():
         return await asyncio.gather(
-            project_store.aadd_repository("a", parse_repo_ref(R1), org_id="default"),
-            project_store.aadd_repository("a", parse_repo_ref(R2), org_id="default"),
+            project_store.aadd_repository("a", parse_repo_ref(R1), scope=scope),
+            project_store.aadd_repository("a", parse_repo_ref(R2), scope=scope),
         )
 
     assert sorted(r["primary"] for r in asyncio.run(both())) == [False, True]

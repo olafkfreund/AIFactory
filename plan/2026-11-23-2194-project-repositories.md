@@ -1011,6 +1011,12 @@ Revert the R commits; no schema change is involved.
 
 ## Deviations
 
+- Step R2: the repository store test callers that R4's Traps list
+  (`test_project_repositories_store.py`) were migrated to `scope=` in R2,
+  because R2 changes that argument. The tenant stamp is read from
+  `settings_json` with `json_extract` on SQLite and a JSON cast on
+  Postgres in `_list_repositories`.
+
 - Step 1: `ssh.dev.azure.com` gives instance `dev.azure.com` (the plan
   only named the provider and the `v3/` prefix), so the SSH and HTTPS forms
   of one Azure repo give one claim. `api.github.com/repos/<o>/<r>` loses

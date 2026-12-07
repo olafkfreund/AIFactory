@@ -36,11 +36,12 @@ import subprocess
 import threading
 import uuid
 from collections.abc import Awaitable
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, TypeVar
 
-from sqlalchemy import delete, event, select, text, update
+from sqlalchemy import JSON, cast, delete, event, func, select, text, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
@@ -92,6 +93,17 @@ class SlugConflictError(ValueError):
 
 class RepoClaimConflictError(ValueError):
     """Another project of the org holds the repository."""
+
+
+@dataclass(frozen=True)
+class ProjectScope:
+    org_id: str
+    team_id: str | None
+    tenant_id: str | None
+
+
+class ProjectScopeChangedError(ValueError):
+    """The project no longer matches the authorized scope."""
 
 
 class RepoRuleError(ValueError):
@@ -955,11 +967,20 @@ async def aarchive_project(project_id: str) -> bool:
 # -- repositories: every change is one transaction on the store's loop --------
 
 
-async def _locked_project(s: AsyncSession, project_id: str, org_id: str) -> Project:
-    """The active project, locked, in the caller's authorized org."""
+async def _locked_project(
+    s: AsyncSession, project_id: str, scope: ProjectScope
+) -> Project:
+    """The active project, locked, in the caller's authorized scope."""
     row = await _lock_project(s, project_id)
-    if row is None or row.org_id != org_id or row.archived_at is not None:
+    if row is None:
         raise LookupError(project_id)
+    if (
+        row.org_id != scope.org_id
+        or row.team_id != scope.team_id
+        or row.archived_at is not None
+        or _to_dict(row).get("tenant_id") != scope.tenant_id
+    ):
+        raise ProjectScopeChangedError(project_id)
     return row
 
 
@@ -986,42 +1007,53 @@ async def arepo_claimed(org_id: str, match_key: str) -> bool:
     return await _arun(_repo_claimed(org_id, match_key))
 
 
-async def _list_repositories(project_id: str, org_id: str) -> list[dict[str, Any]]:
+async def _list_repositories(
+    project_id: str, scope: ProjectScope
+) -> list[dict[str, Any]]:
     sessions = await _get_sessions()
     async with sessions() as s:
-        # one query: the rows of the project only while it is an active
-        # project of the org the caller was authorized in
+        # The tenant stamp lives in a text column. SQLite's JSON functions
+        # accept text directly, while PostgreSQL needs a cast.
+        tenant_id = (
+            func.json_extract(Project.settings_json, "$.tenant_id")
+            if s.get_bind().dialect.name == "sqlite"
+            else cast(Project.settings_json, JSON)["tenant_id"].as_string()
+        )
         query = (
             select(ProjectRepository)
             .join(Project, Project.id == ProjectRepository.project_id)
             .where(
                 Project.id == project_id,
-                Project.org_id == org_id,
+                Project.org_id == scope.org_id,
+                Project.team_id == scope.team_id,
+                tenant_id == scope.tenant_id,
                 Project.archived_at.is_(None),
-                ProjectRepository.org_id == org_id,
+                ProjectRepository.org_id == scope.org_id,
             )
             .order_by(*_repo_order())
         )
         return [_repo_dict(r) for r in (await s.execute(query)).scalars()]
 
 
-async def alist_repositories(project_id: str, *, org_id: str) -> list[dict[str, Any]]:
-    """The project's repositories; none when it is not an active project of the org."""
-    return await _arun(_list_repositories(project_id, org_id))
+async def alist_repositories(
+    project_id: str, *, scope: ProjectScope
+) -> list[dict[str, Any]]:
+    """The project's repositories while it remains active in the authorized scope."""
+    return await _arun(_list_repositories(project_id, scope))
 
 
 async def _add_repository(  # noqa: PLR0913 - keyword-only facts of one repo row
     project_id: str,
     ref: RepoRef,
     *,
-    org_id: str,
+    scope: ProjectScope,
     role: str | None,
     default_branch: str | None,
     created_by: str | None,
 ) -> dict[str, Any]:
     sessions = await _get_sessions()
     async with _repo_lock(), sessions() as s, s.begin():
-        project = await _locked_project(s, project_id, org_id)
+        project = await _locked_project(s, project_id, scope)
         if any(
             r.match_key == ref.match_key for r in await _project_repos(s, project_id)
         ):
@@ -1045,7 +1077,7 @@ async def aadd_repository(  # noqa: PLR0913 - keyword-only facts of one repo row
     project_id: str,
     ref: RepoRef,
     *,
-    org_id: str,
+    scope: ProjectScope,
     role: str | None = None,
     default_branch: str | None = None,
     created_by: str | None = None,
@@ -1054,7 +1086,7 @@ async def aadd_repository(  # noqa: PLR0913 - keyword-only facts of one repo row
         _add_repository(
             project_id,
             ref,
-            org_id=org_id,
+            scope=scope,
             role=role,
             default_branch=default_branch,
             created_by=created_by,
@@ -1066,14 +1098,14 @@ async def _update_repository(  # noqa: PLR0913 - keyword-only, each optional
     project_id: str,
     repo_id: str,
     *,
-    org_id: str,
+    scope: ProjectScope,
     role: str | None,
     default_branch: str | None,
     provider: str | None,
 ) -> dict[str, Any]:
     sessions = await _get_sessions()
     async with _repo_lock(), sessions() as s, s.begin():
-        await _locked_project(s, project_id, org_id)
+        await _locked_project(s, project_id, scope)
         repo = await _repo_of(s, project_id, repo_id)
         if role is not None and role != repo.role:
             if role not in _SECONDARY_ROLES:
@@ -1094,7 +1126,7 @@ async def aupdate_repository(  # noqa: PLR0913 - keyword-only, each optional
     project_id: str,
     repo_id: str,
     *,
-    org_id: str,
+    scope: ProjectScope,
     role: str | None = None,
     default_branch: str | None = None,
     provider: str | None = None,
@@ -1103,7 +1135,7 @@ async def aupdate_repository(  # noqa: PLR0913 - keyword-only, each optional
         _update_repository(
             project_id,
             repo_id,
-            org_id=org_id,
+            scope=scope,
             role=role,
             default_branch=default_branch,
             provider=provider,
@@ -1112,11 +1144,11 @@ async def aupdate_repository(  # noqa: PLR0913 - keyword-only, each optional
 
 
 async def _set_primary_repository(
-    project_id: str, repo_id: str, *, org_id: str
+    project_id: str, repo_id: str, *, scope: ProjectScope
 ) -> dict[str, Any]:
     sessions = await _get_sessions()
     async with _repo_lock(), sessions() as s, s.begin():
-        project = await _locked_project(s, project_id, org_id)
+        project = await _locked_project(s, project_id, scope)
         repo = await _repo_of(s, project_id, repo_id)
         if repo.status == "conflict":
             raise RepoRuleError("A repository in conflict cannot be primary")
@@ -1131,17 +1163,17 @@ async def _set_primary_repository(
 
 
 async def aset_primary_repository(
-    project_id: str, repo_id: str, *, org_id: str
+    project_id: str, repo_id: str, *, scope: ProjectScope
 ) -> dict[str, Any]:
-    return await _arun(_set_primary_repository(project_id, repo_id, org_id=org_id))
+    return await _arun(_set_primary_repository(project_id, repo_id, scope=scope))
 
 
 async def _remove_repository(
-    project_id: str, repo_id: str, *, org_id: str
+    project_id: str, repo_id: str, *, scope: ProjectScope
 ) -> dict[str, Any]:
     sessions = await _get_sessions()
     async with _repo_lock(), sessions() as s, s.begin():
-        project = await _locked_project(s, project_id, org_id)
+        project = await _locked_project(s, project_id, scope)
         repo = await _repo_of(s, project_id, repo_id)
         others = [r for r in await _project_repos(s, project_id) if r.id != repo_id]
         if repo.primary_for is not None and any(r.status != "conflict" for r in others):
@@ -1156,9 +1188,9 @@ async def _remove_repository(
 
 
 async def aremove_repository(
-    project_id: str, repo_id: str, *, org_id: str
+    project_id: str, repo_id: str, *, scope: ProjectScope
 ) -> dict[str, Any]:
-    return await _arun(_remove_repository(project_id, repo_id, org_id=org_id))
+    return await _arun(_remove_repository(project_id, repo_id, scope=scope))
 
 
 async def _registry(org_id: str, include_archived: bool) -> list[dict[str, Any]]:
