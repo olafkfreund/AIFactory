@@ -97,18 +97,37 @@ Approved decisions:
 
 2. Repositories section (above). Strings in `settings.json` for en, fr and
    pt-BR (same keys in all three; English text may be reused in fr and pt-BR
-   if no translation is available). Test `RepositoriesSection.test.tsx`
+   if no translation is available). The section gets `project.id` from
+   `SectionRouter` (`SectionRouter.tsx:13`), never path or slug. Every action
+   applies immediately, so the global Save button (`AppSettings.tsx:127-129`)
+   is hidden on this tab and the section registers no save hook
+   (`ProjectSettingsContent.tsx:104-112`). The tab label is translated at
+   render time (`AppSettings.tsx` renders `tab.label` literally today; add a
+   `labelKey` or translate in place). Test `RepositoriesSection.test.tsx`
    (copy the pattern of `components/project-settings/GeneralSettings.test.tsx`):
    list renders badges; add by URL calls the API with the body; set
-   primary; remove asks first; a `403` shows an error; an `unresolved` row
-   offers a provider choice.
+   primary; PATCH role, branch and provider; remove asks first; `403`, `409`
+   and `422` show inline errors; a row with role `primary`, one with provider
+   `unresolved` (offers a provider choice) and one with `defaultBranch: null`
+   render from real response shapes; requests use the selected project's id.
+   `AppSettings.test.tsx`: Save is hidden on Repositories and back after
+   switching to another tab.
    → verify by `npm -w apps/frontend-web run test`.
 
-3. Service keys section (above), with `ServiceKeysSettings.test.tsx`:
+3. Service keys section (above). It takes the parent's live `orgId` as a prop
+   from `McpApiKeysSettings.tsx` (243-251), not a second storage read; the
+   disclosed raw key lives only in component state and is cleared on org
+   change and unmount; it is never written to storage, logged, or put in
+   the list. `ServiceKeysSettings.test.tsx`:
    create sends the checked scopes and expiry; no scope → create disabled;
    the raw key is shown once and gone after closing; copy writes it to the
    clipboard (mocked); list shows previews; revoke asks first; no org id →
-   a prompt to set it, no API call.
+   a prompt to set it, no API call; with a sentinel raw key: never in
+   `localStorage`/`sessionStorage`, `console` calls or list rows, and gone
+   after an org switch (including a switch while create is in flight).
+   Locale parity: every new key exists in en, fr and pt-BR, asserted by a
+   test (an existing parity check if there is one, else
+   `locale-parity.test.ts` for the new keys).
    → verify by the frontend tests, typecheck, `npm -w apps/frontend-web run
    lint` and `format:check` (as CI runs them, `.github/workflows/ci.yml:832-905`).
 
@@ -128,7 +147,10 @@ Revert the commit; frontend only, no data change.
 
 ## Plan review
 
-Pending.
+Codex `gpt-6-luna` round 1 (2026-12-07): NOT READY, one P1 and four P2,
+confirmed; folded into the steps above (response vs writable values,
+HTTP-boundary tests, no global Save on the immediate-action tab, live org id
+and raw-key handling, translation parity).
 
 ## Deviations
 
