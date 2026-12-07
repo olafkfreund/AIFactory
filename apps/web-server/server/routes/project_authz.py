@@ -13,7 +13,12 @@ from server import project_registry
 from server.config import get_settings
 from server.database.engine import get_db
 from server.database.models import OrgMember, Team, TeamMembership
-from server.tenancy import multi_tenant_enabled, resolve_tenant, tenant_matches
+from server.tenancy import (
+    current_request_tenant,
+    multi_tenant_enabled,
+    resolve_tenant,
+    tenant_matches,
+)
 from server.utils.roles import ROLE_LEVELS
 
 __all__ = [
@@ -168,6 +173,8 @@ async def require_project_role(
     if not principal:
         raise HTTPException(status_code=401, detail="Authentication required")
 
+    if tenant is None and multi_tenant_enabled():
+        tenant = current_request_tenant()
     project = (
         (await project_registry.aload_projects()).get(project_id)
         if project_id
@@ -220,6 +227,21 @@ async def authorize_project_for_user(
     return (await require_project_role(user, project_id, minimum_role, db)).org_id
 
 
+async def project_matches_request_tenant(project_id: str | None) -> bool:
+    """Check tenant ownership for callers that bypass project roles."""
+    if not multi_tenant_enabled():
+        return True
+    if project_id is None:
+        return False
+    try:
+        project = (await project_registry.aload_projects()).get(project_id)
+    except Exception:  # noqa: BLE001 - registry failure denies access
+        return False
+    return project is not None and tenant_matches(
+        project.get("tenant_id"), current_request_tenant()
+    )
+
+
 async def authorize_host_path(
     request: Request, db: AsyncSession, path: Path, role: str = "member"
 ) -> str:
@@ -248,6 +270,13 @@ async def accessible_project_ids(
     """Registered projects visible to the caller at the requested role."""
     principal = getattr(request.state, "user", None)
     projects = await project_registry.aload_projects()
+    tenant = current_request_tenant()
+    if tenant is not None and multi_tenant_enabled():
+        projects = {
+            project_id: project
+            for project_id, project in projects.items()
+            if tenant_matches(project.get("tenant_id"), tenant)
+        }
     if not isinstance(principal, dict) and _auth_disabled():
         principal = {"id": "default"}
     if not isinstance(principal, dict):

@@ -133,4 +133,14 @@ as T5-T8 by the manager (review cap reached).
 
 ## Deviations
 
-None yet.
+Existing tests updated for the new binding/tenant default: `apps/web-server/tests/test_mcp_remote_session_key.py`.
+
+The full-app SSE check exposed a duplicate ASGI response from FastAPI after the
+MCP transport had already responded. The SSE handlers now let the transport
+send the response once, and the existing POST fixture sends the transport's
+202 acknowledgement.
+
+The PTY manager stamps project-less sessions at creation. Both terminal
+creation and CLI login terminals use that manager.
+
+Step 2 (T6): the stdio client test lives at `tests/test_mcp_http_client_tenant.py`, beside `tests/test_mcp_http_client.py`, because `apps/backend/tests/` is gitignored and never runs in CI (manager).

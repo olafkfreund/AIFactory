@@ -18,6 +18,7 @@ isn't supported in V1; the SDK returns the standard JSON-RPC
 
 from __future__ import annotations
 
+import contextvars
 import logging
 import re
 from typing import Any
@@ -33,10 +34,12 @@ from mcp.types import (
     TextContent,
     Tool,
 )
+from starlette.types import Receive, Scope, Send
 
 from server.error_ref import client_error
+from server.tenancy import current_request_tenant
 
-from .auth import MCPAuthError, authenticate
+from .auth import AuthenticatedKey, MCPAuthError, authenticate
 from .tools import dispatch_tool_call, get_tool_definitions
 
 logger = logging.getLogger(__name__)
@@ -45,9 +48,7 @@ logger = logging.getLogger(__name__)
 # ContextVar for the current request's authenticated key. The tool
 # handler reads this — we can't pass it through the MCP SDK's call
 # signature.
-import contextvars
-
-_current_key: contextvars.ContextVar = contextvars.ContextVar(
+_current_key: contextvars.ContextVar[AuthenticatedKey | None] = contextvars.ContextVar(
     "mcp_remote_current_key", default=None
 )
 
@@ -102,10 +103,9 @@ _mcp_server: Server = Server(
 # the two surfaces independent.
 _sse_transport = SseServerTransport("/api/mcp-remote/messages/")
 
-# SSE session id -> id of the key that opened it, so a message POST must come
-# from the same key the session dispatches as (#1910). The transport generates
-# the id internally; we read it from the ``endpoint`` event it sends.
-_session_keys: dict[str, str] = {}
+# The transport generates the session ID in its endpoint event. Bind it to
+# the opening key and tenant before exposing it to the client.
+_session_keys: dict[str, tuple[str, str | None]] = {}
 _ENDPOINT_EVENT = re.compile(
     rb"event: endpoint\r?\ndata: [^\r\n]*[?&]session_id=([0-9a-f]{32})\r?\n"
 )
@@ -118,8 +118,15 @@ _ENDPOINT_EVENT = re.compile(
 router = APIRouter(prefix="/api/mcp-remote", tags=["MCP-Remote"])
 
 
+class _TransportResponse(Response):
+    """The MCP transport has already sent the ASGI response."""
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        pass
+
+
 @router.get("/sse")
-async def sse_endpoint(request: Request):
+async def sse_endpoint(request: Request) -> Response:
     """SSE connection endpoint — long-lived event stream for one MCP client.
 
     The client sends an ``Authorization: Bearer acw_<key>`` header. We
@@ -137,6 +144,7 @@ async def sse_endpoint(request: Request):
 
     session_ids: list[str] = []
     first_body = [True]
+    session_key = (key.key_id, current_request_tenant())
 
     async def send(message: Any) -> None:
         if first_body[0] and message.get("type") == "http.response.body":
@@ -144,7 +152,7 @@ async def sse_endpoint(request: Request):
             match = _ENDPOINT_EVENT.match(message.get("body", b""))
             if match:
                 session_ids.append(match.group(1).decode())
-                _session_keys[session_ids[0]] = key.key_id
+                _session_keys[session_ids[0]] = session_key
         await request._send(message)
 
     token = _current_key.set(key)
@@ -160,12 +168,11 @@ async def sse_endpoint(request: Request):
         _current_key.reset(token)
         for session_id in session_ids:
             _session_keys.pop(session_id, None)
-    # The transport already sent the whole SSE response.
-    return Response()
+    return _TransportResponse()
 
 
 @router.post("/messages/")
-async def messages_endpoint(request: Request):
+async def messages_endpoint(request: Request) -> Response:
     """Inbound JSON-RPC message endpoint for the SSE transport.
 
     SseServerTransport's ``handle_post_message`` does the body parsing
@@ -180,19 +187,25 @@ async def messages_endpoint(request: Request):
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail=client_error(logger, "messages endpoint failed", exc),
         ) from exc
-    # Only the key that opened the SSE session may post to it.
+    # Only the key and tenant that opened the SSE session may post to it.
     session_id = request.query_params.get("session_id", "")
-    if _session_keys.get(session_id) != key.key_id:
+    session_key, session_tenant = _session_keys.get(session_id, (None, None))
+    if session_key != key.key_id or session_tenant != current_request_tenant():
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="This MCP session belongs to another API key",
+            detail=(
+                "This MCP session belongs to another API key"
+                if session_key != key.key_id
+                else "This MCP session belongs to another tenant"
+            ),
         )
     # mcp 2.x gives each message the POSTer's contextvars, so tools read the
     # session owner's key from here.
     token = _current_key.set(key)
     try:
-        return await _sse_transport.handle_post_message(
+        await _sse_transport.handle_post_message(
             request.scope, request.receive, request._send
         )
     finally:
         _current_key.reset(token)
+    return _TransportResponse()
