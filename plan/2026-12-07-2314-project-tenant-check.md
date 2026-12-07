@@ -16,6 +16,10 @@ files:
   - apps/web-server/server/tenancy.py
   - apps/web-server/server/main.py
   - apps/web-server/server/routes/project_authz.py
+  - apps/web-server/server/mcp_remote/tools.py # T1 loopback header
+  - apps/web-server/server/mcp_stdio/router.py # T2 running-task filter
+  - apps/web-server/server/pty/access.py # T3
+  - apps/web-server/server/websockets/task_access.py # T3
   - apps/web-server/tests/test_project_tenant_check.py # new
   - apps/web-server/tests/conftest.py # only if a two-tenant fixture is needed
   - docs/**/multi-tenant*.md # step 3, if a multi-tenant doc exists
@@ -48,6 +52,18 @@ changes nothing; `tenant_scoped` stays. No call-site edits.
      (outer, before `TokenAuthMiddleware` runs routes).
    - `routes/project_authz.py:153-179`: `if tenant is None and
      multi_tenant_enabled(): tenant = current_request_tenant()`.
+   - T1: `mcp_remote/tools.py:167-173` loopback adds `X-Tenant-Id:
+     current_request_tenant()` when it is set.
+   - T2: `routes/project_authz.py:245-275` `accessible_project_ids` filters
+     `projects` by `tenant_matches(project.get("tenant_id"),
+     current_request_tenant())` (when multi-tenant and the variable is set)
+     before the full-access return and the grant loop;
+     `mcp_stdio/router.py:402-414` filters running tasks by those ids, not by
+     org.
+   - T3: `pty/access.py:33-43` and `websockets/task_access.py:22-29,137-144`:
+     before the legacy/service shortcuts return true or every id, require the
+     project's tenant to match the handshake tenant (look the project up in
+     `project_registry.aload_projects()`); denial fails closed as today.
    → verify by step 2.
    Traps: `resolve_tenant` returns `DEFAULT_TENANT` for a missing header, so
    an unstamped project and a header-less request still match (as the list
@@ -56,14 +72,19 @@ changes nothing; `tenant_scoped` stays. No call-site edits.
 2. Tests, `apps/web-server/tests/test_project_tenant_check.py`, multi-tenant
    on, one org with a tenant-A project and a caller whose team role covers it
    but who sends `X-Tenant-Id: B`:
-   - `GET`, `PATCH`, `DELETE /api/projects/{id}` → 404; with header A → as
-     before (200/expected status).
+   - `GET`, `PUT` (valid body), `DELETE /api/projects/{id}` → 404 and the
+     project unchanged; with header A → as before.
    - one `require_project_access` route outside `projects.py` (changelog or
      files), one `require_task_access` task route, one direct
      `require_project_role` route (inbox, worktree merge or PR) → 404 for B.
-   - remote MCP: a project-scoped tool over the HTTP transport with header B
-     → not found; if the tool path does not see the variable, stop and report
-     (do not widen scope).
+   - remote MCP through the real SSE message POST and REST loopback: a
+     project tool (e.g. list_tasks) succeeds for A and is denied for B; MCP
+     project, pending-question and running-task lists for B contain no A
+     project.
+   - `accessible_project_ids` with mixed tenants (also under the legacy
+     full-access token) returns only the request tenant's projects.
+   - WebSocket: terminal attach and task-stream visibility with A and B
+     handshakes, including the legacy full-access and service shortcuts.
    - multi-tenant off: the same calls behave as before.
    - unit: `require_project_role` uses the context tenant only when `tenant`
      is not passed; outside a request (variable unset) no tenant check.
@@ -85,7 +106,9 @@ Revert the commit. No data or schema change.
 
 ## Plan review
 
-Pending.
+Codex `gpt-6-luna` round 1 (2026-12-07): NOT READY, three P1 and one P2, all
+confirmed against the code; folded in as spec amendments T1-T4 and the
+steps above.
 
 ## Deviations
 

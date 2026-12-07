@@ -32,6 +32,25 @@ Result: the ~68 `require_project_access` routes, `require_task_access` task
 routes and the ~50 direct `require_project_role` calls all check the tenant
 in a request, with no call-site edits.
 
+### Amendments after the plan review (2026-12-07)
+
+- **T1. Remote MCP loopback carries the tenant.** `mcp_remote/tools.py:167-173`
+  calls the REST API again over a loopback request; it forwards
+  `X-Tenant-Id` set to `current_request_tenant()` (when set), so the inner
+  request is checked against the same tenant as the outer one.
+- **T2. Bulk visibility is tenant-filtered.** `accessible_project_ids`
+  (`routes/project_authz.py:245-275`) drops projects whose tenant does not
+  match the request tenant before every grant path, including the
+  full-access shortcuts; the MCP running-task filter
+  (`mcp_stdio/router.py:402-414`) uses those project ids instead of the org.
+- **T3. WebSocket shortcuts check the tenant.** The legacy full-access and
+  service-principal shortcuts in `pty/access.py:33-43` and
+  `websockets/task_access.py:22-29,137-144` keep their role bypass but
+  first require the project's tenant to match the handshake tenant (the
+  middleware sets the variable for `websocket` scopes too).
+- **T4. Tests use the real update method** (`PUT /api/projects/{id}`,
+  `routes/projects.py:976`) and check list contents, not just by-id denials.
+
 ## Alternatives rejected
 
 - **Flip `tenant_scoped` to default True.** Covers the dependencies only; the
