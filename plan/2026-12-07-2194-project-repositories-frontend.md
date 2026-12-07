@@ -154,4 +154,8 @@ and raw-key handling, translation parity).
 
 ## Deviations
 
-None yet.
+- After the READY diff review, the owner asked for its three P3s (2026-12-07):
+  a row action's error shows in that row; each row's Remove button is named
+  after its repository; the service-key list loads 400 ms after the org id
+  stops changing (the remount, which clears a shown raw key, stays
+  immediate). Tests added in the two section test files.
