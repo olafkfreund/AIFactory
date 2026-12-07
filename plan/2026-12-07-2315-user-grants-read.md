@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 2315
 spec: spec/2026-12-07-2315-user-grants-read.md
 coders:
@@ -17,6 +17,8 @@ files:
   - apps/web-server/server/services/audit_service.py
   - apps/web-server/tests/test_service_keys_registry.py
   - apps/web-server/tests/test_user_grants_read.py
+  - apps/web-server/tests/test_project_authz_route_table.py # classify the grants route
+  - apps/web-server/openapi.yaml # regenerated API contract
   - docs/docs/environment-reference.md # only if service-key docs live there
   - plan/2026-12-07-2315-user-grants-read.md
 dependencies: []
@@ -75,6 +77,32 @@ never the email. Paths under `apps/web-server/server/`; lines read at
    → verify by `PYTHONPATH=apps/backend apps/backend/.venv/bin/pytest
    apps/web-server/tests/test_service_keys_registry.py
    apps/web-server/tests/test_user_grants_read.py -q -o asyncio_mode=auto`.
+   - **Membership first.** The user must be active, match the email
+     exactly and hold an `OrgMember` row in the key's org; otherwise the
+     response is exactly the unknown-user shape (`{"org_id", "org_admin":
+     false, "projects": []}`). Only then call `_team_grant`, because it
+     accepts a surviving `TeamMembership` row without checking `OrgMember`
+     (`project_authz.py:115-131`) and removing a member deletes only the
+     org row (`organizations.py:830-831`).
+   - **Body errors after authorization.** `request.json()` and model
+     validation errors are caught inside the handler and give a fixed
+     `422 {"detail": "Invalid request"}` with no input or exception text; a
+     wrong-scope key with a malformed body still gets the 404.
+   - **Order.** Sort the result by project id after filtering
+     (`aregistry` returns slug order).
+   - **OpenAPI.** Declare the request body in `openapi_extra` (the handler
+     parses it manually) and regenerate `apps/web-server/openapi.yaml` with
+     the generators `.github/workflows/techdocs.yml` checks.
+   - **Tests** (in addition to the spec's list): a removed member with a
+     surviving team row gets the unknown-user shape; two projects whose
+     slug and id orders differ come back in id order; malformed JSON and an
+     invalid email give 422 with a valid key and 404 with a wrong-scope
+     key; against the key's own org, a grants-only key gets 404 on the
+     registry read and a registry-only key 404 on the grants read, and a
+     combined key gets 200 on both; mint, list and revoke work for
+     grants-only and combined keys; `test_project_authz_route_table.py`
+     classifies `POST /api/orgs/{org_id}/grants` in `NON_PROJECT_ROUTES`
+     beside the registry read.
    Traps: `_team_grant` returns `(None, team)` when there is no membership;
    drop those. The default team falls back to `OrgMember.role`; a
    non-default team does not. Never log the email.
@@ -86,7 +114,16 @@ The two pytest files above; `ruff check` and the CI ratchet
 
 ## Rollback
 
-Revert the commits. No schema change. Revoke any `grants:read` keys minted.
+First revoke every key carrying `grants:read` (after a revert the service-key list no longer shows them, so they could not be revoked through the API), then revert the commits. No schema change.
+
+## Plan review
+
+Codex `gpt-6-luna` (2026-12-07) rated the first draft NOT READY: a removed
+member keeps team grants through `_team_grant`; the sweep tested a
+placeholder org; the route-table test and the OpenAPI snapshot were
+missing; malformed bodies, result order and the rollback order were
+unspecified. All seven findings were confirmed and are folded into step 2
+and Rollback.
 
 ## Deviations
 
