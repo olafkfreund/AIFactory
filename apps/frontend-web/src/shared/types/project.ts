@@ -16,6 +16,31 @@ export interface Project {
   createdDirectory?: boolean;
 }
 
+export type RepositoryRole = 'service' | 'lib' | 'docs' | 'infra';
+export type RepositoryProvider = 'github' | 'gitlab' | 'azure_devops';
+export type RepositoryStatus = 'ok' | 'conflict' | 'unresolved';
+
+export interface ProjectRepository {
+  id: string;
+  provider: RepositoryProvider | 'unresolved';
+  instance: string;
+  namespace: string;
+  defaultBranch: string | null;
+  role: RepositoryRole | 'primary';
+  primary: boolean;
+  status: RepositoryStatus;
+}
+
+export interface UpdateProjectRepositoryBody {
+  role?: RepositoryRole;
+  default_branch?: string;
+  provider?: RepositoryProvider;
+}
+
+export interface AddProjectRepositoryBody extends UpdateProjectRepositoryBody {
+  url: string;
+}
+
 export interface ProjectSettings {
   model: string;
   memoryBackend: 'graphiti' | 'file';
