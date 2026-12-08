@@ -75,6 +75,7 @@ class _FakeBatch:
         self,
         existing: set[str] | None = None,
         statuses: dict[str, tuple[int, int]] | None = None,
+        owners: dict[str, str] | None = None,
     ) -> None:
         self.created: list[tuple[str, dict]] = []
         self.deleted: list[tuple[str, str]] = []
@@ -84,6 +85,7 @@ class _FakeBatch:
         # them on .status. Absent -> a Job with no status (still running), which
         # is what a bare object() modelled before.
         self._statuses: dict[str, tuple[int, int]] = dict(statuses or {})
+        self._owners = dict(owners or {})
         self.api_client = None
 
     async def create_namespaced_job(self, namespace: str, manifest: dict) -> None:
@@ -94,9 +96,12 @@ class _FakeBatch:
         if name in self._existing:
             succeeded, failed = self._statuses.get(name, (0, 0))
             return SimpleNamespace(
+                metadata=SimpleNamespace(
+                    annotations={"factory.io/job-id-full": self._owners.get(name)}
+                ),
                 status=SimpleNamespace(
                     succeeded=succeeded or None, failed=failed or None
-                )
+                ),
             )
         raise _ApiError(404)
 
@@ -1148,7 +1153,9 @@ async def test_succeeded_job_is_marked_done_not_reaped(tmp_path: Path) -> None:
     backend = bb.KubeJobBuildBackend(store)
 
     # Job present AND succeeded — the state a finished build sits in for its TTL.
-    fake = _FakeBatch(existing={"winner"}, statuses={"winner": (1, 0)})
+    fake = _FakeBatch(
+        existing={"winner"}, statuses={"winner": (1, 0)}, owners={"winner": "p:ok"}
+    )
     reaped = await backend.reap_vanished_jobs(batch=fake)
 
     assert reaped == [], "a succeeded build must not be reaped"
@@ -1182,7 +1189,9 @@ async def test_done_build_fires_on_done_hook_once(tmp_path: Path) -> None:
         fired.append(job_id)
 
     backend = bb.KubeJobBuildBackend(store, on_done=_on_done)
-    fake = _FakeBatch(existing={"winner"}, statuses={"winner": (1, 0)})
+    fake = _FakeBatch(
+        existing={"winner"}, statuses={"winner": (1, 0)}, owners={"winner": "p:hook"}
+    )
     await backend.reap_vanished_jobs(batch=fake)
 
     assert fired == ["p:hook"], (
@@ -1203,7 +1212,9 @@ async def test_failed_job_is_marked_failed_from_its_own_status(tmp_path: Path) -
     )
     backend = bb.KubeJobBuildBackend(store)
 
-    fake = _FakeBatch(existing={"loser"}, statuses={"loser": (0, 1)})
+    fake = _FakeBatch(
+        existing={"loser"}, statuses={"loser": (0, 1)}, owners={"loser": "p:bad"}
+    )
     reaped = await backend.reap_vanished_jobs(batch=fake)
 
     assert reaped == ["p:bad"]
@@ -1220,7 +1231,7 @@ async def test_reaper_leaves_present_job_running(tmp_path: Path) -> None:
     )
     backend = bb.KubeJobBuildBackend(store)
 
-    fake = _FakeBatch(existing={"live"})  # Job still exists
+    fake = _FakeBatch(existing={"live"}, owners={"live": "p:s4"})  # Job still exists
     reaped = await backend.reap_vanished_jobs(batch=fake)
     assert reaped == []
     state = await store.get_state("p:s4")
@@ -1236,7 +1247,9 @@ async def test_reaper_fails_present_job_past_deadline(tmp_path: Path) -> None:
     )
     backend = bb.KubeJobBuildBackend(store)
 
-    fake = _FakeBatch(existing={"wedged"})  # present but wedged
+    fake = _FakeBatch(
+        existing={"wedged"}, owners={"wedged": "p:s5"}
+    )  # present but wedged
     # now far in the future relative to updated_at → past the deadline.
     reaped = await backend.reap_vanished_jobs(
         batch=fake, now=10**12, deadline_seconds=1
@@ -1667,6 +1680,71 @@ def _git_init_project(root: Path) -> Path:
     g("commit", "-m", "init")
     g("remote", "add", "origin", "https://github.com/acme/proj.git")
     return proj
+
+
+@pytest.mark.parametrize("checkpoint", ["absent", "present", "missing_ref"])
+async def test_dispatch_question_resume(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, checkpoint: str
+) -> None:
+    monkeypatch.setenv("AIFACTORY_DATA_ROOT", str(tmp_path))
+    monkeypatch.setenv("AIFACTORY_SANDBOX_REPO_PVC", "aifactory-data")
+    monkeypatch.setattr(bb, "_maybe_pack_workspace", lambda *_a, **_kw: None)
+    project = _git_init_project(tmp_path)
+    remote = tmp_path / "origin.git"
+    spec_id = "042-resume"
+    branch = f"aifactory/{spec_id}"
+    remote_ref = f"refs/remotes/origin/{branch}"
+    spec_dir = _author_spec(project, spec_id)
+
+    def git(cwd: Path, *args: str) -> str:
+        return _sp.check_output(  # noqa: S603 - fixed test git commands
+            ["git", *args],  # noqa: S607
+            cwd=cwd,
+            text=True,
+        ).strip()
+
+    git(tmp_path, "init", "--bare", "-b", "main", str(remote))
+    git(project, "remote", "set-url", "origin", str(remote))
+    git(project, "push", "origin", "main")
+    if checkpoint != "absent":
+        (spec_dir / "questions").mkdir()
+        (spec_dir / "questions" / "q-123456789abc.json").write_text("{}")
+    wip = ""
+    if checkpoint != "missing_ref":
+        git(project, "switch", "-c", branch)
+        git(project, "commit", "--allow-empty", "-m", "WIP checkpoint")
+        wip = git(project, "rev-parse", "HEAD")
+        git(project, "push", str(remote), branch)
+        git(project, "switch", "main")
+        git(project, "branch", "-D", branch)
+
+    task_id = f"proj-1:{spec_id}"
+    store = await _make_store(tmp_path / "resume.db")
+    await store.admit(task_id, _spawn_args(spec_id), cap=2)
+    backend = bb.KubeJobBuildBackend(store)
+    batch = _FakeBatch()
+    dispatch = backend.dispatch(
+        task_id=task_id, project_path=project, spec_id=spec_id, batch=batch
+    )
+    if checkpoint == "missing_ref":
+        with pytest.raises(bb.BuildBackendUnavailableError, match="fetch question WIP"):
+            await dispatch
+        assert not batch.created
+        return
+
+    await dispatch
+    clone = project / ".aifactory" / "worktrees" / "builds" / spec_id
+    assert git(clone, "branch", "--show-current") == "main"
+    assert not git(clone, "branch", "--list", branch)
+    assert git(clone, "for-each-ref", "--format=%(objectname)", remote_ref) == (
+        wip if checkpoint == "present" else ""
+    )
+    _, manifest = batch.created[0]
+    containers = manifest["spec"]["template"]["spec"]["containers"]
+    env = {entry["name"]: entry.get("value") for entry in containers[0]["env"]}
+    assert env["AIFACTORY_TASK_QUESTION_COUNT"] == (
+        "1" if checkpoint == "present" else "0"
+    )
 
 
 def test_populate_builds_self_contained_repo(monkeypatch, tmp_path):

@@ -151,8 +151,18 @@ def is_auto_pr_enabled(project_path: Path | None = None) -> bool:
 def is_auto_merge_enabled(project_path: Path | None = None) -> bool:
     # #1795: settings never loaded (DB down since start) -> hold, don't use defaults
     if project_path is not None and not project_settings_store.is_loaded(project_path):
+        logger.info("[pr-endgame] auto_merge off: project settings not loaded (#2248)")
         return False
-    return _flag("AIFACTORY_AUTO_MERGE", project_path)
+    enabled = _flag("AIFACTORY_AUTO_MERGE", project_path)
+    if not enabled:
+        # #2248: says where "off" came from, never the value itself.
+        logger.info(
+            "[pr-endgame] auto_merge off: source=%s",
+            "env"
+            if _project_env(project_path, "AIFACTORY_AUTO_MERGE") is None
+            else "project",
+        )
+    return enabled
 
 
 def is_graphiti_enabled(project_path: Path | None = None) -> bool:
@@ -298,8 +308,10 @@ def apply_path_risk_floor(  # noqa: PLR0913 - trusted is the required #1667 keyw
     try:
         state, contract = resolve_contract(spec_dir, trusted)
         deployment = contract.get("deployment")
-        # No gate evidence here: the PR does not exist yet (#1663).
-        if state == "hold" or deployment_block_reasons(deployment):
+        # ci-green is checked against measured CI at merge time; no CI exists yet (#2248).
+        if state == "hold" or deployment_block_reasons(
+            deployment, satisfied_gates=(CI_GREEN_GATE,)
+        ):
             floor = "blocking"
     except Exception:  # noqa: BLE001 - same: an unreadable contract adds nothing
         logger.debug("[pr-endgame] path risk floor: contract unreadable", exc_info=True)
@@ -374,6 +386,7 @@ def _record_path_risk_floor(spec_dir: Path, floor: str, *, enforced: bool) -> No
 # silently turning this gate into "never auto-merge".
 AUTO_MERGE_DISPOSITION = "auto-merge"
 HOLD_BLOCKING_DISPOSITION = "hold-blocking"
+CI_GREEN_GATE = "ci-green"
 
 # task_metadata keys carrying the RFC-0011/RFC-0006 gate signals, camel and snake.
 _SIGNAL_KEYS: dict[str, tuple[str, ...]] = {
@@ -538,6 +551,7 @@ _EVIDENCE_LINE = (
     "a pass cannot lift a red floor."
 )
 _HEAD_SHA = re.compile(r"[0-9a-fA-F]{7,40}")
+_ARTIFACT_PATH = re.compile(r"(intent|spec|plan)/[A-Za-z0-9][A-Za-z0-9._-]{0,200}\.md")
 
 
 def _is_count(n: object) -> bool:
@@ -546,21 +560,27 @@ def _is_count(n: object) -> bool:
 
 def _votes_text(vote: Mapping[str, object] | None) -> str:
     """``3-0 x4, 2-1 x1 (3 calls, 0 failed)`` from validated parts, else not reported."""
+    skipped = vote.get("not_run_excluded") if vote else None
+    tail = (
+        f"; {skipped} not run (excluded)"
+        if isinstance(skipped, int) and not isinstance(skipped, bool) and skipped > 0
+        else ""
+    )
     splits = vote.get("splits") if vote else None
     if not isinstance(splits, dict):
-        return "not reported"
+        return "not reported" + tail
     keep = sorted(
         (k, n)
         for k, n in splits.items()
         if isinstance(k, str) and re.fullmatch(r"\d+-\d+", k) and _is_count(n)
     )
     if not keep:
-        return "not reported"
+        return "not reported" + tail
     text = ", ".join(f"{k} x{n}" for k, n in keep)
     calls, failed = vote.get("calls"), vote.get("failed_calls")  # type: ignore[union-attr]
     if _is_count(calls) and _is_count(failed):
         text += f" ({calls} calls, {failed} failed)"
-    return text
+    return text + tail
 
 
 def verify_evidence_block(
@@ -691,8 +711,9 @@ def merge_disposition(  # noqa: PLR0913 - floor is the legacy path floor (#1697)
     The RFC-0013 deployment overlay is enforced here, independent of the
     path-floor flag (#1658): a production or high-risk deployment holds, and
     satisfied system gates clear only ``system_gates`` holds. Gate evidence
-    comes only from the caller (a GitHub review, #1663), never from the contract
-    or task_metadata.
+    comes only from the caller (a GitHub review, #1663) or, for ``ci-green``
+    only, from the measured host CI signal; never from the contract or
+    task_metadata.
 
     ``fetch_signals`` supplies the verdict and host-CI for any readable,
     non-hold task; a raise holds.
@@ -765,12 +786,16 @@ def merge_disposition(  # noqa: PLR0913 - floor is the legacy path floor (#1697)
     if unreadable:
         logger.warning("[pr-endgame] task contract unreadable; auto-merge withheld")
         return HOLD_BLOCKING_DISPOSITION
+    signals = merge_gate_signals(spec_dir, fetched=fetched)
+    gates = {g for g in satisfied_gates if str(g).strip().lower() != CI_GREEN_GATE}
+    if signals["host_ci_green"] is True:
+        gates.add(CI_GREEN_GATE)
     return str(
         decide_merge(
             str(effective),
-            **merge_gate_signals(spec_dir, fetched=fetched),
+            **signals,
             deployment=deployment,
-            satisfied_gates=list(satisfied_gates),
+            satisfied_gates=sorted(gates),
         )
     )
 
@@ -914,6 +939,19 @@ def mark_pr_ready(
         None,
     )
     return view.ok and view.out.strip() == "false"
+
+
+def mark_pr_draft(
+    owner: str, repo: str, pr: int, *, runner: Runner = _default_runner
+) -> bool:
+    """Convert a PR back to draft (#2178). Never raises: a failure is False."""
+    try:
+        return runner(
+            ["gh", "pr", "ready", str(pr), "--repo", f"{owner}/{repo}", "--undo"],
+            None,
+        ).ok
+    except Exception:  # noqa: BLE001 - the caller must still label needs-human
+        return False
 
 
 def _parse_pr_number(text: str) -> int | None:
@@ -1631,7 +1669,10 @@ async def _gated_head(
 
     if (
         head is None
-        or (spec_dir is not None and qa_gate.check(spec_dir, head) is not None)
+        or (
+            spec_dir is not None
+            and await asyncio.to_thread(qa_gate.check, spec_dir, head) is not None
+        )
         or not await asyncio.to_thread(merge_gate, head)
     ):
         logger.info("[pr-endgame] pr=%d merge gate not green yet", pr)
@@ -1881,6 +1922,28 @@ async def watch_and_finish(  # noqa: PLR0911, PLR0915 - merge-gate human-stop (#
     }
 
 
+def _artifact_lines(prov: object) -> list[str]:
+    if not isinstance(prov, dict):
+        return []
+    items = prov.get("source_artifacts")
+    if not isinstance(items, list):
+        return []
+    lines = []
+    for stage in ("intent", "spec", "plan"):
+        for item in items:
+            if not isinstance(item, dict) or item.get("stage") != stage:
+                continue
+            path = item.get("path")
+            if (
+                isinstance(path, str)
+                and _ARTIFACT_PATH.fullmatch(path)
+                and path.startswith(f"{stage}/")
+            ):
+                lines.append(f"- {stage}: `{path}`")
+                break
+    return lines
+
+
 def _pr_title_body(spec_dir: Path, spec_id: str) -> tuple[str, str]:
     title = spec_id
     body = "Automated PR from AIFactory (clean build)."
@@ -1917,6 +1980,9 @@ def _pr_title_body(spec_dir: Path, spec_id: str) -> tuple[str, str]:
         ]
         if who:
             body = body + "\n\n" + "\n".join(who)
+        arts = _artifact_lines(prov)
+        if arts:
+            body = body + "\n\n**Artifacts**\n" + "\n".join(arts)
     except (OSError, ValueError) as exc:
         logger.warning(
             "[pr_endgame] Could not read requirements.json for %s, using default PR title/body: %s",
@@ -2131,12 +2197,16 @@ def _build_merge_gate(  # noqa: PLR0913 - one-shot builder for run_pr_endgame
 
         def fetch() -> dict[str, object]:
             vote: dict[str, Any] = {}
+            verified = head
             try:
                 from pfactory.tfactory_client import (  # noqa: PLC0415
                     tfactory_verdict,
                 )
 
-                verdict = tfactory_verdict(spec_dir, spec_id, head=head, vote=vote)
+                from server.services.tf_writeback import writeback_base  # noqa: PLC0415
+
+                verified = writeback_base(spec_dir, head) or head
+                verdict = tfactory_verdict(spec_dir, spec_id, head=verified, vote=vote)
             except ImportError:
                 verdict = None
             ci = (
@@ -2150,7 +2220,7 @@ def _build_merge_gate(  # noqa: PLR0913 - one-shot builder for run_pr_endgame
                 "tfactory_verdict": verdict,
                 "host_ci_green": ci,
             }
-            state.update(fetched=fetched, vote=vote)
+            state.update(fetched=fetched, vote=vote, verified=verified)
             return fetched
 
         if verdict_only:
@@ -2179,7 +2249,7 @@ def _build_merge_gate(  # noqa: PLR0913 - one-shot builder for run_pr_endgame
                 block = verify_evidence_block(
                     merge_gate_signals(spec_dir, fetched=state["fetched"]),
                     state["vote"],
-                    head=head,
+                    head=state.get("verified", head),
                     allowed=ok,
                 )
                 if block not in written and write_verify_evidence(
@@ -2264,16 +2334,24 @@ async def _finish_adopted_pr(  # noqa: PLR0913 - one bounded watcher
         if head and verified:
             if head != await asyncio.to_thread(_pr_head, owner, repo, pr, runner):
                 continue
-            # shortcut: head may change after this read; use a conditional API when available.
+            # shortcut: GitHub cannot flip on an expected head, so a head change is only
+            # detected after the flip (the PR is briefly ready); use a conditional API
+            # when one exists.
             ready = await asyncio.to_thread(
                 mark_pr_ready, owner, repo, pr, runner=runner
             )
-            if ready:
+            if not ready:
+                break
+            if head == await asyncio.to_thread(_pr_head, owner, repo, pr, runner):
                 await _adopted_issue_label(
                     spec_dir, project_id, f"{owner}/{repo}", "factory:done"
                 )
                 return {"pr": pr, "ready": True, "merged": False}
-            break
+            # The head moved during the flip: back to draft, then verify the new head.
+            if not await asyncio.to_thread(
+                mark_pr_draft, owner, repo, pr, runner=runner
+            ):
+                break
         await asyncio.sleep(_POLL_INTERVAL_SECONDS)
     await _adopted_issue_label(
         spec_dir, project_id, f"{owner}/{repo}", "factory:needs-human"

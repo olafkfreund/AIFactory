@@ -82,6 +82,17 @@ ACTION_TASK_DISPATCH = "task.dispatch"
 ACTION_API_KEY_CREATE = "api_key.create"
 ACTION_API_KEY_REVOKE = "api_key.revoke"
 
+# Repositories of a project, service keys and the registry read (#2194).
+ACTION_PROJECT_REPO_ADD = "project_repo.add"
+ACTION_PROJECT_REPO_UPDATE = "project_repo.update"
+ACTION_PROJECT_REPO_PRIMARY = "project_repo.primary"
+ACTION_PROJECT_REPO_REMOVE = "project_repo.remove"
+ACTION_PROJECT_REPO_CONFLICT = "project_repo.conflict"
+ACTION_SERVICE_KEY_CREATE = "service_key.create"
+ACTION_SERVICE_KEY_REVOKE = "service_key.revoke"
+ACTION_REGISTRY_READ = "registry.read"
+ACTION_GRANTS_READ = "grants.read"
+
 # Security-relevant negative events (Factory#313 — audit COMPLETENESS gap).
 # The hash chain was strong but auth/authz rejections were never recorded, so a
 # credential-stuffing or privilege-probing attempt left no chained trail. These
@@ -107,6 +118,7 @@ ACTION_MCP_TASK_APPROVE_PLAN = "mcp.task.approve_plan"
 ACTION_MCP_TASK_REJECT_PLAN = "mcp.task.reject_plan"
 ACTION_MCP_TASK_ARCHIVE = "mcp.task.archive"
 ACTION_MCP_TASK_APPLY_CORRECTION = "mcp.task.apply_correction"
+ACTION_MCP_TASK_ANSWER_QUESTION = "mcp.task.answer_question"
 ACTION_MCP_TASK_CREATE_PR = "mcp.task.create_pr"
 ACTION_MCP_TASK_MERGE = "mcp.task.merge"
 

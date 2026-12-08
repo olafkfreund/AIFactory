@@ -556,6 +556,24 @@ def test_auto_merge_held_when_settings_never_loaded(tmp_path, monkeypatch):
     assert pe.is_auto_merge_enabled(tmp_path) is True
 
 
+def test_auto_merge_off_logs_its_source_not_value(tmp_path, monkeypatch, caplog):
+    """#2248: an "off" decision says where it came from."""
+    monkeypatch.delenv("AIFACTORY_AUTO_MERGE", raising=False)
+    pss._SNAPSHOT[pss.project_key(tmp_path)] = {}
+    with caplog.at_level("INFO", logger=pe.logger.name):
+        assert pe.is_auto_merge_enabled(tmp_path) is False
+    assert "auto_merge off: source=env" in caplog.text
+    caplog.clear()
+    pss._SNAPSHOT[pss.project_key(tmp_path)] = {"AIFACTORY_AUTO_MERGE": "false"}
+    with caplog.at_level("INFO", logger=pe.logger.name):
+        assert pe.is_auto_merge_enabled(tmp_path) is False
+    assert "auto_merge off: source=project" in caplog.text
+    pss._SNAPSHOT.pop(pss.project_key(tmp_path), None)
+    with caplog.at_level("INFO", logger=pe.logger.name):
+        assert pe.is_auto_merge_enabled(tmp_path) is False
+    assert "project settings not loaded" in caplog.text
+
+
 # ── full chain (inline) ──────────────────────────────────────────────────────
 
 
@@ -667,6 +685,75 @@ def test_adopted_pr_ready_after_exact_head_verdict(tmp_path, monkeypatch):
     assert calls == ["attach"]
     assert runner.saw("pr ready 27")
     assert not runner.saw("pr create") and not runner.saw("pr merge")
+
+
+_A, _B = "a" * 40, "b" * 40
+_FLIPPED_TWICE = [("gate", _A), "ready", "undo", ("gate", _B), "ready"]
+
+
+@pytest.mark.parametrize(
+    ("heads", "undo", "polls", "ready", "events"),
+    [
+        # The head moved during the flip: back to draft, the new head is verified.
+        ([_A, _A, _B, _B, _B, _B], CmdResult(0, "", ""), 20, True, _FLIPPED_TWICE),
+        # Unreadable after the flip is treated as moved.
+        ([_A, _A, None, _B, _B, _B], CmdResult(0, "", ""), 20, True, _FLIPPED_TWICE),
+        # The undo fails or raises: needs-human, never done.
+        ([_A, _A, _B], CmdResult(1, "", "no"), 20, False, _FLIPPED_TWICE[:3]),
+        (
+            [_A, _A, _B],
+            subprocess.TimeoutExpired("gh", 1),
+            20,
+            False,
+            _FLIPPED_TWICE[:3],
+        ),
+        # Last poll: the PR stays in draft for a human (accepted bounded outcome).
+        ([_A, _A, _B], CmdResult(0, "", ""), 0, False, _FLIPPED_TWICE[:3]),
+    ],
+)
+def test_adopted_pr_head_change_during_ready_flip(  # noqa: PLR0913
+    tmp_path, monkeypatch, heads, undo, polls, ready, events
+):
+    """#2178: a head that moves while the PR is flipped ready is re-verified."""
+    seen: list[Any] = []
+    labels: list[str] = []
+
+    def runner(argv: list[str], _cwd: str | None) -> CmdResult:
+        assert argv[:3] == ["gh", "pr", "ready"], argv
+        if "--undo" not in argv:
+            seen.append("ready")
+            return CmdResult(0, "", "")
+        seen.append("undo")
+        if isinstance(undo, Exception):
+            raise undo
+        return undo
+
+    def gate(head: str) -> bool:
+        seen.append(("gate", head))
+        return True
+
+    async def label(*args):
+        labels.append(args[-1])
+
+    async def no_sleep(_seconds):
+        return None
+
+    monkeypatch.setattr(pe.asyncio, "sleep", no_sleep)
+    monkeypatch.setattr(pe, "_MAX_POLL_MINUTES", polls)
+    monkeypatch.setattr(pe, "_pr_head", lambda *_a: heads.pop(0))
+    monkeypatch.setattr(pe, "_adopted_issue_label", label)
+
+    result = asyncio.run(
+        pe._finish_adopted_pr(tmp_path, "p", "o", "r", 27, gate, runner)
+    )
+    assert seen == events
+    if ready:
+        assert result == {"pr": 27, "ready": True, "merged": False}
+        assert labels.count("factory:done") == 1
+    else:
+        assert result["ready"] is False
+        assert labels[-1] == "factory:needs-human"
+        assert "factory:done" not in labels
 
 
 def test_adopted_identity_requires_both_local_copies_to_match(tmp_path, monkeypatch):
@@ -856,6 +943,156 @@ def test_pr_body_no_issue_no_fixes(tmp_path):
     )
     _, body = pe._pr_title_body(tmp_path, "spec-1")
     assert "Fixes #" not in body
+
+
+def test_pr_body_lists_artifacts_before_fixes(tmp_path):
+    artifacts = [
+        {"stage": stage, "path": f"{stage}/2026-11-27-2263-links.md"}
+        for stage in ("intent", "spec", "plan")
+    ]
+    (tmp_path / "requirements.json").write_text(
+        json.dumps(
+            {
+                "description": "do it",
+                "provenance": {"issue_number": 2263, "source_artifacts": artifacts},
+            }
+        )
+    )
+    _, body = pe._pr_title_body(tmp_path, "spec-1")
+    assert body == (
+        "do it\n\n---\n🤖 AIFactory auto-PR on a clean, QA-passed build."
+        "\n\n**Artifacts**\n"
+        "- intent: `intent/2026-11-27-2263-links.md`\n"
+        "- spec: `spec/2026-11-27-2263-links.md`\n"
+        "- plan: `plan/2026-11-27-2263-links.md`"
+        "\n\nFixes #2263"
+    )
+
+
+def test_pr_body_artifacts_follow_attribution(tmp_path, monkeypatch):
+    monkeypatch.setenv("AIFACTORY_AGENT_COMMIT_TRAILERS", "1")
+    (tmp_path / "requirements.json").write_text(
+        json.dumps(
+            {
+                "description": "do it",
+                "agent_identity": "agent:aifactory/k1",
+                "originator": "github:octocat",
+                "provenance": {
+                    "issue_number": 2263,
+                    "source_artifacts": [
+                        {"stage": "intent", "path": "intent/links.md"}
+                    ],
+                },
+            }
+        )
+    )
+    _, body = pe._pr_title_body(tmp_path, "spec-1")
+    assert body.index("do it") < body.index("Authored by agent")
+    assert body.index("Authored by agent") < body.index("Originator")
+    assert body.index("Originator") < body.index("**Artifacts**")
+    assert body.index("**Artifacts**") < body.index("Fixes #2263")
+
+
+def test_pr_body_artifacts_use_stage_order(tmp_path):
+    (tmp_path / "requirements.json").write_text(
+        json.dumps(
+            {
+                "provenance": {
+                    "source_artifacts": [
+                        {"stage": stage, "path": f"{stage}/links.md"}
+                        for stage in ("plan", "intent", "spec")
+                    ]
+                }
+            }
+        )
+    )
+    _, body = pe._pr_title_body(tmp_path, "spec-1")
+    assert body.endswith(
+        "**Artifacts**\n- intent: `intent/links.md`\n"
+        "- spec: `spec/links.md`\n- plan: `plan/links.md`"
+    )
+
+
+def test_pr_body_artifacts_skip_invalid_and_duplicate_items(tmp_path):
+    (tmp_path / "requirements.json").write_text(
+        json.dumps(
+            {
+                "provenance": {
+                    "source_artifacts": [
+                        None,
+                        "intent/stray.md",
+                        {"stage": "intent"},
+                        {"stage": "intent", "path": 3},
+                        {"stage": "intent", "path": "intent/bad.txt"},
+                        {"stage": "intent", "path": "intent/first.md"},
+                        {"stage": "intent", "path": "intent/second.md"},
+                        {"stage": "spec", "path": "spec/invalid.txt"},
+                        {"stage": "plan", "path": "plan/only.md"},
+                    ]
+                }
+            }
+        )
+    )
+    _, body = pe._pr_title_body(tmp_path, "spec-1")
+    assert body == (
+        "Automated PR from AIFactory (clean build)."
+        "\n\n**Artifacts**\n- intent: `intent/first.md`\n- plan: `plan/only.md`"
+    )
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "intent/one\ntwo.md",
+        "intent/one.md\n",
+        "intent/../one.md",
+        "intent/one`two.md",
+        "spec/one.md",
+        "intent/one.txt",
+    ],
+)
+def test_pr_body_rejects_invalid_artifact_paths(tmp_path, path):
+    (tmp_path / "requirements.json").write_text(
+        json.dumps(
+            {"provenance": {"source_artifacts": [{"stage": "intent", "path": path}]}}
+        )
+    )
+    _, body = pe._pr_title_body(tmp_path, "spec-1")
+    assert body == "Automated PR from AIFactory (clean build)."
+
+
+@pytest.mark.parametrize(
+    "provenance",
+    [
+        {},
+        {"source_artifacts": "intent/one.md"},
+        {"source_artifacts": [{"stage": "intent", "path": "intent/one.txt"}]},
+        "not a dict",
+    ],
+)
+def test_pr_body_artifacts_noop(tmp_path, provenance):
+    (tmp_path / "requirements.json").write_text(
+        json.dumps({"description": "do it", "provenance": provenance})
+    )
+    _, body = pe._pr_title_body(tmp_path, "spec-1")
+    assert body == "do it\n\n---\n🤖 AIFactory auto-PR on a clean, QA-passed build."
+
+
+def test_pr_body_artifacts_follow_default_body_without_description(tmp_path):
+    (tmp_path / "requirements.json").write_text(
+        json.dumps(
+            {
+                "provenance": {
+                    "source_artifacts": [{"stage": "spec", "path": "spec/links.md"}]
+                }
+            }
+        )
+    )
+    _, body = pe._pr_title_body(tmp_path, "spec-1")
+    assert body == (
+        "Automated PR from AIFactory (clean build)."
+        "\n\n**Artifacts**\n- spec: `spec/links.md`"
+    )
 
 
 # ── #71 Phase A: configurable reviewer + AIFactory-verdict gate ──────────────

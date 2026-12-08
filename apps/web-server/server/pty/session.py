@@ -69,6 +69,7 @@ class PTYSession:
     # Binding (#3740): who created the session and for which project.
     owner_id: str | None = None
     project_id: str | None = None
+    tenant_id: str | None = None
 
     # Internal state
     _pty: Optional["PtyProcessUnicode"] = field(default=None, repr=False)

@@ -1,11 +1,13 @@
 # AIFactory's Wolfi package layers, published before the main Dockerfile consumes them.
+# The OpenSSL 4 floors address CVE-2026-107494 and CVE-2026-124709.
 FROM cgr.dev/chainguard/python:latest-dev@sha256:b73b9e61fa9e0c6ec59c68ee2db1a08a4a61b969dbe03a39c309033749ef7f78 AS py-build
 LABEL org.opencontainers.image.source="https://github.com/olafkfreund/AIFactory"
 USER root
 ARG SECURITY_REFRESH=0
 RUN echo "security refresh: ${SECURITY_REFRESH}" \
  && apk add --no-cache build-base cmake xmlsec-dev xmlsec-openssl \
-        libxml2-dev libxslt-dev pkgconf openssl-dev libtool
+        libxml2-dev libxslt-dev pkgconf openssl-dev libtool \
+        "openssl-4.0-libcrypto>=4.0.4-r0" "openssl-4.0-libssl>=4.0.4-r0"
 
 FROM cgr.dev/chainguard/python:latest-dev@sha256:b73b9e61fa9e0c6ec59c68ee2db1a08a4a61b969dbe03a39c309033749ef7f78 AS runtime
 LABEL org.opencontainers.image.source="https://github.com/olafkfreund/AIFactory"
@@ -62,6 +64,8 @@ RUN apk add --no-cache \
         "busybox>=1.38.0-r0" \
         "libcrypto3>=3.6.3-r5" \
         "libssl3>=3.6.3-r5" \
+        "openssl-4.0-libcrypto>=4.0.4-r0" \
+        "openssl-4.0-libssl>=4.0.4-r0" \
         bubblewrap \
         ca-certificates \
         "ca-certificates-bundle>=20260909-r3" \
@@ -98,5 +102,6 @@ ARG SECURITY_REFRESH=0
 RUN echo "security refresh: ${SECURITY_REFRESH}" \
  && apk upgrade --no-cache
 RUN apk add --no-cache "py3-pip-wheel>=26.2.2-r1" "uv>=0.13.6-r1" \
+        "openssl-4.0-libcrypto>=4.0.4-r0" "openssl-4.0-libssl>=4.0.4-r0" \
  && apk del --no-cache py3.15-pip py3.15-pip-base \
  && ! apk info -e py3.15-pip && ! apk info -e py3.15-pip-base

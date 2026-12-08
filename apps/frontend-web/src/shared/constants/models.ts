@@ -75,12 +75,25 @@ export function ollamaProbeUrl(ollamaBaseUrl?: string, llmOllamaBaseUrl?: string
   return urls.find((url) => url !== DEFAULT_OLLAMA_BASE_URL) ?? urls[0];
 }
 
-// Dynamically fetch installed Ollama chat models for phase dropdowns
-export async function fetchOllamaModels(baseUrl?: string): Promise<{ value: string; label: string }[]> {
+const ollamaProbes = new Map<string, Promise<{ value: string; label: string }[]>>();
+
+// Dynamically fetch installed Ollama chat models for phase dropdowns.
+// Callers mounting together (GeneralSettings renders AgentProfileSettings) share one request.
+export function fetchOllamaModels(baseUrl?: string): Promise<{ value: string; label: string }[]> {
+  const url = baseUrl?.trim() || DEFAULT_OLLAMA_BASE_URL;
+  let probe = ollamaProbes.get(url);
+  if (!probe) {
+    probe = probeOllamaModels(url).finally(() => ollamaProbes.delete(url));
+    ollamaProbes.set(url, probe);
+  }
+  return probe;
+}
+
+async function probeOllamaModels(url: string): Promise<{ value: string; label: string }[]> {
   try {
     const result = await apiRequest<{ models: { name: string }[] }>('/settings/ollama/models', {
       method: 'POST',
-      body: { ollamaBaseUrl: baseUrl?.trim() || DEFAULT_OLLAMA_BASE_URL },
+      body: { ollamaBaseUrl: url },
     });
     if (result.success && result.data?.models) {
       return result.data.models.map(m => ({

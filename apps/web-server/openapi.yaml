@@ -578,6 +578,215 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/HTTPValidationError'
+  /api/orgs/{org_id}/service-keys:
+    post:
+      tags:
+      - Organizations
+      summary: Create Service Key
+      description: Mint a service key. The raw key is in this response and nowhere else.
+      operationId: create_service_key_api_orgs__org_id__service_keys_post
+      parameters:
+      - name: org_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Org Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ServiceKeyCreate'
+      responses:
+        '201':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Create Service Key Api Orgs  Org Id  Service Keys Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+    get:
+      tags:
+      - Organizations
+      summary: List Service Keys
+      operationId: list_service_keys_api_orgs__org_id__service_keys_get
+      parameters:
+      - name: org_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Org Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  additionalProperties: true
+                title: Response List Service Keys Api Orgs  Org Id  Service Keys Get
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /api/orgs/{org_id}/service-keys/{key_id}:
+    delete:
+      tags:
+      - Organizations
+      summary: Revoke Service Key
+      operationId: revoke_service_key_api_orgs__org_id__service_keys__key_id__delete
+      parameters:
+      - name: org_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Org Id
+      - name: key_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Key Id
+      responses:
+        '204':
+          description: Successful Response
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /api/orgs/{org_id}/registry:
+    get:
+      tags:
+      - Organizations
+      summary: Read Registry
+      description: Every project of the org with its repositories. No paths, no settings.
+      operationId: read_registry_api_orgs__org_id__registry_get
+      parameters:
+      - name: org_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Org Id
+      - name: include_archived
+        in: query
+        required: false
+        schema:
+          type: string
+          default: 'false'
+          title: Include Archived
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Read Registry Api Orgs  Org Id  Registry Get
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /api/orgs/{org_id}/grants:
+    post:
+      tags:
+      - Organizations
+      summary: Read Grants
+      description: Read one user's project roles in the service key's org and tenant.
+      operationId: read_grants_api_orgs__org_id__grants_post
+      parameters:
+      - name: org_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Org Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Read Grants Api Orgs  Org Id  Grants Post
+        '422':
+          description: Invalid request
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  detail:
+                    const: Invalid request
+                required:
+                - detail
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              additionalProperties: false
+              properties:
+                email:
+                  maxLength: 320
+                  minLength: 3
+                  title: Email
+                  type: string
+              required:
+              - email
+              title: GrantsLookup
+              type: object
+  /api/orgs/{org_id}/registry/conflicts:
+    get:
+      tags:
+      - Organizations
+      summary: List Registry Conflicts
+      description: Repository rows in conflict or with an unknown provider.
+      operationId: list_registry_conflicts_api_orgs__org_id__registry_conflicts_get
+      parameters:
+      - name: org_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Org Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  additionalProperties: true
+                title: Response List Registry Conflicts Api Orgs  Org Id  Registry Conflicts Get
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
   /api/keys:
     get:
       tags:
@@ -3355,6 +3564,172 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/HTTPValidationError'
+  /api/projects/{project_id}/repositories:
+    get:
+      tags:
+      - Projects
+      summary: List Project Repositories
+      operationId: list_project_repositories_api_projects__project_id__repositories_get
+      parameters:
+      - name: project_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Project Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  additionalProperties: true
+                title: Response List Project Repositories Api Projects  Project Id  Repositories Get
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+    post:
+      tags:
+      - Projects
+      summary: Add Project Repository
+      operationId: add_project_repository_api_projects__project_id__repositories_post
+      parameters:
+      - name: project_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Project Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RepositoryCreate'
+      responses:
+        '201':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Add Project Repository Api Projects  Project Id  Repositories Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /api/projects/{project_id}/repositories/{repo_id}:
+    patch:
+      tags:
+      - Projects
+      summary: Update Project Repository
+      operationId: update_project_repository_api_projects__project_id__repositories__repo_id__patch
+      parameters:
+      - name: project_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Project Id
+      - name: repo_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Repo Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RepositoryUpdate'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Update Project Repository Api Projects  Project Id  Repositories  Repo
+                  Id  Patch
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+    delete:
+      tags:
+      - Projects
+      summary: Remove Project Repository
+      operationId: remove_project_repository_api_projects__project_id__repositories__repo_id__delete
+      parameters:
+      - name: project_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Project Id
+      - name: repo_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Repo Id
+      responses:
+        '204':
+          description: Successful Response
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /api/projects/{project_id}/repositories/{repo_id}:primary:
+    post:
+      tags:
+      - Projects
+      summary: Set Primary Project Repository
+      operationId: set_primary_project_repository_api_projects__project_id__repositories__repo_id__primary_post
+      parameters:
+      - name: project_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Project Id
+      - name: repo_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Repo Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Set Primary Project Repository Api Projects  Project Id  Repositories  Repo
+                  Id  Primary Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
   /api/projects/{project_id}/initialize:
     post:
       tags:
@@ -5360,6 +5735,108 @@ paths:
                 items:
                   $ref: '#/components/schemas/InboxMessage'
                 title: Response List Inbox Messages Api Tasks  Task Id  Inbox Get
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /api/tasks/{task_id}/questions:
+    get:
+      tags:
+      - Tasks
+      summary: List Questions
+      operationId: list_questions_api_tasks__task_id__questions_get
+      parameters:
+      - name: task_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Task Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response List Questions Api Tasks  Task Id  Questions Get
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /api/tasks/{task_id}/questions/{qid}/confirm-token:
+    get:
+      tags:
+      - Tasks
+      summary: Get Confirm Token
+      operationId: get_confirm_token_api_tasks__task_id__questions__qid__confirm_token_get
+      parameters:
+      - name: task_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Task Id
+      - name: qid
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Qid
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties:
+                  type: string
+                title: Response Get Confirm Token Api Tasks  Task Id  Questions  Qid  Confirm Token Get
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /api/tasks/{task_id}/questions/{qid}/answer:
+    post:
+      tags:
+      - Tasks
+      summary: Answer Question
+      operationId: answer_question_api_tasks__task_id__questions__qid__answer_post
+      parameters:
+      - name: task_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Task Id
+      - name: qid
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Qid
+      requestBody:
+        content:
+          application/json:
+            schema:
+              title: Body
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Answer Question Api Tasks  Task Id  Questions  Qid  Answer Post
         '422':
           description: Validation Error
           content:
@@ -8678,6 +9155,52 @@ paths:
           content:
             application/json:
               schema: {}
+  /api/mcp-stdio/questions/pending:
+    get:
+      tags:
+      - MCP (stdio)
+      summary: Proxy Questions Pending
+      operationId: proxy_questions_pending_api_mcp_stdio_questions_pending_get
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                additionalProperties: true
+                type: object
+                title: Response Proxy Questions Pending Api Mcp Stdio Questions Pending Get
+  /api/mcp-stdio/tasks/{task_id}/questions/{qid}/answer:
+    post:
+      tags:
+      - MCP (stdio)
+      summary: Proxy Answer Question
+      operationId: proxy_answer_question_api_mcp_stdio_tasks__task_id__questions__qid__answer_post
+      parameters:
+      - name: task_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Task Id
+      - name: qid
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Qid
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
   /api/mcp-stdio/tasks:
     get:
       tags:
@@ -13351,6 +13874,75 @@ components:
       required:
       - title
       title: RenameSessionRequest
+    RepositoryCreate:
+      properties:
+        url:
+          type: string
+          maxLength: 2048
+          minLength: 1
+          title: Url
+        role:
+          anyOf:
+          - type: string
+            enum:
+            - service
+            - lib
+            - docs
+            - infra
+          - type: 'null'
+          title: Role
+        default_branch:
+          anyOf:
+          - type: string
+            maxLength: 255
+            minLength: 1
+          - type: 'null'
+          title: Default Branch
+        provider:
+          anyOf:
+          - type: string
+            enum:
+            - github
+            - gitlab
+            - azure_devops
+          - type: 'null'
+          title: Provider
+      additionalProperties: false
+      type: object
+      required:
+      - url
+      title: RepositoryCreate
+    RepositoryUpdate:
+      properties:
+        role:
+          anyOf:
+          - type: string
+            enum:
+            - service
+            - lib
+            - docs
+            - infra
+          - type: 'null'
+          title: Role
+        default_branch:
+          anyOf:
+          - type: string
+            maxLength: 255
+            minLength: 1
+          - type: 'null'
+          title: Default Branch
+        provider:
+          anyOf:
+          - type: string
+            enum:
+            - github
+            - gitlab
+            - azure_devops
+          - type: 'null'
+          title: Provider
+      additionalProperties: false
+      type: object
+      title: RepositoryUpdate
     ResizeTerminalRequest:
       properties:
         cols:
@@ -13512,6 +14104,31 @@ components:
       - category
       title: SelectedSkill
       description: A skill selected to be applied to a task.
+    ServiceKeyCreate:
+      properties:
+        name:
+          type: string
+          maxLength: 255
+          minLength: 1
+          title: Name
+        scopes:
+          items:
+            type: string
+          type: array
+          minItems: 1
+          title: Scopes
+        expires_in_days:
+          type: integer
+          maximum: 365.0
+          minimum: 1.0
+          title: Expires In Days
+      additionalProperties: false
+      type: object
+      required:
+      - name
+      - scopes
+      - expires_in_days
+      title: ServiceKeyCreate
     SetTokenRequest:
       properties:
         token:
@@ -14176,6 +14793,13 @@ components:
           - type: 'null'
           title: Agent Identity
           description: API key agent identity recorded at intake
+        correlation_key:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Correlation Key
+          description: RFC-0001 correlation key the completion events carry (contract or synthetic af-
+            key); absent for issue keys, which contain '/' (#2272).
       type: object
       required:
       - title

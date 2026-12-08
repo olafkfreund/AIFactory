@@ -38,6 +38,7 @@ try:
         MergeVerdict,
         PRReviewFinding,
         PRReviewResult,
+        ReviewCategory,
         ReviewSeverity,
     )
     from .category_utils import map_category
@@ -46,9 +47,11 @@ try:
     from .specialist_reviewer import (
         ORCHESTRATOR_SPECIALISTS,
         build_specialist_agents,
+        contract_verdict,
         deduplicate_findings,
         generate_finding_id,
         load_github_prompt,
+        with_reviewer_contract,
     )
 except (ImportError, ValueError, SystemError):
     from context_gatherer import PRContext, _validate_git_ref
@@ -59,6 +62,7 @@ except (ImportError, ValueError, SystemError):
         MergeVerdict,
         PRReviewFinding,
         PRReviewResult,
+        ReviewCategory,
         ReviewSeverity,
     )
     from phase_config import get_thinking_budget
@@ -68,9 +72,11 @@ except (ImportError, ValueError, SystemError):
     from services.specialist_reviewer import (
         ORCHESTRATOR_SPECIALISTS,
         build_specialist_agents,
+        contract_verdict,
         deduplicate_findings,
         generate_finding_id,
         load_github_prompt,
+        with_reviewer_contract,
     )
 
 
@@ -81,6 +87,17 @@ DEBUG_MODE = os.environ.get("DEBUG", "").lower() in ("true", "1", "yes")
 
 # Directory for PR review worktrees (inside github/pr for consistency)
 PR_WORKTREE_DIR = ".aifactory/github/pr/worktrees"
+
+
+ORCHESTRATOR_CONTRACT_MAPPING = (
+    "Report the contract's verdict through the structured `verdict` field: "
+    "NOT READY means NEEDS_REVISION (BLOCKED for a critical issue); READY means "
+    "APPROVE (COMMENT when only low findings remain). The posted verdict is "
+    "computed from finding severities, so report every refuted claim and every "
+    "material gap as a finding of at least medium severity. Put the claims "
+    "checked and what you did not check in `verdict_reasoning`."
+)
+_NEGATIVE_REVIEWER_VERDICTS = ("NEEDS_REVISION", "BLOCKED")
 
 
 class ParallelOrchestratorReviewer:
@@ -345,6 +362,7 @@ class ParallelOrchestratorReviewer:
         base_prompt = self._load_prompt("pr_parallel_orchestrator.md")
         if not base_prompt:
             base_prompt = "You are a PR reviewer. Analyze and delegate to specialists."
+        base_prompt = with_reviewer_contract(base_prompt, ORCHESTRATOR_CONTRACT_MAPPING)
 
         # Build file list
         files_list = []
@@ -462,17 +480,45 @@ The SDK will run invoked agents in parallel automatically.
             Tuple of (findings list, agents_invoked list)
         """
         agents_from_structured: list[str] = []
+        structured_ok = False
 
         if structured_output:
             findings, agents_from_structured = self._parse_structured_output(
                 structured_output
             )
+            structured_ok = findings is not None
             if findings is None and result_text:
                 findings = self._parse_text_output(result_text)
             elif findings is None:
                 findings = []
         else:
             findings = self._parse_text_output(result_text)
+
+        # Reviewer contract: the posted verdict is recomputed from severities,
+        # so a not-ready reviewer with no medium+ finding must still block.
+        # The verdict comes from the same source as the findings, and the
+        # check runs on deduplicated findings, as the posted verdict does.
+        findings = self._deduplicate_findings(findings)
+        if structured_ok:
+            not_ready = structured_output["verdict"] in _NEGATIVE_REVIEWER_VERDICTS
+            reasoning = str(structured_output.get("verdict_reasoning") or "")
+        else:
+            not_ready = contract_verdict(result_text) == "NOT READY"
+            reasoning = (result_text or "")[:1500]
+        if not_ready and not any(f.severity != ReviewSeverity.LOW for f in findings):
+            title = "Reviewer verdict: not ready"
+            findings.append(
+                PRReviewFinding(
+                    id=generate_finding_id("unknown", 0, title),
+                    severity=ReviewSeverity.MEDIUM,
+                    category=ReviewCategory.VERIFICATION_FAILED,
+                    title=title,
+                    description=reasoning
+                    or "The reviewer returned a not-ready verdict.",
+                    file="unknown",
+                    line=0,
+                )
+            )
 
         return findings, agents_from_structured
 
@@ -828,7 +874,8 @@ The SDK will run invoked agents in parallel automatically.
 
             logger.info(
                 f"[ParallelOrchestrator] Structured output: verdict={result.verdict}, "
-                f"{len(result.findings)} findings, agents={agents_from_output}"
+                f"{len(result.findings)} findings, agents={agents_from_output}, "
+                f"reasoning={result.verdict_reasoning!r}"
             )
 
             # Log agents invoked with clear formatting

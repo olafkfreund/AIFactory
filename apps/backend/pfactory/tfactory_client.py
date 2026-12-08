@@ -28,6 +28,7 @@ import logging
 import os
 import re
 import subprocess
+import tempfile
 import time
 from collections.abc import Awaitable, Callable
 from pathlib import Path
@@ -49,6 +50,7 @@ __all__ = [
     "send_fix_completed",
     "send_handoff",
     "tfactory_config",
+    "tfactory_task",
     "tfactory_verdict",
     "wants_auto_handoff",
 ]
@@ -654,16 +656,29 @@ def _issue_from_requirements(req: dict[str, Any]) -> int | None:
 
 _ISSUE_URL_PATH = re.compile(r"^/([^/]+/[^/]+)/issues/\d+$")
 _MAX_KEY_LEN = 128  # CFactory correlation_key column width (#1972)
+_CONTRACT_KEY = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/#-]{0,127}")
 
 
-def _event_correlation_key(req: dict[str, Any], task_id: str | None) -> str | None:
+def _valid_contract_key(value: object) -> str | None:
+    return (
+        value
+        if isinstance(value, str)
+        and _CONTRACT_KEY.fullmatch(value)
+        and not value.isdigit()
+        else None
+    )
+
+
+def _event_correlation_key(
+    req: dict[str, Any], task_id: str | None, contract_key: str | None = None
+) -> str | None:
     """The key AIFactory's own completion events carry for this spec (#1775).
 
     Mirrors ``server/services/completion.py`` ``read_issue_number`` +
     ``read_issue_repo`` + ``correlation_key`` (that module is stdlib-only and
-    lives in the web server); a web-server test pins the two together. None
-    when the spec has no issue; ``af-<task_id>`` when the issue's repo is unknown
-    (#1960), and None there too when ``task_id`` is unknown (#1972).
+    lives in the web server); a web-server test pins the two together. An issue
+    repo key wins, then a valid contract key, then ``af-<task_id>`` (#1960).
+    None when no key can be resolved and ``task_id`` is unknown (#1972).
     """
     raw = None
     if isinstance(req.get("metadata"), dict):
@@ -674,16 +689,17 @@ def _event_correlation_key(req: dict[str, Any], task_id: str | None) -> str | No
     try:
         number = int(raw) if raw is not None else None
     except (TypeError, ValueError):
-        return None
-    if number is None:
-        return None
-    for block in (req.get("provenance"), gh):
-        repo = block.get("repo") if isinstance(block, dict) else None
-        if repo and isinstance(repo, str):
-            return f"{repo}#{number}"
-    url = gh.get("url") if isinstance(gh, dict) else None
-    if isinstance(url, str) and (m := _ISSUE_URL_PATH.match(urlparse(url).path)):
-        return f"{m.group(1)}#{number}"
+        number = None
+    if number is not None:
+        for block in (req.get("provenance"), gh):
+            repo = block.get("repo") if isinstance(block, dict) else None
+            if repo and isinstance(repo, str):
+                return f"{repo}#{number}"
+        url = gh.get("url") if isinstance(gh, dict) else None
+        if isinstance(url, str) and (m := _ISSUE_URL_PATH.match(urlparse(url).path)):
+            return f"{m.group(1)}#{number}"
+    if valid_key := _valid_contract_key(contract_key):
+        return valid_key
     key = f"af-{task_id}" if task_id else None
     if key and len(key) > _MAX_KEY_LEN:  # never truncate (#1972)
         _log.warning(
@@ -704,7 +720,8 @@ def _thread_issue(
     backfilled from requirements.json (#964). ``correlation_key`` is the key
     AIFactory's own events carry: AIFactory sends TFactory no issue repo, so
     without it TFactory's work item splits from the build's (#1775); the key is
-    never a bare number (#1960). A PFactory contract's own key wins.
+    never a bare number (#1960). A valid PFactory contract key replaces the
+    synthetic fallback, while an issue repo key takes precedence.
     """
     issue_no = _issue_from_requirements(req)
     if issue_no is not None:
@@ -714,10 +731,13 @@ def _thread_issue(
         contract["provenance"] = prov
     # Not gated on issue_no: the event readers also accept metadata.githubIssueNumber
     # and string numbers, and the key must follow the events, not the #964 block.
-    key = _event_correlation_key(req, task_id)
+    key = _event_correlation_key(req, task_id, (contract or {}).get("correlation_key"))
     if key:
         contract = dict(contract or {})
-        contract.setdefault("correlation_key", key)
+        contract["correlation_key"] = key
+    elif isinstance(contract, dict) and "correlation_key" in contract:
+        # No resolvable key: never forward an unvalidated one (#2266).
+        contract = {k: v for k, v in contract.items() if k != "correlation_key"}
     return contract
 
 
@@ -970,11 +990,20 @@ async def _httpx_poster(url: str, payload: dict, headers: dict) -> dict:
 
     async with httpx.AsyncClient(timeout=30.0) as client:
         resp = await client.post(url, json=payload, headers=headers)
-        return {
+        result = {
             "status": resp.status_code,
             "ok": resp.is_success,
             "body": resp.text[:2000],
         }
+        if resp.is_success:
+            # Response parsing can never fail the handoff.
+            with contextlib.suppress(Exception):
+                data = resp.json()
+                if isinstance(data, dict) and isinstance(
+                    data.get("workspace_project_id"), str
+                ):
+                    result["workspace_project_id"] = data["workspace_project_id"]
+        return result
 
 
 # Short: a handoff must not wait on a slow probe (results are cached 5 min).
@@ -1051,12 +1080,16 @@ async def send_handoff(
         return {"sent": False, "reason": "error", "error": str(exc)[:300]}
 
     ok = bool(result.get("ok"))
-    return {
+    handoff = {
         "sent": ok,
         "reason": None if ok else "http_error",
         "status": result.get("status"),
         "url": url,
     }
+    v = result.get("workspace_project_id")
+    if ok and isinstance(v, str) and re.fullmatch(r"[A-Za-z0-9._-]{1,128}", v):
+        handoff["tfactory_project_id"] = v
+    return handoff
 
 
 async def send_pr_attach(
@@ -1249,7 +1282,62 @@ def _httpx_get(url: str, headers: dict[str, str]) -> tuple[int, object]:
     return resp.status_code, resp.json() if resp.is_success else None
 
 
-def tfactory_verdict(
+def _recorded_tfactory_project(spec_dir: Path) -> str | None:
+    # A missing or malformed marker means the legacy lookup.
+    with contextlib.suppress(Exception):
+        marker = json.loads((spec_dir / "tfactory_handoff.json").read_text())
+        if isinstance(marker, dict) and marker.get("sent") is True:
+            project_id = marker.get("tfactory_project_id")
+            if isinstance(project_id, str) and re.fullmatch(
+                r"[A-Za-z0-9._-]{1,128}", project_id
+            ):
+                return project_id
+    return None
+
+
+def _task_request(
+    spec_dir: Path, spec_id: str
+) -> tuple[str, str, dict[str, str], str] | None:
+    config = tfactory_config()
+    base_url = config.get("base_url")
+    recorded = _recorded_tfactory_project(Path(spec_dir))
+    project_id = (
+        recorded
+        or os.environ.get("TFACTORY_PROJECT_ID")
+        or _aifactory_project_name(Path(spec_dir))
+    )
+    if not base_url or not project_id:
+        return None
+    headers = (
+        {"Authorization": f"Bearer {config['token']}"} if config.get("token") else {}
+    )
+    base = f"{base_url}/api/tfactory/tasks/{quote(spec_id, safe='')}"
+    qs = f"?project_id={quote(recorded, safe='')}" if recorded else ""
+    return base, qs, headers, project_id
+
+
+def tfactory_task(
+    spec_dir: Path, spec_id: str, *, getter: Getter | None = None
+) -> dict[str, Any] | None:
+    """Fetch a task only when TFactory confirms the expected project."""
+    try:
+        request = _task_request(spec_dir, spec_id)
+        if request is None:
+            return None
+        base, qs, headers, project_id = request
+        code, task = (getter or _httpx_get)(f"{base}{qs}", headers)
+        if (
+            _HTTP_OK <= code < _HTTP_REDIRECT
+            and isinstance(task, dict)
+            and task.get("project_id") == project_id
+        ):
+            return task
+    except Exception:  # noqa: BLE001 - an untrusted response must not pass the gate
+        return None
+    return None
+
+
+def tfactory_verdict(  # noqa: PLR0911 - each refusal is an explicit fail-closed return
     spec_dir: Path,
     spec_id: str,
     *,
@@ -1261,38 +1349,29 @@ def tfactory_verdict(
 
     ``"pass"``, ``"fail"`` or ``None`` (no trusted result: unconfigured,
     unreachable, wrong project, mismatched or missing ``source_sha``, not triaged,
-    no or unknown verdicts). Only a ``reject`` fails; ``flag`` does not block.
+    no or unknown verdicts). Only a ``reject`` fails; ``flag`` does not block;
+    ``not_run`` rows (no evidence) are ignored, and an all-``not_run`` run is None.
     Never raises; logs nothing it fetched. ``vote``, if given, receives TFactory's
     ``verdict_vote`` summary (Factory#1963).
     """
     try:
-        config = tfactory_config()
-        base_url = config.get("base_url")
-        project_id = os.environ.get("TFACTORY_PROJECT_ID") or _aifactory_project_name(
-            Path(spec_dir)
-        )
-        if not base_url or not project_id:
+        task = tfactory_task(spec_dir, spec_id, getter=getter)
+        if task is None:
             return None
-        headers = (
-            {"Authorization": f"Bearer {config['token']}"}
-            if config.get("token")
-            else {}
-        )
-        base = f"{base_url}/api/tfactory/tasks/{quote(spec_id, safe='')}"
+        request = _task_request(spec_dir, spec_id)
+        if request is None:
+            return None
+        base, qs, headers, _ = request
         get = getter or _httpx_get
-        code, task = get(base, headers)
-        status_json = task.get("status_json") if isinstance(task, dict) else None
+        status_json = task.get("status_json")
         if not (
-            _HTTP_OK <= code < _HTTP_REDIRECT
-            and isinstance(task, dict)
-            and task.get("project_id") == project_id
-            and bool(head)
+            bool(head)
             and task.get("source_sha") == head
             and isinstance(status_json, dict)
             and status_json.get("status") == "triaged"
         ):
             return None
-        code, doc = get(f"{base}/verdicts.json", headers)
+        code, doc = get(f"{base}/verdicts.json{qs}", headers)
         if not (
             _HTTP_OK <= code < _HTTP_REDIRECT
             and isinstance(doc, dict)
@@ -1304,7 +1383,12 @@ def tfactory_verdict(
         ]
     except Exception:  # noqa: BLE001 - no trusted result is not a pass
         return None
-    # A missing or unknown verdict is not green.
+    # TFactory's `not_run` (no evidence) neither passes nor fails, as in its VAL (#2269).
+    skipped = kinds.count("not_run")
+    kinds = [k for k in kinds if k != "not_run"]
+    if vote is not None and skipped:  # shown on a hold too (#2269 review)
+        vote["not_run_excluded"] = skipped
+    # A missing or unknown verdict is not green; neither is an all-not_run run.
     if not kinds or any(k not in ("accept", "flag", "reject") for k in kinds):
         return None
     verdict = "fail" if "reject" in kinds else "pass"
@@ -1372,5 +1456,15 @@ async def maybe_auto_handoff_tfactory(
         return {"sent": False, "reason": "error", "error": str(exc)[:300]}
     # Record a local marker so the UI / operator can see the handoff outcome.
     with contextlib.suppress(OSError):
-        (spec_dir / "tfactory_handoff.json").write_text(json.dumps(result, indent=2))
+        fd, tmp = tempfile.mkstemp(
+            dir=spec_dir, prefix=".tfactory_handoff.", suffix=".tmp"
+        )
+        try:
+            with os.fdopen(fd, "w") as marker:
+                marker.write(json.dumps(result, indent=2))
+            Path(tmp).replace(spec_dir / "tfactory_handoff.json")
+        except Exception:
+            with contextlib.suppress(OSError):
+                Path(tmp).unlink()
+            raise
     return result

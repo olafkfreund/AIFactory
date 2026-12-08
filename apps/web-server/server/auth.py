@@ -48,9 +48,9 @@ from functools import lru_cache
 
 from fastapi import Request, WebSocket, status
 from jose import JWTError, jwt
-from starlette.middleware.base import BaseHTTPMiddleware
+from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoint
 from starlette.requests import HTTPConnection
-from starlette.responses import JSONResponse
+from starlette.responses import JSONResponse, Response
 
 from .config import get_settings
 from .services import audit_siem
@@ -212,6 +212,14 @@ def _try_decode_jwt(token: str) -> dict | None:
 
 
 # Existing callers still pass this flag; scopes are always exposed.
+# The only route a service key (#2194) may call. Anchored: no sub-paths.
+# The only (method, path) pairs a service key may reach (#2194, #2315).
+_SERVICE_KEY_ROUTES = (
+    ("GET", re.compile(r"/api/orgs/[^/]+/registry")),
+    ("POST", re.compile(r"/api/orgs/[^/]+/grants")),
+)
+
+
 def _acw_principal(key, *, scoped_service_tokens_enabled: bool = False) -> dict:  # noqa: ARG001
     """Build the principal for a validated ``acw_`` key."""
     return {
@@ -294,11 +302,40 @@ class TokenAuthMiddleware(BaseHTTPMiddleware):
         "/api/mcp-stdio/",
     )
 
+    async def _dispatch_acw(
+        self, request: Request, call_next: RequestResponseEndpoint, token: str
+    ) -> Response | None:
+        """Strategy 3: the response for a valid ``acw_`` key, else ``None``."""
+        try:
+            from .mcp_remote.auth import (
+                authenticate_rest_or_service_key,
+                is_service_key,
+            )
+
+            key = await authenticate_rest_or_service_key(f"Bearer {token}")
+            # A service key (#2194) reaches the registry read and no other
+            # route: refused here, before any handler or dependency runs.
+            if is_service_key(key.user_id, key.scopes) and not any(
+                request.method == method and pattern.fullmatch(request.url.path)
+                for method, pattern in _SERVICE_KEY_ROUTES
+            ):
+                return JSONResponse(
+                    {"error": "Forbidden"},
+                    status_code=status.HTTP_403_FORBIDDEN,
+                )
+            request.state.user = _acw_principal(key)
+            return await call_next(request)
+        except Exception:
+            # Unknown/disabled/expired acw_ key → fall through to 401.
+            return None
+
     async def dispatch(self, request: Request, call_next):
         path = request.url.path
+        auth_header = request.headers.get("Authorization")
 
         # Initialize user state to None for every request
         request.state.user = None
+        request.state.auth_transport = "bearer" if auth_header is not None else None
 
         # Skip all auth when disabled (development mode).
         # Populate request.state.user with the default user so that routes
@@ -331,7 +368,6 @@ class TokenAuthMiddleware(BaseHTTPMiddleware):
         # to the `access_token` cookie set by the OIDC login callback (HttpOnly
         # cookie session). Without this, SSO logins set a cookie the middleware
         # ignored, so the SPA bounced straight back to /login.
-        auth_header = request.headers.get("Authorization")
         token = None
         if auth_header:
             if not auth_header.startswith("Bearer "):
@@ -342,6 +378,9 @@ class TokenAuthMiddleware(BaseHTTPMiddleware):
             token = auth_header[7:]  # Remove "Bearer " prefix
         else:
             token = request.cookies.get("access_token")
+            request.state.auth_transport = request.state.auth_transport or (
+                "cookie" if token else None
+            )
 
         if not token:
             return JSONResponse(
@@ -384,15 +423,9 @@ class TokenAuthMiddleware(BaseHTTPMiddleware):
         # own scoped token, not just the stdio-MCP proxy path. Gated on the
         # ``acw_`` prefix so JWT/legacy tokens never incur the DB lookup.
         if token.startswith("acw_"):
-            try:
-                from .mcp_remote.auth import authenticate_rest as _authenticate_acw
-
-                key = await _authenticate_acw(f"Bearer {token}")
-                request.state.user = _acw_principal(key)
-                return await call_next(request)
-            except Exception:
-                # Unknown/disabled/expired acw_ key → fall through to 401.
-                pass
+            response = await self._dispatch_acw(request, call_next, token)
+            if response is not None:
+                return response
 
         # Neither JWT, legacy token, nor a valid acw_ key matched. A credential
         # was presented and rejected — record it (Factory#313). Fail-safe.
