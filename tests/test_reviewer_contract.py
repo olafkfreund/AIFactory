@@ -6,6 +6,7 @@ The GitHub reviewers are imported the way the runner imports them:
 
 from __future__ import annotations
 
+import asyncio
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -32,6 +33,8 @@ sys.path.insert(0, str(_GITHUB))
 try:
     from services import parallel_followup_reviewer as _fu  # noqa: E402
     from services import parallel_orchestrator_reviewer as _orch  # noqa: E402
+    from services import pr_review_engine as _engine  # noqa: E402
+    from services import specialist_reviewer as _sr  # noqa: E402
     from services.specialist_reviewer import contract_verdict  # noqa: E402
 finally:
     sys.path.remove(str(_GITHUB))
@@ -102,6 +105,21 @@ def test_followup_prompt_starts_with_contract() -> None:
     prompt = reviewer._build_orchestrator_prompt(context)
     assert prompt.startswith(CONTRACT)
     assert "READY_TO_MERGE (MERGE_WITH_CHANGES" in prompt
+
+
+@pytest.mark.parametrize("roster", ["ORCHESTRATOR_SPECIALISTS", "FOLLOWUP_SPECIALISTS"])
+def test_specialist_prompts_start_with_contract(
+    roster: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # tests/conftest.py replaces claude_agent_sdk with a MagicMock, so record
+    # the keyword arguments the builder passes instead.
+    monkeypatch.setattr(_sr, "AgentDefinition", lambda **kw: SimpleNamespace(**kw))
+    agents = _sr.build_specialist_agents(getattr(_sr, roster))
+    assert agents
+    for agent in agents.values():
+        assert agent.prompt.startswith(CONTRACT)
+        assert "Do not write a `Verdict:` line." in agent.prompt
+        assert _sr.contract_verdict(agent.prompt) is None
 
 
 @pytest.mark.parametrize(
@@ -215,3 +233,36 @@ def test_orchestrator_safeguard_survives_deduplication() -> None:
         {**finding, "id": "f2", "severity": "medium"},
     ]
     assert _orchestrator_verdict(structured, "") == MergeVerdict.NEEDS_REVISION
+
+
+def test_review_engine_dispatches_to_parallel_orchestrator(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    finding = object()
+
+    class _Fake:
+        def __init__(self, **_kwargs: object) -> None:
+            pass
+
+        async def review(self, _context: object) -> SimpleNamespace:
+            return SimpleNamespace(
+                findings=[finding], verdict=MergeVerdict.NEEDS_REVISION
+            )
+
+    monkeypatch.setattr(_orch, "ParallelOrchestratorReviewer", _Fake)
+    # The engine imports the reviewer relatively at call time; the
+    # isolated import above removed it from sys.modules.
+    monkeypatch.setitem(sys.modules, "services.parallel_orchestrator_reviewer", _orch)
+    # A bare config: the engine reads no routing flag from it.
+    engine = _engine.PRReviewEngine(Path("."), Path("."), SimpleNamespace())
+    result = asyncio.run(engine.run_multi_pass_review(SimpleNamespace(pr_number=1)))
+    assert result == (
+        [finding],
+        [],
+        [],
+        {
+            "verdict": MergeVerdict.NEEDS_REVISION.value,
+            "findings_count": 1,
+            "strategy": "parallel_orchestrator",
+        },
+    )
