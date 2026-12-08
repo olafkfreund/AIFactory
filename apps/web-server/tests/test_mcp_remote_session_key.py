@@ -45,8 +45,9 @@ async def test_post_from_another_key_is_refused(monkeypatch):
 
     delivered = []
 
-    async def handle_post_message(scope, _receive, _send):
+    async def handle_post_message(scope, _receive, send):
         delivered.append(scope["query_string"])
+        await Response(status_code=202)(scope, _receive, send)
 
     monkeypatch.setattr(srv, "authenticate", authenticate)
     monkeypatch.setattr(srv._sse_transport, "connect_sse", connect_sse)
@@ -67,7 +68,7 @@ async def test_post_from_another_key_is_refused(monkeypatch):
     }
     response = await srv.sse_endpoint(Request(scope, AsyncMock(), raw_send))
     assert isinstance(response, Response)  # FastAPI must not send a second (null) body
-    assert seen["bound"] == "key-a"
+    assert seen["bound"] == ("key-a", None)
     assert len(sent) == 2  # the wrapper still forwards every message
     assert SID not in srv._session_keys  # dropped when the stream closes
 
@@ -76,7 +77,7 @@ async def test_post_from_another_key_is_refused(monkeypatch):
     async with AsyncClient(
         transport=ASGITransport(app=app), base_url="http://test"
     ) as client:
-        srv._session_keys[SID] = "key-a"
+        srv._session_keys[SID] = ("key-a", None)
         try:
             url = f"/api/mcp-remote/messages/?session_id={SID}"
             other = await client.post(url, headers={"Authorization": "Bearer acw_b"})
@@ -89,8 +90,9 @@ async def test_post_from_another_key_is_refused(monkeypatch):
             srv._session_keys.pop(SID, None)
 
     assert other.status_code == 403
-    assert own.status_code == 200
+    assert own.status_code == 202
     assert unknown.status_code == 403
+    assert other.json() == unknown.json() == {"detail": "MCP session access denied"}
     assert len(delivered) == 1  # only the session's own key got through
 
 
@@ -175,31 +177,27 @@ async def test_tool_call_over_the_real_transport_runs_as_the_session_key(monkeyp
             assert match is not None
             session_id = match.group(1).decode()
 
-            assert (
-                await _post(
-                    session_id,
-                    "Bearer acw_a",
-                    {
-                        "jsonrpc": "2.0",
-                        "id": 1,
-                        "method": "initialize",
-                        "params": {
-                            "protocolVersion": LATEST_PROTOCOL_VERSION,
-                            "capabilities": {},
-                            "clientInfo": {"name": "test", "version": "1"},
-                        },
+            initialized = await _post(
+                session_id,
+                "Bearer acw_a",
+                {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "initialize",
+                    "params": {
+                        "protocolVersion": LATEST_PROTOCOL_VERSION,
+                        "capabilities": {},
+                        "clientInfo": {"name": "test", "version": "1"},
                     },
-                )
-                == 202
+                },
             )
-            assert (
-                await _post(
-                    session_id,
-                    "Bearer acw_a",
-                    {"jsonrpc": "2.0", "method": "notifications/initialized"},
-                )
-                == 202
+            assert initialized == 202
+            notified = await _post(
+                session_id,
+                "Bearer acw_a",
+                {"jsonrpc": "2.0", "method": "notifications/initialized"},
             )
+            assert notified == 202
             with pytest.raises(HTTPException) as exc:
                 await _post(
                     session_id,
@@ -212,19 +210,17 @@ async def test_tool_call_over_the_real_transport_runs_as_the_session_key(monkeyp
                     },
                 )
             assert exc.value.status_code == 403
-            assert (
-                await _post(
-                    session_id,
-                    "Bearer acw_a",
-                    {
-                        "jsonrpc": "2.0",
-                        "id": 2,
-                        "method": "tools/call",
-                        "params": {"name": tool_name},
-                    },
-                )
-                == 202
+            accepted = await _post(
+                session_id,
+                "Bearer acw_a",
+                {
+                    "jsonrpc": "2.0",
+                    "id": 2,
+                    "method": "tools/call",
+                    "params": {"name": tool_name},
+                },
             )
+            assert accepted == 202
             with anyio.fail_after(5):
                 await result_ready.wait()
         finally:

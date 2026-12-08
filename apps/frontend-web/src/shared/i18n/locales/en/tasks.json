@@ -251,7 +251,8 @@
   "tokenUsage": {
     "title": "Token Usage",
     "empty": "No token usage data yet. Start the task to begin tracking.",
-    "cache": "Cache: {{read}} read · {{written}} written · {{rate}}% hit"
+    "cache": "Cache: {{read}} read · {{written}} written · {{rate}}% hit",
+    "context": "Context: {{used}} / {{max}} ({{pct}}%)"
   },
   "resourceUsage": {
     "title": "Resource Usage",

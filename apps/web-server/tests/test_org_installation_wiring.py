@@ -67,7 +67,7 @@ def test_project_clone_uses_owner_org(
     async def empty_projects() -> dict[str, dict[str, Any]]:
         return {}
 
-    async def no_save(_items: dict[str, dict[str, Any]]) -> None:
+    async def no_save(_items: dict[str, dict[str, Any]], **_kwargs: Any) -> None:
         return None
 
     monkeypatch.setattr(projects, "aload_projects", empty_projects)

@@ -37,6 +37,7 @@ from typing import Any, Generator
 from unittest.mock import MagicMock, patch
 
 import pytest
+from server.routes.project_authz import ProjectAccess
 from server.services import project_settings_store
 from server.services.http_verdict import REFUSED_STATUS
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -418,7 +419,16 @@ class TestProjectSetupWorkflow:
         assert fetched["autoBuildPath"] == ""
 
         # Step 6: Remove the project - unregistered, but files untouched
-        asyncio.run(projects_routes.remove_project(project_id))
+        entry = stored[project_id]
+        access = ProjectAccess(
+            project_id,
+            entry["org_id"],
+            entry["team_id"],
+            "admin",
+            stored_team_id=entry["team_id"],
+            tenant_id=entry.get("tenant_id"),
+        )
+        asyncio.run(projects_routes.remove_project(project_id, _access=access))
         assert project_id not in projects_routes.load_projects()
         assert app_dir.exists()
         with pytest.raises(HTTPException) as exc:
