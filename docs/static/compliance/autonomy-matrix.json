@@ -774,7 +774,7 @@
               "model-assisted (dynamic import: agents.token_attribution:778 (+9 more))",
               "`anthropic`, `claude_agent_sdk`, `core.client`, `core.simple_client`, `openai`, `providers`",
               "yes (21): see JSON `gates[].init_reach`; reaches `anthropic`, `claude_agent_sdk`, `core.client`, `core.simple_client`, `openai`, `providers`",
-              "403",
+              "401",
               "`runners/github/runner.py`"
             ],
             [
