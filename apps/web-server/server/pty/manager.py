@@ -11,6 +11,8 @@ from pathlib import Path
 from threading import Lock
 from typing import Any
 
+from server.tenancy import current_request_tenant
+
 from ..config import get_settings
 from .session import PTYSession
 
@@ -67,6 +69,7 @@ class PTYManager:
                 "env": token_env or None,
                 "owner_id": owner_id,
                 "project_id": project_id,
+                "tenant_id": current_request_tenant() if project_id is None else None,
             }
             if session_id:
                 session_kwargs["id"] = session_id

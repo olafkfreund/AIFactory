@@ -5,6 +5,28 @@
     "project": "Project Settings"
   },
   "sections": {
+    "serviceKeys": {
+      "title": "Service keys",
+      "description": "Manage keys for access to this organization’s registry and grants.",
+      "noOrg": "Enter an organization ID above to manage service keys.",
+      "loading": "Loading service keys…",
+      "empty": "No service keys for this organization.",
+      "requestFailed": "The service key request failed.",
+      "create": "Create service key",
+      "name": "Name",
+      "scopes": "Scopes",
+      "expiry": "Expires in (days)",
+      "expires": "Expires {{date}}",
+      "copyOnce": "Copy this key now. It will only be shown once.",
+      "copy": "Copy service key",
+      "copied": "Copied",
+      "copyFailed": "Clipboard unavailable. Select and copy the key manually.",
+      "close": "Close key disclosure",
+      "revoke": "Revoke service key",
+      "revokeTitle": "Revoke service key?",
+      "revokeDescription": "Clients using {{name}} will immediately lose access.",
+      "cancel": "Cancel"
+    },
     "appearance": {
       "title": "Appearance",
       "description": "Customize how AIFactory looks"
@@ -295,6 +317,47 @@
     "rerunWizardDescription": "Start the setup wizard again"
   },
   "projectSections": {
+    "repositories": {
+      "title": "Repositories",
+      "description": "Manage the Git repositories linked to this project.",
+      "loading": "Loading repositories…",
+      "empty": "No repositories linked to this project.",
+      "requestFailed": "The repository request failed.",
+      "noBranch": "No default branch",
+      "role": "Role",
+      "branch": "Default branch",
+      "provider": "Provider",
+      "resolveProvider": "Resolve provider",
+      "chooseProvider": "Choose a provider",
+      "updateBranch": "Update branch",
+      "setPrimary": "Set as primary",
+      "remove": "Remove repository",
+      "removeTitle": "Remove repository?",
+      "removeDescription": "Remove {{location}} from this project?",
+      "cancel": "Cancel",
+      "add": "Add repository",
+      "url": "Repository URL",
+      "defaultRole": "Default role",
+      "detectProvider": "Detect provider",
+      "roles": {
+        "service": "Service",
+        "lib": "Library",
+        "docs": "Documentation",
+        "infra": "Infrastructure",
+        "primary": "Primary"
+      },
+      "providers": {
+        "github": "GitHub",
+        "gitlab": "GitLab",
+        "azure_devops": "Azure DevOps",
+        "unresolved": "Unknown provider"
+      },
+      "statuses": {
+        "ok": "OK",
+        "conflict": "Conflict",
+        "unresolved": "Unresolved"
+      }
+    },
     "general": {
       "title": "General",
       "prReviewerCopilotRuleset": "GitHub Copilot (requested by ruleset)",

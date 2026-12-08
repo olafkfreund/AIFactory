@@ -65,9 +65,12 @@ const appNavItemsConfig: NavItemConfig<AppSection>[] = [
   { id: 'language', icon: Globe },
 ];
 
-const projectTabsConfig: { id: ProjectSettingsSection; label: string; icon: React.ElementType }[] = [
+const projectTabsConfig: (NavItemConfig<ProjectSettingsSection> & (
+  { label: string } | { labelKey: string }
+))[] = [
   { id: 'general', label: 'General', icon: Settings2 },
   { id: 'github', label: 'Git', icon: GitBranch },
+  { id: 'repositories', labelKey: 'projectSections.repositories.title', icon: GitBranch },
   { id: 'memory', label: 'Memory', icon: Database },
   { id: 'mcp', label: 'MCP', icon: Plug },
 ];
@@ -79,7 +82,7 @@ export interface ProjectSettingsPageProps {
 
 /**
  * Routed Project Settings page (/p/<slug>/settings) with tabs:
- * General, Git, Memory, MCP.
+ * General, Git, Repositories, Memory, MCP.
  */
 export function ProjectSettingsPage({ projectId, initialSection = 'general' }: ProjectSettingsPageProps) {
   const { t } = useTranslation(['settings', 'common']);
@@ -124,7 +127,7 @@ export function ProjectSettingsPage({ projectId, initialSection = 'general' }: P
             </p>
           )}
         </div>
-        {selectedProject && (
+        {selectedProject && activeTab !== 'repositories' && (
           <div className="f-page-head__actions">
             <Button onClick={() => { void handleSave(); }} disabled={saving}>
               {saving ? (
@@ -160,7 +163,7 @@ export function ProjectSettingsPage({ projectId, initialSection = 'general' }: P
               )}
             >
               <Icon className="h-4 w-4" aria-hidden />
-              <span>{tab.label}</span>
+              <span>{'labelKey' in tab ? t(tab.labelKey) : tab.label}</span>
             </button>
           );
         })}

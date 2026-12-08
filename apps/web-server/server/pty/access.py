@@ -9,8 +9,12 @@ from typing import Any
 
 from server.config import get_settings
 from server.database import engine
-from server.routes.project_authz import authorize_project_for_user
+from server.routes.project_authz import (
+    authorize_project_for_user,
+    project_matches_request_tenant,
+)
 from server.specpath import path_in_project, project_id_for_path
+from server.tenancy import current_request_tenant, tenant_matches
 
 __all__ = ["may_use", "path_in_project", "project_id_for_path", "project_ok"]
 
@@ -30,6 +34,10 @@ async def project_ok(
 async def may_use(
     user: dict[str, Any] | None, session: Any, role: str = "viewer"
 ) -> bool:
+    if session.project_id is None and not tenant_matches(
+        getattr(session, "tenant_id", None), current_request_tenant()
+    ):
+        return False
     if (
         user
         and user.get("id") == "default"
@@ -40,7 +48,9 @@ async def may_use(
         and user.get("is_legacy_shared_token")
         and get_settings().LEGACY_SHARED_TOKEN_FULL_ACCESS
     ):
-        return True
+        return session.project_id is None or await project_matches_request_tenant(
+            session.project_id
+        )
     if not isinstance(user, dict) or (
         not user.get("id") and not user.get("scoped_service")
     ):

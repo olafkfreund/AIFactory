@@ -13,6 +13,12 @@ import type { API, TabState } from '../shared/types';
 const log = createLogger('api-adapter');
 import type {
   Project,
+  ProjectRepository,
+  AddProjectRepositoryBody,
+  UpdateProjectRepositoryBody,
+  ServiceKeySummary,
+  CreateServiceKeyBody,
+  CreateServiceKeyResponse,
   ProjectSettings,
   Task,
   TaskStatus,
@@ -380,6 +386,22 @@ export const webAPI: API & { _isWebMode: boolean } = {
       body,
     ),
   revokeApiKey: (keyId: string) => del(`/keys/${keyId}`),
+  listServiceKeys: (orgId: string) =>
+    get<ServiceKeySummary[]>(`/orgs/${encodeURIComponent(orgId)}/service-keys`),
+  createServiceKey: (orgId: string, body: CreateServiceKeyBody) =>
+    post<CreateServiceKeyResponse>(`/orgs/${encodeURIComponent(orgId)}/service-keys`, body),
+  revokeServiceKey: (orgId: string, keyId: string) =>
+    del(`/orgs/${encodeURIComponent(orgId)}/service-keys/${encodeURIComponent(keyId)}`),
+  listProjectRepositories: (projectId: string) =>
+    get<ProjectRepository[]>(`/projects/${encodeURIComponent(projectId)}/repositories`),
+  addProjectRepository: (projectId: string, body: AddProjectRepositoryBody) =>
+    post<ProjectRepository>(`/projects/${encodeURIComponent(projectId)}/repositories`, body),
+  updateProjectRepository: (projectId: string, repoId: string, body: UpdateProjectRepositoryBody) =>
+    patch<ProjectRepository>(`/projects/${encodeURIComponent(projectId)}/repositories/${encodeURIComponent(repoId)}`, body),
+  setPrimaryProjectRepository: (projectId: string, repoId: string) =>
+    post<ProjectRepository>(`/projects/${encodeURIComponent(projectId)}/repositories/${encodeURIComponent(repoId)}:primary`),
+  removeProjectRepository: (projectId: string, repoId: string) =>
+    del(`/projects/${encodeURIComponent(projectId)}/repositories/${encodeURIComponent(repoId)}`),
   getProjects: () => get<Project[]>('/projects'),
   updateProjectSettings: (projectId: string, settings: Partial<ProjectSettings>) =>
     patch(`/projects/${projectId}/settings`, settings),

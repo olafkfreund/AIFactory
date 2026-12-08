@@ -7,7 +7,7 @@ import { SectionRouter } from './sections/SectionRouter';
 import { createHookProxy } from './utils/hookProxyFactory';
 import type { Project } from '../../shared/types';
 
-export type ProjectSettingsSection = 'general' | 'github' | 'memory' | 'mcp';
+export type ProjectSettingsSection = 'general' | 'github' | 'repositories' | 'memory' | 'mcp';
 
 interface ProjectSettingsContentProps {
   project: Project | undefined;
@@ -70,6 +70,7 @@ function ProjectSettingsContentInner({
   isOpen: boolean;
   onHookReady: (hook: UseProjectSettingsReturn | null) => void;
 }) {
+  const canSave = isOpen && activeSection !== 'repositories';
   const hook = useProjectSettings(project, isOpen);
 
   // Keep a stable ref to the hook for the parent
@@ -99,17 +100,15 @@ function ProjectSettingsContentInner({
   } = hook;
   const { t } = useTranslation('settings');
 
-  // Expose hook to parent for save coordination - only once when dialog opens
+  // Register the save hook only while a tab with a Save button is active.
   // We use hookRef to avoid infinite loops (hook object is recreated each render)
   useEffect(() => {
-    if (isOpen) {
-      const hookProxy = createHookProxy(hookRef);
-      onHookReady(hookProxy);
-    }
+    if (!canSave) return;
+    onHookReady(createHookProxy(hookRef));
     return () => {
       onHookReady(null);
     };
-  }, [isOpen, onHookReady]);
+  }, [canSave, onHookReady]);
 
   return (
     <>
@@ -134,13 +133,13 @@ function ProjectSettingsContentInner({
         handleInitialize={handleInitialize}
       />
 
-      {envConfig?.legacySettingsFile && (
+      {activeSection !== 'repositories' && envConfig?.legacySettingsFile && (
         <div className="mt-4 rounded-lg bg-warning/10 border border-warning/30 p-3 text-sm text-warning">
           {t('projectSettings.legacySettingsFile', { file: envConfig.legacySettingsFile })}
         </div>
       )}
 
-      {(error || envError) && (
+      {activeSection !== 'repositories' && (error || envError) && (
         <div className="mt-4 rounded-lg bg-destructive/10 border border-destructive/30 p-3 text-sm text-destructive">
           {error || envError}
         </div>

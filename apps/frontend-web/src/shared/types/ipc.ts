@@ -6,6 +6,9 @@ import type { IPCResult } from './common';
 import type { SupportedIDE, SupportedTerminal } from './settings';
 import type {
   Project,
+  ProjectRepository,
+  AddProjectRepositoryBody,
+  UpdateProjectRepositoryBody,
   ProjectSettings,
   AutoBuildVersionInfo,
   InitializationResult,
@@ -188,6 +191,29 @@ export interface CreateApiKeyBody {
   expires_in_days?: number;
 }
 
+export type ServiceKeyScope = 'registry:read' | 'grants:read';
+
+export interface ServiceKeySummary {
+  id: string;
+  name: string;
+  scopes: ServiceKeyScope[];
+  key_preview: string;
+  created_by: string | null;
+  created_at: string;
+  expires_at: string | null;
+  last_used_at: string | null;
+}
+
+export interface CreateServiceKeyBody {
+  name: string;
+  scopes: ServiceKeyScope[];
+  expires_in_days: number;
+}
+
+export interface CreateServiceKeyResponse extends ServiceKeySummary {
+  key: string;
+}
+
 export interface API {
   // Project operations
   addProject: (projectPath: string) => Promise<IPCResult<Project>>;
@@ -222,6 +248,14 @@ export interface API {
     body: CreateApiKeyBody,
   ) => Promise<IPCResult<CreateApiKeyResponse>>;
   revokeApiKey: (keyId: string) => Promise<IPCResult>;
+  listServiceKeys: (orgId: string) => Promise<IPCResult<ServiceKeySummary[]>>;
+  createServiceKey: (orgId: string, body: CreateServiceKeyBody) => Promise<IPCResult<CreateServiceKeyResponse>>;
+  revokeServiceKey: (orgId: string, keyId: string) => Promise<IPCResult>;
+  listProjectRepositories: (projectId: string) => Promise<IPCResult<ProjectRepository[]>>;
+  addProjectRepository: (projectId: string, body: AddProjectRepositoryBody) => Promise<IPCResult<ProjectRepository>>;
+  updateProjectRepository: (projectId: string, repoId: string, body: UpdateProjectRepositoryBody) => Promise<IPCResult<ProjectRepository>>;
+  setPrimaryProjectRepository: (projectId: string, repoId: string) => Promise<IPCResult<ProjectRepository>>;
+  removeProjectRepository: (projectId: string, repoId: string) => Promise<IPCResult>;
   getProjects: () => Promise<IPCResult<Project[]>>;
   updateProjectSettings: (projectId: string, settings: Partial<ProjectSettings>) => Promise<IPCResult>;
   initializeProject: (projectId: string) => Promise<IPCResult<InitializationResult>>;

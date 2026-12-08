@@ -5,6 +5,28 @@
     "project": "Configurações do Projeto"
   },
   "sections": {
+    "serviceKeys": {
+      "title": "Chaves de serviço",
+      "description": "Gerencie as chaves de acesso ao registro e às concessões desta organização.",
+      "noOrg": "Informe o ID da organização acima para gerenciar as chaves de serviço.",
+      "loading": "Carregando chaves de serviço…",
+      "empty": "Nenhuma chave de serviço para esta organização.",
+      "requestFailed": "A solicitação da chave de serviço falhou.",
+      "create": "Criar chave de serviço",
+      "name": "Nome",
+      "scopes": "Escopos",
+      "expiry": "Expira em (dias)",
+      "expires": "Expira em {{date}}",
+      "copyOnce": "Copie esta chave agora. Ela será exibida apenas uma vez.",
+      "copy": "Copiar chave de serviço",
+      "copied": "Copiada",
+      "copyFailed": "Área de transferência indisponível. Selecione e copie a chave manualmente.",
+      "close": "Fechar exibição da chave",
+      "revoke": "Revogar chave de serviço",
+      "revokeTitle": "Revogar chave de serviço?",
+      "revokeDescription": "Os clientes que usam {{name}} perderão o acesso imediatamente.",
+      "cancel": "Cancelar"
+    },
     "appearance": {
       "title": "Aparência",
       "description": "Personalize como o AIFactory aparece"
@@ -232,6 +254,47 @@
     "rerunWizardDescription": "Iniciar o assistente de configuração novamente"
   },
   "projectSections": {
+    "repositories": {
+      "title": "Repositórios",
+      "description": "Gerencie os repositórios Git associados a este projeto.",
+      "loading": "Carregando repositórios…",
+      "empty": "Nenhum repositório associado a este projeto.",
+      "requestFailed": "A solicitação do repositório falhou.",
+      "noBranch": "Sem branch padrão",
+      "role": "Função",
+      "branch": "Branch padrão",
+      "provider": "Provedor",
+      "resolveProvider": "Identificar provedor",
+      "chooseProvider": "Escolha um provedor",
+      "updateBranch": "Atualizar branch",
+      "setPrimary": "Definir como principal",
+      "remove": "Remover repositório",
+      "removeTitle": "Remover repositório?",
+      "removeDescription": "Remover {{location}} deste projeto?",
+      "cancel": "Cancelar",
+      "add": "Adicionar repositório",
+      "url": "URL do repositório",
+      "defaultRole": "Função padrão",
+      "detectProvider": "Detectar provedor",
+      "roles": {
+        "service": "Serviço",
+        "lib": "Biblioteca",
+        "docs": "Documentação",
+        "infra": "Infraestrutura",
+        "primary": "Principal"
+      },
+      "providers": {
+        "github": "GitHub",
+        "gitlab": "GitLab",
+        "azure_devops": "Azure DevOps",
+        "unresolved": "Provedor desconhecido"
+      },
+      "statuses": {
+        "ok": "OK",
+        "conflict": "Conflito",
+        "unresolved": "Não resolvido"
+      }
+    },
     "general": {
       "title": "Geral",
       "prReviewerCopilotRuleset": "GitHub Copilot (solicitado por ruleset)",
