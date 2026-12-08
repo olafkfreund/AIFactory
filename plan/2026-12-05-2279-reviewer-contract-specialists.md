@@ -385,3 +385,10 @@ None yet.
 ## Review triage
 
 None yet.
+- 2026-12-08 (coordinator): after merging `dev`, the required "autonomy
+  matrix matches the policy" check failed: removing the legacy review routes
+  lowers the reachable module count from 403 to 401. Regenerated with
+  `scripts/gen_autonomy_matrix.py` (b4a524ad):
+  `docs/docs/compliance/autonomy-matrix.md` and
+  `docs/static/compliance/autonomy-matrix.json`, generated files outside
+  `files:`. `--check` passes.
