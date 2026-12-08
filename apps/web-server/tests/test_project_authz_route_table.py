@@ -106,6 +106,7 @@ NON_PROJECT_ROUTES: frozenset[tuple[str, str]] = frozenset(
         ("GET", "/api/github/token"),
         ("GET", "/api/github/user"),
         ("GET", "/api/health"),
+        ("POST", "/api/intake/webhook/github"),  # HMAC-authenticated, no project
         ("GET", "/api/keys"),
         ("POST", "/api/keys"),
         ("DELETE", "/api/keys/{key_id}"),

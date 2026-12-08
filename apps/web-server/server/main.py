@@ -49,6 +49,7 @@ from .routes import (
     git,
     git_credentials,
     github,
+    intake_webhook,
     mcp,
     merger,
     notifications,
@@ -638,6 +639,8 @@ def create_app() -> FastAPI:  # noqa: PLR0915 - router and middleware wiring
     # RFC-0011 label-driven intake: POST /api/tasks/from-issue. Registered
     # before tasks.router so its specific path isn't shadowed by the catch-all.
     app.include_router(from_issue.router, prefix="/api/tasks", tags=["Intake"])
+    # #2174: GitHub App webhook that asks the intake poller to re-discover repos.
+    app.include_router(intake_webhook.router, prefix="/api/intake", tags=["Intake"])
     app.include_router(tasks.router, prefix="/api/tasks", tags=["Tasks"])
     app.include_router(questions.router, prefix="/api/tasks", tags=["Tasks"])
     app.include_router(

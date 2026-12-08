@@ -4569,6 +4569,22 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/HTTPValidationError'
+  /api/intake/webhook/github:
+    post:
+      tags:
+      - Intake
+      summary: Github Webhook
+      operationId: github_webhook_api_intake_webhook_github_post
+      responses:
+        '202':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                additionalProperties:
+                  type: boolean
+                type: object
+                title: Response Github Webhook Api Intake Webhook Github Post
   /api/tasks:
     get:
       tags:
