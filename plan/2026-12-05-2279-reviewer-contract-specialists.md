@@ -377,6 +377,13 @@ re-reviewed. Review output is advice, not approval.
   because `services` can already mean `apps/backend/services` in the root
   suite. It builds the results from the orchestrator module's own
   `PRReviewResult` and also asserts `mark_reviewed` was called.
+- 2026-12-08 (coordinator): after merging `dev`, the required "autonomy
+  matrix matches the policy" check failed: removing the legacy review routes
+  lowers the reachable module count from 403 to 401. Regenerated with
+  `scripts/gen_autonomy_matrix.py` (b4a524ad):
+  `docs/docs/compliance/autonomy-matrix.md` and
+  `docs/static/compliance/autonomy-matrix.json`, generated files outside
+  `files:`. `--check` passes.
 
 ## Evidence
 
@@ -385,10 +392,3 @@ None yet.
 ## Review triage
 
 None yet.
-- 2026-12-08 (coordinator): after merging `dev`, the required "autonomy
-  matrix matches the policy" check failed: removing the legacy review routes
-  lowers the reachable module count from 403 to 401. Regenerated with
-  `scripts/gen_autonomy_matrix.py` (b4a524ad):
-  `docs/docs/compliance/autonomy-matrix.md` and
-  `docs/static/compliance/autonomy-matrix.json`, generated files outside
-  `files:`. `--check` passes.
