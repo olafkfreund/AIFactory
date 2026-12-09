@@ -50,3 +50,7 @@ bashlex>=0.18
 # stdio MCP server the coder queries instead of blind file reads. The [mcp] extra
 # pulls the mcp SDK the server needs. See core/client.py graphify block.
 graphifyy[mcp]>=0.9.11
+
+# The MCP server uses Server.list_tools, which mcp 2 removed; 2.x makes it exit before
+# initialization (olafkfreund/nixos_config#3547). Lift the cap after porting to mcp 2.
+mcp>=1.27,<2
