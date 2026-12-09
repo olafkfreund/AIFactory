@@ -365,7 +365,12 @@
       "description": "Auto-Build and agent config",
       "useClaudeMd": "Use CLAUDE.md",
       "useClaudeMdDescription": "Include CLAUDE.md instructions in agent context",
-      "notificationsHint": "Email notifications follow Preferences → Notifications. These project switches are saved but not used yet."
+      "notificationsHint": "Notifications are set in Preferences → Notifications.",
+      "groups": {
+        "agents": "Agents",
+        "pullRequests": "Pull requests"
+      },
+      "whatThisDoes": "What this does"
     },
     "claude": {
       "title": "Claude Auth",

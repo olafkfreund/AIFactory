@@ -112,9 +112,16 @@ Revert the squash commit on `dev`.
 
 ## Deviations
 
-None yet.
+- Step 1: `prettier --write` reformatted all of `GeneralSettings.tsx`, so the plan's `prettier --check` passes; the file was not Prettier-clean before. Bindings are unchanged, and the binding test proves each key.
 
 ### Evidence
+
+- 1: `npx vitest run src/components/project-settings/GeneralSettings.test.tsx` → 6 passed (6 failed before the change)
+- 1: `npm run typecheck` → exit 0; `npm run lint` → 0 errors, 2006 warnings; `npm run format:check` and `npx prettier --check` on both changed files → clean; `npm test` → 47 files, 429 passed, 6 skipped
+- 1: `grep -rn NotificationsSection src` → no references left
+- O1: GeneralSettings.test.tsx "shows no project notification switches" → passed
+- O2: GeneralSettings.test.tsx "groups the toggles ... closed disclosures" → passed
+- O3: GeneralSettings.test.tsx "keeps every control bound" and the locale test → passed
 
 ### Review triage
 
