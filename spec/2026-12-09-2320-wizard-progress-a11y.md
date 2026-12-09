@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 2320
 intent: intent/2026-12-09-2320-wizard-progress-a11y.md
 ---
