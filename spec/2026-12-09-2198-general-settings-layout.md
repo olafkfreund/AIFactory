@@ -1,5 +1,5 @@
 ---
-status: approved
+status: draft
 issue: 2198
 intent: intent/2026-12-09-2198-general-settings-layout.md
 ---
@@ -39,14 +39,15 @@ the dead-code removal and locale keys.
      - Pre-merge reviewer: "Who must approve before auto-merge."
    - then a native `<details>` (closed by default) whose `<summary>` is
      `t('projectSections.general.whatThisDoes')` ("What this does") and whose
-     body is the current paragraph, unchanged, with its links, `code` and
+     body is the current paragraph, unchanged (except that the pre-merge reviewer's
+     drops its first sentence, which the one-line description now says), with its links, `code` and
      `strong` elements and the ruleset help text.
    Use CLAUDE.md keeps its existing one-line i18n description and gets no
    disclosure.
 4. New keys (en / fr / pt-BR):
    - `groups.agents`: Agents / Agents / Agentes
    - `groups.pullRequests`: Pull requests / Pull requests / Pull requests
-   - `whatThisDoes`: What this does / À quoi ça sert / O que isto faz
+   - `whatThisDoes`: What this does / À quoi ça sert / O que isso faz
 
 `<details>`/`<summary>` gives keyboard and screen-reader disclosure with no
 script. Controls, `checked`/`value` bindings, the `disabled` rules on
