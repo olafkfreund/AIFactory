@@ -51,12 +51,13 @@ manager does the one step.
   - Auto-merge: "Merge and re-test only after an approving review."
   - Pre-merge reviewer: "Who must approve before auto-merge."
   Then `<details className="text-xs text-muted-foreground"><summary className="cursor-pointer">{t('projectSections.general.whatThisDoes')}</summary>…</details>`,
-  holding the current paragraph unchanged. Use CLAUDE.md keeps its i18n
+  holding the current paragraph unchanged, except that the pre-merge
+  reviewer's drops its first sentence ("Who must approve before auto-merge."). Use CLAUDE.md keeps its i18n
   description and gets no disclosure.
 - **New keys** under `projectSections.general`: `groups.agents` (Agents /
   Agents / Agentes), `groups.pullRequests` (Pull requests / Pull requests /
   Pull requests), `whatThisDoes` (What this does / À quoi ça sert / O que
-  isto faz).
+  isso faz).
 - **Bindings:** `checked`/`value`, `disabled` and every `setSettings`
   payload stay byte-for-byte the same.
 
@@ -79,6 +80,7 @@ manager does the one step.
    cd apps/frontend-web
    npx vitest run src/components/project-settings/GeneralSettings.test.tsx
    npm run typecheck && npm run lint && npm run format:check && npm test
+   npx prettier --check src/components/project-settings/GeneralSettings.tsx src/components/project-settings/GeneralSettings.test.tsx
    grep -rn "NotificationsSection" src || echo "no references left"
    ```
    Deps: none
@@ -86,9 +88,14 @@ manager does the one step.
    - Auto-merge and the reviewer select are disabled unless `autoPr` is
      true, so the binding tests render with `autoPr: true`.
    - The test file mocks `react-i18next`, so `t()` returns keys.
-   - AIFactory's locale-parity test needs every new key in all three
-     locales.
-   - AIFactory's CI runs `format:check` (Prettier) as a blocking job.
+   - `locale-parity.test.ts` does not cover `projectSections.general`, so
+     the test file asserts the three new keys and `notificationsHint` are
+     non-empty in en, fr and pt-BR.
+   - The switches and the select have no `id`/`htmlFor`, so query them by
+     order (`getAllByRole('switch')`, `getByRole('combobox')`) or within each
+     row. `useClaudeMd` defaults to true, so clicking it sends `false`.
+   - `format:check` only covers two files; run
+     `npx prettier --check` on the changed files as well.
    - `<details>` is closed by default: do not set `open`.
 
 ## Tests
@@ -110,3 +117,10 @@ None yet.
 ### Evidence
 
 ### Review triage
+
+- agy-plan r1: 5 findings
+- agy-plan r1 F1 locale-parity test does not cover projectSections.general => fixed (plan trap; test asserts the keys)
+- agy-plan r1 F2 controls lack labels for role queries; useClaudeMd defaults true => fixed (plan trap)
+- agy-plan r1 F3 pt-BR "isto" should be "isso" => fixed (spec and plan)
+- agy-plan r1 F4 reviewer disclosure repeats the one-line description => fixed (spec and plan drop the first sentence)
+- agy-plan r1 F5 format:check does not cover the changed files => fixed (plan adds prettier --check)
