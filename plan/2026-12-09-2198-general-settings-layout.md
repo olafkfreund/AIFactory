@@ -131,3 +131,4 @@ Revert the squash commit on `dev`.
 - agy-plan r1 F3 pt-BR "isto" should be "isso" => fixed (spec and plan)
 - agy-plan r1 F4 reviewer disclosure repeats the one-line description => fixed (spec and plan drop the first sentence)
 - agy-plan r1 F5 format:check does not cover the changed files => fixed (plan adds prettier --check)
+- agy-diff r1: 0 findings
