@@ -51,8 +51,27 @@ _FIX_REQUEST_NAME = "QA_FIX_REQUEST.md"
 # Audit record of an inbound handback: correlation key, manifest hash, and the
 # baseline assertion snapshot the assertion-pinning guard diffs against (#467).
 _HANDBACK_RECORD = "handback_received.json"
+# One empty file per tested commit a pushed fix has replaced (#2178).
+_SUPERSEDED_DIR = "handback_superseded"
 _GUARD_REPORT = "handback_assertion_guard.json"
 _log = logging.getLogger(__name__)
+
+
+def _mark_superseded(
+    spec_dir: Path, repo: Path, pre_fix_sha: object, head: str
+) -> None:
+    """Record that a pushed fix replaced the tested commit (#2178)."""
+    pre_fix = str(pre_fix_sha or "").lower()
+    # The value comes from a file: check its shape before it names one.
+    if (
+        re.fullmatch(r"[0-9a-f]{40}", pre_fix)
+        and pre_fix != head
+        and _head_moved_past(repo, pre_fix, head)
+    ):
+        # A lost marker only loses the stale proof.
+        with contextlib.suppress(OSError):
+            (spec_dir / _SUPERSEDED_DIR).mkdir(exist_ok=True)
+            (spec_dir / _SUPERSEDED_DIR / pre_fix).touch()
 
 
 async def publish_correction(  # noqa: PLR0911, PLR0912 - distinct refusal and retry outcomes
@@ -129,10 +148,13 @@ async def publish_correction(  # noqa: PLR0911, PLR0912 - distinct refusal and r
             "-m",
             "fix: apply TFactory correction",
         )
+        head = git("rev-parse", "HEAD").stdout.strip()
         url = git("remote", "get-url", "origin").stdout.strip()
         with authed_push_url(url) as (push_url, env):
-            git("push", push_url, f"HEAD:refs/heads/{branch}", env=env)
-        head = git("rev-parse", "HEAD").stdout.strip()
+            git("push", push_url, f"{head}:refs/heads/{branch}", env=env)
+        await asyncio.to_thread(
+            _mark_superseded, spec_dir, project_dir, receipt.get("pre_fix_sha"), head
+        )
         pending = {
             "head_sha": head,
             "receipt_key": receipt_key,
@@ -434,6 +456,24 @@ async def _default_fixer(spec_dir: Path) -> dict:
     return {"status": "qa_fixing", "scheduled": True}
 
 
+def _head_moved_past(repo: Path, tested: str, head: str) -> bool:
+    """True only when ``head`` provably descends from ``tested`` (#2178)."""
+    try:
+        return (
+            subprocess.run(  # noqa: S603
+                ["git", "merge-base", "--is-ancestor", tested, head],  # noqa: S607
+                cwd=repo,
+                env=child_env(),
+                capture_output=True,
+                timeout=30,
+                check=False,
+            ).returncode
+            == 0
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
 async def apply_correction(  # noqa: PLR0912, PLR0915 - receipt reservation and delivery states
     spec_dir: Path | str,
     fix_request_md: str,
@@ -445,6 +485,7 @@ async def apply_correction(  # noqa: PLR0912, PLR0915 - receipt reservation and 
     correlation_key: str | None = None,
     tfactory_task_id: str | None = None,
     tested_sha: str | None = None,
+    retry: bool = False,
 ) -> dict:
     """Write a fix-request onto a spec and (on confirm) run the QA Fixer.
 
@@ -463,6 +504,8 @@ async def apply_correction(  # noqa: PLR0912, PLR0915 - receipt reservation and 
             recorded against the work item for audit. Falls back to a hash
             embedded in ``triage`` when not passed explicitly.
         correlation_key: RFC-0001 key for keyed logging/observability.
+        retry: ``True`` skips the stale ``tested_sha`` check (#2178); only the
+            rejected-approval retry passes it.
 
     Returns:
         A JSON-able dict describing what happened. On a malformed ``triage`` the
@@ -524,7 +567,16 @@ async def apply_correction(  # noqa: PLR0912, PLR0915 - receipt reservation and 
             "started": False,
             "message": "Invalid tested SHA",
         }
-    located = _locate_build_commit(spec, spec.name) if tfactory_task_id else None
+    try:
+        located = (
+            await asyncio.to_thread(_locate_build_commit, spec, spec.name)
+            if tfactory_task_id or tested_sha
+            else None
+        )
+    except (OSError, subprocess.SubprocessError):
+        if not tested_sha:
+            raise  # as today: pre_fix_sha would silently change the receipt key
+        located = None
     pre_fix_sha = tested_sha or (located[1] if located else None)
     if pre_fix_sha is not None:
         pre_fix_sha = pre_fix_sha.lower()
@@ -534,6 +586,33 @@ async def apply_correction(  # noqa: PLR0912, PLR0915 - receipt reservation and 
         reservation = (
             spec / "handback_receipts" / hashlib.sha256(key.encode()).hexdigest()
         )
+    # Refuse only a provably stale tested commit (#2178); a replay of an
+    # accepted handback (its receipt exists) still answers ``duplicate``.
+    if (
+        tested_sha
+        and not retry
+        and not (reservation is not None and reservation.exists())
+    ):
+        tested = tested_sha.lower()
+        if (spec / _SUPERSEDED_DIR / tested).exists() or (
+            located is not None
+            and tested != located[1].lower()
+            and await asyncio.to_thread(
+                _head_moved_past, located[0], tested, located[1]
+            )
+        ):
+            _log.warning(
+                "handback REJECTED correlation_key=%s: stale tested SHA",
+                correlation_key,
+            )
+            return {
+                "success": False,
+                "rejected": True,
+                "started": False,
+                "stale": True,
+                "message": "Stale tested SHA: the task head has moved past it",
+            }
+    if reservation is not None:
         reservation.parent.mkdir(exist_ok=True)
         try:
             with reservation.open("x"):

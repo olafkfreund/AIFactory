@@ -180,7 +180,7 @@ def test_built_agents_are_read_only_and_inherit_model() -> None:
 
 def test_build_agents_uses_fallback_when_prompt_missing() -> None:
     # The default loader returns "" for unknown files, so the fallback prompt
-    # must be used verbatim.
+    # must be used, headed by the reviewer contract.
     spec = sr.SpecialistAgentSpec(
         name="x",
         description="d",
@@ -188,7 +188,10 @@ def test_build_agents_uses_fallback_when_prompt_missing() -> None:
         fallback_prompt="FALLBACK",
     )
     agents = sr.build_specialist_agents([spec])
-    assert agents["x"].prompt == "FALLBACK"
+    assert agents["x"].prompt == sr.with_reviewer_contract(
+        "FALLBACK", sr.SPECIALIST_CONTRACT_MAPPING
+    )
+    assert "Do not write a `Verdict:` line." in agents["x"].prompt
 
 
 def test_build_agents_prefers_loaded_prompt() -> None:
@@ -199,7 +202,9 @@ def test_build_agents_prefers_loaded_prompt() -> None:
         fallback_prompt="FALLBACK",
     )
     agents = sr.build_specialist_agents([spec], prompt_loader=lambda _f: "LOADED")
-    assert agents["x"].prompt == "LOADED"
+    assert agents["x"].prompt == sr.with_reviewer_contract(
+        "LOADED", sr.SPECIALIST_CONTRACT_MAPPING
+    )
 
 
 if __name__ == "__main__":

@@ -5,6 +5,28 @@
     "project": "Paramètres du projet"
   },
   "sections": {
+    "serviceKeys": {
+      "title": "Clés de service",
+      "description": "Gérez les clés donnant accès au registre et aux autorisations de cette organisation.",
+      "noOrg": "Saisissez l’identifiant de l’organisation ci-dessus pour gérer ses clés de service.",
+      "loading": "Chargement des clés de service…",
+      "empty": "Aucune clé de service pour cette organisation.",
+      "requestFailed": "La requête concernant la clé de service a échoué.",
+      "create": "Créer une clé de service",
+      "name": "Nom",
+      "scopes": "Portées",
+      "expiry": "Expire dans (jours)",
+      "expires": "Expire le {{date}}",
+      "copyOnce": "Copiez cette clé maintenant. Elle ne sera affichée qu’une fois.",
+      "copy": "Copier la clé de service",
+      "copied": "Copiée",
+      "copyFailed": "Presse-papiers indisponible. Sélectionnez et copiez la clé manuellement.",
+      "close": "Fermer l’affichage de la clé",
+      "revoke": "Révoquer la clé de service",
+      "revokeTitle": "Révoquer la clé de service ?",
+      "revokeDescription": "Les clients utilisant {{name}} perdront immédiatement l’accès.",
+      "cancel": "Annuler"
+    },
     "appearance": {
       "title": "Apparence",
       "description": "Personnalisez l'apparence de AIFactory"
@@ -295,13 +317,60 @@
     "rerunWizardDescription": "Redémarrer l'assistant de configuration"
   },
   "projectSections": {
+    "repositories": {
+      "title": "Dépôts",
+      "description": "Gérez les dépôts Git associés à ce projet.",
+      "loading": "Chargement des dépôts…",
+      "empty": "Aucun dépôt associé à ce projet.",
+      "requestFailed": "La requête concernant le dépôt a échoué.",
+      "noBranch": "Aucune branche par défaut",
+      "role": "Rôle",
+      "branch": "Branche par défaut",
+      "provider": "Fournisseur",
+      "resolveProvider": "Identifier le fournisseur",
+      "chooseProvider": "Choisir un fournisseur",
+      "updateBranch": "Mettre à jour la branche",
+      "setPrimary": "Définir comme principal",
+      "remove": "Retirer le dépôt",
+      "removeTitle": "Retirer le dépôt ?",
+      "removeDescription": "Retirer {{location}} de ce projet ?",
+      "cancel": "Annuler",
+      "add": "Ajouter un dépôt",
+      "url": "URL du dépôt",
+      "defaultRole": "Rôle par défaut",
+      "detectProvider": "Détecter le fournisseur",
+      "roles": {
+        "service": "Service",
+        "lib": "Bibliothèque",
+        "docs": "Documentation",
+        "infra": "Infrastructure",
+        "primary": "Principal"
+      },
+      "providers": {
+        "github": "GitHub",
+        "gitlab": "GitLab",
+        "azure_devops": "Azure DevOps",
+        "unresolved": "Fournisseur inconnu"
+      },
+      "statuses": {
+        "ok": "OK",
+        "conflict": "Conflit",
+        "unresolved": "Non résolu"
+      }
+    },
     "general": {
       "title": "Général",
       "prReviewerCopilotRuleset": "GitHub Copilot (demandé par ruleset)",
       "prReviewerCopilotRulesetHelp": "Copilot (ruleset) attend aussi la revue de Copilot mais n'envoie aucune demande : le dépôt doit avoir un ruleset qui demande la revue Copilot.",
       "description": "Auto-Build et configuration de l'agent",
       "useClaudeMd": "Utiliser CLAUDE.md",
-      "useClaudeMdDescription": "Inclure les instructions CLAUDE.md dans le contexte de l'agent"
+      "useClaudeMdDescription": "Inclure les instructions CLAUDE.md dans le contexte de l'agent",
+      "notificationsHint": "Les notifications se règlent dans Préférences → Notifications.",
+      "groups": {
+        "agents": "Agents",
+        "pullRequests": "Pull requests"
+      },
+      "whatThisDoes": "À quoi ça sert"
     },
     "claude": {
       "title": "Auth Claude",

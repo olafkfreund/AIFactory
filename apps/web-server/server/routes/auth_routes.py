@@ -39,7 +39,10 @@ def _hash_password(secret: str) -> str:
 
 
 def _verify_password(secret: str, hashed: str) -> bool:
-    return _bcrypt.checkpw(secret.encode(), hashed.encode())
+    try:
+        return _bcrypt.checkpw(secret.encode(), hashed.encode())
+    except ValueError:  # "" or a placeholder hash: no local password
+        return False
 
 
 # ---------------------------------------------------------------------------
@@ -353,7 +356,8 @@ async def refresh(
     result = await db.execute(select(User).where(User.id == user_id))
     user = result.scalar_one_or_none()
 
-    if user is None or not user.is_active:
+    # SSO accounts refresh through /api/auth/oidc/refresh only (#2261).
+    if user is None or not user.is_active or user.oidc_sub:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="User not found or inactive",

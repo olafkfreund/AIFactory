@@ -1,5 +1,39 @@
 ## [Unreleased]
 
+## 3.24.0 - 2026-12-11
+
+Merged to `dev` since 3.23.2.
+
+### Added
+
+- Projects can hold several repositories in the registry, with a service registry read endpoint. (#2305, #2194)
+- Project settings manage the project's repositories and service keys. (#2318, #2194)
+- A service registry endpoint reads one user's project roles. (#2316, #2315)
+- LLM review prompts use the Factory reviewer contract. (#2278, #2275)
+
+### Changed
+
+- Specialist sub-agents follow the Factory reviewer contract, and the legacy review routes are removed. (#2308, #2279)
+- Portal captions and body text are larger, and the pipeline strip wraps on narrow screens. (#2322, Factory#4015)
+- Build Jobs no longer inherit Kubernetes service-link environment variables: `job_dispatch.py` is re-vendored at Factory#3987. (#2283, Factory#3855)
+- Baked agent CLI pins (claude-code 2.1.337, gemini-cli 0.72.0, codex 0.174.0), pinned GHCR base images, i18next 26 and react-i18next 16.6.6. (#2189, #2294, #2312)
+
+### Fixed
+
+- Project → General settings are grouped into Agents and Pull requests, and the unused notification switches are gone. (#2323, #2198)
+- Onboarding progress announces each step to screen readers. (#2321, #2320)
+- A stale TFactory handback is refused, and a branch head change during the ready flip is detected. (#2309, #2178)
+- A page view makes one task-list request and writes no settings. (#2301, Factory#3873)
+- Token usage reports a believable context share and shows cache reads as their own category. (#2300, #2234)
+- UI test findings AIF-3, AIF-4, AIF-6, AIF-9 and AIF-10 are fixed. (#2299, #2198)
+- Opening a terminal without the admin role says that the admin role is needed. (#2298, #2230)
+
+### Security
+
+- Every project authorization checks the request tenant. (#2317, #2314)
+- OIDC binds to an existing account only on a verified email, and logs a subject fingerprint when it refuses a bind. (#2304, #2307, #2261)
+- Cleared the P0 image and lockfile findings, bumped dompurify for CVE-2026-144292, and cleared high alerts in cross-spawn, websocket-driver, typescript-eslint (minimatch 11) and the docs dependencies. (#2290, #2302, #2311, #2313)
+
 ## 3.23.2 - 2026-11-28
 
 Merged to `dev` since 3.23.1.
