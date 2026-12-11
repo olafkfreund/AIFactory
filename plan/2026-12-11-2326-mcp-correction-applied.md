@@ -71,3 +71,7 @@ None yet.
 - O2: `pytest tests/test_mcp_task_control.py -q -k apply_correction` → started and duplicate cases pass
 
 ## Review triage
+
+- claude-diff r1: 2 findings
+- claude-diff r1 F1 a non-dict response still counts as applied => rejected: the plan keeps today's behaviour for non-dict bodies; the route always returns a dict
+- claude-diff r1 F2 only the stale refusal is tested => rejected: the other refusals take the same rejected branch
