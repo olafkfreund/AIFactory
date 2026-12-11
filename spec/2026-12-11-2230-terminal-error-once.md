@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 2230
 intent: intent/2026-12-11-2230-terminal-error-once.md
 ---
