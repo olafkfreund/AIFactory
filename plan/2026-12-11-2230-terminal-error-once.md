@@ -67,6 +67,7 @@ Revert the merge commit.
 ## Deviations
 
 - Step 1: `resetForRecreate` also clears `failedRef`, so a controlled re-create to the same working directory after a failure tries again (Claude diff review r1 F1). Same file; no new test.
+- Branch: renamed to `fix/2230-terminal-error-once`, because `fix/2230-terminal-admin-message` is the merged #2298 branch on the remote.
 
 ## Evidence
 
