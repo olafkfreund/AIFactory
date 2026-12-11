@@ -643,7 +643,13 @@ def create_task_control_tools() -> list[Any]:
                     )
                 )
             return _format_error(exc)
-        return _format_json({"correction_applied": True, "details": raw})
+        # #2326: the route answers a refused handback with 200 and success false.
+        applied = not isinstance(raw, dict) or (
+            bool(raw.get("success"))
+            and not raw.get("rejected")
+            and bool(raw.get("started") or raw.get("duplicate"))
+        )
+        return _format_json({"correction_applied": applied, "details": raw})
 
     @tool(
         "task_recover",
