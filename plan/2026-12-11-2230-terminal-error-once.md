@@ -66,7 +66,7 @@ Revert the merge commit.
 
 ## Deviations
 
-None yet.
+- Step 1: `resetForRecreate` also clears `failedRef`, so a controlled re-create to the same working directory after a failure tries again (Claude diff review r1 F1). Same file; no new test.
 
 ## Evidence
 
@@ -77,3 +77,8 @@ None yet.
 - O2: `npx vitest run src/components/terminal/usePtyProcess.test.ts` → the success and cwd cases pass; `npm test` → green
 
 ## Review triage
+
+- claude-diff r1: 3 findings
+- claude-diff r1 F1 resetForRecreate does not clear failedRef => fixed (this commit)
+- claude-diff r1 F2 a create in flight across a cwd change can set failedRef for the new cwd => rejected: isCreatingRef blocks a create in that window; accepted limit
+- claude-diff r1 F3 no restore-failure or id-reset test => rejected: not required by the plan; the restore path shares the guard

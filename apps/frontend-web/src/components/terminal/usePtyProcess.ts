@@ -131,6 +131,7 @@ export function usePtyProcess({
   const resetForRecreate = useCallback(() => {
     isCreatedRef.current = false;
     isCreatingRef.current = false;
+    failedRef.current = false;
   }, []);
 
   return {
