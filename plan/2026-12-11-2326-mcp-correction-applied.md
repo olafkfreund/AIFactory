@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 2326
 spec: spec/2026-12-11-2326-mcp-correction-applied.md
 coders:
