@@ -70,4 +70,10 @@ None yet.
 
 ## Evidence
 
+- 1: `npx vitest run src/components/terminal/usePtyProcess.test.ts` → 4 passed (4)
+- 1: `npm run typecheck` → exit 0; `npx eslint` on both files → 0 errors (11 pre-existing warnings in usePtyProcess.ts); `npm test` → 434 passed, 6 skipped
+- 1 red: `npx vitest run src/components/terminal/usePtyProcess.test.ts` (before the hook change) → 2 failed: createTerminal expected to be called 1 times, but got 2 times
+- O1: `npx vitest run src/components/terminal/usePtyProcess.test.ts` → the resolved-error and rejected cases pass
+- O2: `npx vitest run src/components/terminal/usePtyProcess.test.ts` → the success and cwd cases pass; `npm test` → green
+
 ## Review triage

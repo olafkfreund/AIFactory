@@ -22,6 +22,8 @@ export function usePtyProcess({
 }: UsePtyProcessOptions) {
   const isCreatingRef = useRef(false);
   const isCreatedRef = useRef(false);
+  // #2230: a refused create must not retry on every render or resize.
+  const failedRef = useRef(false);
   const currentCwdRef = useRef(cwd);
   const setTerminalStatus = useTerminalStore((state) => state.setTerminalStatus);
   const updateTerminal = useTerminalStore((state) => state.updateTerminal);
@@ -38,13 +40,18 @@ export function usePtyProcess({
         // Terminal exists and we're not in a controlled recreation, reset refs
         isCreatedRef.current = false;
       }
+      failedRef.current = false;
       currentCwdRef.current = cwd;
     }
   }, [cwd]);
 
+  useEffect(() => {
+    failedRef.current = false;
+  }, [terminalId, projectPath]);
+
   // Create PTY process
   useEffect(() => {
-    if (isCreatingRef.current || isCreatedRef.current) return;
+    if (isCreatingRef.current || isCreatedRef.current || failedRef.current) return;
 
     const terminalState = useTerminalStore.getState().terminals.find((t) => t.id === terminalId);
     const alreadyRunning = terminalState?.status === 'running' || terminalState?.status === 'claude-active';
@@ -75,11 +82,13 @@ export function usePtyProcess({
           updateTerminal(terminalId, { isRestored: false });
           onCreated?.();
         } else {
+          failedRef.current = true;
           const error = `Error restoring session: ${result.data?.error || result.error}`;
           onError?.(error);
         }
         isCreatingRef.current = false;
       }).catch((err) => {
+        failedRef.current = true;
         onError?.(err.message);
         isCreatingRef.current = false;
       });
@@ -99,10 +108,12 @@ export function usePtyProcess({
           }
           onCreated?.();
         } else {
+          failedRef.current = true;
           onError?.(result.error || 'Unknown error');
         }
         isCreatingRef.current = false;
       }).catch((err) => {
+        failedRef.current = true;
         onError?.(err.message);
         isCreatingRef.current = false;
       });
