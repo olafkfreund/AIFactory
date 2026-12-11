@@ -25,6 +25,7 @@ export const StatusBadgeButton = React.forwardRef<HTMLButtonElement, StatusBadge
           variant="ghost"
           size="icon"
           className={cn('h-8 w-8', className)}
+          aria-label={label}
           {...props}
         >
           <div className="relative inline-flex">

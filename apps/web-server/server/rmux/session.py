@@ -48,6 +48,8 @@ from typing import Iterator
 
 from factory_common.logsafe import sanitize_log
 
+from server.tenancy import current_request_tenant
+
 from .wrapper import RmuxError, RmuxWrapper
 
 logger = logging.getLogger(__name__)
@@ -81,9 +83,7 @@ class SessionState:
     spec_id: str
     session_name: str
     fifo_path: Path
-    # Owning project id, used to authorize console attach/stream (#322). None
-    # only for legacy sessions created before this was threaded through — the
-    # bridge treats None as "service-principal only".
+    # Owning project id, used to authorize console attach/stream (#322).
     project_id: str | None = None
     attached_connection_id: str | None = None
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
@@ -93,6 +93,7 @@ class SessionState:
     # True for sessions fed by agent_service's existing PTY (no rmux process
     # spawned). Read-only streaming works; Attach/send-keys is unavailable.
     passive: bool = False
+    tenant_id: str | None = None
 
 
 class SessionRegistry:
@@ -169,6 +170,7 @@ class SessionRegistry:
                 session_name=session_name,
                 fifo_path=fifo_path,
                 project_id=project_id,
+                tenant_id=current_request_tenant() if project_id is None else None,
             )
             self._states[spec_id] = state
             logger.info(
@@ -212,6 +214,7 @@ class SessionRegistry:
                 fifo_path=fifo_path,
                 project_id=project_id,
                 passive=True,
+                tenant_id=current_request_tenant() if project_id is None else None,
             )
             self._states[spec_id] = state
             logger.info(
@@ -298,15 +301,15 @@ class SessionRegistry:
         try:
             from . import redis_transport
 
-            await redis_transport.register_pane(
-                state.spec_id,
-                {
-                    "spec_id": state.spec_id,
-                    "session_name": state.session_name,
-                    "project_id": state.project_id,
-                    "passive": state.passive,
-                },
-            )
+            pane = {
+                "spec_id": state.spec_id,
+                "session_name": state.session_name,
+                "project_id": state.project_id,
+                "passive": state.passive,
+            }
+            if state.tenant_id is not None:
+                pane["tenant_id"] = state.tenant_id
+            await redis_transport.register_pane(state.spec_id, pane)
         except Exception:  # noqa: BLE001 - index mirror is best-effort
             logger.debug(
                 "[rmux] redis register_pane failed for %s",

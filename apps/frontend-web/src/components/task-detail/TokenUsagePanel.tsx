@@ -3,8 +3,8 @@
  *
  * Consumes:  GET /api/tasks/{id}/token-usage
  * Response:  { version, turns, model, maxTokens, totalInputTokens, outputTokens,
- *              totalTokens, totalCostUsd, pctOfWindow,
- *              categories: Array<{ key, label, color, tokens, pctOfWindow, costUsd }>,
+ *              totalTokens, totalCostUsd, contextTokens, contextWindow, pctOfWindow,
+ *              categories: Array<{ key, label, color, tokens, pctOfTotal, costUsd }>,
  *              cacheReadTokens?, cacheCreationTokens?, cacheHitRate?, updatedAt }
  *
  * Empty-state is shown when the endpoint returns no data yet.
@@ -21,7 +21,6 @@ interface TokenCategory {
   label: string;
   color: string;
   tokens: number;
-  pctOfWindow: number;
   costUsd: number;
 }
 
@@ -30,7 +29,12 @@ interface TokenUsageData {
   totalTokens: number;
   maxTokens: number;
   totalCostUsd: number;
-  pctOfWindow: number;
+  // #2234: input of the latest model call against its window; null or absent
+  // when not measured. A backend from before #2234 sends a cumulative
+  // pctOfWindow without contextTokens, which is not a context share.
+  pctOfWindow?: number | null;
+  contextTokens?: number | null;
+  contextWindow?: number | null;
   // #1398: optional -- responses from before the split don't carry them.
   cacheReadTokens?: number;
   cacheCreationTokens?: number;
@@ -105,9 +109,10 @@ export function TokenUsagePanel({ taskId }: TokenUsagePanelProps) {
   const cacheRead = data.cacheReadTokens ?? 0;
   const cacheWritten = data.cacheCreationTokens ?? 0;
 
-  const windowPct = data.maxTokens > 0
-    ? Math.min(100, Math.round((data.totalTokens / data.maxTokens) * 100))
-    : 0;
+  const contextTokens = data.contextTokens ?? null;
+  const windowPct = data.pctOfWindow == null || contextTokens === null
+    ? null
+    : Math.min(100, Math.round(data.pctOfWindow));
 
   return (
     <div className="space-y-4">
@@ -116,20 +121,26 @@ export function TokenUsagePanel({ taskId }: TokenUsagePanelProps) {
         <span className="text-muted-foreground flex items-center gap-1.5">
           <TrendingUp className="h-4 w-4" />
           {formatTokens(data.totalTokens)}
-          {data.maxTokens > 0 && (
-            <span className="text-xs text-muted-foreground/70">
-              {' '}/ {formatTokens(data.maxTokens)} ({windowPct}%)
-            </span>
-          )}
         </span>
         <span className="font-mono text-xs text-muted-foreground">
           {formatCost(data.totalCostUsd)}
         </span>
       </div>
 
+      {/* Context share of the latest model call (#2234): hidden when not measured. */}
+      {windowPct !== null && contextTokens !== null && (
+        <p data-testid="context-line" className="text-xs text-muted-foreground">
+          {t('tasks:tokenUsage.context', {
+            used: formatTokens(contextTokens),
+            max: formatTokens(data.contextWindow ?? data.maxTokens),
+            pct: windowPct,
+          })}
+        </p>
+      )}
+
       {/* Context window bar */}
-      {data.maxTokens > 0 && (
-        <div className="h-1.5 w-full rounded-full bg-muted overflow-hidden">
+      {windowPct !== null && (
+        <div data-testid="context-bar" className="h-1.5 w-full rounded-full bg-muted overflow-hidden">
           <div
             className={cn(
               'h-full rounded-full transition-all',

@@ -857,6 +857,28 @@ def _load_prompt_file(filename: str) -> str:
     return prompt_file.read_text()
 
 
+QA_CONTRACT_MAPPING = (
+    "Report the contract's verdict through this prompt's sign-off: NOT READY "
+    'means REJECTED (`qa_signoff.status: "rejected"`), READY means APPROVED. '
+    'Put the contract\'s "Claims checked" and "Not checked" sections in '
+    "qa_report.md."
+)
+
+
+def with_reviewer_contract(prompt: str, mapping: str) -> str:
+    """Prepend the Factory reviewer contract (AIFactory#2275).
+
+    ``prompts/reviewer_contract.md`` is a verbatim copy of Factory
+    ``standards/reviewer-contract.md`` at e3364f9; ``mapping`` says how this
+    reviewer reports the contract's verdict through its existing output.
+    """
+    contract = (PROMPTS_DIR / "reviewer_contract.md").read_text(encoding="utf-8")
+    return (
+        f"{contract}\n## How this review reports the contract\n\n{mapping}\n\n"
+        f"---\n\n{prompt}"
+    )
+
+
 def get_qa_reviewer_prompt(spec_dir: Path, project_dir: Path) -> str:
     """
     Load the QA reviewer prompt with project-specific MCP tools dynamically injected.
@@ -901,7 +923,9 @@ The project root is: `{project_dir}`
             spec_context += get_deployment_context(spec_dir)
             # Ponytail: judge minimal code as correct, not incomplete.
             spec_context += PONYTAIL_QA_CONTEXT
-            return spec_context + base_prompt
+            return with_reviewer_contract(
+                spec_context + base_prompt, QA_CONTRACT_MAPPING
+            )
 
     # Load base QA reviewer prompt (full mode with MCP tools)
     base_prompt = _load_prompt_file("qa_reviewer.md")
@@ -994,7 +1018,7 @@ The project root is: `{project_dir}`
         base_prompt += "\n\n---\n\n## PROJECT-SPECIFIC VALIDATION TOOLS\n\n"
         base_prompt += "\n\n---\n\n".join(mcp_sections)
 
-    return spec_context + base_prompt
+    return with_reviewer_contract(spec_context + base_prompt, QA_CONTRACT_MAPPING)
 
 
 def get_qa_fixer_prompt(spec_dir: Path, project_dir: Path) -> str:
