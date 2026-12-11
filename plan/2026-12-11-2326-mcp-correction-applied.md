@@ -65,4 +65,9 @@ None yet.
 
 ## Evidence
 
+- 1: `pytest tests/test_mcp_task_control.py -q` → 48 passed; ruff check and format --check → clean
+- 1 red: `pytest tests/test_mcp_task_control.py -q -k apply_correction` (before the change) → 1 failed: test_apply_correction_refused_handback_reports_not_applied, assert True is False
+- O1: `pytest tests/test_mcp_task_control.py -q -k refused_handback` → passed
+- O2: `pytest tests/test_mcp_task_control.py -q -k apply_correction` → started and duplicate cases pass
+
 ## Review triage

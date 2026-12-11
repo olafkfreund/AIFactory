@@ -760,3 +760,50 @@ async def test_apply_correction_422_without_triage_explains_requirement(
     assert "pass triage" in text
     assert "APP_REQUIRE_CORRECTION_TRIAGE" in text
     assert "triage report missing" in text
+
+
+async def test_apply_correction_refused_handback_reports_not_applied(
+    tools_by_name, monkeypatch
+):
+    """A refused handback returns correction_applied False with details."""
+    _make_request_stub(
+        monkeypatch,
+        {
+            "success": False,
+            "rejected": True,
+            "started": False,
+            "stale": True,
+            "error": "stale handback",
+        },
+    )
+    result = await tools_by_name["task_apply_correction"](
+        {
+            "project_id": "demo",
+            "spec_id": "001-login",
+            "fix_request_md": "Fix login",
+            "confirm": True,
+        }
+    )
+    payload = json.loads(_content_text(result))
+    assert payload["correction_applied"] is False
+    assert payload["details"]["rejected"] is True
+
+
+async def test_apply_correction_duplicate_handback_reports_applied(
+    tools_by_name, monkeypatch
+):
+    """A duplicate handback returns correction_applied True."""
+    _make_request_stub(
+        monkeypatch,
+        {"success": True, "started": False, "duplicate": True},
+    )
+    result = await tools_by_name["task_apply_correction"](
+        {
+            "project_id": "demo",
+            "spec_id": "001-login",
+            "fix_request_md": "Fix login",
+            "confirm": True,
+        }
+    )
+    payload = json.loads(_content_text(result))
+    assert payload["correction_applied"] is True
