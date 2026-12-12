@@ -1,5 +1,5 @@
 ---
-status: approved
+status: draft
 issue: 2332
 intent: intent/2026-12-12-2332-repo-identity-forms.md
 ---
@@ -23,6 +23,7 @@ Three changes, all in the web server. No schema change, no API shape change.
   - `vs-ssh.visualstudio.com` (the legacy SSH host) is treated like `ssh.dev.azure.com` (line 100): instance `dev.azure.com`, leading `v3` dropped, no org added. Without this rule the mapping above would read `vs-ssh` as an organization.
   - A port other than the default stays part of the instance, as today, and such a host is not mapped.
 - **Azure clone URL with the organization before `@`.** In `_split` (line 54), userinfo is also accepted when all of these hold: there is no password; the host is `dev.azure.com` or `<org>.visualstudio.com`; and the name before `@` equals the organization (the first path segment on `dev.azure.com`, the subdomain on `visualstudio.com`), compared without letter case. This is exactly the URL Azure's Clone dialog shows. Everything else is refused as today: `user:password`, a name that is not the organization, and any name before `@` on another host, where it can be a token (`https://<token>@github.com/...`). The name never reaches the result.
+- **SSH clone address with any user.** The form `<user>@<host>:<path>` is accepted for any user name, not only `git` (`_split`, line 41): `org-123@github.com:org/repo.git` gives `github.com/org/repo`. An SSH user name is not a credential, and this form cannot carry a password: `user:pw@host:path` does not match the form's pattern, falls through to the URL rules and is refused there. The user name never reaches the result. The `ssh://` URL form is not changed: it still accepts only `git`.
 
 Known limit, not changed: `dev.azure.com/<org>/_git/<repo>` (Azure's short form when the repository is named after its project) keeps the identity `<org>/<repo>`, which differs from the long form `<org>/<project>/<repo>`.
 
@@ -51,6 +52,7 @@ The registry is released (v3.24.0) and the startup backfill gave every project a
 - **Re-key lazily when a row is read or written.** The registry read would then report old identities until someone touches the project, and the conflict would appear at an unrelated moment.
 - **Delete a row that collapses onto another.** Silent data loss; `conflict` plus the existing admin view (`GET /api/orgs/{id}/registry/conflicts`) is the established way.
 - **Accept any name before `@` without a password.** On GitHub and GitLab a lone name is often a token. The existing tests refuse `https://token@github.com/...` and that stays.
+- **Accept any user in `ssh://` URLs too.** Not asked for; that form can carry a password, so it would need its own rule.
 - **Cut to owner/repo for every `github` provider.** Wrong for a self-hosted server under a path prefix.
 
 ## Risks
@@ -67,5 +69,6 @@ The registry is released (v3.24.0) and the startup backfill gave every project a
 - O2: `test_repo_ref.py`: `https://gitlab.com/g/sub/repo/-/tree/main` equals `https://gitlab.com/g/sub/repo`; a nested group path without `-` is unchanged.
 - O3: `test_repo_ref.py`: `https://org.visualstudio.com/proj/_git/repo`, the `DefaultCollection` form and `org@vs-ssh.visualstudio.com:v3/org/proj/repo` (with `allow_userinfo`) equal `https://dev.azure.com/org/proj/_git/repo`.
 - O4: `test_repo_ref.py`: `https://org@dev.azure.com/org/proj/_git/repo` is accepted with the plain form's identity; `https://org:pw@dev.azure.com/...`, `https://other@dev.azure.com/org/...` and `https://token@github.com/...` are refused. `test_project_repositories_api.py`: the route answers 201 for the Azure form.
+- O7: `test_repo_ref.py`: `org-123@github.com:org/repo.git` and `deploy@github.com:acme/widgets` are accepted without `allow_userinfo` and equal the `git@` form's identity, and the user name appears in no field of the result; `org-123:pw@github.com:org/repo.git` is refused.
 - O5: `apps/web-server/tests/test_project_repositories_store.py`: after removing the primary of a project whose other row is in conflict, `repo_identity` is `None`.
 - O6: `test_project_repositories_store.py`: rows written in the old form are re-keyed by `arekey_repositories()`; a row that now collides with another project's claim is `conflict` and the holder is unchanged; a second run returns zero changes.
