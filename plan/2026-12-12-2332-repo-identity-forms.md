@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 2332
 spec: spec/2026-12-12-2332-repo-identity-forms.md
 tiers:
