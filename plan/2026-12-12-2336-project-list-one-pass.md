@@ -151,6 +151,6 @@ Revert the merge commit. No data or schema is touched.
 - claude-plan r1 F6 attach the query listener to the test world's engine, not the global Engine class => fixed (plan)
 - claude-plan r1 F7 use the backend venv with -o asyncio_mode=auto for all test files => fixed (plan)
 - claude-diff r1: 3 findings
-- claude-diff r1 F1 count test has no lower bound, so a missed listener passes vacuously => fixed (5ecd8a1a)
-- claude-diff r1 F2 tenant_check evidence omits -o asyncio_mode=auto => fixed (5ecd8a1a)
+- claude-diff r1 F1 count test has no lower bound, so a missed listener passes vacuously => fixed (8aa0cbaf)
+- claude-diff r1 F2 tenant_check evidence omits -o asyncio_mode=auto => fixed (8aa0cbaf)
 - claude-diff r1 F3 accessible_project_ids now raises KeyError for an unknown role on every path => rejected: every caller passes a literal role; stricter is fine
