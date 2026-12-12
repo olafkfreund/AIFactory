@@ -11,6 +11,7 @@ files:
   - apps/web-server/server/routes/project_authz.py
   - apps/web-server/server/routes/projects.py
   - apps/web-server/tests/test_project_list_role.py
+  - apps/web-server/tests/test_questions_mcp.py # its fixture stubs _team_grant; the list path now calls _team_grants
   - plan/2026-12-12-2336-project-list-one-pass.md
 dependencies: []
 ---
@@ -35,7 +36,7 @@ AIFactory, branch `perf/2336-project-list-one-pass`, stacked on PR #2335 (`feat/
   - `principal.get("scoped_service")` and `principal.get("org_id") == org_id` and `default_team` and `scope_ceiling(principal.get("scopes")) is not None` → `("admin", team_id)`;
   - no `principal.get("id")` → `(None, team_id)`;
   - role = the team membership role; when `None` and `default_team`, the org membership role; → `(role, team_id)`.
-  An org with more than one default team counts as having none (fail closed) and logs one warning naming the org id; `_team_grant` raises there today.
+  Corrupt data, an org with more than one default team: this affects only default-team resolution. A project without `team_id` in that org gets `(None, None)` (fail closed) and one warning naming the org id is logged; `_team_grant` raises there today. A project with an explicit `team_id` is resolved as usual, also when that team is one of the defaults.
 - `_team_grant` stays unchanged, for `require_project_role`. Put one comment line on each naming the other: "Keep in step with `_team_grants` / `_team_grant`".
 - **D2 `visible_project_roles`** (new, same file, before `accessible_project_ids`; add to `__all__`):
   `async def visible_project_roles(request: Request, db: AsyncSession) -> dict[str, str]`.
@@ -50,28 +51,35 @@ AIFactory, branch `perf/2336-project-list-one-pass`, stacked on PR #2335 (`feat/
   - `list_projects` returns `[{**project_to_response(pid, pdata), "role": role} for pid, pdata, role in await _visible_project_roles(request, db)]`.
   - Import `visible_project_roles` where `project_roles` is imported today (line 50, the absolute import; see Traps). `accessible_project_ids` stays imported: `scan_projects` (about line 658) still uses it.
 - **D4** Delete `project_roles` from `project_authz.py` and from `__all__`. With it go `db: AsyncSession | None` and the `type: ignore[arg-type]`. Remove the `Iterable` import if nothing else uses it.
-- Not in this task: a cache, a change to `require_project_role` or `_effective_role`, a schema change.
+- Why `_team_grant` is not made a wrapper around `_team_grants`: the corrupt-data rule above would then reach `require_project_role`, which would answer 404 where it raises (a 500) today, hiding corrupt data on the check that guards every request.
+- Not in this task: a cache, a change to `require_project_role` or `_effective_role`, a schema change, and the same per-project loop in `apps/web-server/server/routes/organizations.py` (about line 1182; a follow-up issue).
 
 ## Done when
 
 | Outcome | Proven by | When |
 |---|---|---|
 | O1 The number of team-grant queries behind GET /api/projects does not depend on the number of projects: the same count for 2 and for 8 visible projects, and at most 3 | new test test_grant_reads_do_not_grow_with_the_project_count | pre-merge |
-| O2 The listed projects and the role of each are the same as before for every case in test_project_list_role.py, unchanged | the existing seven cases of test_project_list_role.py unedited, plus new test test_batched_grants_match_the_single_project_grant | pre-merge |
-| O3 No function on this path accepts db: AsyncSession or None and then uses it: the type: ignore in project_roles is gone | grep finds no project_roles under apps/web-server/server, and the mypy ratchet passes | pre-merge |
+| O2 The listed projects and the role of each are the same as before for every case in test_project_list_role.py, unchanged | the existing seven cases of test_project_list_role.py unedited, plus new tests test_batched_grants_match_the_single_project_grant and test_two_default_teams_only_hide_projects_without_a_team | pre-merge |
+| O3 No function on this path accepts db: AsyncSession or None and then uses it: the type: ignore in project_roles is gone | grep -rnw project_roles finds nothing under apps/web-server/server, and the mypy ratchet passes | pre-merge |
 
 ## Steps
 
 1. Red first, then D1 to D4.
-   - `apps/web-server/tests/test_project_list_role.py`: add two tests after the existing ones. Do not edit the existing cases.
+   - `apps/web-server/tests/test_project_list_role.py`: add three tests after the existing ones. Do not edit the existing cases.
      - `test_grant_reads_do_not_grow_with_the_project_count(world: Any) -> None`. A local helper `_grant_reads(world, n) -> int`:
        - `project_registry.save_projects({f"p-{i:02d}": {"path": f"/srv/p{i}", "name": f"p{i}", "org_id": "org-a"} for i in range(n)})` (import `project_registry` from `server`);
-       - register a listener with `sqlalchemy.event.listen(Engine, "before_cursor_execute", fn)` (`from sqlalchemy.engine import Engine`) that counts statements containing `FROM teams`, `FROM team_memberships` or `FROM org_members`; remove it in a `finally` with `event.remove`;
+       - take the test world's engine, not the global `Engine` class: `engine = db_engine.async_session_factory.kw["bind"].sync_engine` (`from server.database import engine as db_engine`; the `world` fixture sets that factory). Register `sqlalchemy.event.listen(engine, "before_cursor_execute", fn)` with a listener that counts statements containing `FROM teams`, `FROM team_memberships` or `FROM org_members`; remove it in a `finally` with `event.remove`;
        - `GET /api/projects` as `world.jwt("alice")`; assert status 200 and `len(response.json()) == n`; return the count.
        The test: `few, many = _grant_reads(world, 2), _grant_reads(world, 8)`; assert `few == many` and `many <= 3`.
-       The listener counts cursor executions, not `db.execute` calls, so it also sees a read made through another session; the filter keeps the login and registry queries out.
-     - `test_batched_grants_match_the_single_project_grant(world: Any) -> None`: `_projects()`, then through `world.db(work)` with `projects = project_registry.load_projects()`, for each principal in `{"id": "alice"}`, `{"id": "mel"}`, `{"id": "vera"}`, `{"id": "bob"}`, `{"id": "alice", "org_id": "org-a", "scopes": ["api"]}` (a key bound to its org), `{"scoped_service": True, "org_id": "org-a", "scopes": ["project:read"]}`, `{"scoped_service": True, "org_id": "org-a", "scopes": []}` and `{}`: assert `await _team_grants(principal, projects, s) == {pid: await _team_grant(principal, p, s) for pid, p in projects.items()}`. Import both from `server.routes.project_authz`.
-   - Run the file before the server change and record the failure for the `- 1 red:` Evidence line. Expected: the count test fails with 12 against 48; the equivalence test fails on the import of `_team_grants`. To get the count failure on its own, run `-k grant_reads` first.
+       The listener counts cursor executions on that engine, not `db.execute` calls, so every read of the request's session is seen; the filter keeps the login queries out.
+     - `test_batched_grants_match_the_single_project_grant(world: Any) -> None`: `_projects()`, then through `world.db(work)`:
+       - seed one extra row first: `TeamMembership(team_id="team-org-a", user_id="alice", role="viewer")`, so a default-team membership lower than the org role (admin) is covered;
+       - projects: `project_registry.load_projects()` plus hand-built dicts that reach every branch: `{"org_id": "org-a"}` (no `team_id`, default-team path), `{"team_id": "team-x"}` (no `org_id`), `{"org_id": "org-a", "team_id": ""}`, `{"org_id": "org-a", "team_id": "no-such-team"}`, and `{"org_id": "org-a", "team_id": "team-org-b"}` (a team of another org, the anti-widening case);
+       - principals: `{"id": "alice"}`, `{"id": "mel"}`, `{"id": "vera"}`, `{"id": "bob"}`, `{"id": "removed"}` (team-x membership, no org membership), `{"id": "inactive"}`, `{"id": "alice", "org_id": "org-a", "scopes": ["api"]}` (a key bound to its org), `{"id": "alice", "org_id": "org-b"}` (bound to another org), `{"scoped_service": True, "org_id": "org-a", "scopes": ["project:read"]}`, `{"scoped_service": True, "org_id": "org-b", "scopes": ["project:read"]}` (a scoped service of another org), `{"scoped_service": True, "org_id": "org-a", "scopes": []}` and `{}`;
+       - for each principal assert `await _team_grants(principal, projects, s) == {pid: await _team_grant(principal, p, s) for pid, p in projects.items()}`, and assert once that the expected side is not all `(None, None)` so the comparison is not vacuous. Import both from `server.routes.project_authz`.
+     - `test_two_default_teams_only_hide_projects_without_a_team(world: Any, caplog: pytest.LogCaptureFixture) -> None`: through `world.db`, add a second default team to org-a (`Team(id="team-dup", org_id="org-a", name="Dup", slug="dup", is_default=True)`), then call `_team_grants({"id": "alice"}, {"none": {"org_id": "org-a"}, "explicit": {"org_id": "org-a", "team_id": "team-x"}, "default": {"org_id": "org-a", "team_id": "team-org-a"}}, s)`. Assert `none` is `(None, None)`, `explicit` is `("member", "team-x")`, `default` is `("admin", "team-org-a")`, and that `caplog` holds a warning that names `org-a`.
+   - `apps/web-server/tests/test_questions_mcp.py`, the fixture at about lines 61-68: keep the `_team_grant` stub (single-project checks still use it) and add a `_team_grants` stub beside it that returns, for every project id, what the existing stub returns for that project: `{pid: await team_grant(principal, project, _db) for pid, project in projects.items()}`; `monkeypatch.setattr(project_authz, "_team_grants", team_grants)`. Its db is a mock, so the real batch cannot run there.
+   - Run the file before the server change and record the failure for the `- 1 red:` Evidence line. Expected: the count test fails with 12 against 48; the two grant tests fail on the import of `_team_grants`. To get the count failure on its own, run `-k grant_reads` first.
    - `apps/web-server/server/routes/project_authz.py`: D1, D2, the `accessible_project_ids` body and D4 from the decisions above.
    - `apps/web-server/server/routes/projects.py`: D3.
    → verify by (from the worktree root):
@@ -80,17 +88,18 @@ AIFactory, branch `perf/2336-project-list-one-pass`, stacked on PR #2335 (`feat/
    env -u PYTHONPATH PYTHONPATH=apps/backend:apps/web-server $V/python -m pytest -q -p no:cacheprovider -o asyncio_mode=auto \
      apps/web-server/tests/test_project_list_role.py apps/web-server/tests/test_user_grants_read.py \
      apps/web-server/tests/test_tenancy.py apps/web-server/tests/test_projects_registry_api.py \
-     apps/web-server/tests/test_project_authz_route_table.py tests/test_mcp_stdio_list_projects.py
+     apps/web-server/tests/test_project_authz_route_table.py apps/web-server/tests/test_project_tenant_check.py \
+     apps/web-server/tests/test_questions_mcp.py tests/test_mcp_stdio_list_projects.py
    $V/python scripts/cq_ratchet.py --base origin/dev --ruff $V/ruff --config standards/ruff.toml --paths 'apps/backend/*.py' 'apps/web-server/*.py' 'scripts/*.py'
    $V/python scripts/cq_ratchet.py --tool mypy --base origin/dev --mypy $V/mypy --config standards/mypy.ini --paths 'apps/backend/*.py' 'apps/web-server/*.py' 'scripts/*.py'
    $V/ruff format --check apps/web-server/server/routes/project_authz.py apps/web-server/server/routes/projects.py apps/web-server/tests/test_project_list_role.py
-   grep -rn "project_roles" apps/web-server/server
+   grep -rnw project_roles apps/web-server/server
    ```
-   Expected: all tests pass, both ratchets report no regressed file, the format check is clean, and the last `grep` prints only `visible_project_roles` lines (no bare `project_roles`).
+   Expected: all tests pass, both ratchets report no regressed file, the format check is clean, and the last `grep` prints nothing (`-w` does not match `visible_project_roles`).
    Deps: none
    Traps:
    - The machine is loaded: run only the files above, not the whole suite. Set `TMPDIR=/tmp/claude-1000/s/923992629301/scratchpad` if tmp space complains.
-   - `apps/web-server/tests/test_project_tenant_check.py` needs the web-server venv (the #3905 plan ran it separately); run it only if that venv is present, and say so in Evidence either way.
+   - Use the backend venv (`$V`) with `-o asyncio_mode=auto` for every test file, `test_project_tenant_check.py` included.
    - `test_tenancy.py` calls `list_projects(request=..., db=None)` with auth disabled. `visible_project_roles` must return before any use of `db` in the modes that need no query; the `try` / `finally` with `db.in_transaction()` starts only where `_team_grants` is called.
    - `routes/projects.py`: adding a name to the relative `from .project_authz import (...)` block adds a strict-ruff TID252 violation and fails the ratchet (#3905 deviation). Swap the name in the existing absolute import on line 50.
    - The ratchet compares against `origin/dev`, so it also sees #2335's changes to the same files; a count that #2335 already brought is not ours, but it must not rise.
@@ -117,3 +126,11 @@ None yet.
 ## Evidence
 
 ## Review triage
+
+- claude-plan r1: 7 findings
+- claude-plan r1 F1 [blocker] test_questions_mcp.py stubs _team_grant with a mock db and breaks on the batched path => fixed (plan)
+- claude-plan r1 F2 [blocker] the equivalence test does not reach the new branches or the anti-widening case => fixed (plan)
+- claude-plan r1 F3 [blocker] the corrupt-data rule must be stated as default-team resolution only, and tested with two default teams => fixed (plan)
+- claude-plan r1 F5 O3's check should use grep -rnw project_roles => fixed (plan)
+- claude-plan r1 F6 attach the query listener to the test world's engine, not the global Engine class => fixed (plan)
+- claude-plan r1 F7 use the backend venv with -o asyncio_mode=auto for all test files => fixed (plan)
