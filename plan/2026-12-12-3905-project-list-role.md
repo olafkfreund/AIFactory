@@ -138,7 +138,11 @@ Revert the merge commit. No schema, config or API-snapshot change; an older fron
 
 ## Review triage
 
-- claude-diff r1: not obtained (pending the manager's diff review of this PR)
+- claude-diff r1: 4 findings
+- claude-diff r1 F1 the list route reads team grants per project twice (visibility plus role), an N+1 the spec accepted => deferred: #2336
+- claude-diff r1 F2 project_roles accepts db None but _team_grant would call db.execute on None when auth is on => deferred: #2336
+- claude-diff r1 F3 test and server code landed in one commit, so the red run is only in plan Evidence => rejected: the red output is recorded in Evidence; history shape is not a plan outcome
+- claude-diff r1 F4 the badge has no "your role" context for screen readers => rejected: it is text, not colour only; wording is optional polish
 - claude-plan r1: 4 findings
 - claude-plan r1 F1 the by-slug case asserts no role key, which contradicts Factory#3905 plan step 2 (role in project_to_response) => fixed (plan)
 - claude-plan r1 F2 'always non-null' is too strong: null under a concurrent membership change or a mocked visibility helper => fixed (plan)
