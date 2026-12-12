@@ -30,7 +30,8 @@ import re
 import subprocess
 import tempfile
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterable
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote, urlparse
@@ -39,6 +40,7 @@ from core import auth_preflight
 from core.child_env import child_env, lfs_upload
 from core.git_credentials import authed_push_url
 from factory_common.logsafe import sanitize_log
+from factory_common.secrets import PLACEHOLDER, redact
 from trusted_plan import _safe_branch
 
 _log = logging.getLogger(__name__)
@@ -985,6 +987,10 @@ def build_ingest_payload(  # noqa: PLR0912, PLR0915 - existing payload matrix
     return payload
 
 
+# A bound on memory only: the short cuts happen after cleaning (#2341).
+_MAX_BODY_CHARS = 65536
+
+
 async def _httpx_poster(url: str, payload: dict, headers: dict) -> dict:
     import httpx
 
@@ -993,7 +999,7 @@ async def _httpx_poster(url: str, payload: dict, headers: dict) -> dict:
         result = {
             "status": resp.status_code,
             "ok": resp.is_success,
-            "body": resp.text[:2000],
+            "body": resp.text[:_MAX_BODY_CHARS],
         }
         if resp.is_success:
             # Response parsing can never fail the handoff.
@@ -1134,6 +1140,107 @@ async def send_pr_attach(
     }
 
 
+_HANDBACK_REFUSED = "handback_refused.json"
+# A 4xx that may succeed later; every other 4xx is refused again for the same commit.
+_RETRYABLE_4XX = frozenset({408, 425, 429})
+_SHA_RE = re.compile(r"[0-9a-f]{40}")
+_HTTP_BAD_REQUEST, _HTTP_SERVER_ERROR = 400, 500
+
+
+def _clean_refusal_text(text: object, secrets: Iterable[str], limit: int) -> str:
+    """TFactory's error text, safe to log, store and show (#2341).
+
+    The order matters: configured tokens by value (no pattern knows an opaque
+    token), then secret shapes, then control characters, and the cut last so a
+    secret is never split before it is recognised.
+    """
+    cleaned = str(text)
+    for secret in sorted({s for s in secrets if s}, key=len, reverse=True):
+        cleaned = cleaned.replace(secret, PLACEHOLDER)
+    safe: str = sanitize_log(redact(cleaned), max_length=None)
+    return safe[:limit]
+
+
+def _refusal_reason(body: object) -> object:
+    """TFactory's own reason when the body carries one, else the whole body."""
+    with contextlib.suppress(ValueError, TypeError):
+        data = json.loads(body) if isinstance(body, str) else None
+        detail = data.get("detail") if isinstance(data, dict) else None
+        if isinstance(detail, dict) and isinstance(detail.get("reason"), str):
+            return detail["reason"]
+        if isinstance(detail, str):
+            return detail
+    return body if body is not None else ""
+
+
+def _is_refusal(status: object) -> bool:
+    return (
+        isinstance(status, int)
+        and _HTTP_BAD_REQUEST <= status < _HTTP_SERVER_ERROR
+        and status not in _RETRYABLE_4XX
+    )
+
+
+def _refusal_cleared_by(spec_dir: Path, spec_id: str, head: str) -> str | None:
+    """The recorded refusal's commit, when an accepted ``head`` clears it.
+
+    Cleared means the same commit or an ancestor of ``head``: a late success for
+    an older commit must not erase the refusal of a newer one. Runs git, so call
+    it before taking the handback lock.
+    """
+    try:
+        recorded = json.loads((spec_dir / _HANDBACK_REFUSED).read_text())
+    except (OSError, ValueError):
+        return None
+    refused = recorded.get("head_sha") if isinstance(recorded, dict) else None
+    if refused == head:
+        return head
+    located = (
+        _locate_build_commit(spec_dir, spec_id)
+        if isinstance(refused, str) and _SHA_RE.fullmatch(refused)
+        else None
+    )
+    if located is None:
+        return None
+    try:
+        done = subprocess.run(  # noqa: S603
+            ["git", "merge-base", "--is-ancestor", str(refused), head],  # noqa: S607
+            cwd=located[0],
+            env=child_env(),
+            capture_output=True,
+            check=False,
+            timeout=10,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return refused if done.returncode == 0 else None
+
+
+def _record_refusal(spec_dir: Path, head: str, status: object, reason: str) -> None:
+    try:
+        (spec_dir / _HANDBACK_REFUSED).write_text(
+            json.dumps(
+                {
+                    "head_sha": head,
+                    "status": status,
+                    "reason": reason,
+                    "at": datetime.now(UTC).isoformat(),
+                }
+            )
+        )
+    except OSError:
+        _log.warning("could not record the refused handback for %s", sanitize_log(head))
+
+
+def _drop_refusal(spec_dir: Path, cleared: str) -> None:
+    """Remove the record if it still names the commit the check was for."""
+    path = spec_dir / _HANDBACK_REFUSED
+    with contextlib.suppress(OSError, ValueError):
+        recorded = json.loads(path.read_text())
+        if isinstance(recorded, dict) and recorded.get("head_sha") == cleared:
+            path.unlink(missing_ok=True)
+
+
 async def send_fix_completed(  # noqa: PLR0911, PLR0912, PLR0913, PLR0915 - delivery states
     spec_dir: Path,
     spec_id: str,
@@ -1246,6 +1353,32 @@ async def send_fix_completed(  # noqa: PLR0911, PLR0912, PLR0913, PLR0915 - deli
         )
     except Exception:  # noqa: BLE001 - callback failure is retried on the next attempt
         result = {"ok": False, "reason": "error"}
+    http_status = result.get("status")
+    refused = not result.get("ok") and _is_refusal(http_status)
+    secrets = (
+        token,
+        os.environ.get("TFACTORY_HANDBACK_SECRET") or "",
+        os.environ.get("APP_INBOUND_HANDBACK_SECRET") or "",
+        config["token"],
+    )
+    if result.get("ok"):
+        cleared = await asyncio.to_thread(_refusal_cleared_by, spec_dir, spec_id, head)
+    elif http_status is None:
+        cleared = None
+        _log.warning(
+            "TFactory handback not delivered task=%s head=%s",
+            sanitize_log(task_id),
+            sanitize_log(head),
+        )
+    else:
+        cleared = None
+        _log.warning(
+            "TFactory answered the handback with %s task=%s head=%s body=%s",
+            sanitize_log(http_status),
+            sanitize_log(task_id),
+            sanitize_log(head),
+            _clean_refusal_text(result.get("body") or "", secrets, 2000),
+        )
     with lock_path.open("a+") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         sent = json.loads(sent_path.read_text())
@@ -1260,12 +1393,22 @@ async def send_fix_completed(  # noqa: PLR0911, PLR0912, PLR0913, PLR0915 - deli
             record["pending"] = pending
             record["pending_at"] = pending_at
         sent_path.write_text(json.dumps(record))
+        if refused:
+            reason = _clean_refusal_text(
+                _refusal_reason(result.get("body")), secrets, 500
+            )
+            _record_refusal(spec_dir, head, http_status, reason)
+        elif cleared is not None:
+            _drop_refusal(spec_dir, cleared)
     if not result.get("ok"):
-        return {
+        failure = {
             "sent": False,
             "reason": result.get("reason", "http_error"),
             "status": result.get("status"),
         }
+        if refused:
+            failure["refused"] = True
+        return failure
     return {"sent": True, "status": result.get("status"), "head_sha": head}
 
 
