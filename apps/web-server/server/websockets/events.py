@@ -1,10 +1,9 @@
 """
-Global Events WebSocket with per-client routing.
+Global Events WebSocket with per-client tenant, organization and user routing.
 
 Supports project-org and user-targeted delivery. When a JWT-authenticated
 user connects, project events reach only members of the relevant organization.
-Legacy (bearer-token) connections receive all events (backward
-compatible).
+Legacy bearer tokens bypass organization routing when full access is enabled.
 
 Epic #35 #40 PR-1: the three public functions (``broadcast_event``,
 ``send_to_user``, ``send_to_org``) are now thin shims over
@@ -28,6 +27,7 @@ from server.auth import (
     authenticate_websocket,
 )
 from server.project_registry import load_projects
+from server.tenancy import multi_tenant_enabled
 
 from . import event_bus
 from .event_bus import (
@@ -44,7 +44,7 @@ logger = logging.getLogger(__name__)
 SERVICE_ONLY_ORG = ""
 _ORG_CACHE_SECONDS = 30.0
 _KEY_RECHECK_SECONDS = 300
-_org_cache: dict[str, tuple[float, str | None]] = {}
+_org_cache: dict[str, tuple[float, str | None, bool, str | None]] = {}
 
 router = APIRouter()
 
@@ -84,27 +84,44 @@ __all__ = [
 
 async def broadcast_event(event_type: str, payload: dict):
     """Route an event by its project organization."""
-    await send_to_org(_event_org(payload) or SERVICE_ONLY_ORG, event_type, payload)
+    outgoing = payload.copy()
+    org = _event_org(outgoing)
+    await event_bus.publish_event(
+        OrgScope(org_id=org or SERVICE_ONLY_ORG), event_type, outgoing
+    )
 
 
 def _event_org(payload: dict[str, Any]) -> str | None:
+    stamp_tenant = multi_tenant_enabled()
+    payload.pop(event_bus.PROJECT_TENANT_FIELD, None)
     try:
-        pid = payload.get("projectId")
-        if not pid:
-            task_id = payload.get("taskId")
-            pid = (
-                task_id.split(":", 1)[0]
-                if isinstance(task_id, str) and ":" in task_id
-                else None
-            )
-        if not isinstance(pid, str):
+        routing_payload = (
+            payload
+            if stamp_tenant
+            else {
+                "projectId": payload.get("projectId"),
+                "taskId": payload.get("taskId"),
+            }
+        )
+        pid = event_bus.event_project_id(routing_payload)
+        if pid is None:
             return None
         now = time.monotonic()
         cached = _org_cache.get(pid)
-        if cached and now - cached[0] < _ORG_CACHE_SECONDS:
-            return cached[1]
-        org = load_projects().get(pid, {}).get("org_id") or None
-        _org_cache[pid] = (now, org)
+        # A project's org and tenant may be up to 30 s stale here; delivery
+        # re-checks the receiver's project role, and a tenant rarely changes.
+        if cached is None or now - cached[0] >= _ORG_CACHE_SECONDS:
+            project = load_projects().get(pid)
+            cached = (
+                now,
+                (project or {}).get("org_id") or None,
+                project is not None,
+                (project or {}).get("tenant_id"),
+            )
+            _org_cache[pid] = cached
+        _, org, found, tenant = cached
+        if stamp_tenant and found:
+            payload[event_bus.PROJECT_TENANT_FIELD] = tenant
         return org
     except Exception:  # noqa: BLE001 - unreadable registry must fail closed
         return None
@@ -112,6 +129,9 @@ def _event_org(payload: dict[str, Any]) -> str | None:
 
 async def send_to_user(user_id: str, event_type: str, payload: dict):
     """Send an event to a specific user (all their connections)."""
+    if multi_tenant_enabled():
+        payload = payload.copy()
+        _event_org(payload)
     await event_bus.publish_event(UserScope(user_id=user_id), event_type, payload)
 
 
@@ -135,6 +155,9 @@ async def send_to_org(org_id: str, event_type: str, payload: dict):
     Falls back to broadcast for legacy (non-JWT) connections so they
     aren't excluded.
     """
+    if multi_tenant_enabled():
+        payload = payload.copy()
+        _event_org(payload)
     await event_bus.publish_event(OrgScope(org_id=org_id), event_type, payload)
 
 

@@ -5,6 +5,7 @@ from typing import Any
 
 from fastapi import WebSocket
 
+from server import project_registry
 from server.auth import (
     WebSocketAuthError,
     _ws_acw_principal,
@@ -13,20 +14,32 @@ from server.auth import (
 )
 from server.config import get_settings
 from server.database import engine
-from server.routes.project_authz import authorize_project_for_user, is_service_principal
+from server.routes.project_authz import (
+    authorize_project_for_user,
+    is_service_principal,
+    project_matches_request_tenant,
+    require_project_role,
+)
+from server.tenancy import current_request_tenant, multi_tenant_enabled, tenant_matches
 
 _KEY_RECHECK_SECONDS = 300
 
 
-async def _project_authorized(user: dict[str, Any], project_id: str | None) -> bool:
+async def _project_authorized(
+    user: dict[str, Any], project_id: str | None, *, tenant: str | None = None
+) -> bool:
     if (
-        user.get("is_legacy_shared_token")
+        tenant is None
+        and user.get("is_legacy_shared_token")
         and get_settings().LEGACY_SHARED_TOKEN_FULL_ACCESS
     ):
-        return True
+        return await project_matches_request_tenant(project_id)
     try:
         async with engine.async_session_factory() as db:
-            await authorize_project_for_user(user, project_id, db)
+            if tenant is None:
+                await authorize_project_for_user(user, project_id, db)
+            else:
+                await require_project_role(user, project_id, db=db, tenant=tenant)
     except Exception:  # noqa: BLE001 - denial or lookup failure fails closed
         return False
     return True
@@ -50,7 +63,7 @@ class TaskSocketAccess:
             await self.websocket.close(code=4403)
             return False
         if self.user is None and get_settings().DISABLE_AUTH:
-            return True
+            return await self._authorized_without_user()
         if self.user is None:
             await self.websocket.close(code=4401)
             return False
@@ -64,6 +77,12 @@ class TaskSocketAccess:
             self.key_token = token
         self.last_check = time.monotonic()
         return True
+
+    async def _authorized_without_user(self) -> bool:
+        if await project_matches_request_tenant(self.project_id):
+            return True
+        await self.websocket.close(code=4403)
+        return False
 
     async def recheck(self) -> bool:
         if (
@@ -135,13 +154,18 @@ class AllTaskSocketAccess:
         return True
 
     async def readable(self, task_ids: list[str]) -> set[str]:
-        if self.user is None:
-            return set(task_ids) if get_settings().DISABLE_AUTH else set()
-        if is_service_principal(self.user) or (
-            self.user.get("is_legacy_shared_token")
-            and get_settings().LEGACY_SHARED_TOKEN_FULL_ACCESS
+        user = self.user
+        if user is None and not get_settings().DISABLE_AUTH:
+            return set()
+        if (
+            user is None
+            or is_service_principal(user)
+            or (
+                user.get("is_legacy_shared_token")
+                and get_settings().LEGACY_SHARED_TOKEN_FULL_ACCESS
+            )
         ):
-            return set(task_ids)
+            return await _readable_without_grants(task_ids)
         projects: dict[str, bool] = {}
         readable = set()
         for task_id in task_ids:
@@ -149,7 +173,27 @@ class AllTaskSocketAccess:
             if not separator or not project_id or not spec_id:
                 continue
             if project_id not in projects:
-                projects[project_id] = await _project_authorized(self.user, project_id)
+                projects[project_id] = await _project_authorized(user, project_id)
             if projects[project_id]:
                 readable.add(task_id)
         return readable
+
+
+async def _readable_without_grants(task_ids: list[str]) -> set[str]:
+    if not multi_tenant_enabled():
+        return set(task_ids)
+    try:
+        projects = await project_registry.aload_projects()
+    except Exception:  # noqa: BLE001 - registry failure denies access
+        return set()
+    tenant = current_request_tenant()
+    allowed = {
+        project_id
+        for project_id, project in projects.items()
+        if tenant_matches(project.get("tenant_id"), tenant)
+    }
+    return {
+        task_id
+        for task_id in task_ids
+        if (parts := task_id.partition(":"))[0] in allowed and parts[2]
+    }

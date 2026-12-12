@@ -13,6 +13,12 @@ from server import project_registry
 from server.config import get_settings
 from server.database.engine import get_db
 from server.database.models import OrgMember, Team, TeamMembership
+from server.tenancy import (
+    current_request_tenant,
+    multi_tenant_enabled,
+    resolve_tenant,
+    tenant_matches,
+)
 from server.utils.roles import ROLE_LEVELS
 
 __all__ = [
@@ -35,6 +41,9 @@ class ProjectAccess:
     principal: dict[str, object] = field(
         default_factory=dict, compare=False, hash=False, repr=False
     )
+    stored_team_id: str | None = None
+    tenant_id: str | None = None
+    archived: bool = False
 
 
 def scope_ceiling(scopes: object) -> str | None:
@@ -100,6 +109,8 @@ async def _team_grant(
         principal.get("scoped_service")
         and principal.get("org_id") == org_id
         and default_team
+        # a key without a project scope (a registry service key) gets no role
+        and scope_ceiling(principal.get("scopes")) is not None
     ):
         return "admin", team_id
 
@@ -149,6 +160,8 @@ async def require_project_role(
     project_id: str | None,
     min_role: str = "viewer",
     db: AsyncSession | None = None,
+    *,
+    tenant: str | None = None,
 ) -> ProjectAccess:
     """Resolve the team grant and token ceiling for one registered project."""
     if db is None:
@@ -160,12 +173,16 @@ async def require_project_role(
     if not principal:
         raise HTTPException(status_code=401, detail="Authentication required")
 
+    if tenant is None and multi_tenant_enabled():
+        tenant = current_request_tenant()
     project = (
         (await project_registry.aload_projects()).get(project_id)
         if project_id
         else None
     )
-    if project is None:
+    if project is None or (
+        tenant is not None and not tenant_matches(project.get("tenant_id"), tenant)
+    ):
         raise HTTPException(status_code=404, detail="Project not found")
     org_id = str(project.get("org_id") or "")
     try:
@@ -185,7 +202,16 @@ async def require_project_role(
                 f"This action requires at least '{min_role}' role",
             )
             raise HTTPException(status_code=403, detail="Forbidden")
-        return ProjectAccess(str(project_id), org_id, team_id, role, principal)
+        return ProjectAccess(
+            str(project_id),
+            org_id,
+            team_id,
+            role,
+            principal,
+            stored_team_id=project.get("team_id"),
+            tenant_id=project.get("tenant_id"),
+            archived=bool(project.get("archived")),
+        )
     finally:
         if db.in_transaction():
             await db.rollback()
@@ -199,6 +225,21 @@ async def authorize_project_for_user(
 ) -> str | None:
     """Compatibility entry point for WebSocket and MCP callers."""
     return (await require_project_role(user, project_id, minimum_role, db)).org_id
+
+
+async def project_matches_request_tenant(project_id: str | None) -> bool:
+    """Check tenant ownership for callers that bypass project roles."""
+    if not multi_tenant_enabled():
+        return True
+    if project_id is None:
+        return False
+    try:
+        project = (await project_registry.aload_projects()).get(project_id)
+    except Exception:  # noqa: BLE001 - registry failure denies access
+        return False
+    return project is not None and tenant_matches(
+        project.get("tenant_id"), current_request_tenant()
+    )
 
 
 async def authorize_host_path(
@@ -229,6 +270,13 @@ async def accessible_project_ids(
     """Registered projects visible to the caller at the requested role."""
     principal = getattr(request.state, "user", None)
     projects = await project_registry.aload_projects()
+    tenant = current_request_tenant()
+    if tenant is not None and multi_tenant_enabled():
+        projects = {
+            project_id: project
+            for project_id, project in projects.items()
+            if tenant_matches(project.get("tenant_id"), tenant)
+        }
     if not isinstance(principal, dict) and _auth_disabled():
         principal = {"id": "default"}
     if not isinstance(principal, dict):
@@ -294,8 +342,11 @@ async def _audit_authz_denial(
 class ProjectAccessChecker:
     """FastAPI dependency for a project ID in a path parameter."""
 
-    def __init__(self, minimum_role: str = "viewer") -> None:
+    def __init__(
+        self, minimum_role: str = "viewer", *, tenant_scoped: bool = False
+    ) -> None:
         self.minimum_role = minimum_role
+        self.tenant_scoped = tenant_scoped
 
     async def _authorize(
         self, project_id: str, request: Request, db: AsyncSession
@@ -304,6 +355,10 @@ class ProjectAccessChecker:
         user = getattr(request.state, "user", None)
         if user is None and _auth_disabled():
             user = {"id": "default", "role": "admin", "is_service": True}
+        if self.tenant_scoped and multi_tenant_enabled():
+            return await require_project_role(
+                user, project_id, self.minimum_role, db, tenant=resolve_tenant(request)
+            )
         return await require_project_role(user, project_id, self.minimum_role, db)
 
     async def __call__(
@@ -336,9 +391,11 @@ class TaskAccessChecker(ProjectAccessChecker):
         return await self._authorize(project_id, request, db)
 
 
-def require_project_access(minimum_role: str = "viewer") -> ProjectAccessChecker:
+def require_project_access(
+    minimum_role: str = "viewer", *, tenant_scoped: bool = False
+) -> ProjectAccessChecker:
     """Factory for the project-scoped access dependency (``project_id`` param)."""
-    return ProjectAccessChecker(minimum_role)
+    return ProjectAccessChecker(minimum_role, tenant_scoped=tenant_scoped)
 
 
 def require_task_access(minimum_role: str = "viewer") -> TaskAccessChecker:

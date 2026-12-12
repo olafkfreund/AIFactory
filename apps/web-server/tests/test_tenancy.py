@@ -239,3 +239,27 @@ def test_completion_event_tenant_optional(tmp_path):
     assert completion._read_tenant_id(spec_dir) is None
     (spec_dir / "task_metadata.json").write_text(json.dumps({"tenant_id": "acme"}))
     assert completion._read_tenant_id(spec_dir) == "acme"
+
+
+# --- #2194 R1: the one project/tenant comparison -----------------------------
+
+
+@pytest.mark.usefixtures("flag_off")
+def test_tenant_matches_flag_off_always_true():
+    assert tenancy.tenant_matches("acme", "other") is True
+    assert tenancy.project_in_tenant("acme", _Req({"X-Tenant-Id": "other"})) is True
+
+
+@pytest.mark.usefixtures("flag_on")
+def test_tenant_matches_unstamped_project_is_default():
+    assert tenancy.tenant_matches(None, tenancy.DEFAULT_TENANT) is True
+    assert tenancy.tenant_matches(None, "acme") is False
+
+
+@pytest.mark.usefixtures("flag_on")
+def test_project_in_tenant_match_and_mismatch():
+    assert tenancy.project_in_tenant("acme", _Req({"X-Tenant-Id": "acme"})) is True
+    assert tenancy.project_in_tenant("acme", _Req({"X-Tenant-Id": "globex"})) is False
+    # no header resolves to the default tenant
+    assert tenancy.project_in_tenant("acme", _Req()) is False
+    assert tenancy.project_in_tenant(None, _Req()) is True

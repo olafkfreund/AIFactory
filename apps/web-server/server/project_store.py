@@ -36,17 +36,26 @@ import subprocess
 import threading
 import uuid
 from collections.abc import Awaitable
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, TypeVar
 
-from sqlalchemy import event, select
+from sqlalchemy import JSON, cast, delete, event, func, select, text, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from server.config import get_settings
 from server.database import engine as _db_engine
-from server.database.models import Base, Organization, Project, Team, User
+from server.database.models import (
+    AuditLog,
+    Base,
+    Organization,
+    Project,
+    ProjectRepository,
+    Team,
+    User,
+)
 from server.db_pool import pool_kwargs
 from server.paths import atomic_write_secret_json
 from server.project_identity import (
@@ -55,6 +64,7 @@ from server.project_identity import (
     unique_slug,
     validate_slug,
 )
+from server.repo_ref import RepoRef, parse_repo_ref
 from server.tenancy import DEFAULT_ORG_ID
 from server.utils.subprocess_env import child_env
 
@@ -62,10 +72,15 @@ logger = logging.getLogger(__name__)
 
 T = TypeVar("T")
 
-_IDENTITY_KEYS = ("slug", "team_id", "repo_identity", "org_id")
+# columns, or (``repositories``) rows of their own: never in ``settings_json``
+_IDENTITY_KEYS = ("slug", "team_id", "repo_identity", "org_id", "repositories")
 _CALL_TIMEOUT = 10  # seconds a sync caller waits for the registry thread
 _IMPORTED_SUFFIX = ".imported"
 _ATTEMPTS = 3  # commit retries when a concurrent create takes a derived slug
+_BACKFILL_LOCK_KEY = 2194_0001  # pg advisory lock: one bulk run at a time
+_CONFLICT_ACTION = "project_repo.conflict"
+_REPO_IDENTITY_MAX = 512  # projects.repo_identity
+_SECONDARY_ROLES = ("service", "lib", "docs", "infra")
 
 
 class SlugConflictError(ValueError):
@@ -74,6 +89,33 @@ class SlugConflictError(ValueError):
     def __init__(self, message: str, *, invalid: bool = False) -> None:
         super().__init__(message)
         self.invalid = invalid
+
+
+class RepoClaimConflictError(ValueError):
+    """Another project of the org holds the repository."""
+
+
+@dataclass(frozen=True)
+class ProjectScope:
+    org_id: str
+    team_id: str | None
+    tenant_id: str | None
+    archived: bool = False
+
+
+class ProjectScopeChangedError(ValueError):
+    """The project no longer matches the authorized scope."""
+
+
+class RepoRuleError(ValueError):
+    """The repository change breaks a rule (primary, duplicate, conflict).
+
+    ``message`` is one of this module's fixed texts, safe to show a caller.
+    """
+
+    def __init__(self, message: str) -> None:
+        super().__init__(message)
+        self.message = message
 
 
 # --------------------------------------------------------------------------
@@ -127,6 +169,15 @@ _lock = threading.Lock()
 _loop: asyncio.AbstractEventLoop | None = None
 _engine: Any = None
 _sessions: async_sessionmaker[AsyncSession] | None = None
+_repo_lock_obj: asyncio.Lock | None = None
+
+
+def _repo_lock() -> asyncio.Lock:
+    """One repo change at a time per process; only ever used on the store loop."""
+    global _repo_lock_obj  # noqa: PLW0603
+    if _repo_lock_obj is None:
+        _repo_lock_obj = asyncio.Lock()
+    return _repo_lock_obj
 
 
 def _ensure_loop() -> asyncio.AbstractEventLoop:
@@ -180,7 +231,8 @@ async def _get_sessions() -> async_sessionmaker[AsyncSession]:
     if eng.dialect.name == "sqlite":
         event.listen(eng.sync_engine, "connect", _db_engine._enable_wal_mode)
     if _create_schema():
-        tables = [t.__table__ for t in (Organization, User, Team, Project)]
+        models = (Organization, User, Team, Project, ProjectRepository, AuditLog)
+        tables = [t.__table__ for t in models]
         async with eng.begin() as conn:
             await conn.run_sync(
                 lambda c: Base.metadata.create_all(c, tables=tables)  # type: ignore[arg-type]
@@ -221,14 +273,54 @@ def _to_dict(row: Project) -> dict[str, Any]:
         slug=row.slug,
         team_id=row.team_id,
         repo_identity=row.repo_identity,
+        repositories=list(getattr(row, "_repos", [])),
     )
     return entry
+
+
+def _repo_dict(repo: ProjectRepository) -> dict[str, Any]:
+    return {
+        "id": repo.id,
+        "provider": repo.provider,
+        "instance": repo.instance,
+        "namespace": repo.namespace,
+        "default_branch": repo.default_branch,
+        "role": repo.role,
+        "primary": repo.primary_for is not None,
+        "status": repo.status,
+    }
+
+
+def _repo_order() -> tuple[Any, ...]:
+    """Primary first, then oldest."""
+    return (
+        ProjectRepository.primary_for.is_(None),
+        ProjectRepository.created_at,
+        ProjectRepository.id,
+    )
+
+
+async def _attach_repos(
+    s: AsyncSession, rows: list[Project], org_id: str | None = None
+) -> None:
+    by_project: dict[str, list[dict[str, Any]]] = {row.id: [] for row in rows}
+    orgs = {row.id: row.org_id for row in rows}
+    query = select(ProjectRepository).order_by(*_repo_order())
+    if org_id is not None:
+        query = query.where(ProjectRepository.org_id == org_id)
+    for repo in (await s.execute(query)).scalars():
+        # two queries, so a project may move org between them: a row of
+        # another org than the project read is never attached to it
+        if orgs.get(repo.project_id) == repo.org_id:
+            by_project[repo.project_id].append(_repo_dict(repo))
+    for row in rows:
+        row._repos = by_project[row.id]  # type: ignore[attr-defined]
 
 
 class _Projects(dict[str, dict[str, Any]]):
     """``load_projects()`` result: remembers what it loaded so saves can diff."""
 
-    _snap: dict[str, str]
+    _snap: dict[str, tuple[str, bool]]
 
 
 def _wrap(rows: list[Project]) -> _Projects:
@@ -236,7 +328,7 @@ def _wrap(rows: list[Project]) -> _Projects:
     out._snap = {}
     for row in rows:
         out[row.id] = _to_dict(row)
-        out._snap[row.id] = _dump(out[row.id])
+        out._snap[row.id] = (_dump(out[row.id]), row.archived_at is not None)
     return out
 
 
@@ -292,7 +384,7 @@ async def _default_team(s: AsyncSession, org_id: str) -> str:
     return team.id
 
 
-def _git_remote_identity(path: str) -> str | None:
+def _git_remote_url(path: str) -> str | None:
     if not path or not Path(path).is_dir():
         return None
     try:
@@ -306,14 +398,272 @@ def _git_remote_identity(path: str) -> str | None:
         )
     except (OSError, subprocess.SubprocessError):
         return None
-    return normalize_repo_identity(out.stdout.strip()) if out.returncode == 0 else None
+    return (out.stdout.strip() or None) if out.returncode == 0 else None
 
 
-async def _upsert(
-    s: AsyncSession, pid: str, entry: dict[str, Any], *, reactivate: bool = False
+def _git_remote_identity(path: str) -> str | None:
+    return normalize_repo_identity(_git_remote_url(path))
+
+
+# --------------------------------------------------------------------------
+# Repositories of a project (#2194)
+# --------------------------------------------------------------------------
+
+
+def _identity_of(repo: ProjectRepository) -> str | None:
+    return normalize_repo_identity(f"https://{repo.instance}/{repo.namespace}")
+
+
+async def _open_transaction(s: AsyncSession) -> None:
+    """Make the savepoints that follow real ones on SQLite.
+
+    The SQLite driver opens no transaction before a SAVEPOINT, so releasing it
+    would commit and an outer rollback undo nothing. A write statement opens
+    one (and takes the write lock, SQLite's stand-in for the row lock).
+    """
+    if s.get_bind().dialect.name == "sqlite":
+        await s.execute(text("UPDATE projects SET id = id WHERE 0"))
+
+
+async def _lock_project(s: AsyncSession, project_id: str) -> Project | None:
+    """The project row as it is now, locked until the transaction ends.
+
+    Every write that decides on a project's org or archived state reads it
+    through here, so two pods (Postgres row lock) or two connections (SQLite
+    write lock, taken first) cannot decide on a state the other is changing.
+    """
+    await _open_transaction(s)
+    query = (
+        select(Project)
+        .where(Project.id == project_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    return (await s.execute(query)).scalar_one_or_none()
+
+
+async def _bulk_lock(s: AsyncSession) -> None:
+    """One bulk run (overwrite import, backfill) at a time across pods.
+
+    Both lock many project rows, in different orders; without this they could
+    deadlock on Postgres.
+    """
+    if s.get_bind().dialect.name == "postgresql":
+        await s.execute(
+            text("SELECT pg_advisory_xact_lock(:k)"), {"k": _BACKFILL_LOCK_KEY}
+        )
+
+
+async def _claim_held(s: AsyncSession, org_id: str, match_key: str) -> bool:
+    query = select(ProjectRepository.id).where(
+        ProjectRepository.org_id == org_id,
+        ProjectRepository.active_claim == match_key,
+    )
+    return (await s.execute(query)).first() is not None
+
+
+async def _has_primary(s: AsyncSession, project_id: str) -> bool:
+    query = select(ProjectRepository.id).where(
+        ProjectRepository.primary_for == project_id
+    )
+    return (await s.execute(query)).first() is not None
+
+
+async def _project_repos(s: AsyncSession, project_id: str) -> list[ProjectRepository]:
+    query = (
+        select(ProjectRepository)
+        .where(ProjectRepository.project_id == project_id)
+        .order_by(*_repo_order())
+    )
+    return list((await s.execute(query)).scalars().all())
+
+
+async def _audit_conflict(
+    s: AsyncSession, project: Project, repo: ProjectRepository, source: str
+) -> None:
+    from server.services.audit_service import log_audit_event  # noqa: PLC0415
+
+    logger.warning(
+        "Repository %s of project %s is in conflict (%s)",
+        repo.match_key,
+        project.id,
+        source,
+    )
+    await log_audit_event(
+        s,
+        org_id=project.org_id,
+        action=_CONFLICT_ACTION,
+        resource_type="project_repository",
+        resource_id=repo.id,
+        details={
+            "project_id": project.id,
+            "match_key": repo.match_key,
+            "source": source,
+        },
+    )
+
+
+async def _claim_and_insert(  # noqa: PLR0913 - keyword-only facts of one repo row
+    s: AsyncSession,
+    project: Project,
+    ref: RepoRef,
+    *,
+    role: str | None,
+    default_branch: str | None,
+    created_by: str | None,
+    strict: bool,
+    source: str,
+) -> ProjectRepository:
+    """Add ``ref`` to ``project``; a repo another project holds is a conflict."""
+    project_id, org_id = project.id, project.org_id
+    archived = project.archived_at is not None
+
+    def new_row(**values: Any) -> ProjectRepository:
+        return ProjectRepository(
+            id=str(uuid.uuid4()),
+            project_id=project_id,
+            org_id=org_id,
+            provider=ref.provider,
+            instance=ref.instance,
+            namespace=ref.namespace,
+            match_key=ref.match_key,
+            default_branch=default_branch,
+            created_by=created_by,
+            created_at=_now(),
+            **values,
+        )
+
+    await _open_transaction(s)
+    await s.flush()  # keep the savepoints below free of unrelated changes
+    held = await _claim_held(s, org_id, ref.match_key)
+    primary = not await _has_primary(s, project_id)
+    while not held:
+        repo = new_row(
+            status="unresolved" if ref.provider == "unresolved" else "ok",
+            active_claim=None if archived else ref.match_key,
+            primary_for=project_id if primary else None,
+            role="primary"
+            if primary
+            else (role if role in _SECONDARY_ROLES else "service"),
+        )
+        try:
+            async with s.begin_nested():
+                s.add(repo)
+                await s.flush()
+            return repo
+        except IntegrityError:
+            # SQLite reports columns and Postgres the constraint name: ask again
+            if await _claim_held(s, org_id, ref.match_key):
+                held = True
+            elif primary and await _has_primary(s, project_id):
+                primary = False
+            else:
+                raise
+    if strict:
+        raise RepoClaimConflictError(
+            "Repository already belongs to another project in this organization"
+        )
+    repo = new_row(status="conflict", role="service")
+    s.add(repo)
+    await s.flush()
+    await _audit_conflict(s, project, repo, source)
+    return repo
+
+
+async def _repo_source(
+    entry: dict[str, Any], path: str | None, repo_identity: str | None
+) -> tuple[RepoRef | None, str | None]:
+    """The repo a project entry names and its clone branch.
+
+    The original URL where one exists, because ``repo_identity`` lost the port.
+    The folder's git remote is read only when ``path`` is given (a new project).
+    """
+    source = entry.get("clonedFrom")
+    branch = entry.get("clonedBranch") if source else None
+    if not source and path:
+        source = await asyncio.to_thread(_git_remote_url, path)
+    settings = entry.get("settings")
+    hint = settings.get("gitProvider") if isinstance(settings, dict) else None
+    ref = parse_repo_ref(
+        source or repo_identity, provider_hint=hint, allow_userinfo=True
+    )
+    return ref, (str(branch)[:255] if branch else None)
+
+
+async def _release_claims(s: AsyncSession, project_id: str) -> None:
+    await s.execute(
+        update(ProjectRepository)
+        .where(ProjectRepository.project_id == project_id)
+        .values(active_claim=None)
+    )
+
+
+async def _reclaim(s: AsyncSession, project: Project, source: str) -> None:
+    """Re-claim a project's repos in its current org (reactivation, org move)."""
+    await _open_transaction(s)
+    repos = await _project_repos(s, project.id)
+    for repo in repos:
+        repo.org_id, repo.active_claim = project.org_id, None
+    await s.flush()
+    if project.archived_at is not None:
+        return
+    for repo in repos:  # primary first
+        if repo.status == "conflict":
+            continue
+        claimed = not await _claim_held(s, project.org_id, repo.match_key)
+        if claimed:
+            try:
+                async with s.begin_nested():
+                    repo.active_claim = repo.match_key
+                    await s.flush()
+            except IntegrityError:
+                claimed = False
+                await s.refresh(repo)  # the rollback expired it
+        if not claimed:
+            repo.status, repo.active_claim = "conflict", None
+            if repo.primary_for is not None:
+                repo.primary_for, repo.role = None, "service"
+            await s.flush()
+            await _audit_conflict(s, project, repo, source)
+    usable = [r for r in repos if r.status != "conflict"]
+    if usable and not any(r.primary_for for r in usable):
+        usable[0].primary_for, usable[0].role = project.id, "primary"
+        project.repo_identity = _identity_of(usable[0])
+        await s.flush()
+
+
+def _row_scope(row: Project) -> ProjectScope:
+    return ProjectScope(
+        row.org_id,
+        row.team_id,
+        _to_dict(row).get("tenant_id"),
+        row.archived_at is not None,
+    )
+
+
+async def _upsert(  # noqa: PLR0912, PLR0913, PLR0915 - one flow: identity, row, then repos
+    s: AsyncSession,
+    pid: str,
+    entry: dict[str, Any],
+    *,
+    reactivate: bool = False,
+    strict_repo_claim: bool = False,
+    source: str = "create",
+    loaded_scope: ProjectScope | None = None,
+    authorized_scope: ProjectScope | None = None,
 ) -> None:
     """Insert or update one project; writes identity values back into ``entry``."""
-    row = await s.get(Project, pid)
+    row = await _lock_project(s, pid)
+    if loaded_scope is not None or authorized_scope is not None:
+        current_scope = _row_scope(row) if row is not None else None
+        if any(
+            scope is not None and scope != current_scope
+            for scope in (loaded_scope, authorized_scope)
+        ):
+            raise ProjectScopeChangedError(pid)
+    new = row is None
+    old_org = row.org_id if row else None
+    was_archived = row is not None and row.archived_at is not None
     org_id = entry.get("org_id") or (row.org_id if row else None) or DEFAULT_ORG_ID
     await _ensure_org(s, org_id)
 
@@ -343,7 +693,11 @@ async def _upsert(
         slug = unique_slug(base, {u for u in used if u})
 
     path = str(entry.get("path") or "")
-    if "repo_identity" in entry:
+    if row is not None and row.repos_backfilled_at is not None:
+        # only repo operations change it now: an older copy of the project
+        # must not put a former primary's identity back
+        repo = row.repo_identity
+    elif "repo_identity" in entry:
         repo = entry["repo_identity"]
     elif row is not None:
         repo = row.repo_identity
@@ -351,6 +705,8 @@ async def _upsert(
         repo = normalize_repo_identity(entry.get("clonedFrom")) or (
             await asyncio.to_thread(_git_remote_identity, path)
         )
+    if repo and len(repo) > _REPO_IDENTITY_MAX:
+        repo = None  # wider than the column: no identity rather than a failed save
     team_id = entry.get("team_id") or (row.team_id if row else None)
     # an exported id may name a team that no longer exists (schema rollback)
     if not team_id or await s.get(Team, team_id) is None:
@@ -367,13 +723,40 @@ async def _upsert(
     row.settings_json = blob
     if reactivate:
         row.archived_at = None
+    if new:
+        row.repos_backfilled_at = _now()
     await s.flush()
 
+    if new:
+        ref, branch = await _repo_source(entry, path, repo)
+        entry["repositories"] = []
+        if ref is not None:
+            added = await _claim_and_insert(
+                s,
+                row,
+                ref,
+                role=None,
+                default_branch=branch,
+                created_by=None,
+                strict=strict_repo_claim,
+                source=source,
+            )
+            entry["repositories"] = [_repo_dict(added)]
+    elif was_archived and reactivate:
+        await _reclaim(s, row, "reactivate")
+    elif old_org != org_id:
+        await _reclaim(s, row, source)
 
-async def _save(projects: dict[str, dict[str, Any]]) -> None:
+
+async def _save(
+    projects: dict[str, dict[str, Any]],
+    *,
+    strict_repo_claim: bool = False,
+    authorized: dict[str, ProjectScope] | None = None,
+) -> None:
     await _import_pending()
     sessions = await _get_sessions()
-    snap = getattr(projects, "_snap", None)
+    snap = projects._snap if isinstance(projects, _Projects) else None
     # identity values are written back into the entries; a retry must derive them
     # again (the rolled-back team row, a taken slug), not treat them as requested
     original = {
@@ -383,18 +766,37 @@ async def _save(projects: dict[str, dict[str, Any]]) -> None:
     }
     for attempt in range(_ATTEMPTS):
         try:
-            async with sessions() as s, s.begin():
+            async with _repo_lock(), sessions() as s, s.begin():
                 for pid, entry in projects.items():
                     if not isinstance(entry, dict):
                         continue
-                    if snap is not None:
-                        if snap.get(pid) == _dump(entry):
+                    loaded_scope = None
+                    if snap is not None and pid in snap:
+                        saved, archived = snap[pid]
+                        if saved == _dump(entry):
                             continue
-                    else:
+                        previous = json.loads(saved)
+                        loaded_scope = ProjectScope(
+                            previous["org_id"],
+                            previous["team_id"],
+                            previous.get("tenant_id"),
+                            archived,
+                        )
+                    elif snap is None:
                         row = await s.get(Project, pid)
-                        if row is not None and _dump(_to_dict(row)) == _dump(entry):
+                        # repo rows are not saved from here: leave them out
+                        if row is not None and _dump(
+                            {**_to_dict(row), "repositories": None}
+                        ) == _dump({**entry, "repositories": None}):
                             continue
-                    await _upsert(s, pid, entry)
+                    await _upsert(
+                        s,
+                        pid,
+                        entry,
+                        strict_repo_claim=strict_repo_claim,
+                        loaded_scope=loaded_scope,
+                        authorized_scope=authorized.get(pid) if authorized else None,
+                    )
             return
         except IntegrityError:
             # a concurrent create took the derived slug: re-derive and retry
@@ -414,7 +816,9 @@ async def _load(include_archived: bool = False) -> list[Project]:
         query = select(Project)
         if not include_archived:
             query = query.where(Project.archived_at.is_(None))
-        return list((await s.execute(query)).scalars().all())
+        rows = list((await s.execute(query)).scalars().all())
+        await _attach_repos(s, rows)
+        return rows
 
 
 # --------------------------------------------------------------------------
@@ -433,23 +837,33 @@ async def _import_file(file: Path, *, overwrite: bool = False) -> int:
         return 0
     sessions = await _get_sessions()
     count = 0
-    async with sessions() as s, s.begin():
-        for pid, entry in data.items():
-            if not isinstance(entry, dict):
-                continue
-            if await s.get(Project, pid) is not None and not overwrite:
-                continue
-            await _upsert(s, pid, dict(entry), reactivate=overwrite)
-            count += 1
+    async with _repo_lock(), sessions() as s, s.begin():
+        await _bulk_lock(s)
         if overwrite:
+            # first, so a project that replaces the holder of a repo can claim it
+            await _open_transaction(s)
             stale = (
-                (await s.execute(select(Project).where(Project.archived_at.is_(None))))
+                (
+                    await s.execute(
+                        select(Project)
+                        .where(Project.archived_at.is_(None))
+                        .with_for_update()
+                    )
+                )
                 .scalars()
                 .all()
             )
             for row in stale:
                 if row.id not in data:
                     row.archived_at = _now()
+                    await _release_claims(s, row.id)
+        for pid, entry in data.items():
+            if not isinstance(entry, dict):
+                continue
+            if await s.get(Project, pid) is not None and not overwrite:
+                continue
+            await _upsert(s, pid, dict(entry), reactivate=overwrite, source="import")
+            count += 1
     with contextlib.suppress(OSError):
         file.replace(file.with_name(file.name + _IMPORTED_SUFFIX))
     if count:
@@ -492,6 +906,28 @@ def export_projects_json(path: str | Path | None = None) -> int:
     return len(projects)
 
 
+async def _all_repositories() -> dict[str, list[dict[str, Any]]]:
+    sessions = await _get_sessions()
+    out: dict[str, list[dict[str, Any]]] = {}
+    async with sessions() as s:
+        query = select(ProjectRepository).order_by(
+            ProjectRepository.project_id, *_repo_order()
+        )
+        for repo in (await s.execute(query)).scalars():
+            row = {c.name: getattr(repo, c.name) for c in ProjectRepository.__table__.c}
+            out.setdefault(repo.project_id, []).append(row)
+    return out
+
+
+def export_repositories_json(path: str | Path) -> int:
+    """Write every repo row, of active and archived projects (rollback step 1)."""
+    target = Path(path)
+    data = json.loads(json.dumps(_run(_all_repositories()), default=str))
+    target.parent.mkdir(parents=True, exist_ok=True)
+    atomic_write_secret_json(target, data)
+    return len(data)
+
+
 # --------------------------------------------------------------------------
 # Public API
 # --------------------------------------------------------------------------
@@ -506,32 +942,403 @@ async def aload_projects() -> dict[str, dict[str, Any]]:
     return _wrap(await _arun(_load()))
 
 
-def save_projects(projects: dict[str, dict[str, Any]]) -> None:
+def save_projects(
+    projects: dict[str, dict[str, Any]],
+    *,
+    strict_repo_claim: bool = False,
+    authorized: dict[str, ProjectScope] | None = None,
+) -> None:
     """Upsert the entries changed since they were loaded. Never removes."""
-    _run(_save(projects))
+    _run(_save(projects, strict_repo_claim=strict_repo_claim, authorized=authorized))
 
 
-async def asave_projects(projects: dict[str, dict[str, Any]]) -> None:
-    await _arun(_save(projects))
+async def asave_projects(
+    projects: dict[str, dict[str, Any]],
+    *,
+    strict_repo_claim: bool = False,
+    authorized: dict[str, ProjectScope] | None = None,
+) -> None:
+    await _arun(
+        _save(projects, strict_repo_claim=strict_repo_claim, authorized=authorized)
+    )
 
 
-async def _archive(project_id: str) -> bool:
+async def _archive(project_id: str, scope: ProjectScope) -> bool:
     sessions = await _get_sessions()
-    async with sessions() as s, s.begin():
-        row = await s.get(Project, project_id)
-        if row is None or row.archived_at is not None:
-            return False
+    async with _repo_lock(), sessions() as s, s.begin():
+        row = await _lock_project(s, project_id)
+        if row is None or row.archived_at is not None or _row_scope(row) != scope:
+            raise ProjectScopeChangedError(project_id)
         row.archived_at = _now()
+        await _release_claims(s, project_id)
         return True
 
 
-def archive_project(project_id: str) -> bool:
+def archive_project(project_id: str, *, scope: ProjectScope) -> bool:
     """Hide a project from every list and lookup. Row, id and slug stay."""
-    return _run(_archive(project_id))
+    return _run(_archive(project_id, scope))
 
 
-async def aarchive_project(project_id: str) -> bool:
-    return await _arun(_archive(project_id))
+async def aarchive_project(project_id: str, *, scope: ProjectScope) -> bool:
+    return await _arun(_archive(project_id, scope))
+
+
+# -- repositories: every change is one transaction on the store's loop --------
+
+
+async def _locked_project(
+    s: AsyncSession, project_id: str, scope: ProjectScope
+) -> Project:
+    """The active project, locked, in the caller's authorized scope."""
+    row = await _lock_project(s, project_id)
+    if row is None:
+        raise LookupError(project_id)
+    if (
+        row.org_id != scope.org_id
+        or row.team_id != scope.team_id
+        or row.archived_at is not None
+        or _to_dict(row).get("tenant_id") != scope.tenant_id
+    ):
+        raise ProjectScopeChangedError(project_id)
+    return row
+
+
+async def _repo_of(s: AsyncSession, project_id: str, repo_id: str) -> ProjectRepository:
+    repo = await s.get(ProjectRepository, repo_id)
+    if repo is None or repo.project_id != project_id:
+        raise LookupError(repo_id)
+    return repo
+
+
+def _op_result(repo: ProjectRepository) -> dict[str, Any]:
+    # match_key is for the caller's audit event, not for API responses
+    return {**_repo_dict(repo), "match_key": repo.match_key}
+
+
+async def _repo_claimed(org_id: str, match_key: str) -> bool:
+    sessions = await _get_sessions()
+    async with sessions() as s:
+        return await _claim_held(s, org_id, match_key)
+
+
+async def arepo_claimed(org_id: str, match_key: str) -> bool:
+    """Whether an active project of the org holds the repository."""
+    return await _arun(_repo_claimed(org_id, match_key))
+
+
+async def _list_repositories(
+    project_id: str, scope: ProjectScope
+) -> list[dict[str, Any]]:
+    sessions = await _get_sessions()
+    async with sessions() as s:
+        # The tenant stamp lives in a text column. SQLite's JSON functions
+        # accept text directly, while PostgreSQL needs a cast.
+        tenant_id = (
+            func.json_extract(Project.settings_json, "$.tenant_id")
+            if s.get_bind().dialect.name == "sqlite"
+            else cast(Project.settings_json, JSON)["tenant_id"].as_string()
+        )
+        query = (
+            select(ProjectRepository)
+            .join(Project, Project.id == ProjectRepository.project_id)
+            .where(
+                Project.id == project_id,
+                Project.org_id == scope.org_id,
+                Project.team_id == scope.team_id,
+                tenant_id == scope.tenant_id,
+                Project.archived_at.is_(None),
+                ProjectRepository.org_id == scope.org_id,
+            )
+            .order_by(*_repo_order())
+        )
+        return [_repo_dict(r) for r in (await s.execute(query)).scalars()]
+
+
+async def alist_repositories(
+    project_id: str, *, scope: ProjectScope
+) -> list[dict[str, Any]]:
+    """The project's repositories while it remains active in the authorized scope."""
+    return await _arun(_list_repositories(project_id, scope))
+
+
+async def _add_repository(  # noqa: PLR0913 - keyword-only facts of one repo row
+    project_id: str,
+    ref: RepoRef,
+    *,
+    scope: ProjectScope,
+    role: str | None,
+    default_branch: str | None,
+    created_by: str | None,
+) -> dict[str, Any]:
+    sessions = await _get_sessions()
+    async with _repo_lock(), sessions() as s, s.begin():
+        project = await _locked_project(s, project_id, scope)
+        if any(
+            r.match_key == ref.match_key for r in await _project_repos(s, project_id)
+        ):
+            raise RepoRuleError("Repository is already in this project")
+        repo = await _claim_and_insert(
+            s,
+            project,
+            ref,
+            role=role,
+            default_branch=default_branch,
+            created_by=created_by,
+            strict=True,
+            source="create",
+        )
+        if repo.primary_for is not None:
+            project.repo_identity = _identity_of(repo)
+        return _op_result(repo)
+
+
+async def aadd_repository(  # noqa: PLR0913 - keyword-only facts of one repo row
+    project_id: str,
+    ref: RepoRef,
+    *,
+    scope: ProjectScope,
+    role: str | None = None,
+    default_branch: str | None = None,
+    created_by: str | None = None,
+) -> dict[str, Any]:
+    return await _arun(
+        _add_repository(
+            project_id,
+            ref,
+            scope=scope,
+            role=role,
+            default_branch=default_branch,
+            created_by=created_by,
+        )
+    )
+
+
+async def _update_repository(  # noqa: PLR0913 - keyword-only, each optional
+    project_id: str,
+    repo_id: str,
+    *,
+    scope: ProjectScope,
+    role: str | None,
+    default_branch: str | None,
+    provider: str | None,
+) -> dict[str, Any]:
+    sessions = await _get_sessions()
+    async with _repo_lock(), sessions() as s, s.begin():
+        await _locked_project(s, project_id, scope)
+        repo = await _repo_of(s, project_id, repo_id)
+        if role is not None and role != repo.role:
+            if role not in _SECONDARY_ROLES:
+                raise RepoRuleError("Use the primary operation to change the primary")
+            if repo.primary_for is not None:
+                raise RepoRuleError("Promote another repository first")
+            repo.role = role
+        if default_branch is not None:
+            repo.default_branch = default_branch
+        if provider is not None:
+            repo.provider = provider
+            if repo.status == "unresolved":
+                repo.status = "ok"
+        return _op_result(repo)
+
+
+async def aupdate_repository(  # noqa: PLR0913 - keyword-only, each optional
+    project_id: str,
+    repo_id: str,
+    *,
+    scope: ProjectScope,
+    role: str | None = None,
+    default_branch: str | None = None,
+    provider: str | None = None,
+) -> dict[str, Any]:
+    return await _arun(
+        _update_repository(
+            project_id,
+            repo_id,
+            scope=scope,
+            role=role,
+            default_branch=default_branch,
+            provider=provider,
+        )
+    )
+
+
+async def _set_primary_repository(
+    project_id: str, repo_id: str, *, scope: ProjectScope
+) -> dict[str, Any]:
+    sessions = await _get_sessions()
+    async with _repo_lock(), sessions() as s, s.begin():
+        project = await _locked_project(s, project_id, scope)
+        repo = await _repo_of(s, project_id, repo_id)
+        if repo.status == "conflict":
+            raise RepoRuleError("A repository in conflict cannot be primary")
+        if repo.primary_for is None:
+            for other in await _project_repos(s, project_id):
+                if other.primary_for is not None:
+                    other.primary_for, other.role = None, "service"
+            await s.flush()  # the old primary lets go before the new one takes it
+            repo.primary_for, repo.role = project_id, "primary"
+            project.repo_identity = _identity_of(repo)
+        return _op_result(repo)
+
+
+async def aset_primary_repository(
+    project_id: str, repo_id: str, *, scope: ProjectScope
+) -> dict[str, Any]:
+    return await _arun(_set_primary_repository(project_id, repo_id, scope=scope))
+
+
+async def _remove_repository(
+    project_id: str, repo_id: str, *, scope: ProjectScope
+) -> dict[str, Any]:
+    sessions = await _get_sessions()
+    async with _repo_lock(), sessions() as s, s.begin():
+        project = await _locked_project(s, project_id, scope)
+        repo = await _repo_of(s, project_id, repo_id)
+        others = [r for r in await _project_repos(s, project_id) if r.id != repo_id]
+        if repo.primary_for is not None and any(r.status != "conflict" for r in others):
+            raise RepoRuleError("Promote another repository first")
+        result = _op_result(repo)
+        await s.execute(
+            delete(ProjectRepository).where(ProjectRepository.id == repo_id)
+        )
+        if not others:
+            project.repo_identity = None
+        return result
+
+
+async def aremove_repository(
+    project_id: str, repo_id: str, *, scope: ProjectScope
+) -> dict[str, Any]:
+    return await _arun(_remove_repository(project_id, repo_id, scope=scope))
+
+
+async def _registry(org_id: str, include_archived: bool) -> list[dict[str, Any]]:
+    sessions = await _get_sessions()
+    async with sessions() as s:
+        query = (
+            select(Project, ProjectRepository)
+            .outerjoin(
+                ProjectRepository,
+                (ProjectRepository.project_id == Project.id)
+                & (ProjectRepository.org_id == Project.org_id),
+            )
+            .where(Project.org_id == org_id)
+            .order_by(Project.slug, *_repo_order())
+        )
+        if not include_archived:
+            query = query.where(Project.archived_at.is_(None))
+        rows = (await s.execute(query)).all()
+    projects: dict[str, dict[str, Any]] = {}
+    for row, repo in rows:
+        if row.id not in projects:
+            projects[row.id] = {
+                "id": row.id,
+                "name": row.name,
+                "slug": row.slug,
+                "team_id": row.team_id,
+                "archived": row.archived_at is not None,
+                "tenant_id": _to_dict(row).get("tenant_id"),
+                "repositories": [],
+            }
+        if repo is not None:
+            projects[row.id]["repositories"].append(_repo_dict(repo))
+    return list(projects.values())
+
+
+async def aregistry(
+    org_id: str, include_archived: bool = False
+) -> list[dict[str, Any]]:
+    """Every project of the org, all teams, with its repositories; by slug."""
+    return await _arun(_registry(org_id, include_archived))
+
+
+async def _registry_conflicts(org_id: str) -> list[dict[str, Any]]:
+    sessions = await _get_sessions()
+    async with sessions() as s:
+        query = (
+            select(ProjectRepository, Project)
+            .join(
+                Project,
+                (Project.id == ProjectRepository.project_id)
+                & (Project.org_id == ProjectRepository.org_id),
+            )
+            .where(
+                ProjectRepository.org_id == org_id,
+                ProjectRepository.status.in_(("conflict", "unresolved")),
+            )
+            .order_by(ProjectRepository.project_id, *_repo_order())
+        )
+        return [
+            {
+                **_repo_dict(repo),
+                "project_id": project.id,
+                "tenant_id": _to_dict(project).get("tenant_id"),
+            }
+            for repo, project in await s.execute(query)
+        ]
+
+
+async def aregistry_conflicts(org_id: str) -> list[dict[str, Any]]:
+    """Repo rows of the org an admin has to fix (conflict, unknown provider)."""
+    return await _arun(_registry_conflicts(org_id))
+
+
+async def _backfill_repositories() -> dict[str, int]:
+    counts = {"created": 0, "conflict": 0, "skipped": 0}
+    sessions = await _get_sessions()
+    async with _repo_lock(), sessions() as s, s.begin():
+        await _bulk_lock(s)
+        await _open_transaction(s)
+        ids = (
+            (
+                await s.execute(
+                    select(Project.id)
+                    .where(Project.repos_backfilled_at.is_(None))
+                    .order_by(
+                        Project.archived_at.isnot(None), Project.created_at, Project.id
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+        for pid in ids:
+            outcome = "skipped"
+            try:
+                async with s.begin_nested():
+                    project = await _lock_project(s, pid)
+                    if project is None or project.repos_backfilled_at is not None:
+                        continue  # gone, or another pod was first
+                    project.repos_backfilled_at = _now()
+                    if not await _project_repos(s, pid):
+                        ref, branch = await _repo_source(
+                            _to_dict(project), None, project.repo_identity
+                        )
+                        if ref is not None:
+                            repo = await _claim_and_insert(
+                                s,
+                                project,
+                                ref,
+                                role=None,
+                                default_branch=branch,
+                                created_by=None,
+                                strict=False,
+                                source="backfill",
+                            )
+                            outcome = (
+                                "conflict" if repo.status == "conflict" else "created"
+                            )
+            except Exception:
+                # one bad project must not stop the rest; it is retried next start
+                logger.exception("Repository backfill failed for project %s", pid)
+                continue
+            counts[outcome] += 1
+    return counts
+
+
+async def abackfill_repositories() -> dict[str, int]:
+    """Startup hook: give each project not yet handled its repo row, once."""
+    return await _arun(_backfill_repositories())
 
 
 def get_project(
@@ -560,9 +1367,16 @@ def _main() -> None:
     sub.add_parser("export", help="write the registry to projects.json (rollback)")
     imp = sub.add_parser("import", help="import projects.json")
     imp.add_argument("--overwrite", action="store_true")
+    repos = sub.add_parser(
+        "export-repositories", help="write every repository row to a file (rollback)"
+    )
+    repos.add_argument("path")
     args = parser.parse_args()
     if args.cmd == "export":
         print(f"exported {export_projects_json()} project(s) to {_projects_file()}")
+    elif args.cmd == "export-repositories":
+        count = export_repositories_json(args.path)
+        print(f"exported the repositories of {count} project(s) to {args.path}")
     else:
         file = _projects_file()
         if not file.exists():

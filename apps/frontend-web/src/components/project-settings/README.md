@@ -28,7 +28,6 @@ project-settings/
 ├── GitHubIntegrationSection.tsx      # GitHub issues integration
 ├── MemoryBackendSection.tsx          # Graphiti/file-based memory configuration
 ├── AgentConfigSection.tsx            # Agent model selection
-├── NotificationsSection.tsx          # Notification preferences
 ├── CollapsibleSection.tsx            # Reusable collapsible section wrapper
 ├── PasswordInput.tsx                 # Reusable password input with toggle
 ├── StatusBadge.tsx                   # Reusable status badge component
@@ -144,18 +143,6 @@ hooks/
 **Responsibilities**:
 - Display available models
 - Handle model selection
-
-#### NotificationsSection.tsx
-**Purpose**: Configures notification preferences.
-**Props**:
-- `settings`: Project settings
-- `onUpdateSettings`: Settings update handler
-
-**Responsibilities**:
-- Toggle task completion notifications
-- Toggle task failure notifications
-- Toggle review needed notifications
-- Toggle sound notifications
 
 ### Utility Components (Reusable UI)
 

@@ -68,6 +68,7 @@ from server.services.audit_service import (
 )
 from server.services.bus_notify import portal_base_url
 from server.specpath import safe_spec_component
+from server.tenancy import multi_tenant_enabled
 
 from ..mcp_remote.auth import AuthenticatedKey
 from ..services.audit_service import (
@@ -401,6 +402,15 @@ async def proxy_get_running_tasks(
     from ..routes.execution import get_running_tasks
 
     result = await get_running_tasks()  # includes kubejob builds (#2144)
+    if multi_tenant_enabled():
+        allowed_projects = await accessible_project_ids(request, db)
+        result.tasks = [
+            task_id
+            for task_id in result.tasks
+            if task_id.partition(":")[0] in allowed_projects
+        ]
+        result.count = len(result.tasks)
+        return result
     allowed = await accessible_org_ids(request, db)
     if allowed is not None:
         projects = load_projects()

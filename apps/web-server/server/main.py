@@ -80,6 +80,7 @@ from .routes import (
 from .services import github_app, project_settings_store
 from .services.build_backend import BuildBackendUnavailableError
 from .services.skills_service import init_skills_service
+from .tenancy import RequestTenantMiddleware
 from .websockets import (
     events as events_ws,
 )
@@ -542,14 +543,12 @@ def create_app() -> FastAPI:  # noqa: PLR0915 - router and middleware wiring
         https_only=False,  # operator's reverse-proxy adds Secure
     )
 
-    # Epic #26 P6 (wired in v3.0.2) — CorrelationIdMiddleware. Added
-    # LAST so it's the outermost layer: it sets the X-Request-ID
-    # contextvar BEFORE TokenAuth runs (so 401-rejected requests still
-    # carry the ID in their response, which auditors rely on to trace
-    # failed auth attempts).
+    # Set request context before TokenAuth runs, including the request ID
+    # auditors use to trace rejected authentication attempts.
     from .observability import CorrelationIdMiddleware, install_httpx_propagation
 
     app.add_middleware(CorrelationIdMiddleware)
+    app.add_middleware(RequestTenantMiddleware)
     # Patch httpx clients to forward the correlation ID on outbound
     # calls. Idempotent.
     install_httpx_propagation()
