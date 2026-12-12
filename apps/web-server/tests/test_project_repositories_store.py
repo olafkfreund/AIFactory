@@ -504,15 +504,16 @@ OLD = "Owner/One/tree/main"
 NOTHING = {"rekeyed": 0, "conflict": 0}
 
 
-def _age(pid: str, namespace: str, where: str = "") -> None:
-    """Rewrite a project's rows as an older parser stored them."""
+def _age(pid: str, namespace: str, only: str | None = None) -> None:
+    """Rewrite a project's rows (or the row ``only``) as an older parser stored them."""
     _sql(
         "UPDATE project_repositories SET namespace = :n, match_key = :k,"
         " active_claim = CASE WHEN active_claim IS NULL THEN NULL ELSE :k END"
-        " WHERE project_id = :p" + where,
+        " WHERE project_id = :p AND (:o IS NULL OR namespace = :o)",
         n=namespace,
         k=f"github.com/{namespace.lower()}",
         p=pid,
+        o=only,
     )
 
 
@@ -578,7 +579,7 @@ def test_rekey_two_rows_of_one_project_cannot_share_an_identity() -> None:
     """The table allows a match key once per project: the second row keeps its own."""
     _save("a", R1)
     _add("a", R2)
-    _age("a", OLD, " AND namespace = 'Owner/Two'")
+    _age("a", OLD, "Owner/Two")
     assert _rekey() == {"rekeyed": 0, "conflict": 1}
     assert _rows("a") == [("Owner/One", "ok", True), (OLD, "conflict", False)]
     assert _claimed(R1)
@@ -591,7 +592,7 @@ def test_rekey_two_rows_of_one_project_cannot_share_an_identity() -> None:
 def test_rekey_a_primary_that_collapses_onto_its_sibling_hands_over() -> None:
     _save("a", R1)
     _add("a", R2)
-    _age("a", "Owner/Two/tree/main", " AND namespace = 'Owner/One'")
+    _age("a", "Owner/Two/tree/main", "Owner/One")
     assert _rekey() == {"rekeyed": 0, "conflict": 1}
     assert _rows("a") == [
         ("Owner/Two", "ok", True),
