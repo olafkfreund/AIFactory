@@ -155,8 +155,11 @@ Revert the merge commit. Rows the re-key already changed keep their new identity
 ## Deviations
 
 - Step 1: `parse_repo_ref` passed ruff's branch limit (PLR0912, 16 > 12) with the new rules, so the host rules moved to `_canonical_host` and the path rules to `_repo_segments` in the same file. No behaviour differs from the plan.
-
-None yet.
+- Steps 2 and 3 are one commit: both change `project_store.py` and `test_project_repositories_store.py`.
+- Step 3, instance with a port (review F2): the plan kept the stored instance and rebuilt the match key by hand. The code instead parses such a row with the scheme that keeps its port (`ssh://git@` for `:443`, `https://` otherwise), so the parser sees the instance as stored. Reason: with the plan's way a `<org>.visualstudio.com:443` row would have gained the organization prefix again on every start.
+- Step 3 red run: the two collision-inside-one-project tests were run with the same-project check disabled, as planned.
+- Verification: `test_service_keys_registry.py` cannot be run with the plan's command. All 18 of its tests fail at setup with `ImportError: cannot import name 'qualify_repo' from 'repo_ref'` (`routes/from_issue.py` line 59 finds `server/repo_ref.py` first), and they fail the same way on an unchanged `origin/dev` checkout. Run in one process after it, `test_user_grants_read.py` fails the same way (20 errors); run alone it passes. The file is left out of the step 3 evidence.
+- The import block of `test_repo_ref.py` (step 1) lost one blank line in this commit: the ruff ratchet reported I001 on it.
 
 ## Evidence
 
@@ -166,6 +169,12 @@ None yet.
 - O2: `$T apps/web-server/tests/test_repo_ref.py -k accepted_forms` → the two /-/ cases pass
 - O3: `$T apps/web-server/tests/test_repo_ref.py -k "accepted_forms or legacy_azure"` → passed
 - O4: `$T apps/web-server/tests/test_repo_ref.py apps/web-server/tests/test_project_repositories_api.py -k "accepted_forms or rejected or one_claim"` → passed
+- 2: `$T apps/web-server/tests/test_project_repositories_store.py` → 28 passed
+- 2 red: `$T apps/web-server/tests/test_project_repositories_store.py -k removing_the_primary` (before the change) → 1 failed: AssertionError: assert 'github.com/owner/one' is None
+- 3: `$T apps/web-server/tests/test_project_repositories_store.py` → 28 passed; the whole list without test_service_keys_registry.py → 171 passed, and test_user_grants_read.py alone → 20 passed
+- 3 red: `$T apps/web-server/tests/test_project_repositories_store.py -k "cannot_share or hands_over"` (same-project check disabled) → 2 failed: sqlite3.IntegrityError: UNIQUE constraint failed: project_repositories.project_id, project_repositories.match_key; assert {'conflict': 0, 'rekeyed': 0} == {'conflict': 1, 'rekeyed': 0}
+- O5: `$T apps/web-server/tests/test_project_repositories_store.py -k removing_the_primary` → passed
+- O6: `$T apps/web-server/tests/test_project_repositories_store.py -k rekey` → 8 passed
 - O7: `$T apps/web-server/tests/test_repo_ref.py -k "accepted_forms or rejected or ssh_user_name"` → passed
 
 ## Review triage

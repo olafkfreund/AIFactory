@@ -8,7 +8,6 @@ import pytest
 from server.project_identity import normalize_repo_identity
 from server.repo_ref import PROVIDERS, ROLES, RepoRef, parse_repo_ref
 
-
 _GH = ("github", "github.com", "Acme/Widgets")
 _AZ = ("azure_devops", "dev.azure.com", "org/proj/repo")
 

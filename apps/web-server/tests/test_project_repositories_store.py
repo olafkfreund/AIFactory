@@ -229,6 +229,21 @@ def test_reactivation_with_every_repo_taken_leaves_no_primary(tmp_path):
     assert got["repo_identity"] == "github.com/owner/one"
 
 
+def test_removing_the_primary_clears_the_project_identity(tmp_path: Path) -> None:
+    """Only a conflict row is left: the project no longer names the removed repo (#2332)."""
+    a = _save("a", R1)
+    _add("a", R2)
+    project_store.archive_project("a", scope=_scope("a"))
+    b = _save("b", R2)
+    _import(tmp_path, {"a": a, "b": b})
+    one, two = _repos("a")
+    assert (one["primary"], two["status"]) == (True, "conflict")
+    asyncio.run(project_store.aremove_repository("a", one["id"], scope=_scope("a")))
+    got = project_registry.load_projects()["a"]
+    assert [r["status"] for r in got["repositories"]] == ["conflict"]
+    assert got["repo_identity"] is None
+
+
 def test_overwrite_import_lets_the_new_holder_claim(tmp_path):
     _save("a", R1)
     # a new project replaces the holder
@@ -481,3 +496,145 @@ def test_an_identity_wider_than_its_column_is_not_stored():
     entry = _save("a", url)
     assert entry["repo_identity"] is None
     assert [r["status"] for r in entry["repositories"]] == ["ok"]
+
+
+# --- re-key of rows an older parser stored (#2332) ---------------------------
+
+OLD = "Owner/One/tree/main"
+NOTHING = {"rekeyed": 0, "conflict": 0}
+
+
+def _age(pid: str, namespace: str, where: str = "") -> None:
+    """Rewrite a project's rows as an older parser stored them."""
+    _sql(
+        "UPDATE project_repositories SET namespace = :n, match_key = :k,"
+        " active_claim = CASE WHEN active_claim IS NULL THEN NULL ELSE :k END"
+        " WHERE project_id = :p" + where,
+        n=namespace,
+        k=f"github.com/{namespace.lower()}",
+        p=pid,
+    )
+
+
+def _rekey() -> dict:
+    return asyncio.run(project_store.arekey_repositories())
+
+
+def _rows(pid: str) -> list[tuple]:
+    return [(r["namespace"], r["status"], r["primary"]) for r in _repos(pid)]
+
+
+def _stored() -> list[tuple]:
+    return [
+        tuple(row)
+        for row in _sql(
+            "SELECT project_id, provider, instance, namespace, match_key,"
+            " active_claim, primary_for, status FROM project_repositories"
+            " ORDER BY project_id, match_key"
+        )
+    ]
+
+
+def _rekey_sources() -> list[str]:
+    return [
+        json.loads(a[0])["source"] for a in _sql("SELECT details_json FROM audit_logs")
+    ]
+
+
+def _assert_settled() -> None:
+    """A second start changes nothing and audits nothing."""
+    before = _stored(), _rekey_sources()
+    assert _rekey() == NOTHING
+    assert (_stored(), _rekey_sources()) == before
+
+
+@pytest.mark.parametrize("namespace", [OLD, "Owner/One.git.git"])
+def test_rekey_gives_an_old_row_its_identity(namespace: str) -> None:
+    _save("a", R1)
+    _age("a", namespace)
+    _sql("UPDATE projects SET repo_identity = 'github.com/stale' WHERE id = 'a'")
+    assert _rekey() == {"rekeyed": 1, "conflict": 0}
+    assert _rows("a") == [("Owner/One", "ok", True)]
+    assert _claimed(R1)
+    assert project_registry.load_projects()["a"]["repo_identity"] == (
+        "github.com/owner/one"
+    )
+    assert _rekey_sources() == []
+    _assert_settled()
+
+
+def test_rekey_leaves_a_repository_with_its_holder() -> None:
+    _save("a", R1)
+    _save("b", R2)
+    _age("b", OLD)
+    assert _rekey() == {"rekeyed": 1, "conflict": 1}
+    assert _rows("a") == [("Owner/One", "ok", True)]
+    assert _rows("b") == [("Owner/One", "conflict", False)]
+    assert _rekey_sources() == ["rekey"]
+    _assert_settled()
+
+
+def test_rekey_two_rows_of_one_project_cannot_share_an_identity() -> None:
+    """The table allows a match key once per project: the second row keeps its own."""
+    _save("a", R1)
+    _add("a", R2)
+    _age("a", OLD, " AND namespace = 'Owner/Two'")
+    assert _rekey() == {"rekeyed": 0, "conflict": 1}
+    assert _rows("a") == [("Owner/One", "ok", True), (OLD, "conflict", False)]
+    assert _claimed(R1)
+    kept = ("a", "github", "github.com", OLD, f"github.com/{OLD.lower()}")
+    assert (*kept, None, None, "conflict") in _stored()
+    assert _rekey_sources() == ["rekey"]
+    _assert_settled()
+
+
+def test_rekey_a_primary_that_collapses_onto_its_sibling_hands_over() -> None:
+    _save("a", R1)
+    _add("a", R2)
+    _age("a", "Owner/Two/tree/main", " AND namespace = 'Owner/One'")
+    assert _rekey() == {"rekeyed": 0, "conflict": 1}
+    assert _rows("a") == [
+        ("Owner/Two", "ok", True),
+        ("Owner/Two/tree/main", "conflict", False),
+    ]
+    assert project_registry.load_projects()["a"]["repo_identity"] == (
+        "github.com/owner/two"
+    )
+    _assert_settled()
+
+
+def test_rekey_keeps_an_instance_with_a_port() -> None:
+    _save("p", "ssh://git@ssh.github.com:443/Owner/Repo.git")
+    before = _stored()
+    assert [row[2] for row in before] == ["ssh.github.com:443"]
+    assert _rekey() == NOTHING
+    assert _stored() == before
+
+
+def test_rekey_resolves_a_host_that_is_now_known() -> None:
+    _save("a", R1)
+    _sql(
+        "UPDATE project_repositories SET provider = 'unresolved',"
+        " status = 'unresolved', instance = 'www.github.com',"
+        " match_key = 'www.github.com/owner/one',"
+        " active_claim = 'www.github.com/owner/one'"
+    )
+    assert _rekey() == {"rekeyed": 1, "conflict": 0}
+    key = "github.com/owner/one"
+    assert _stored() == [
+        ("a", "github", "github.com", "Owner/One", key, key, "a", "ok")
+    ]
+    _assert_settled()
+
+
+def test_rekey_leaves_a_conflict_in_conflict() -> None:
+    _save("b", R2)
+    _age("b", "Owner/Three/tree/main")
+    _sql(
+        "UPDATE project_repositories SET status = 'conflict', active_claim = NULL,"
+        " primary_for = NULL"
+    )
+    assert _rekey() == {"rekeyed": 1, "conflict": 0}
+    assert _rows("b") == [("Owner/Three", "conflict", False)]
+    assert _rekey_sources() == []
+    _assert_settled()
