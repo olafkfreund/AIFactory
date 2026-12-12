@@ -95,6 +95,13 @@ None yet.
 
 ## Evidence
 
+- 1: `pytest apps/web-server/tests/test_user_grants_read.py apps/web-server/tests/test_project_list_role.py` → 32 passed
+- 1: `scripts/cq_ratchet.py --base origin/dev` (ruff) → 8 changed files, 0 regressed; (mypy) → 8 changed files, 0 regressed
+- 1: `ruff format --check` on organizations.py and test_user_grants_read.py → already formatted
+- 1 red: `pytest apps/web-server/tests/test_user_grants_read.py` (before the server change) → 1 failed, 21 passed: AssertionError: 6 grant reads for 2 projects, 24 for 8
+- O1: `pytest apps/web-server/tests/test_user_grants_read.py` → 22 passed: test_grant_reads_do_not_grow_with_the_project_count sees the same count for 2 and 8 projects, more than 0 and at most 3
+- O2: `pytest apps/web-server/tests/test_user_grants_read.py` → 22 passed: the twenty existing tests unedited, and the route equals _team_grant per project for alice, mel and vera
+
 ## Review triage
 
 - claude-plan r1: 3 findings
