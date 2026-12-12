@@ -24,7 +24,6 @@ files:
   - apps/frontend-web/src/shared/i18n/locales/fr/tasks.json
   - apps/frontend-web/src/shared/i18n/locales/pt-BR/tasks.json
   - apps/frontend-web/src/components/task-detail/TaskHeader.tsx
-  - apps/frontend-web/src/components/TaskCard.tsx
   - tests/test_handback_refused.py # new: sender and apply_correction cases
   - apps/web-server/tests/test_task_refused_handback.py # new: task view cases
   - apps/frontend-web/src/stores/__tests__/review-reason.test.ts # new cases for the reason
@@ -34,7 +33,7 @@ dependencies: []
 
 # Plan: a fix that TFactory refuses is logged and shown on the task
 
-AIFactory, branch `fix/2341-refused-handback` off `dev` (`461f061c`). The PR says `Closes #2341`. The team lead implements the three steps itself, in order, so there is no `coders:` entry.
+AIFactory, branch `fix/2341-refused-handback` off `dev` (`461f061c`, rebased onto `876b46ee`). The PR says `Closes #2341`. The team lead implements the three steps itself, in order, so there is no `coders:` entry.
 
 ## Decisions carried from the spec
 
@@ -167,9 +166,28 @@ Revert the merge commit. A `handback_refused.json` left in a spec directory is t
 
 ## Deviations
 
-None yet.
+- Step 3, D13: the task card got no tooltip. `TaskCard.tsx` has no review-reason badge element; it passes the label on as status text. The sentence is shown in the task detail header only.
+- Step 3, tooling: the main checkout has no frontend dev dependencies installed, so the trap's symlink does not work. `npm ci --ignore-scripts` was run inside the scratch worktree instead (ignored by git, nothing committed).
+- Step 3, red run: the first red attempt failed on that tooling, and the change was applied before a clean red run. The red result was then taken by reversing the production part of the change, running the tests, and applying it again.
+- Step 1, type fixes: three mypy errors in the new helpers were fixed and folded into the step 1 commit with `git rebase --autosquash`. The repository's rebase setting stashed and restored the uncommitted step 2 work automatically while doing so.
+- Step 1: `_refusal_reason` returns the raw value and `_clean_refusal_text` does the cleaning, so D5's "through D1 with limit 500" happens at the call site.
+- The mypy ratchet (`cq_ratchet.py --tool mypy`, as CI runs it) was run in addition to the ruff ratchet the plan names.
+- Rebased onto `origin/dev` `876b46ee` (#2334 merged; it touches none of these files). All commands below were run again on the rebased branch.
 
 ## Evidence
+
+- 1 red: `env -u PYTHONPATH PYTHONPATH=apps/backend:apps/web-server /mnt/code/Source-home/GitHub/AIFactory/apps/backend/.venv/bin/python -m pytest -q -p no:cacheprovider tests/test_handback_refused.py` → 17 failed, 7 passed before D1-D9 (the passing ones are the retryable cases and the newer-commit case, which had no record to clear).
+- 1: `env -u PYTHONPATH PYTHONPATH=apps/backend:apps/web-server /mnt/code/Source-home/GitHub/AIFactory/apps/backend/.venv/bin/python -m pytest -q -p no:cacheprovider tests/test_handback_refused.py tests/test_handback_contract.py tests/test_pfactory_tfactory_client.py apps/web-server/tests/test_w2_approved_branch_handoff.py` → 77 passed.
+- 1: `env -u PYTHONPATH PYTHONPATH=apps/backend:apps/web-server /mnt/code/Source-home/GitHub/AIFactory/apps/backend/.venv/bin/python -m pytest -q -p no:cacheprovider apps/backend/pfactory/test_tfactory_verdict.py` → 55 passed.
+- 2 red: `env -u PYTHONPATH PYTHONPATH=apps/backend:apps/web-server /mnt/code/Source-home/GitHub/AIFactory/apps/backend/.venv/bin/python -m pytest -q -p no:cacheprovider apps/web-server/tests/test_task_refused_handback.py` → 17 failed before D10-D11.
+- 2: `env -u PYTHONPATH PYTHONPATH=apps/backend:apps/web-server /mnt/code/Source-home/GitHub/AIFactory/apps/backend/.venv/bin/python -m pytest -q -p no:cacheprovider apps/web-server/tests/test_task_refused_handback.py apps/web-server/tests/test_overlay_durable_status.py apps/web-server/tests/test_task_branch.py tests/test_corrupt_plan_status.py` → 42 passed.
+- 3 red: `npx vitest run src/stores/__tests__/review-reason.test.ts src/components/task-detail/TaskHeader.test.tsx` → 2 failed, 12 passed, and `npm run typecheck` → 3 errors, without D12-D13.
+- 3: `npx vitest run src/stores/__tests__/review-reason.test.ts src/components/task-detail/TaskHeader.test.tsx src/components/task-detail/TaskMetadata.test.tsx` → 21 passed; `npx vitest run` → 437 passed, 6 skipped; `npm run typecheck` → exit 0; `npm run lint` → 0 errors, 2006 warnings (limit 2039).
+- 1, 2: `scripts/cq_ratchet.py --base origin/dev --ruff … --config standards/ruff.toml` → 6 changed files, 0 regressed; `scripts/cq_ratchet.py --tool mypy … --config standards/mypy.ini` → 6 changed files, 0 regressed.
+- O1: tests/test_handback_refused.py
+- O2: tests/test_handback_refused.py, apps/web-server/tests/test_task_refused_handback.py, apps/frontend-web/src/stores/__tests__/review-reason.test.ts, apps/frontend-web/src/components/task-detail/TaskHeader.test.tsx
+- O3: tests/test_handback_refused.py
+- O4: tests/test_handback_refused.py, apps/web-server/tests/test_task_refused_handback.py
 
 ## Review triage
 
