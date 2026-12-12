@@ -127,11 +127,12 @@ Revert the merge commit. No data or schema is touched.
 - Step 1: `apps/web-server/tests/test_project_tenant_check.py` cannot be collected on the backend venv (`Server.__init__() got an unexpected keyword argument 'on_list_tools'`, the venv's stale `mcp` package), so it ran on the web-server venv as in the #3905 plan. Every other file ran on the backend venv with `-o asyncio_mode=auto`.
 - Step 1: the team resolution of `_team_grants` lives in a private helper, `_resolved_teams`, and the row maps are built with `dict(rows.tuples().all())`: the strict ruff ratchet counted PLR0912, PLW2901 and C416 for the single-function form. The queries and the rules are the ones in the decisions; query 3 takes its org ids from the resolved projects.
 - Step 1: the new tests reach `_team_grant` and `_team_grants` as attributes of `project_authz` instead of importing the names, so the red run fails on the count (12 against 48) and not on an import error for the whole file.
+- Step 1 (diff review N1): the count test asserts `0 < many <= 3` instead of `many <= 3`, so a listener that misses the engine cannot pass with zero reads.
 
 ## Evidence
 
 - 1: `pytest apps/web-server/tests/test_project_list_role.py apps/web-server/tests/test_user_grants_read.py apps/web-server/tests/test_tenancy.py apps/web-server/tests/test_projects_registry_api.py apps/web-server/tests/test_project_authz_route_table.py apps/web-server/tests/test_questions_mcp.py tests/test_mcp_stdio_list_projects.py` → 142 passed
-- 1: `pytest apps/web-server/tests/test_project_tenant_check.py` (web-server venv) → 22 passed
+- 1: `pytest -o asyncio_mode=auto apps/web-server/tests/test_project_tenant_check.py` (web-server venv) → 22 passed
 - 1: `scripts/cq_ratchet.py --base origin/dev` (ruff) → 3 changed files, 0 regressed; (mypy) → 3 changed files, 0 regressed
 - 1: `ruff format --check` on the six changed Python files → already formatted
 - 1 red: `pytest apps/web-server/tests/test_project_list_role.py` (before the server change) → 3 failed, 7 passed: AssertionError: 12 grant reads for 2 projects, 48 for 8; AttributeError: module 'server.routes.project_authz' has no attribute '_team_grants' (twice)
