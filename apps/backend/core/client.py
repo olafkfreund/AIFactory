@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import Any
 
 from core.outbound_scrub import wrap_client_outbound_scrub
+from factory_common.org_context import build_org_context
 
 logger = logging.getLogger(__name__)
 
@@ -576,34 +577,34 @@ def _system_prompt(base_instructions: str, project_dir: Path, model: str | None)
     _org_context: str | None = None
     if should_use_org_context():
         # #2331: the pack holds CLAUDE.md, so the separate injection stays off.
-        from factory_common.org_context import build_org_context
-
         _pack = build_org_context(project_dir)
         if _pack:
             _org_context = _pack.text
-            print(f"   - Org context: {len(_pack.sources)} source(s) in system prompt")
+            _status = f"Org context: {len(_pack.sources)} source(s) in system prompt"
         else:
-            print("   - Org context: no org files found")
+            _status = "Org context: no org files found"
     elif should_use_claude_md():
         _claude_md_content = load_claude_md(project_dir)
         if _claude_md_content:
-            print("   - CLAUDE.md: included in system prompt")
+            _status = "CLAUDE.md: included in system prompt"
         else:
-            print("   - CLAUDE.md: not found in project root")
+            _status = "CLAUDE.md: not found in project root"
     else:
-        print("   - CLAUDE.md: disabled by project settings")
+        _status = "CLAUDE.md: disabled by project settings"
+    print(f"   - {_status}")
     print()
 
     # Collapse into a single string for ClaudeAgentOptions.system_prompt.
     # Static prefix (CLAUDE.md or the org context pack) comes first so the
     # server-side cache prefix hash covers the largest stable portion of the prompt.
-    return build_cached_system_str(
+    _prompt: str = build_cached_system_str(
         base_instructions=base_instructions,
         claude_md_content=_claude_md_content,
         project_context=_org_context,
         model=model,
         project_dir=str(project_dir.resolve()),
     )
+    return _prompt
 
 
 def _graphify_server_config(agent_type: str, graph_json: Path) -> dict[str, Any] | None:
