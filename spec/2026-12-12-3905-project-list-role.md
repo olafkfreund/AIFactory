@@ -1,5 +1,5 @@
 ---
-status: approved
+status: draft
 issue: 3905
 intent: intent/2026-12-12-3905-project-list-role.md
 ---
@@ -44,6 +44,6 @@ The route's docstring stays as it is: `apps/web-server/openapi.yaml` and `openap
 
 ## Verification
 
-- O1: new `apps/web-server/tests/test_project_list_role.py` on the real app and database (the `world` fixture pattern of `tests/test_user_grants_read.py`): an org `member` sees a default-team project with `role == "member"`; a user with a `viewer` team membership on a non-default team's project sees `viewer` there; an org owner sees `owner`; an API key of an admin limited to a read scope sees `viewer` (the ceiling clamps). The cases fail before the change (`KeyError: 'role'`).
+- O1: new `apps/web-server/tests/test_project_list_role.py` on the real app and database (the `world` fixture pattern of `tests/test_user_grants_read.py`): an org `member` sees a default-team project with `role == "member"`; a user with a `viewer` team membership on a non-default team's project sees `viewer` there; an org owner sees `owner`; an admin's API key with the `api` scope sees `member` where her session sees `admin` (the scope ceiling clamps). The cases fail before the change (`KeyError: 'role'`).
 - O2: in the same file, the ids listed for each caller equal the ids before the change (a project of a team the user is not in stays absent), and `GET /api/projects/by-slug/{slug}` has no `role` key. The existing `tests/test_tenancy.py`, `tests/test_projects_registry_api.py`, `tests/test_project_authz_route_table.py`, `tests/test_project_tenant_check.py` (all under `apps/web-server`) and root `tests/test_mcp_stdio_list_projects.py` pass unchanged.
 - O3: `src/pages/__tests__/ProjectsPage.test.tsx` gains two cases: a project with `role: 'viewer'` renders the text `Viewer`; a project without a role renders none of the four labels. `npm run typecheck`, eslint on the touched files and the locale-parity test pass.
