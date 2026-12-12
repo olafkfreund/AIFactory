@@ -54,7 +54,7 @@ AIFactory, branch `perf/2336-project-list-one-pass`, stacked on PR #2335 (`feat/
   - Import `visible_project_roles` where `project_roles` is imported today (line 50, the absolute import; see Traps). `accessible_project_ids` stays imported: `scan_projects` (about line 658) still uses it.
 - **D4** Delete `project_roles` from `project_authz.py` and from `__all__`. With it go `db: AsyncSession | None` and the `type: ignore[arg-type]`. Remove the `Iterable` import if nothing else uses it.
 - Why `_team_grant` is not made a wrapper around `_team_grants`: the corrupt-data rule above would then reach `require_project_role`, which would answer 404 where it raises (a 500) today, hiding corrupt data on the check that guards every request.
-- Not in this task: a cache, a change to `require_project_role` or `_effective_role`, a schema change, and the same per-project loop in `apps/web-server/server/routes/organizations.py` (about line 1182; a follow-up issue).
+- Not in this task: a cache, a change to `require_project_role` or `_effective_role`, a schema change, and the same per-project loop in `apps/web-server/server/routes/organizations.py` (about line 1182; deferred: #2337).
 
 ## Done when
 
@@ -145,7 +145,7 @@ Revert the merge commit. No data or schema is touched.
 - claude-plan r1 F1 [blocker] test_questions_mcp.py stubs _team_grant with a mock db and breaks on the batched path => fixed (plan)
 - claude-plan r1 F2 [blocker] the equivalence test does not reach the new branches or the anti-widening case => fixed (plan)
 - claude-plan r1 F3 [blocker] the corrupt-data rule must be stated as default-team resolution only, and tested with two default teams => fixed (plan)
-- claude-plan r1 F4 the spec's reason for rejecting the wrapper is wrong (the cost is a 500 turning into a 404 in require_project_role), and organizations.py:1182 has the same per-project loop => fixed (plan)
+- claude-plan r1 F4 the spec's reason for rejecting the wrapper is wrong (the cost is a 500 turning into a 404 in require_project_role), and organizations.py:1182 has the same per-project loop => fixed (plan); the organizations.py loop is deferred: #2337
 - claude-plan r1 F5 O3's check should use grep -rnw project_roles => fixed (plan)
 - claude-plan r1 F6 attach the query listener to the test world's engine, not the global Engine class => fixed (plan)
 - claude-plan r1 F7 use the backend venv with -o asyncio_mode=auto for all test files => fixed (plan)
