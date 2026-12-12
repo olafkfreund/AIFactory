@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 2336
 spec: spec/2026-12-12-2336-project-list-one-pass.md
 tiers:
