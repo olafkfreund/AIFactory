@@ -1,0 +1,72 @@
+---
+status: draft
+issue: 2342
+spec: spec/2026-12-12-2342-mcp-duplicate-audit.md
+tiers:
+  1: "light — one added condition in one file and one test, with an existing audit test module as the check"
+reviewers:
+  - claude (diff) # session rule (2026-12-12): Opus reviews the diff; the implementer is Fable. No plan review: the only step is light and has a check.
+files:
+  - intent/2026-12-12-2342-mcp-duplicate-audit.md
+  - spec/2026-12-12-2342-mcp-duplicate-audit.md
+  - plan/2026-12-12-2342-mcp-duplicate-audit.md
+  - apps/web-server/server/mcp_stdio/router.py
+  - tests/audit/test_task_action_audit.py
+dependencies: []
+---
+
+# Plan: MCP apply-correction audits only a handback that started
+
+AIFactory, branch `fix/2342-mcp-duplicate-audit` off `dev`. The PR says `Closes #2342`. The team lead does the one step in its own session; nothing is handed off.
+
+## Decisions carried from the spec
+
+- **D1** `proxy_apply_correction` (`apps/web-server/server/mcp_stdio/router.py`) audits only when the route's answer has `success`, `confirm` and `started`, as `apply_task_correction` does.
+- **D2** Nothing else changes: the response, the REST route, the action name.
+- Rejected, do not build: a shared predicate helper; a separate audit action for duplicates.
+
+## Done when
+
+| Outcome | Proven by | When |
+|---|---|---|
+| O1 A duplicate handback over MCP writes no audit row | new test test_proxy_apply_correction_duplicate_writes_no_row in tests/audit/test_task_action_audit.py | pre-merge |
+| O2 A handback that started over MCP writes one mcp.task.apply_correction row | test_proxy_apply_correction_with_triage_reaches_route in the same file | pre-merge |
+
+## Steps
+
+1. Test first, then the fix.
+   - `tests/audit/test_task_action_audit.py`: the `correction_calls` fixture's stub answers `{"success": True, "confirm": True, "started": True}` (a real start always carries `started`). Add `test_proxy_apply_correction_duplicate_writes_no_row` after `test_proxy_apply_correction_with_triage_reaches_route`: patch `execution.apply_correction` to answer `{"success": True, "confirm": True, "started": False, "duplicate": True}`, post a confirmed handback with a triage to the proxy, assert status 200, `duplicate` true in the body and `rows == []`.
+   - Red run: run the new test before the fix; expected one `mcp.task.apply_correction` row.
+   - `apps/web-server/server/mcp_stdio/router.py`: add `and result.get("started")` to the audit condition; the comment names a duplicate too.
+   - Verify by:
+     ```
+     V=/mnt/code/Source-home/GitHub/AIFactory/apps/backend/.venv/bin
+     env -u PYTHONPATH PYTHONPATH=apps/backend:apps/web-server $V/python -m pytest -q -p no:cacheprovider tests/audit/test_task_action_audit.py tests/test_mcp_task_control.py
+     $V/ruff check apps/web-server/server/mcp_stdio/router.py tests/audit/test_task_action_audit.py
+     $V/ruff format --check apps/web-server/server/mcp_stdio/router.py tests/audit/test_task_action_audit.py
+     ```
+
+   Deps: none
+   Traps:
+   - The fixture change is needed: without `started` the existing proxy test would lose its row.
+   - The REST tests that use `correction_calls` do not assert on rows except in the 422 cases, where the stub is never called.
+
+## Post-merge
+
+1. Released with the next AIFactory image. Nothing else.
+
+## Tests
+
+The step 1 commands pass. Before the fix the new test fails with one audit row.
+
+## Rollback
+
+Revert the merge commit. No data or schema changes.
+
+## Deviations
+
+None yet.
+
+## Evidence
+
+## Review triage
