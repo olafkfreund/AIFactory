@@ -1,5 +1,5 @@
 ---
-status: approved
+status: draft
 issue: 2331
 spec: spec/2026-12-12-2331-org-context-pack.md
 tiers:
@@ -19,6 +19,8 @@ files:
   - apps/backend/core/client.py
   - tests/test_org_context_prompt.py
   - docs/docs/environment-reference.md
+  - docs/docs/compliance/autonomy-matrix.md # regenerated: core.client gains one import
+  - docs/static/compliance/autonomy-matrix.json # regenerated with the .md
   - plan/2026-12-12-2331-org-context-pack.md
 dependencies:
   - apps/backend/factory_common/.hub-sha # hub pin moves to a commit that holds org_context.py
@@ -125,6 +127,7 @@ Revert the merge commit. The old pin and module set come back together.
 
 ## Deviations
 
+- **CI: the autonomy matrix is regenerated.** `core.client` now imports `factory_common.org_context`, so the import-reach counts of `server.services.pr_review_service` (401→402) and `server.services.pr_endgame` (467→468) went up by one and `gen_autonomy_matrix.py --check` failed. Regenerated with `scripts/gen_autonomy_matrix.py`; no gate classification changed. Both files added to `files:` and the plan re-approved.
 - **Step 2: the `build_org_context` import is at module top,** not inside the flag-on branch. A second in-function import raised the file's `PLC0415` count and failed the ruff ratchet. The module is stdlib-only and `core/auth.py` already imports `factory_common` at module top, so a flag-off run now loads one more small module and nothing else changes.
 - **Step 2: one status `print`.** Each branch sets a status string and a single `print(f"   - {status}")` follows, then the blank `print()`. Two extra `print` calls failed the ratchet on `T201`. The console text is the same on every path; the flag-off tests do not capture it, the two flag-on tests do.
 - **Step 2: typed local for the return.** `build_cached_system_str` is `Any` to mypy under the shared config, so the result is bound to a `str` local before it is returned; returning it directly added a `no-any-return` error.
