@@ -34,6 +34,7 @@ Parser, `apps/web-server/server/repo_ref.py` (`RepoRef` and the signature of `pa
 - P4. Strip `.git` from the last segment in any letter case, after P2 and P3.
 - P5. `<org>.visualstudio.com` becomes instance `dev.azure.com` with `<org>` as the first namespace segment; a leading `DefaultCollection` segment is dropped. `vs-ssh.visualstudio.com` is handled like `ssh.dev.azure.com` (line 100): instance `dev.azure.com`, leading `v3` dropped, no org added. A host with a non-default port is not mapped.
 - P6. In `_split` (line 54), userinfo is also accepted when there is no password, the host is `dev.azure.com` or `<org>.visualstudio.com`, and the name before `@` equals the organization (first path segment on `dev.azure.com`, the subdomain on `visualstudio.com`), ignoring letter case. Everything else stays refused: `user:password`, a name that is not the organization, any name before `@` on another host.
+- P7. The scp form `<user>@<host>:<path>` (`_split`, line 41) is accepted for any user name, not only `git`. It cannot carry a password: `user:pw@host:path` does not match `_SCP_RE` and is refused by the URL rules. The `ssh://` URL form is not changed (only `git`). The user name never reaches the result.
 - Known limit, unchanged: `dev.azure.com/<org>/_git/<repo>` keeps the identity `<org>/<repo>`.
 
 Store, `apps/web-server/server/project_store.py`:
@@ -58,12 +59,13 @@ Store, `apps/web-server/server/project_store.py`:
 | O4 The Azure clone URL with the organization before @ is accepted; user:password and a lone name on other hosts are still refused | new accepted and rejected cases in test_repo_ref.py and a 201 in test_project_repositories_api.py | pre-merge |
 | O5 After the primary repository is removed the project's repoIdentity no longer names it | new test in test_project_repositories_store.py | pre-merge |
 | O6 A stored row of the old form is re-keyed at the next start, and a row that then collides with another project's claim is marked conflict while the holder keeps it | new tests in test_project_repositories_store.py | pre-merge |
+| O7 An SSH clone address user@host:path is accepted for any user name with the git@ form's identity, and the user name is not stored | new accepted and rejected cases in test_repo_ref.py | pre-merge |
 
 ## Steps
 
 Commands run from the worktree root. `V=/mnt/code/Source-home/GitHub/AIFactory/apps/backend/.venv/bin` and `T="env -u PYTHONPATH PYTHONPATH=apps/backend:apps/web-server $V/python -m pytest -q -p no:cacheprovider"`.
 
-1. Parser rules P1 to P6 in `apps/web-server/server/repo_ref.py`, tests first.
+1. Parser rules P1 to P7 in `apps/web-server/server/repo_ref.py`, tests first.
    - `apps/web-server/tests/test_repo_ref.py`:
      - In `test_accepted_forms` (parametrize list, lines 12-86) change the `https://org.visualstudio.com/proj/_git/repo` case to expect `("azure_devops", "dev.azure.com", "org/proj/repo")`.
      - Add accepted cases, each as `(url, provider, instance, namespace)`:
@@ -74,10 +76,11 @@ Commands run from the worktree root. `V=/mnt/code/Source-home/GitHub/AIFactory/a
        - `https://org@org.visualstudio.com/proj/_git/repo` → the same
      - A separate test for `parse_repo_ref("org@vs-ssh.visualstudio.com:v3/org/proj/repo", allow_userinfo=True)` → `dev.azure.com`, `org/proj/repo`.
      - A test that a self-hosted host marked github is not cut: `parse_repo_ref("https://git.example.com/pre/org/repo", provider_hint="github").namespace == "pre/org/repo"`.
-     - Add to `test_rejected` (lines 95-120): `https://org:pw@dev.azure.com/org/proj/_git/repo`, `https://other@dev.azure.com/org/proj/_git/repo`, `https://org@github.com/org/repo`. Keep `https://token@github.com/acme/widgets` in the list.
+     - Add accepted cases for P7: `org-123@github.com:org/repo.git` → `github`, `github.com`, `org/repo`; `deploy@github.com:acme/widgets` → `github`, `github.com`, `acme/widgets`. Move `deploy@github.com:acme/widgets` out of `test_rejected`. A separate test asserts that `org-123` appears in no field of `parse_repo_ref("org-123@github.com:org/repo.git")` and that the result equals the `git@github.com:org/repo.git` result.
+     - Add to `test_rejected` (lines 95-120): `https://org:pw@dev.azure.com/org/proj/_git/repo`, `https://other@dev.azure.com/org/proj/_git/repo`, `https://org@github.com/org/repo`, `org-123:pw@github.com:org/repo.git`. Keep `https://token@github.com/acme/widgets`, `ssh://deploy@github.com/acme/widgets` and `user:secret@github.com/acme/widgets` in the list.
    - `apps/web-server/tests/test_project_repositories_api.py`: one new test with the `api` fixture and `_project` helper: project `a` adds `https://github.com/Owner/One` (201); project `b` adds `https://github.com/Owner/One/tree/main` → `(409, TAKEN)`; project `b` adds `https://org@dev.azure.com/org/proj/_git/repo` → 201 with `namespace == "org/proj/repo"`.
    - Red run: run the two files before touching `repo_ref.py`; the new cases fail. Record the failing line for the Evidence `1 red:` entry.
-   - Then implement P1 to P6. P6 needs the organization: compute it in `_split` from `parsed.hostname` and `parsed.path` before the `userinfo_ok` line; keep `_split` returning `(instance, path)`.
+   - Then implement P1 to P7. P7 is the scp branch only: return `(host.lower(), path)` for any user. P6 needs the organization: compute it in `_split` from `parsed.hostname` and `parsed.path` before the `userinfo_ok` line; keep `_split` returning `(instance, path)`.
    → verify by `$T apps/web-server/tests/test_repo_ref.py apps/web-server/tests/test_project_repositories_api.py`
    Deps: none
    Traps:
