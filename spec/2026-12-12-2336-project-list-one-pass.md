@@ -1,5 +1,5 @@
 ---
-status: approved
+status: draft
 issue: 2336
 intent: intent/2026-12-12-2336-project-list-one-pass.md
 ---
@@ -66,7 +66,7 @@ Its only caller was `list_projects`. Removing it removes the `db: AsyncSession |
 
 ## Alternatives rejected
 
-- Make `_team_grant` a wrapper around `_team_grants` so there is one implementation: it would change the query shape of the single-project check that guards every request, for no gain there. The two are kept in step by tests instead (see Verification, O2).
+- Make `_team_grant` a wrapper around `_team_grants` so there is one implementation: the batch's rule for an org with two default teams (below, under Risks) would then apply to `require_project_role` too, which would answer 404 for such a project where it raises (a 500) today. Corrupt data would be hidden on the check that guards every request. The two are kept in step by tests instead (see Verification, O2).
 - Cache grants per request or per process: a cache of authorization data needs invalidation on every membership change; batching removes the cost without one.
 - Keep two passes and batch each: still double the reads, and the role would still be computed apart from the visibility decision.
 - Keep `project_roles` and only fix its type: it would have no caller.
@@ -74,12 +74,13 @@ Its only caller was `list_projects`. Removing it removes the `db: AsyncSession |
 ## Risks
 
 - A second implementation of the grant rules can drift from `_team_grant`. The role test compares both for every project of the shared world, and a comment on each names the other.
-- Corrupt data, more than one default team in an org: `_team_grant` raises (`scalar_one_or_none`), which today turns the list into a 500. `_team_grants` treats such an org as having no default team: projects without their own `team_id` in it get no grant (hidden), and a warning is logged. Fail closed; no valid data is affected.
+- Corrupt data, more than one default team in an org: `_team_grant` raises (`scalar_one_or_none`), which today turns the list into a 500. `_team_grants` changes only default-team resolution for such an org: a project without its own `team_id` gets no grant (hidden) and a warning is logged; a project with an explicit `team_id` is resolved as before. Fail closed; no valid data is affected.
 - Every caller of `accessible_project_ids` moves to the batched read. The result set is the same by construction; `test_user_grants_read.py`, `test_tenancy.py` and the route-table tests guard it.
+- `apps/web-server/server/routes/organizations.py` (the grants read, about line 1182) loops `_team_grant` per project in the same way. It is not changed here; a follow-up issue covers it.
 - `IN` lists grow with the number of orgs and teams in the registry, not with the number of projects; both are small.
 
 ## Verification
 
-- O1: a new test in `apps/web-server/tests/test_project_list_role.py` counts the SQL statements that read `teams`, `team_memberships` or `org_members` during `GET /api/projects` (a SQLAlchemy `before_cursor_execute` listener, so reads through any session are counted), once with 2 and once with 8 visible projects. It asserts both counts are equal and at most 3. Before the change it fails: 12 against 48.
-- O2: the existing cases of `test_project_list_role.py` pass unchanged. One added test calls `_team_grants` and `_team_grant` for each principal of the shared world over all its projects and asserts equal results.
+- O1: a new test in `apps/web-server/tests/test_project_list_role.py` counts the SQL statements that read `teams`, `team_memberships` or `org_members` during `GET /api/projects` (a SQLAlchemy `before_cursor_execute` listener on the test world's engine, so every read of the request's session is counted and no other engine is touched), once with 2 and once with 8 visible projects. It asserts both counts are equal and at most 3. Before the change it fails: 12 against 48.
+- O2: the existing cases of `test_project_list_role.py` pass unchanged. One added test calls `_team_grants` and `_team_grant` for a matrix of principals over the shared world's projects plus hand-built ones that reach every branch (no `team_id`, no `org_id`, an empty `team_id`, an unknown team, a team of another org) and asserts equal results. A second added test covers the one intended difference: with two default teams in an org, a project without `team_id` gets `(None, None)` and a warning, and a project with an explicit team is unchanged.
 - O3: `project_roles` and its `type: ignore` no longer exist (`grep`), and the mypy ratchet passes on `project_authz.py` and `projects.py`.
