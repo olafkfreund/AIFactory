@@ -189,3 +189,7 @@ Revert the merge commit. Rows the re-key already changed keep their new identity
 - claude-plan r1 F7 read was_primary before the bulk delete => fixed (plan)
 - claude-plan r1 F8 the scp form keeps a query or fragment after the path => fixed (plan)
 - claude-plan r1 F9 the reviewers entries, and the O6 row lacks the second run; the O6 row now names it, the reviewers entries are kept because the owner directed Opus subagent reviews this session (2026-12-12) => fixed (plan)
+- claude-diff r1: 3 findings
+- claude-diff r1 F1 re-key leaves repo_identity naming a repo the project lost to conflict => deferred: #2340
+- claude-diff r1 F2 files: omits the intent and spec files in the diff => rejected: workflow artifacts outside files:
+- claude-diff r1 F3 test_service_keys_registry.py cannot run locally on the shared venv (old mcp) => rejected: local environment only, CI installs fresh and passes
