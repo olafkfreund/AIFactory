@@ -27,6 +27,12 @@
     "notFound": "Project not found: {{ref}}",
     "backHome": "Back to my projects",
     "retry": "Retry",
-    "chooseProject": "Choose a project"
+    "chooseProject": "Choose a project",
+    "role": {
+      "owner": "Owner",
+      "admin": "Admin",
+      "member": "Member",
+      "viewer": "Viewer"
+    }
   }
 }

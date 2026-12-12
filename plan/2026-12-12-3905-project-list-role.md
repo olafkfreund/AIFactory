@@ -115,10 +115,30 @@ Revert the merge commit. No schema, config or API-snapshot change; an older fron
 
 ## Deviations
 
+- Step 1: `project_roles` is imported in `routes/projects.py` as `from server.routes.project_authz import project_roles` in the absolute import block, not next to `accessible_project_ids`: one more name in the relative import adds a strict-ruff violation (TID252) and the ratchet must stay flat. `db` is typed `AsyncSession | None` because `test_tenancy.py` passes `None`.
+- Step 1: `apps/web-server/tests/test_project_tenant_check.py` cannot be collected with the backend venv (it has `mcp` 1.30; the file needs `mcp>=2.0`). It was run with `apps/web-server/.venv` instead. Root `tests/test_mcp_stdio_list_projects.py` was run on its own for the same reason (mixing it with the web-server files loads the root conftest).
+- Step 1: the evidence lines were written in the step 2 commit, not in the commit that finished step 1.
+- Step 2: the name line keeps `className="font-medium"` and the badge sits inline with `className="ml-2"`, not in a flex row: `src/__tests__/project-routing.test.tsx:328` finds the project row with `closest('div.flex')` from the name, and a flex name line broke it.
+- Step 2: `npm ci` was run in the worktree instead of symlinking `node_modules` (the main clone's copy is stale).
+
 ## Evidence
+
+- 1: `pytest apps/web-server/tests/test_project_list_role.py apps/web-server/tests/test_user_grants_read.py apps/web-server/tests/test_tenancy.py apps/web-server/tests/test_projects_registry_api.py apps/web-server/tests/test_project_authz_route_table.py` → 126 passed
+- 1: `pytest apps/web-server/tests/test_project_tenant_check.py` (web-server venv) → 22 passed
+- 1: `pytest tests/test_mcp_stdio_list_projects.py` → 1 passed
+- 1: `scripts/cq_ratchet.py --base origin/dev` (ruff) → 3 changed files, 0 regressed; (mypy) → 3 changed files, 0 regressed
+- 1: `git diff --stat origin/dev -- apps/web-server/openapi.yaml apps/web-server/openapi-optin.yaml` → no output
+- 1 red: `pytest apps/web-server/tests/test_project_list_role.py` (before the server change) → 6 failed, 1 passed: KeyError: 'role'
+- 2: `npx vitest run src/pages/__tests__/ProjectsPage.test.tsx src/shared/i18n/locales/locale-parity.test.ts` → 6 passed
+- 2: `npx tsc --noEmit -p .` → exit 0; `npx eslint` on the three files → 0 errors, 4 warnings, all on lines this change did not touch; `npx vitest run` → 432 passed, 6 skipped
+- 2 red: `npx vitest run src/pages/__tests__/ProjectsPage.test.tsx` (before the page change) → 1 failed: unable to find an element with the text Viewer
+- O1: `pytest apps/web-server/tests/test_project_list_role.py` → 7 passed: session, team grant, owner and clamped API key cases
+- O2: `pytest apps/web-server/tests/test_tenancy.py apps/web-server/tests/test_projects_registry_api.py apps/web-server/tests/test_project_authz_route_table.py` → passed unchanged; mel's list has no p-team; by-slug answers 200
+- O3: `npx vitest run src/pages/__tests__/ProjectsPage.test.tsx` → 4 passed, the Viewer badge and the no-role case included
 
 ## Review triage
 
+- claude-diff r1: not obtained (pending the manager's diff review of this PR)
 - claude-plan r1: 4 findings
 - claude-plan r1 F1 the by-slug case asserts no role key, which contradicts Factory#3905 plan step 2 (role in project_to_response) => fixed (plan)
 - claude-plan r1 F2 'always non-null' is too strong: null under a concurrent membership change or a mocked visibility helper => fixed (plan)
