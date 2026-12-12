@@ -108,3 +108,5 @@ None yet.
 - claude-plan r1 F1 [major] test_service_keys_registry.py cannot run on the gate's venv (stale mcp, 18 setup errors) and only calls _team_grant directly => fixed (plan)
 - claude-plan r1 F2 [nit] no tenant or corrupt-data case in the equivalence test => rejected: no change needed; the existing tenant test covers it and the corrupt-data difference is accepted
 - claude-plan r1 F3 [nit] mypy narrowing holds => rejected: no change needed
+- claude-diff r1: 1 finding
+- claude-diff r1 F1 two plan triage lines misstated the findings => fixed (b7ea41bf)
