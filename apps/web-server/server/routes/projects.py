@@ -47,6 +47,7 @@ from server.project_store import (
 )
 from server.pty.access import project_id_for_path
 from server.repo_ref import parse_repo_ref
+from server.routes.project_authz import project_roles
 from server.services import (
     github_app,
     project_settings_store,
@@ -532,7 +533,10 @@ async def list_projects(
     (the frontend api-client.ts adds the {success, data} wrapper).
     """
     items = await _visible_projects(request, db)
-    return [project_to_response(pid, pdata) for pid, pdata in items]
+    roles = await project_roles(request, items, db)
+    return [
+        {**project_to_response(pid, pdata), "role": roles[pid]} for pid, pdata in items
+    ]
 
 
 class DiscoveredProject(BaseModel):

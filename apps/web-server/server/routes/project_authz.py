@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -28,6 +29,7 @@ __all__ = [
     "authorize_project_for_user",
     "require_project_role",
     "accessible_project_ids",
+    "project_roles",
     "scope_ceiling",
 ]
 
@@ -303,6 +305,28 @@ async def accessible_project_ids(
         return visible
     finally:
         if db.in_transaction():
+            await db.rollback()
+
+
+async def project_roles(
+    request: Request,
+    projects: Iterable[tuple[str, dict[str, object]]],
+    db: AsyncSession | None,
+) -> dict[str, str | None]:
+    """The caller's effective role per project: what require_project_role enforces."""
+    items = list(projects)
+    principal = getattr(getattr(request, "state", None), "user", None)
+    if not isinstance(principal, dict) and _auth_disabled():
+        principal = {"id": "default"}
+    if not isinstance(principal, dict):
+        return dict.fromkeys((pid for pid, _ in items), None)
+    try:
+        return {
+            pid: (await _effective_role(principal, project, db))[0]  # type: ignore[arg-type]
+            for pid, project in items
+        }
+    finally:
+        if db is not None and db.in_transaction():
             await db.rollback()
 
 
