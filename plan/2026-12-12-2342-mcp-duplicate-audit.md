@@ -65,7 +65,7 @@ Revert the merge commit. No data or schema changes.
 
 ## Deviations
 
-None yet.
+- The ratchet lines and the commit id are recorded in a second commit: the ratchet only gates committed files.
 
 ## Evidence
 
@@ -73,6 +73,9 @@ None yet.
 - 1: `env -u PYTHONPATH PYTHONPATH=apps/backend:apps/web-server /mnt/code/Source-home/GitHub/AIFactory/apps/backend/.venv/bin/python -m pytest -q -p no:cacheprovider tests/audit/test_task_action_audit.py tests/test_mcp_task_control.py` → 86 passed
 - 1: `ruff check apps/web-server/server/mcp_stdio/router.py tests/audit/test_task_action_audit.py` → All checks passed!
 - 1: `ruff format --check apps/web-server/server/mcp_stdio/router.py tests/audit/test_task_action_audit.py` → 2 files already formatted
+- 1: 57453e4d
+- 1: `scripts/cq_ratchet.py --base origin/dev` with ruff (standards/ruff.toml) → cq-ratchet (ruff): 1 changed file(s) checked against the strict ruff baseline (0 improved, 1 unchanged, 0 regressed)
+- 1: `scripts/cq_ratchet.py --tool mypy --base origin/dev` (standards/mypy.ini) → cq-ratchet (mypy): 1 changed file(s) checked against the mypy --strict baseline (0 improved, 1 unchanged, 0 regressed)
 - O1: tests/audit/test_task_action_audit.py
 - O2: tests/audit/test_task_action_audit.py
 
