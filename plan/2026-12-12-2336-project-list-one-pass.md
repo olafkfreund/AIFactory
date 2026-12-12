@@ -12,6 +12,8 @@ files:
   - apps/web-server/server/routes/projects.py
   - apps/web-server/tests/test_project_list_role.py
   - apps/web-server/tests/test_questions_mcp.py # its fixture stubs _team_grant; the list path now calls _team_grants
+  - apps/web-server/tests/test_tenancy.py # deviation: its list helper patched the name the route no longer calls
+  - apps/web-server/tests/test_project_authz_route_table.py # deviation: the guard table must know the new primitive
   - plan/2026-12-12-2336-project-list-one-pass.md
 dependencies: []
 ---
@@ -121,9 +123,21 @@ Revert the merge commit. No data or schema is touched.
 
 ## Deviations
 
-None yet.
+- Step 1: two existing tests named the function the list route used to call, so they could not pass unchanged as the plan expected. `test_tenancy.py` patched `server.routes.projects.accessible_project_ids`; its helper now patches `visible_project_roles` with every project as `owner` (the same "all visible" stub). `test_project_authz_route_table.py` lists the symbols that count as a project guard; `visible_project_roles` is added to `PROJECT_AUTHZ_PRIMITIVES` next to `accessible_project_ids`, which is now a filter over it. No assertion in either file changed.
+- Step 1: `apps/web-server/tests/test_project_tenant_check.py` cannot be collected on the backend venv (`Server.__init__() got an unexpected keyword argument 'on_list_tools'`, the venv's stale `mcp` package), so it ran on the web-server venv as in the #3905 plan. Every other file ran on the backend venv with `-o asyncio_mode=auto`.
+- Step 1: the team resolution of `_team_grants` lives in a private helper, `_resolved_teams`, and the row maps are built with `dict(rows.tuples().all())`: the strict ruff ratchet counted PLR0912, PLW2901 and C416 for the single-function form. The queries and the rules are the ones in the decisions; query 3 takes its org ids from the resolved projects.
+- Step 1: the new tests reach `_team_grant` and `_team_grants` as attributes of `project_authz` instead of importing the names, so the red run fails on the count (12 against 48) and not on an import error for the whole file.
 
 ## Evidence
+
+- 1: `pytest apps/web-server/tests/test_project_list_role.py apps/web-server/tests/test_user_grants_read.py apps/web-server/tests/test_tenancy.py apps/web-server/tests/test_projects_registry_api.py apps/web-server/tests/test_project_authz_route_table.py apps/web-server/tests/test_questions_mcp.py tests/test_mcp_stdio_list_projects.py` → 142 passed
+- 1: `pytest apps/web-server/tests/test_project_tenant_check.py` (web-server venv) → 22 passed
+- 1: `scripts/cq_ratchet.py --base origin/dev` (ruff) → 3 changed files, 0 regressed; (mypy) → 3 changed files, 0 regressed
+- 1: `ruff format --check` on the six changed Python files → already formatted
+- 1 red: `pytest apps/web-server/tests/test_project_list_role.py` (before the server change) → 3 failed, 7 passed: AssertionError: 12 grant reads for 2 projects, 48 for 8; AttributeError: module 'server.routes.project_authz' has no attribute '_team_grants' (twice)
+- O1: `pytest apps/web-server/tests/test_project_list_role.py` → 10 passed: test_grant_reads_do_not_grow_with_the_project_count sees the same count for 2 and 8 projects, at most 3
+- O2: `pytest apps/web-server/tests/test_project_list_role.py` → 10 passed: the seven existing cases unedited, the batch equals _team_grant for 12 principals over the shared world's projects and five hand-built ones, and two default teams hide only the project without a team
+- O3: `grep -rnw project_roles apps/web-server/server` → no match; mypy ratchet 0 regressed
 
 ## Review triage
 
@@ -131,6 +145,7 @@ None yet.
 - claude-plan r1 F1 [blocker] test_questions_mcp.py stubs _team_grant with a mock db and breaks on the batched path => fixed (plan)
 - claude-plan r1 F2 [blocker] the equivalence test does not reach the new branches or the anti-widening case => fixed (plan)
 - claude-plan r1 F3 [blocker] the corrupt-data rule must be stated as default-team resolution only, and tested with two default teams => fixed (plan)
+- claude-plan r1 F4 the spec's reason for rejecting the wrapper is wrong (the cost is a 500 turning into a 404 in require_project_role), and organizations.py:1182 has the same per-project loop => fixed (plan)
 - claude-plan r1 F5 O3's check should use grep -rnw project_roles => fixed (plan)
 - claude-plan r1 F6 attach the query listener to the test world's engine, not the global Engine class => fixed (plan)
 - claude-plan r1 F7 use the backend venv with -o asyncio_mode=auto for all test files => fixed (plan)
