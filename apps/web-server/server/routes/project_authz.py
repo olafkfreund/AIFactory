@@ -165,14 +165,14 @@ async def _resolved_teams(
             )
 
     resolved: dict[str, tuple[Any, Any, bool]] = {}
-    for project_id, (org_id, stored_team_id) in in_scope.items():
-        team_id = stored_team_id
-        if team_id is None:
-            ids = defaults.get(org_id, [])
-            team_id = ids[0] if len(ids) == 1 else None
-        team = teams.get(team_id) if team_id else None
-        if team is not None and team[0] == org_id:
-            resolved[project_id] = (org_id, team_id, team[1])
+    for project_id, (project_org, stored_team_id) in in_scope.items():
+        chosen: Any = stored_team_id
+        if chosen is None:
+            ids = defaults.get(project_org, [])
+            chosen = ids[0] if len(ids) == 1 else None
+        team = teams.get(chosen) if chosen else None
+        if team is not None and team[0] == project_org:
+            resolved[project_id] = (project_org, chosen, team[1])
     return resolved
 
 

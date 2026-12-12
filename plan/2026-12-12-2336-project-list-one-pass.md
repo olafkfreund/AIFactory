@@ -14,6 +14,7 @@ files:
   - apps/web-server/tests/test_questions_mcp.py # its fixture stubs _team_grant; the list path now calls _team_grants
   - apps/web-server/tests/test_tenancy.py # deviation: its list helper patched the name the route no longer calls
   - apps/web-server/tests/test_project_authz_route_table.py # deviation: the guard table must know the new primitive
+  - tests/test_mcp_stdio_task_access.py # deviation: its fake sessions answer only _team_grant's single-row queries
   - plan/2026-12-12-2336-project-list-one-pass.md
 dependencies: []
 ---
@@ -128,6 +129,8 @@ Revert the merge commit. No data or schema is touched.
 - Step 1: the team resolution of `_team_grants` lives in a private helper, `_resolved_teams`, and the row maps are built with `dict(rows.tuples().all())`: the strict ruff ratchet counted PLR0912, PLW2901 and C416 for the single-function form. The queries and the rules are the ones in the decisions; query 3 takes its org ids from the resolved projects.
 - Step 1: the new tests reach `_team_grant` and `_team_grants` as attributes of `project_authz` instead of importing the names, so the red run fails on the count (12 against 48) and not on an import error for the whole file.
 - Step 1 (diff review N1): the count test asserts `0 < many <= 3` instead of `many <= 3`, so a listener that misses the engine cannot pass with zero reads.
+- Step 1 (CI, after the first push): three tests in `tests/test_mcp_stdio_task_access.py` failed with `TypeError: 'FakeResult' object is not iterable`, in the backend job and in both postgres P1 jobs (which rerun the suite). Their fake sessions return one scalar per query, which is what `_team_grant` reads; the batched read iterates rows. An autouse fixture in that file now resolves `_team_grants` through `_team_grant` per project, the same stand-in `test_questions_mcp.py` uses, so those tests keep checking the list filtering against their fakes. The batched read itself is tested on a real database in `test_project_list_role.py`. This file was outside the focused set the plan ran locally.
+- Step 1 (CI): the mypy ratchet in CI counted 8 errors for `project_authz.py` against 7 on the base, where the local ratchet run reported no regression. The extra error was a reused loop variable in `_resolved_teams` (`team_id`, typed `str` by the teams query, then assigned `Any | None`). The second loop now uses its own names; a direct `mypy --strict` run on the file shows 7 errors.
 
 ## Evidence
 
@@ -135,6 +138,8 @@ Revert the merge commit. No data or schema is touched.
 - 1: `pytest -o asyncio_mode=auto apps/web-server/tests/test_project_tenant_check.py` (web-server venv) → 22 passed
 - 1: `scripts/cq_ratchet.py --base origin/dev` (ruff) → 3 changed files, 0 regressed; (mypy) → 3 changed files, 0 regressed
 - 1: `ruff format --check` on the six changed Python files → already formatted
+- 1: `pytest tests/test_mcp_stdio_task_access.py apps/web-server/tests/test_project_list_role.py apps/web-server/tests/test_questions_mcp.py` (after the CI fix) → 40 passed
+- 1: `mypy --strict --config-file standards/mypy.ini apps/web-server/server/routes/project_authz.py` (after the CI fix) → 7 errors, the base count
 - 1 red: `pytest apps/web-server/tests/test_project_list_role.py` (before the server change) → 3 failed, 7 passed: AssertionError: 12 grant reads for 2 projects, 48 for 8; AttributeError: module 'server.routes.project_authz' has no attribute '_team_grants' (twice)
 - O1: `pytest apps/web-server/tests/test_project_list_role.py` → 10 passed: test_grant_reads_do_not_grow_with_the_project_count sees the same count for 2 and 8 projects, at most 3
 - O2: `pytest apps/web-server/tests/test_project_list_role.py` → 10 passed: the seven existing cases unedited, the batch equals _team_grant for 12 principals over the shared world's projects and five hand-built ones, and two default teams hide only the project without a team
