@@ -1,5 +1,5 @@
 ---
-status: approved
+status: draft
 issue: 2183
 spec: spec/2026-12-05-2183-authz-guard-registry.md
 coders:
@@ -336,6 +336,12 @@ Baseline on `dev` (34e19b4b), run by the designer on 2026-12-05 with the main cl
    - (a) A guard registry entry names the path parameters its guard authorizes: project guards name `project_id` (and `slug` where used); task guards name `task_id` and `spec_id`. The walker credits a dependency guard on a route only when the route's path has one of the parameters that guard authorizes. Otherwise the route needs `@guarded_by` or an allowlist entry. Add negative tests: a project guard as a dependency on a route whose only path parameter is `task_id` is not credited, and a task guard on a `project_id` route is not credited.
    - (b) Each public allowlist entry for an OAuth or email callback route states, in its reason, how the request is bound to the caller (the state parameter and the function that checks it). A test asserts that every callback allowlist reason names that function.
    - (c) Record red and green runs for (a) and (b) under `## Evidence`, plus the walker's intermediate route-gate counts before and after.
+   - (d) Query and body parameters (amendment 2026-12-12, after step 7 left 14 routes unguarded).
+     - A dependency guard is also credited when the route has no path parameter that the guard authorizes, provided the dependency itself reads one of its authorized names as a query or body parameter. The walker checks this from the dependency's FastAPI dependant, not from source text.
+     - A route whose path has a parameter the guard does not authorize still gets no credit. For example, a project guard reading query `project_id` on a `/tasks/{task_id}` route is not credited.
+     - Add a negative test for that case, and a positive test for a body-bound `project_id` on a pathless route.
+     - The 14 routes (two create-and-run, two worktree-open, five GitHub, five Git) must pass without allowlist entries.
+   - (e) Fix the ratchet's `TID252` (relative import) in `apps/web-server/server/rmux/bridge.py`, a file this plan already lists.
    → verify by `## Tests` all green.
    Deps: 6
    Traps: tests only, plus registry metadata in `project_authz.py`; no change to run-time authorization.
@@ -390,7 +396,22 @@ Regression and verification evidence from the worktree root:
 - `apps/backend/.venv/bin/ruff check --config standards/ruff.toml apps/web-server/tests/test_project_authz_route_table.py --output-format concise` exited 0 with zero violations.
 - `apps/backend/.venv/bin/ruff format --check apps/web-server/tests/test_project_authz_route_table.py` exited 0 with 1 file already formatted.
 
+Step 7 registers parameter names where the dependencies are defined, including
+`require_acw_access` (`task_id`, `project_id`), `project_github_token`
+(`projectId`) and `_pod_auth` (`run_id`). The checker classes name only the
+parameters their implementations read. Routes that resolve a slug or spec ID
+continue to use their existing handler declarations. The literal path-match
+rule leaves 14 query/body-scoped routes without gate credit. Their FastAPI
+dependencies are already present. No exemption was added for them.
+
 ## Evidence
+
+- 6: After resolving all five conflicts, the step 6 walker classified 389 unique method/path pairs: 167 dependency, 58 declaration, 164 allowlist, 0 unguarded and 0 missing required dependency.
+- 7 red: `pytest apps/web-server/tests/test_project_authz_route_table.py -q -o asyncio_mode=auto -k 'dependency_must_authorize or callback_reasons'` → 4 failed, 77 deselected. Both crossed project/task checkers and a pathless project checker were credited; the OIDC reason omitted its state checker.
+- 7: Same focused command after the change → 4 passed, 77 deselected. The callback test checks all three allowlisted callbacks.
+- 7: Final walker counts for the same 389 pairs: 153 dependency, 58 declaration, 164 allowlist, 14 unguarded and 0 missing required dependency. The route-table suite returned 1 failed, 80 passed. The failures of gate coverage are the two create-and-run routes, the two worktree open routes, five GitHub routes (auto-detect, persist-token, detect-repo, remote, fork-info) and five Git routes (branches, current-branch, main-branch, status, init).
+- 7: The four registry/WebSocket/token/MCP files passed (27 tests), as did both containment files (27 tests). The specified backend interpreter has MCP 1.30.0 and cannot collect the two MCP-importing suites directly (`Server.__init__() got an unexpected keyword argument 'on_list_tools'`). The route-table and related results used that interpreter with PYTHONPATH unset and the cached lockfile version of MCP (2.2.0) first on sys.path.
+- 7: Ruff check and format check passed on 36 Python files against origin/dev. Both source-inspection/legacy-marker searches returned no matches. The listed ratchet command requires additional arguments in the merged version; with `--base origin/dev --ruff <venv>/bin/ruff --paths 'apps/web-server/*.py'` it reported 24 unchanged and one regression in `rmux/bridge.py` (TID252, 8 → 9). Steps 6 and 7 did not edit that module.
 
 - Steps 2-4 committed together (no xfail). Step 2 red line was observed by the earlier team run; not re-captured after the pause.
 - Final: route-table test `75 passed`; registry/ws/token/mcp tests `27 passed`; containment tests `27 passed`; ruff check/format clean on changed files.
