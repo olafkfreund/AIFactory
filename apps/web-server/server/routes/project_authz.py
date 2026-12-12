@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+import logging
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 from fastapi import Depends, HTTPException, Request
 from sqlalchemy import select
@@ -22,6 +23,8 @@ from server.tenancy import (
 )
 from server.utils.roles import ROLE_LEVELS
 
+logger = logging.getLogger(__name__)
+
 __all__ = [
     "ProjectAccessChecker",
     "require_project_access",
@@ -29,7 +32,7 @@ __all__ = [
     "authorize_project_for_user",
     "require_project_role",
     "accessible_project_ids",
-    "project_roles",
+    "visible_project_roles",
     "scope_ceiling",
 ]
 
@@ -86,6 +89,7 @@ def is_service_principal(user: dict | None) -> bool:
 async def _team_grant(
     principal: dict[str, object], project: dict[str, object], db: AsyncSession
 ) -> tuple[str | None, str | None]:
+    # Keep in step with _team_grants, the batched form the lists use.
     org_id = project.get("org_id")
     if not org_id or (principal.get("org_id") and principal["org_id"] != org_id):
         return None, None
@@ -136,6 +140,106 @@ async def _team_grant(
             )
         ).scalar_one_or_none()
     return role, team_id
+
+
+async def _resolved_teams(
+    in_scope: dict[str, tuple[Any, Any]], db: AsyncSession
+) -> dict[str, tuple[Any, Any, bool]]:
+    """(org_id, team_id, team is default) per project, from one teams query."""
+    org_ids = {org_id for org_id, _ in in_scope.values()}
+    teams: dict[Any, tuple[Any, bool]] = {}
+    defaults: dict[Any, list[Any]] = {}
+    rows = await db.execute(
+        select(Team.id, Team.org_id, Team.is_default).where(Team.org_id.in_(org_ids))
+    )
+    for team_id, org_id, is_default in rows:
+        teams[team_id] = (org_id, bool(is_default))
+        if is_default:
+            defaults.setdefault(org_id, []).append(team_id)
+    for org_id, ids in defaults.items():
+        if len(ids) > 1:
+            logger.warning(
+                "org %s has %d default teams; its projects without a team get no grant",
+                org_id,
+                len(ids),
+            )
+
+    resolved: dict[str, tuple[Any, Any, bool]] = {}
+    for project_id, (org_id, stored_team_id) in in_scope.items():
+        team_id = stored_team_id
+        if team_id is None:
+            ids = defaults.get(org_id, [])
+            team_id = ids[0] if len(ids) == 1 else None
+        team = teams.get(team_id) if team_id else None
+        if team is not None and team[0] == org_id:
+            resolved[project_id] = (org_id, team_id, team[1])
+    return resolved
+
+
+async def _team_grants(
+    principal: dict[str, object],
+    projects: dict[str, dict[str, object]],
+    db: AsyncSession,
+) -> dict[str, tuple[str | None, str | None]]:
+    """_team_grant for many projects in at most three queries (#2336).
+
+    Keep in step with _team_grant. One intended difference: an org with more
+    than one default team gives a project without a team_id no grant here,
+    where _team_grant raises.
+    """
+    grants: dict[str, tuple[str | None, str | None]] = dict.fromkeys(
+        projects, (None, None)
+    )
+    bound = principal.get("org_id")
+    in_scope: dict[str, tuple[Any, Any]] = {}
+    for project_id, project in projects.items():
+        org_id = project.get("org_id")
+        if org_id and not (bound and bound != org_id):
+            in_scope[project_id] = (org_id, project.get("team_id"))
+    if not in_scope:
+        return grants
+
+    resolved = await _resolved_teams(in_scope, db)
+    user_id = principal.get("id")
+    memberships: dict[Any, Any] = {}
+    org_roles: dict[Any, Any] = {}
+    if user_id and resolved:
+        team_ids = {team_id for _, team_id, _ in resolved.values()}
+        rows = await db.execute(
+            select(TeamMembership.team_id, TeamMembership.role).where(
+                TeamMembership.user_id == user_id,
+                TeamMembership.team_id.in_(team_ids),
+            )
+        )
+        memberships = dict(rows.tuples().all())
+        if any(
+            default_team and memberships.get(team_id) is None
+            for _, team_id, default_team in resolved.values()
+        ):
+            org_ids = {org_id for org_id, _, _ in resolved.values()}
+            rows = await db.execute(
+                select(OrgMember.org_id, OrgMember.role).where(
+                    OrgMember.user_id == user_id, OrgMember.org_id.in_(org_ids)
+                )
+            )
+            org_roles = dict(rows.tuples().all())
+
+    service_admin = (
+        principal.get("scoped_service")
+        # a key without a project scope (a registry service key) gets no role
+        and scope_ceiling(principal.get("scopes")) is not None
+    )
+    for project_id, (org_id, team_id, default_team) in resolved.items():
+        if service_admin and bound == org_id and default_team:
+            grants[project_id] = ("admin", team_id)
+        elif not user_id:
+            grants[project_id] = (None, team_id)
+        else:
+            role = memberships.get(team_id)
+            if role is None and default_team:
+                role = org_roles.get(org_id)
+            grants[project_id] = (role, team_id)
+    return grants
 
 
 async def _effective_role(
@@ -266,10 +370,9 @@ async def authorize_host_path(
     return org_id
 
 
-async def accessible_project_ids(
-    request: Request, db: AsyncSession, minimum_role: str = "viewer"
-) -> set[str]:
-    """Registered projects visible to the caller at the requested role."""
+async def visible_project_roles(request: Request, db: AsyncSession) -> dict[str, str]:
+    """Registered projects the caller may see, each with the role
+    require_project_role enforces, from one batched grant read (#2336)."""
     principal = getattr(request.state, "user", None)
     projects = await project_registry.aload_projects()
     tenant = current_request_tenant()
@@ -282,52 +385,36 @@ async def accessible_project_ids(
     if not isinstance(principal, dict) and _auth_disabled():
         principal = {"id": "default"}
     if not isinstance(principal, dict):
-        return set()
+        return {}
     if _auth_disabled() or (
         principal.get("is_legacy_shared_token")
         and get_settings().LEGACY_SHARED_TOKEN_FULL_ACCESS
     ):
-        return set(projects)
+        return dict.fromkeys(projects, "owner")
     if principal.get("is_legacy_shared_token"):
-        return set()
+        return {}
     ceiling = scope_ceiling(principal.get("scopes"))
-    if ceiling is None or ROLE_LEVELS[ceiling] < ROLE_LEVELS[minimum_role]:
-        return set()
-    visible = set()
+    if ceiling is None:
+        return {}
     try:
-        for project_id, project in projects.items():
-            role, _ = await _team_grant(principal, project, db)
-            if (
-                role is not None
-                and ROLE_LEVELS.get(role, -1) >= ROLE_LEVELS[minimum_role]
-            ):
-                visible.add(project_id)
-        return visible
+        grants = await _team_grants(principal, projects, db)
+        return {
+            project_id: min((role, ceiling), key=lambda r: ROLE_LEVELS[r])
+            for project_id, (role, _) in grants.items()
+            if role in ROLE_LEVELS
+        }
     finally:
         if db.in_transaction():
             await db.rollback()
 
 
-async def project_roles(
-    request: Request,
-    projects: Iterable[tuple[str, dict[str, object]]],
-    db: AsyncSession | None,
-) -> dict[str, str | None]:
-    """The caller's effective role per project: what require_project_role enforces."""
-    items = list(projects)
-    principal = getattr(getattr(request, "state", None), "user", None)
-    if not isinstance(principal, dict) and _auth_disabled():
-        principal = {"id": "default"}
-    if not isinstance(principal, dict):
-        return dict.fromkeys((pid for pid, _ in items), None)
-    try:
-        return {
-            pid: (await _effective_role(principal, project, db))[0]  # type: ignore[arg-type]
-            for pid, project in items
-        }
-    finally:
-        if db is not None and db.in_transaction():
-            await db.rollback()
+async def accessible_project_ids(
+    request: Request, db: AsyncSession, minimum_role: str = "viewer"
+) -> set[str]:
+    """Registered projects visible to the caller at the requested role."""
+    floor = ROLE_LEVELS[minimum_role]
+    roles = await visible_project_roles(request, db)
+    return {pid for pid, role in roles.items() if ROLE_LEVELS[role] >= floor}
 
 
 async def _audit_authz_denial(

@@ -66,6 +66,16 @@ async def question_proxy(
         return ("viewer" if principal["id"] == "viewer" else "member"), None
 
     monkeypatch.setattr(project_authz, "_team_grant", team_grant)
+
+    async def team_grants(
+        principal: dict[str, object], listed: dict[str, dict[str, object]], _db: object
+    ) -> dict[str, tuple[str | None, None]]:
+        return {
+            pid: await team_grant(principal, project, _db)
+            for pid, project in listed.items()
+        }
+
+    monkeypatch.setattr(project_authz, "_team_grants", team_grants)
     keys = {
         token: AuthenticatedKey(
             "test-key", frozenset(scopes), user, org_id=org, raw_token=token
