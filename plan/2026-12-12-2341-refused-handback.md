@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 2341
 spec: spec/2026-12-12-2341-refused-handback.md
 tiers:
