@@ -22,6 +22,7 @@ we don't want this layer's tests to depend on the DB hash-chain code.
 from __future__ import annotations
 
 import asyncio
+from pathlib import Path
 from unittest.mock import AsyncMock
 
 import pytest
@@ -30,6 +31,7 @@ from fastapi.testclient import TestClient
 from server.rmux.bridge import router
 from server.rmux.session import SessionRegistry, configure, reset_for_tests
 from server.rmux.wrapper import RmuxWrapper
+from server.tenancy import RequestTenantMiddleware
 
 # ---------------------------------------------------------------------------
 # Fixtures
@@ -67,7 +69,11 @@ def app_with_bridge(tmp_path) -> tuple[FastAPI, SessionRegistry]:
     # the rmux acceptance job runs).
     @app.middleware("http")
     async def _set_service_user(request, call_next):
-        request.state.user = {"id": "default", "role": "admin", "is_service": True}
+        request.state.user = {
+            "id": "default",
+            "role": "admin",
+            "is_service": request.headers.get("Authorization") != "Bearer member",
+        }
         return await call_next(request)
 
     app.include_router(router)
@@ -82,6 +88,52 @@ def app_with_bridge(tmp_path) -> tuple[FastAPI, SessionRegistry]:
     app.dependency_overrides[get_db] = _no_op_db
 
     return app, registry
+
+
+@pytest.mark.parametrize("multi_tenant", [True, False])
+@pytest.mark.parametrize("passive", [True, False])
+def test_projectless_attach_requires_creator_tenant(
+    app_with_bridge: tuple[FastAPI, SessionRegistry],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    multi_tenant: bool,
+    passive: bool,
+) -> None:
+    monkeypatch.setenv("AIFACTORY_MULTI_TENANT", "1" if multi_tenant else "0")
+    monkeypatch.setattr("server.rmux.bridge._auth_disabled", lambda: False)
+    app, registry = app_with_bridge
+    app.add_middleware(RequestTenantMiddleware)
+
+    @app.post("/test-console/{spec_id}")
+    async def create(spec_id: str) -> None:
+        if passive:
+            await registry.create_passive_for_task(spec_id)
+        else:
+            await registry.create_for_task(spec_id, tmp_path, "true")
+
+    def attach(client: TestClient, spec_id: str, tenant: str, actor: str = "console"):
+        return client.post(
+            f"/api/tasks/{spec_id}/agent-console/attach",
+            headers={"X-Tenant-Id": tenant, "Authorization": f"Bearer {actor}"},
+            json={"connection_id": "test-connection"},
+        )
+
+    with TestClient(app) as client:
+        for spec_id in ("creator", "other"):
+            created = client.post(
+                f"/test-console/{spec_id}", headers={"X-Tenant-Id": "A"}
+            )
+            assert created.status_code == 200
+        wrong_member = attach(client, "other", "B", "member")
+        wrong_service = attach(client, "other", "B")
+        creator = attach(client, "creator", "A")
+
+    assert wrong_member.status_code == 403
+    assert wrong_service.status_code == (403 if multi_tenant else 200)
+    assert creator.status_code == 200
+    state = registry.get_state("creator")
+    assert state is not None
+    assert state.tenant_id == ("A" if multi_tenant else None)
 
 
 @pytest.fixture

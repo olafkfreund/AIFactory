@@ -18,7 +18,7 @@ from server.project_registry import aload_projects
 from server.routes.project_authz import (
     authorize_project_for_user,
     guarded_by,
-    project_guard,
+    project_guard_for,
 )
 from server.services import project_settings_store
 from server.services.agent_service import get_agent_service
@@ -162,7 +162,7 @@ async def stop(
 
 
 # run-token guard: the run row binds the project
-@project_guard
+@project_guard_for("run_id")
 async def _pod_auth(
     run_id: str,
     request: Request,

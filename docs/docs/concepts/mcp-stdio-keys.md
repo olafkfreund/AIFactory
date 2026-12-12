@@ -61,6 +61,10 @@ export AIFACTORY_MCP_KEY="acw_..."  # paste the value once
 
 For persistent use, drop it in `~/.aifactory/.mcp-key` (`chmod 600`).
 
+On a multi-tenant server, also set `AIFACTORY_TENANT` to your tenant; without
+it the client acts in the default tenant and other tenants' projects answer
+`404`.
+
 ## What gets recorded
 
 Every call carries the bearer token. The web-server's audit log
@@ -80,6 +84,30 @@ key returns 401 and the user sees:
 If the user's key was simply *under-scoped* (they tried to merge a PR
 with an `mcp:read`-only key), the proxy returns 403 with the missing
 scope name so they know which scope to add when re-minting.
+
+## Service keys (for CFactory)
+
+A **service key** is a different kind of key: it belongs to the
+organization, not to a person, and it can only read. CFactory uses one to
+read your project registry (`registry:read`) and, with project
+authorization on, people's project roles (`grants:read`).
+
+Create one in **Settings → API keys → Service keys** (org admins only):
+give it a name, tick the scopes it needs and an expiry (1-365 days). The
+key is shown once; copy it into CFactory's `CFACTORY_AIFACTORY_REGISTRY`
+or `CFACTORY_AIFACTORY_GRANTS` setting. The list shows only a preview;
+revoke a key there when CFactory no longer needs it. Service keys are
+refused by the MCP endpoints and by every API route except those two reads.
+
+## Project repositories
+
+A project can hold several repositories. Manage them in **Project
+settings → Repositories**: add one by URL, choose its role (service, lib,
+docs, infra), set the primary, change its default branch, or pick the
+provider of a row marked `unresolved`. Changes apply at once (there is no
+Save button on this tab) and need a project admin. A repository claimed by
+another project in the organization shows as `conflict`. CFactory reads
+these repositories through the registry to target cards at them.
 
 ## Architecture
 

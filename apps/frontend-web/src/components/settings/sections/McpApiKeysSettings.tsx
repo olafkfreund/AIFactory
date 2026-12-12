@@ -29,6 +29,7 @@ import { Button } from '../../ui/button';
 import { Input } from '../../ui/input';
 import { Label } from '../../ui/label';
 import { SettingsSection } from '../SettingsSection';
+import { ServiceKeysSettings } from './ServiceKeysSettings';
 import {
   AlertDialog,
   AlertDialogAction,
@@ -529,6 +530,7 @@ export function McpApiKeysSettings() {
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
+      <ServiceKeysSettings orgId={orgId} />
     </SettingsSection>
   );
 }

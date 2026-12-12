@@ -12,7 +12,7 @@ from server.database.engine import get_db
 from server.project_registry import load_projects
 from server.routes.project_authz import (
     authorize_host_path,
-    project_guard,
+    project_guard_for,
     require_project_access,
     resolve_owner_org_id,
 )
@@ -20,7 +20,7 @@ from server.services import github_app
 from server.specpath import browse_roots, within_roots
 
 
-@project_guard
+@project_guard_for("projectId")
 async def project_github_token(request: Request) -> AsyncIterator[None]:
     """Bind the token of the org that owns the request's project; no-op without the map.
 

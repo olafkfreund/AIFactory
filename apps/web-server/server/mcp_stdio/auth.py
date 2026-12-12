@@ -209,4 +209,4 @@ def require_acw_access(
         await authorize_project_for_user(principal, project_id, db, minimum_role)
         return key
 
-    return project_guard(_check)
+    return project_guard(_check, path_params=("project_id", "task_id"))

@@ -30,6 +30,7 @@ from server.routes.project_authz import (
     authorize_host_path,
     guarded_by,
     project_guard,
+    project_guard_for,
     require_project_access,
     resolve_owner_org_id,
 )
@@ -147,7 +148,7 @@ async def _github_persist_token_admin(request: Request) -> None:
             await _authorize_github_project_id(request, body["projectId"], "admin")
 
 
-@project_guard
+@project_guard_for("path")
 async def _github_detect_repo_viewer(request: Request, path: str = Query(...)) -> None:
     await _authorize_github_path(request, path, "viewer")
 
@@ -160,7 +161,7 @@ async def _github_remote_admin(request: Request) -> None:
             await _authorize_github_path(request, body["projectPath"], "member")
 
 
-@project_guard
+@project_guard_for("project_path")
 async def _github_fork_info_viewer(
     request: Request, project_path: str = Query(...)
 ) -> None:

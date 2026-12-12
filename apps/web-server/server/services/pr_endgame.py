@@ -941,6 +941,19 @@ def mark_pr_ready(
     return view.ok and view.out.strip() == "false"
 
 
+def mark_pr_draft(
+    owner: str, repo: str, pr: int, *, runner: Runner = _default_runner
+) -> bool:
+    """Convert a PR back to draft (#2178). Never raises: a failure is False."""
+    try:
+        return runner(
+            ["gh", "pr", "ready", str(pr), "--repo", f"{owner}/{repo}", "--undo"],
+            None,
+        ).ok
+    except Exception:  # noqa: BLE001 - the caller must still label needs-human
+        return False
+
+
 def _parse_pr_number(text: str) -> int | None:
     """Pull a PR number out of a gh URL like .../pull/123 (create or 'already exists')."""
     import re
@@ -2321,16 +2334,24 @@ async def _finish_adopted_pr(  # noqa: PLR0913 - one bounded watcher
         if head and verified:
             if head != await asyncio.to_thread(_pr_head, owner, repo, pr, runner):
                 continue
-            # shortcut: head may change after this read; use a conditional API when available.
+            # shortcut: GitHub cannot flip on an expected head, so a head change is only
+            # detected after the flip (the PR is briefly ready); use a conditional API
+            # when one exists.
             ready = await asyncio.to_thread(
                 mark_pr_ready, owner, repo, pr, runner=runner
             )
-            if ready:
+            if not ready:
+                break
+            if head == await asyncio.to_thread(_pr_head, owner, repo, pr, runner):
                 await _adopted_issue_label(
                     spec_dir, project_id, f"{owner}/{repo}", "factory:done"
                 )
                 return {"pr": pr, "ready": True, "merged": False}
-            break
+            # The head moved during the flip: back to draft, then verify the new head.
+            if not await asyncio.to_thread(
+                mark_pr_draft, owner, repo, pr, runner=runner
+            ):
+                break
         await asyncio.sleep(_POLL_INTERVAL_SECONDS)
     await _adopted_issue_label(
         spec_dir, project_id, f"{owner}/{repo}", "factory:needs-human"

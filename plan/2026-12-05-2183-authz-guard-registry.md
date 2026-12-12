@@ -404,6 +404,13 @@ continue to use their existing handler declarations. The literal path-match
 rule leaves 14 query/body-scoped routes without gate credit. Their FastAPI
 dependencies are already present. No exemption was added for them.
 
+Step 7(d) remains incomplete for eight routes. Their guards read the raw
+FastAPI Request. The guard dependants expose the injected request but have no
+query or body field for the authorized name. Endpoint input metadata alone
+cannot establish which field the guard reads. Giving these guards explicit
+FastAPI parameter bindings would go beyond the approved tests and registry
+metadata change.
+
 ## Evidence
 
 - 6: After resolving all five conflicts, the step 6 walker classified 389 unique method/path pairs: 167 dependency, 58 declaration, 164 allowlist, 0 unguarded and 0 missing required dependency.
@@ -415,6 +422,11 @@ dependencies are already present. No exemption was added for them.
 
 - Steps 2-4 committed together (no xfail). Step 2 red line was observed by the earlier team run; not re-captured after the pause.
 - Final: route-table test `75 passed`; registry/ws/token/mcp tests `27 passed`; containment tests `27 passed`; ruff check/format clean on changed files.
+
+- 7(d) red: `pytest apps/web-server/tests/test_project_authz_route_table.py -q -o asyncio_mode=auto -k 'query_project_guard or body_project_guard'` → 1 failed (pathless body guard), 1 passed (query project guard on task path), 81 deselected.
+- 7(d): The same focused run after checking the guard dependant’s query and body fields → 2 passed, 81 deselected. The full route-table suite returned 82 passed, 1 failed. Of 389 unique method/path pairs, 159 have dependency credit, 58 declaration credit, 164 allowlist entries and 8 no credit. Zero required path dependencies are missing. The six newly credited routes are Git branches, current-branch, main-branch, status and GitHub detect-repo and fork-info. The eight remaining are both create-and-run, both worktree-open, Git init and GitHub auto-detect, persist-token and remote.
+- 7(d–e): The four registry/WebSocket/token/MCP suites passed all 27 tests. Both containment suites passed all 27 tests. Runs used the specified backend interpreter with PYTHONPATH unset and the cached lockfile MCP 2.2.0 first on sys.path. Both legacy-marker searches returned zero matches.
+- 7(e): Ruff check and format check passed on all 36 Python paths in the diff against origin/dev. `scripts/cq_ratchet.py --config standards/ruff.toml --base origin/dev --ruff <venv>/bin/ruff --paths 'apps/web-server/*.py'` → 25 files checked, 1 improved, 24 unchanged, 0 regressed.
 
 ## Review triage
 

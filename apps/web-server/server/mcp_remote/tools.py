@@ -57,6 +57,7 @@ from server.routes.project_authz import (
     accessible_project_ids,
     authorize_project_for_user,
 )
+from server.tenancy import TENANT_HEADER, current_request_tenant
 
 from .auth import (
     MCP_READ_SCOPE,
@@ -167,6 +168,9 @@ async def _call_internal(
     headers = dict(kwargs.pop("headers", {}) or {})
     headers["Authorization"] = f"Bearer {key.raw_token}"
     headers["X-MCP-Key-Id"] = key.key_id
+    tenant = current_request_tenant()
+    if tenant is not None:
+        headers[TENANT_HEADER] = tenant
 
     base = _loopback_url()
     async with httpx.AsyncClient(base_url=base, timeout=30.0) as client:

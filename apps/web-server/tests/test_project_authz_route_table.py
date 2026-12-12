@@ -9,7 +9,8 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
-from fastapi import Depends, FastAPI, HTTPException, Request, WebSocket
+from fastapi import Body, Depends, FastAPI, HTTPException, Request, WebSocket
+from fastapi.dependencies.models import Dependant
 from fastapi.routing import APIRoute, APIWebSocketRoute
 from fastapi.testclient import TestClient
 from server.database.engine import get_db
@@ -27,7 +28,6 @@ from server.mcp_remote.server import router as mcp_remote_router
 from server.mcp_stdio.router import investigation_router
 from server.rmux import console_router
 from server.routes import context, copilot_mcp, github, investigations, project_authz
-from server.routes.project_github import project_github_token
 from server.utils.roles import ROLE_LEVELS
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
@@ -45,11 +45,19 @@ _NON_PROJECT_GROUPS: dict[str, tuple[tuple[str, str], ...]] = {
         ("GET", "/api/mcp-remote/sse"),
         ("POST", "/api/mcp-remote/messages/"),
     ),
+    "authorize_access_token checks the state parameter against the initiating OIDC session": (
+        ("GET", "/api/auth/oidc/callback"),
+    ),
+    "gmail_oauth_callback consumes one-time state to identify the initiating user": (
+        ("GET", "/api/email/auth/gmail/callback"),
+    ),
+    "outlook_oauth_callback consumes one-time state to identify the initiating user": (
+        ("GET", "/api/email/auth/outlook/callback"),
+    ),
     "public or pre-login: served without a session (login, refresh, health, metrics)": (
         ("GET", "/"),
         ("GET", "/.well-known/agent-skills/index.json"),
         ("GET", "/api/auth/identity-providers"),
-        ("GET", "/api/auth/oidc/callback"),
         ("GET", "/api/auth/oidc/enabled"),
         ("GET", "/api/auth/oidc/login"),
         ("GET", "/api/health"),
@@ -68,9 +76,7 @@ _NON_PROJECT_GROUPS: dict[str, tuple[tuple[str, str], ...]] = {
         ("DELETE", "/api/llm-endpoints/{endpoint_id}"),
         ("GET", "/api/auth/me"),
         ("GET", "/api/email/accounts"),
-        ("GET", "/api/email/auth/gmail/callback"),
         ("GET", "/api/email/auth/gmail/start"),
-        ("GET", "/api/email/auth/outlook/callback"),
         ("GET", "/api/email/auth/outlook/start"),
         ("GET", "/api/keys"),
         ("GET", "/api/llm-endpoints"),
@@ -95,12 +101,20 @@ _NON_PROJECT_GROUPS: dict[str, tuple[tuple[str, str], ...]] = {
         ("GET", "/api/orgs"),
         ("GET", "/api/orgs/{org_id}"),
         ("GET", "/api/orgs/{org_id}/audit"),
+        ("GET", "/api/orgs/{org_id}/registry/conflicts"),
+        ("POST", "/api/orgs/{org_id}/service-keys"),
+        ("GET", "/api/orgs/{org_id}/service-keys"),
+        ("DELETE", "/api/orgs/{org_id}/service-keys/{key_id}"),
         ("GET", "/api/orgs/{org_id}/members"),
         ("POST", "/api/git-credentials"),
         ("POST", "/api/orgs"),
         ("POST", "/api/orgs/{org_id}/members/invite"),
         ("PUT", "/api/orgs/{org_id}"),
         ("PUT", "/api/orgs/{org_id}/members/{user_id}"),
+    ),
+    "org registry and grant lookup require a service key for the requested org": (
+        ("GET", "/api/orgs/{org_id}/registry"),
+        ("POST", "/api/orgs/{org_id}/grants"),
     ),
     "erases one user's personal data; requires a user; names no project": (
         ("POST", "/api/users/{user_id}/gdpr-erasure"),
@@ -230,27 +244,22 @@ _PROJECT_PARAMS = ("{project_id}", "{projectId}", "{task_id}")
 
 
 def _dependency_guard(route: APIRoute | APIWebSocketRoute) -> bool:
-    needs_path_guard = _needs_dependency_guard(route)
+    path_params = route.param_convertors.keys()
 
-    def walk(dependant: object) -> bool:
-        return any(
-            (
-                # FastAPI invokes the constructor when passed a class.
-                not isinstance(dep.call, type)
-                and project_authz.is_project_guard(dep.call)
-                # Checks a project only when the request names one; the
-                # path parameter is the only place that is guaranteed.
-                and (
-                    dep.call is not project_github_token or "{projectId}" in route.path
-                )
-                # Auto-detect reads only the query parameter.
-                and not (
-                    needs_path_guard and dep.call is github._github_auto_detect_admin
-                )
-            )
-            or walk(dep)
-            for dep in getattr(dependant, "dependencies", ())
-        )
+    def walk(dependant: Dependant) -> bool:
+        for dep in dependant.dependencies:
+            authorized = project_authz.dependency_guard_params(dep.call)
+            if path_params:
+                if authorized & path_params:
+                    return True
+            elif any(
+                field.alias in authorized
+                for field in (*dep.query_params, *dep.body_params)
+            ):
+                return True
+            if walk(dep):
+                return True
+        return False
 
     return walk(route.dependant)
 
@@ -333,15 +342,78 @@ def test_declared_and_dependency_guards_are_guarded() -> None:
     async def declared():
         return {}
 
-    @app.get("/y", dependencies=[Depends(project_authz.require_project_access())])
+    @app.get(
+        "/y/{project_id}",
+        dependencies=[Depends(project_authz.require_project_access())],
+    )
     async def dependent():
         return {}
 
     try:
         assert _route_is_guarded(_route_for(app, "/x"))
-        assert _dependency_guard(_route_for(app, "/y"))
+        assert _dependency_guard(_route_for(app, "/y/{project_id}"))
     finally:
         project_authz.ENDPOINT_GUARDS.pop(declared, None)
+
+
+@pytest.mark.parametrize(
+    ("path", "guard"),
+    [
+        ("/tasks/{task_id}", project_authz.require_project_access()),
+        ("/projects/{project_id}", project_authz.require_task_access()),
+        ("/unscoped", project_authz.require_project_access()),
+    ],
+)
+def test_dependency_must_authorize_route_parameter(path, guard) -> None:
+    app = FastAPI()
+
+    @app.get(path, dependencies=[Depends(guard)])
+    async def endpoint():
+        return {}
+
+    assert not _dependency_guard(_route_for(app, path))
+
+
+def test_query_project_guard_does_not_authorize_task_path() -> None:
+    app = FastAPI()
+
+    @project_authz.project_guard_for("project_id")
+    async def guard(project_id: str):
+        pass
+
+    @app.get("/tasks/{task_id}", dependencies=[Depends(guard)])
+    async def endpoint(task_id: str):
+        return {"id": task_id}
+
+    assert not _dependency_guard(_route_for(app, "/tasks/{task_id}"))
+
+
+def test_body_project_guard_authorizes_route_without_path_parameters() -> None:
+    app = FastAPI()
+
+    @project_authz.project_guard_for("project_id")
+    async def guard(project_id: str = Body(embed=True)):
+        pass
+
+    @app.post("/create", dependencies=[Depends(guard)])
+    async def endpoint():
+        return {}
+
+    assert _dependency_guard(_route_for(app, "/create"))
+
+
+def test_callback_reasons_identify_state_check() -> None:
+    checks = {
+        ("GET", "/api/auth/oidc/callback"): "authorize_access_token",
+        ("GET", "/api/email/auth/gmail/callback"): "gmail_oauth_callback",
+        ("GET", "/api/email/auth/outlook/callback"): "outlook_oauth_callback",
+    }
+    assert checks.keys() == {
+        key for key in NON_PROJECT_ROUTES if key[1].endswith("/callback")
+    }
+    for key, checker in checks.items():
+        reason = NON_PROJECT_ROUTES[key]
+        assert "state" in reason and checker in reason, key
 
 
 def test_guard_constructor_is_not_a_dependency_guard() -> None:
@@ -360,7 +432,6 @@ def test_guard_constructor_is_not_a_dependency_guard() -> None:
 
 def test_github_query_guard_does_not_cover_a_path_parameter() -> None:
     app = FastAPI()
-    app.include_router(github.router)
 
     @app.get(
         "/projects/{project_id}",
@@ -369,7 +440,6 @@ def test_github_query_guard_does_not_cover_a_path_parameter() -> None:
     async def project(project_id: str):
         return {"id": project_id}
 
-    assert _dependency_guard(_route_for(app, "/auto-detect"))
     assert not _dependency_guard(_route_for(app, "/projects/{project_id}"))
 
 

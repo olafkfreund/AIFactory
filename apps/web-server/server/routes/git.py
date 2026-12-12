@@ -24,6 +24,7 @@ from server.pty.access import project_id_for_path
 from server.routes.project_authz import (
     authorize_host_path,
     project_guard,
+    project_guard_for,
     require_project_access,
 )
 from server.services.http_verdict import honest_status
@@ -68,7 +69,7 @@ async def _authorize_git_path(request: Request, path: str, role: str) -> None:
             await require_project_access(role)._authorize(pid, request, db)
 
 
-@project_guard
+@project_guard_for("path")
 async def _git_query_path_viewer(request: Request, path: str = Query(...)) -> None:
     await _authorize_git_path(request, _confined(path), "viewer")
 

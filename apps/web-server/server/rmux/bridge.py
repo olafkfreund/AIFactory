@@ -51,15 +51,17 @@ from fastapi import (
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ..auth import WebSocketAuthError, authenticate_websocket
-from ..database import engine as _db_engine
-from ..database.engine import get_db
-from ..routes.project_authz import (
+from server.routes.project_authz import (
     _auth_disabled,
     authorize_project_for_user,
     guarded_by,
     is_service_principal,
 )
+from server.tenancy import current_request_tenant, tenant_matches
+
+from ..auth import WebSocketAuthError, authenticate_websocket
+from ..database import engine as _db_engine
+from ..database.engine import get_db
 from ..services.audit_service import log_audit_event_bg
 from .session import SessionState, get_registry
 from .wrapper import RmuxError
@@ -93,10 +95,14 @@ async def _authorize_console(
     Authorization is keyed on the session's **own** ``project_id`` (captured at
     creation), never a client-supplied path prefix — so ``a_project:b_spec``
     can't borrow A's access to reach B's session (#322 loose-addressing fix).
-    A legacy session with no known ``project_id`` is service-principal-only.
+    A project-less session requires both its creator's tenant and service access.
     """
     if state.project_id is None:
-        if not (_auth_disabled() or is_service_principal(user)):
+        # Older Redis entries without a tenant belong to the default tenant.
+        if not (
+            tenant_matches(state.tenant_id, current_request_tenant())
+            and (_auth_disabled() or is_service_principal(user))
+        ):
             raise HTTPException(
                 status_code=403,
                 detail="Console access is not authorized for this session",
@@ -199,6 +205,7 @@ def _remote_authz_state(spec_id: str, entry: dict | None) -> SessionState:
         fifo_path=Path("/nonexistent"),
         project_id=entry.get("project_id"),
         passive=True,
+        tenant_id=entry.get("tenant_id"),
     )
 
 

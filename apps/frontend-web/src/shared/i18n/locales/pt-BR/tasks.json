@@ -241,7 +241,8 @@
   "tokenUsage": {
     "title": "Uso de Tokens",
     "empty": "Nenhum dado de uso de tokens ainda. Inicie a tarefa para começar a rastrear.",
-    "cache": "Cache: {{read}} lidos · {{written}} gravados · {{rate}}% de acerto"
+    "cache": "Cache: {{read}} lidos · {{written}} gravados · {{rate}}% de acerto",
+    "context": "Contexto: {{used}} / {{max}} ({{pct}}%)"
   },
   "resourceUsage": {
     "title": "Uso de Recursos",

@@ -423,9 +423,14 @@ async def seed_tenant_defaults(disable_auth: bool) -> None:
 
         # One-off id-preserving import of a legacy projects.json (#2157), before
         # serving; orgs exist by now so the project FK holds.
-        from server.project_store import aimport_pending  # noqa: PLC0415
+        from server.project_store import (  # noqa: PLC0415
+            abackfill_repositories,
+            aimport_pending,
+        )
 
         await aimport_pending()
+        # each project's first repository row, derived once (#2194)
+        logger.info("Repository backfill: %s", await abackfill_repositories())
         _backfill_project_orgs()
     except Exception:
         logger.exception("seed_tenant_defaults failed (non-fatal)")

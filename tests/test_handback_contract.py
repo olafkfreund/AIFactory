@@ -480,6 +480,153 @@ async def test_tested_sha_reservation_dedups_concurrent_without_manifest(
     assert not (spec / "handback_pushed.json").exists()
 
 
+# ── stale tested SHA (#2178) ─────────────────────────────────────────────────
+
+
+def _two_commit_repo(proj: Path) -> tuple[str, str]:
+    """A real repository with two commits; returns ``(old, head)``."""
+    proj.mkdir(parents=True, exist_ok=True)
+    subprocess.run(["git", "init", "-q", str(proj)], check=True)
+    shas = []
+    for message in ("old", "head"):
+        subprocess.run(
+            ["git", "-C", str(proj), "-c", "user.name=t"]
+            + ["-c", "user.email=t@example.com", "commit", "-q"]
+            + ["--allow-empty", "-m", message],
+            check=True,
+        )
+        shas.append(
+            subprocess.run(
+                ["git", "-C", str(proj), "rev-parse", "HEAD"],
+                check=True,
+                capture_output=True,
+                text=True,
+            ).stdout.strip()
+        )
+    return shas[0], shas[1]
+
+
+class _Handback:
+    """One spec directory plus a recording fixer."""
+
+    def __init__(self, proj: Path, name: str = "001") -> None:
+        self.spec = proj / ".aifactory/specs" / name
+        self.spec.mkdir(parents=True)
+        self.calls: list[Path] = []
+
+    async def fixer(self, path: Path) -> dict:
+        self.calls.append(path)
+        return {"status": "qa_fixing"}
+
+    async def send(self, tested_sha: str, **kw) -> dict:
+        kw.setdefault("tfactory_task_id", "tf-1")
+        return await apply_correction(
+            self.spec,
+            FIX_MD,
+            confirm=True,
+            fixer_fn=self.fixer,
+            tested_sha=tested_sha,
+            **kw,
+        )
+
+
+def _locator(monkeypatch: pytest.MonkeyPatch, proj: Path, sha: str) -> None:
+    monkeypatch.setattr(
+        tfactory_client, "_locate_build_commit", lambda *_a, **_k: (proj, sha)
+    )
+
+
+async def test_stale_tested_sha_is_refused_and_writes_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    proj = tmp_path / "proj"
+    old, head = _two_commit_repo(proj)
+    _locator(monkeypatch, proj, head)
+    hb = _Handback(proj)
+    result = await hb.send(old)
+    assert result["rejected"] is True
+    assert result["stale"] is True
+    assert result["started"] is False
+    assert hb.calls == []
+    for name in ("QA_FIX_REQUEST.md", "handback_received.json", "handback_receipts"):
+        assert not (hb.spec / name).exists()
+    # Without a TFactory task id the refusal is the same.
+    result = await hb.send(old, tfactory_task_id=None)
+    assert result["rejected"] is True
+    assert result["stale"] is True
+
+
+async def test_tested_sha_not_provably_stale_is_accepted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    proj = tmp_path / "proj"
+    old, head = _two_commit_repo(proj)
+    _locator(monkeypatch, proj, head)
+    # The head itself, in either case; an explicit retry; a commit git does not
+    # know (exit 128).
+    for name, sha, kw in (
+        ("a", head, {}),
+        ("b", head.upper(), {}),
+        ("c", old, {"retry": True}),
+        ("d", "f" * 40, {}),
+    ):
+        assert (await _Handback(proj, name).send(sha, **kw))["started"] is True, name
+    # Reverse direction (exit 1): the local branch lags the tested commit.
+    _locator(monkeypatch, proj, old)
+    assert (await _Handback(proj, "e").send(head))["started"] is True
+
+    def boom(*_a, **_k):
+        raise subprocess.TimeoutExpired("git", 1)
+
+    monkeypatch.setattr(tfactory_client, "_locate_build_commit", boom)
+    assert (await _Handback(proj, "f").send(old))["started"] is True
+
+
+async def test_replay_of_accepted_handback_stays_duplicate_after_head_moves(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    import qa.correction as correction
+
+    proj = tmp_path / "proj"
+    old, head = _two_commit_repo(proj)
+    _locator(monkeypatch, proj, old)
+    hb = _Handback(proj)
+    assert (await hb.send(old))["started"] is True
+    receipt_key = next((hb.spec / "handback_receipts").iterdir()).name
+    pending = {"head_sha": head, "receipt_key": receipt_key, "pre_fix_sha": old}
+    (hb.spec / "handback_receipts" / f"{receipt_key}.pushed").write_text(
+        json.dumps(pending)
+    )
+    delivered = []
+
+    async def callback(_spec: Path, _id: str, *, head_sha: str, receipt: dict) -> dict:
+        delivered.append(head_sha)
+        return {"sent": True}
+
+    def no_probe(*_a, **_k):
+        pytest.fail("the ancestry probe ran for a replay")
+
+    monkeypatch.setattr(tfactory_client, "send_fix_completed", callback)
+    monkeypatch.setattr(correction, "_head_moved_past", no_probe)
+    _locator(monkeypatch, proj, head)
+    result = await hb.send(old)
+    assert result["duplicate"] is True
+    assert "rejected" not in result
+    assert delivered == [head]
+    assert hb.calls == [hb.spec]
+
+
+async def test_superseded_marker_refuses_without_a_repository(tmp_path: Path):
+    hb = _Handback(tmp_path / "proj")
+    (hb.spec / "handback_superseded").mkdir()
+    (hb.spec / "handback_superseded" / ("a" * 40)).touch()
+    result = await hb.send("A" * 40)
+    assert result["rejected"] is True
+    assert result["stale"] is True
+    assert hb.calls == []
+    assert (await hb.send("A" * 40, retry=True))["started"] is True
+
+
 async def test_fix_completed_posts_configured_url_once(monkeypatch, tmp_path: Path):
     spec = tmp_path / "proj/.aifactory/specs/001"
     spec.mkdir(parents=True)
@@ -641,7 +788,12 @@ async def test_new_handback_clears_old_pending_and_duplicate_retries_own_receipt
     assert delivered == [("c" * 40, "a")]
 
 
-async def test_publish_correction_pushes_task_branch(monkeypatch, tmp_path: Path):
+@pytest.mark.parametrize(
+    "receipt_overwritten", [False, True], ids=["ancestor", "overwritten"]
+)
+async def test_publish_correction_pushes_task_branch(
+    monkeypatch, tmp_path: Path, receipt_overwritten: bool
+):
     monkeypatch.delenv("GITHUB_TOKEN", raising=False)
     monkeypatch.delenv("GH_TOKEN", raising=False)
     project = tmp_path / "project"
@@ -692,7 +844,38 @@ async def test_publish_correction_pushes_task_branch(monkeypatch, tmp_path: Path
         return {"sent": True}
 
     monkeypatch.setattr(tfactory_client, "send_fix_completed", callback)
+    base = subprocess.run(
+        ["git", "-C", str(project), "rev-parse", "HEAD"],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+    receipt = spec / "handback_received.json"
+    receipt.write_text(json.dumps({"pre_fix_sha": base}))
+    tested = base
+    if receipt_overwritten:
+        tested = subprocess.run(
+            [
+                "git",
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "commit-tree",
+                f"{base}^{{tree}}",
+                "-p",
+                base,
+                "-m",
+                "other handback",
+            ],
+            cwd=project,
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout.strip()
+        receipt.write_text(json.dumps({"pre_fix_sha": tested}))
     assert await publish_correction(spec, project, "factory/2172-test", ["app.py"])
+    assert (spec / "handback_superseded" / tested).exists() == (not receipt_overwritten)
     remote_head = subprocess.run(
         ["git", "-C", str(remote), "rev-parse", "refs/heads/factory/2172-test"],
         check=True,

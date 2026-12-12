@@ -70,7 +70,7 @@ def sockets(monkeypatch):
     monkeypatch.setattr(events, "_ws_acw_principal", auth._ws_acw_principal)
     monkeypatch.setattr(event_bus, "_get_redis_publisher", lambda: None)
 
-    async def project_authorized(user, project_id):
+    async def project_authorized(user, project_id, **_kwargs):
         return project_id in {"p-a", "p-b"} or user.get("is_legacy_shared_token", False)
 
     monkeypatch.setattr(event_bus, "_project_authorized", project_authorized)
@@ -227,6 +227,26 @@ def test_event_org_caches_none_and_reassignment(monkeypatch):
     projects["p"]["org_id"] = "B"
     now[0] += 31
     assert events._event_org({"projectId": "p"}) == "B"
+
+
+def test_event_tenant_stamp_is_cached_in_multi_tenant_mode(monkeypatch):
+    # One registry read per project per TTL even with tenant stamping (AIF#2314):
+    # insights streams emit one event per token.
+    events._org_cache.clear()
+    now = [10.0]
+    reads = []
+    projects = {"p": {"org_id": "A", "tenant_id": "t1"}}
+    monkeypatch.setattr(events, "multi_tenant_enabled", lambda: True)
+    monkeypatch.setattr(events.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(events, "load_projects", lambda: reads.append(1) or projects)
+    stamped = [{"projectId": "p"} for _ in range(3)]
+    orgs = [events._event_org(payload) for payload in stamped]
+    assert orgs == ["A", "A", "A"]
+    assert [p[event_bus.PROJECT_TENANT_FIELD] for p in stamped] == ["t1"] * 3
+    assert len(reads) == 1
+    missing = {"projectId": "gone"}
+    assert events._event_org(missing) is None
+    assert event_bus.PROJECT_TENANT_FIELD not in missing
 
 
 @pytest.mark.parametrize("validator", [None, RuntimeError("validator failed")])
@@ -431,8 +451,8 @@ def test_legacy_socket_with_key_like_token_is_not_rechecked(sockets, monkeypatch
 
 def test_org_bound_key_without_owner_is_not_a_service_client():
     client = event_bus.ConnectedClient(websocket=None, user_id=None, key_org_id="A")
-    assert not event_bus._may_receive(client, "B")
-    assert not event_bus._may_receive(client, None)
+    assert not event_bus._may_receive(client, OrgScope("B"), {}, False)
+    assert not event_bus._may_receive(client, BroadcastScope(), {}, False)
 
 
 def test_jwt_socket_follows_membership_on_recheck(sockets, monkeypatch):
