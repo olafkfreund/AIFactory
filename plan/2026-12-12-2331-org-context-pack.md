@@ -159,3 +159,7 @@ Revert the merge commit. The old pin and module set come back together.
 - claude-plan r1 F4 the blank print() after the status line is unspecified on the flag-on path => fixed (plan)
 - claude-plan r1 F5 the two factory_common README module lists go stale => fixed (plan)
 - claude-plan r1 F6 marker strings could match the base text by accident => fixed (plan)
+- claude-diff r1: 3 findings
+- claude-diff r1 F1 the "Org context: N source(s)" status counts only file blocks, so an ADR-only pack prints 0 sources => rejected: cosmetic console text; the pack is injected correctly
+- claude-diff r1 F2 no AIFactory test proves redaction in the prompt => rejected: the hub module owns redaction and its tests cover it; the vendored file is byte-identical (cmp)
+- claude-diff r1 F3 the test inserts apps/backend into sys.path itself, so the PYTHONPATH=apps/backend run proves nothing about the env var => rejected: the import question is settled by core.auth already importing factory_common at module top
