@@ -11,7 +11,7 @@ Inventory of every action the previous `ProjectTabBar`, `SortableProjectTab`, `S
 | `ProjectTabBar` | `⌘Tab` / `⌘Shift+Tab` cycle open tabs | `ProjectSwitcher` combobox arrow keys + recent projects list |
 | `ProjectTabBar` / `SortableProjectTab` | Active tab Project Settings icon (`onSettingsClick`) | `AppShell` sidebar bottom-pinned `projectSettings` item → routed `/p/<slug>/settings` (`ProjectSettingsPage` with tabs General, Git, Memory, MCP) |
 | `ProjectTabBar` | `PortalSwitcher` (`current="build"`, `project` slug handoff) | `AppShell` topbar (`portal="build"`, `portalProject`) |
-| `ProjectTabBar` | `ProjectBreadcrumb` ("All projects" link) | `AppShell` → `ProjectSwitcher` footer action "All projects" (`onAllProjects` → `/projects`) and "Add project" (`onAddProject`) |
+| `ProjectTabBar` | "All projects" link | `AppShell` → `ProjectSwitcher` footer action "All projects" (`onAllProjects` → `/projects`) and "Add project" (`onAddProject`) |
 | `ProjectTabBar` | Provider / CLI status badges (`ClaudeCodeStatusBadge`, `CLIToolStatusBadge`, `OpenAIEndpointsStatusBadge`) | `AppShell` `topbarStatus` slot |
 | `ProjectTabBar` | Fleet "Needs you" count | `AppShell` `needsYou` topbar button (`⚑ N` → Cockpit URL) |
 | `ProjectTabBar` | Theme toggle button (Light / Dark) | `AppShell` topbar segmented theme switch (`Light`, `Dark`, `System`) |
