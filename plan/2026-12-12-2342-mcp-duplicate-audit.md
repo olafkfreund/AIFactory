@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 2342
 spec: spec/2026-12-12-2342-mcp-duplicate-audit.md
 tiers:
