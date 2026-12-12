@@ -95,6 +95,7 @@ from . import changelog, context, files, git, github
 from .project_authz import (
     ProjectAccess,
     accessible_project_ids,
+    project_roles,
     authorize_project_for_user,
     require_project_access,
     require_project_role,
@@ -532,7 +533,10 @@ async def list_projects(
     (the frontend api-client.ts adds the {success, data} wrapper).
     """
     items = await _visible_projects(request, db)
-    return [project_to_response(pid, pdata) for pid, pdata in items]
+    roles = await project_roles(request, items, db)
+    return [
+        {**project_to_response(pid, pdata), "role": roles[pid]} for pid, pdata in items
+    ]
 
 
 class DiscoveredProject(BaseModel):
