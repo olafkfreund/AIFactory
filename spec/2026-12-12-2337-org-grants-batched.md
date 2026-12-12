@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 2337
 intent: intent/2026-12-12-2337-org-grants-batched.md
 ---
