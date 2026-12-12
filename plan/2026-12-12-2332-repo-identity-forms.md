@@ -154,9 +154,19 @@ Revert the merge commit. Rows the re-key already changed keep their new identity
 
 ## Deviations
 
+- Step 1: `parse_repo_ref` passed ruff's branch limit (PLR0912, 16 > 12) with the new rules, so the host rules moved to `_canonical_host` and the path rules to `_repo_segments` in the same file. No behaviour differs from the plan.
+
 None yet.
 
 ## Evidence
+
+- 1: `$T apps/web-server/tests/test_repo_ref.py apps/web-server/tests/test_project_repositories_api.py` → 114 passed; after splitting the parser into two helpers `$T apps/web-server/tests/test_repo_ref.py` → 83 passed; ruff check and format --check → clean
+- 1 red: `$T apps/web-server/tests/test_repo_ref.py apps/web-server/tests/test_project_repositories_api.py` (before the change) → 20 failed, 94 passed: among them test_accepted_forms[https://github.com/Acme/Widgets/tree/main-github-github.com-Acme/Widgets], test_the_ssh_user_name_is_not_stored and test_url_forms_of_one_repository_are_one_claim
+- O1: `$T apps/web-server/tests/test_repo_ref.py apps/web-server/tests/test_project_repositories_api.py -k "accepted_forms or second_parse or one_claim"` → passed
+- O2: `$T apps/web-server/tests/test_repo_ref.py -k accepted_forms` → the two /-/ cases pass
+- O3: `$T apps/web-server/tests/test_repo_ref.py -k "accepted_forms or legacy_azure"` → passed
+- O4: `$T apps/web-server/tests/test_repo_ref.py apps/web-server/tests/test_project_repositories_api.py -k "accepted_forms or rejected or one_claim"` → passed
+- O7: `$T apps/web-server/tests/test_repo_ref.py -k "accepted_forms or rejected or ssh_user_name"` → passed
 
 ## Review triage
 
