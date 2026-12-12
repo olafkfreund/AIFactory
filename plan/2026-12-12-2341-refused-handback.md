@@ -173,6 +173,8 @@ Revert the merge commit. A `handback_refused.json` left in a spec directory is t
 - Step 1: `_refusal_reason` returns the raw value and `_clean_refusal_text` does the cleaning, so D5's "through D1 with limit 500" happens at the call site.
 - The mypy ratchet (`cq_ratchet.py --tool mypy`, as CI runs it) was run in addition to the ruff ratchet the plan names.
 - Rebased onto `origin/dev` `876b46ee` (#2334 merged; it touches none of these files). All commands below were run again on the rebased branch.
+- Diff review F1: `handback_refused` was added to `isTaskFailed` in `apps/frontend-web/src/components/TaskCard.tsx` (the pipeline board uses the same function), with a rendered board test in `apps/frontend-web/src/components/pipeline/PipelineStages.test.tsx`. Both files are outside the plan's `files:`.
+- Diff review F2: `_clean_refusal_text` also replaces the JSON-escaped spelling of each configured token, with a test.
 
 ## Evidence
 
@@ -209,3 +211,9 @@ Revert the merge commit. A `handback_refused.json` left in a spec directory is t
 - claude-plan r3: 2 findings
 - claude-plan r3 N1 a naive or non-string `at` or `updatedAt` would raise on comparison and fail the whole task list => fixed (plan): D10 treats both as unreadable; cases added to (o3)
 - claude-plan r3 N2 any later control write moves updatedAt and hides the refusal, even without a status change => fixed (plan): recorded as a known limit under D10
+- claude-diff r1: 5 findings
+- claude-diff r1 F1 a refused task with a complete phase could get the success tone on the card and the pipeline board => fixed: handback_refused added to isTaskFailed; rendered board test added
+- claude-diff r1 F2 a token echoed in its JSON-escaped spelling passed the by-value replacement => fixed: the escaped spelling is replaced too; test added
+- claude-diff r1 F3 a control write between the refusal and the next read can hide the refusal briefly => rejected: a small window, and the next checkpoint heals it
+- claude-diff r1 F4 the task view can read the marker while it is being written => rejected: a half-written file is ignored, so it is harmless
+- claude-diff r1 F5 pattern redaction misses secret shapes the shared library does not know => rejected: a limit of the shared library, outside this PR

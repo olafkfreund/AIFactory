@@ -1155,7 +1155,9 @@ def _clean_refusal_text(text: object, secrets: Iterable[str], limit: int) -> str
     secret is never split before it is recognised.
     """
     cleaned = str(text)
-    for secret in sorted({s for s in secrets if s}, key=len, reverse=True):
+    # Also the JSON-escaped spelling: a JSON body echoes a token that way.
+    known = {form for s in secrets if s for form in (s, json.dumps(s)[1:-1])}
+    for secret in sorted(known, key=len, reverse=True):
         cleaned = cleaned.replace(secret, PLACEHOLDER)
     safe: str = sanitize_log(redact(cleaned), max_length=None)
     return safe[:limit]

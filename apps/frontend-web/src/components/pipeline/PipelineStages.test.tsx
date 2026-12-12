@@ -105,6 +105,20 @@ describe('PipelineBoard stage helpers', () => {
     expect(screen.getByRole('toolbar', { name: /Pipeline stages/i })).toBeInTheDocument();
   });
 
+  // #2341: a fix TFactory refused must never get the success tone, even when
+  // the last execution phase reads complete.
+  it('lists a refused handback with a complete phase under failed runs', () => {
+    const refused = task('refused-1', 'human_review', 'complete', 'handback_refused');
+    expect(isFailed(refused)).toBe(true);
+    const { container } = render(
+      <PipelineBoard tasks={[refused]} onTaskClick={vi.fn()} onNewTaskClick={vi.fn()} />
+    );
+    // Not in a stage column with the finished work; only under failed runs.
+    expect(container.querySelectorAll('.f-column .f-card')).toHaveLength(0);
+    fireEvent.click(screen.getByRole('button', { name: /Failed \(1\)/i }));
+    expect(screen.getByTestId('failed-runs')).toHaveTextContent('refused-1');
+  });
+
   it('classifies failures and filters via the PipelineStrip', () => {
     const running = task('running-1', 'in_progress', 'coding');
     const failed = task('failed-1', 'human_review', 'failed', 'errors');

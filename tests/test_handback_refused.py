@@ -130,6 +130,22 @@ async def test_an_echoed_handback_token_is_never_logged_or_stored(
     assert PLACEHOLDER in _marker(spec)["reason"]
 
 
+async def test_a_json_escaped_token_is_replaced_too(
+    spec: Path, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    caplog.set_level(logging.WARNING, logger=LOGGER)
+    token = 'hb"opaque\\0123'
+    monkeypatch.setenv("TFACTORY_HANDBACK_SECRET", token)
+    escaped = json.dumps(token)[1:-1]
+    assert escaped != token
+
+    # Not a parseable object, so the raw JSON text is what gets cleaned.
+    await _send(spec, _poster(401, f'["bad token {escaped}"]'))
+
+    (message,) = _warnings(caplog)
+    assert escaped not in message and escaped not in (spec / REFUSED).read_text()
+
+
 async def test_a_secret_across_the_cut_is_redacted_before_the_cut(
     spec: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
