@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 2343
 intent: intent/2026-12-12-2343-redrive-review-reason.md
 ---
