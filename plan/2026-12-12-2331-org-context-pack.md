@@ -125,13 +125,27 @@ Revert the merge commit. The old pin and module set come back together.
 
 ## Deviations
 
-None yet.
+- **Step 2: the `build_org_context` import is at module top,** not inside the flag-on branch. A second in-function import raised the file's `PLC0415` count and failed the ruff ratchet. The module is stdlib-only and `core/auth.py` already imports `factory_common` at module top, so a flag-off run now loads one more small module and nothing else changes.
+- **Step 2: one status `print`.** Each branch sets a status string and a single `print(f"   - {status}")` follows, then the blank `print()`. Two extra `print` calls failed the ratchet on `T201`. The console text is the same on every path; the flag-off tests do not capture it, the two flag-on tests do.
+- **Step 2: typed local for the return.** `build_cached_system_str` is `Any` to mypy under the shared config, so the result is bound to a `str` local before it is returned; returning it directly added a `no-any-return` error.
+- **Step 2: the red run is an `ImportError` at collection,** not an `AttributeError` per test, because the test module imports `_system_prompt` by name like `tests/test_mcp_env_keys.py` does.
 
 ## Evidence
 
 - 1: `for d in apps/backend apps/web-server; do git -C $HUB show $PIN:shared/factory-common/factory_common/org_context.py | cmp - $d/factory_common/org_context.py; done` → no output, exit 0 (PIN 46b35a7f1f8c76a60fc3d0ef20aa70b1775b5df5, an ancestor of hub origin/main)
 - 1: `cmp apps/backend/factory_common/.hub-sha apps/web-server/factory_common/.hub-sha` → no output, exit 0
 - 1: `grep -c '^- .factory_common\.' apps/backend/factory_common/README.md apps/web-server/factory_common/README.md` → 5 and 5
+- 2: `env -u PYTHONPATH PYTHONPATH=apps/backend:apps/web-server $V/python -m pytest -q -p no:cacheprovider tests/test_org_context_prompt.py tests/test_cache_blocks.py` → 33 passed
+- 2: `$V/python scripts/cq_ratchet.py --base origin/dev --ruff $V/ruff --config standards/ruff.toml --paths 'apps/backend/*.py' 'apps/web-server/*.py' 'scripts/*.py'` → 1 changed file checked (1 improved, 0 unchanged, 0 regressed)
+- 2: `$V/python scripts/cq_ratchet.py --tool mypy --base origin/dev --mypy $V/mypy --config standards/mypy.ini --paths 'apps/backend/*.py' 'apps/web-server/*.py' 'scripts/*.py'` → 1 changed file checked (0 improved, 1 unchanged, 0 regressed)
+- 2: `$V/ruff format --check apps/backend/core/client.py tests/test_org_context_prompt.py` → 2 files already formatted
+- 2 red: `env -u PYTHONPATH PYTHONPATH=apps/backend:apps/web-server $V/python -m pytest -q -p no:cacheprovider tests/test_org_context_prompt.py` (before the client.py change) → 1 error during collection: ImportError: cannot import name '_system_prompt' from 'core.client'
+- 3: `grep -c 'AIFACTORY_ORG_CONTEXT' docs/docs/environment-reference.md` → 1
+- O1: `pytest tests/test_org_context_prompt.py -q -k flag_off` → 2 passed
+- O2: `pytest tests/test_org_context_prompt.py -q -k includes_pack_before_base` → 1 passed
+- O3: `pytest tests/test_org_context_prompt.py -q -k "claude_md_once or caps_claude_md"` → 2 passed
+- O4: `pytest tests/test_org_context_prompt.py -q -k empty_repo` → 1 passed
+- O5: `for d in apps/backend apps/web-server; do git -C $HUB show $(cat $d/factory_common/.hub-sha):shared/factory-common/factory_common/org_context.py | cmp - $d/factory_common/org_context.py; done` → no output, exit 0; both pins are 46b35a7f1f8c76a60fc3d0ef20aa70b1775b5df5
 
 ## Review triage
 
