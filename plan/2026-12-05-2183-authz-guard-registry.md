@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 2183
 spec: spec/2026-12-05-2183-authz-guard-registry.md
 coders:
