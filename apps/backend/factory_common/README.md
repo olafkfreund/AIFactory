@@ -14,6 +14,9 @@ issue Factory#161):
 - `factory_common.url_safety` — `assert_safe_outbound_url()`, the SSRF guard for
   URLs a service fetches on a caller's behalf, in a strict and a permissive
   posture, plus a redirect-following fetch that re-validates every hop.
+- `factory_common.org_context` — `build_org_context()`, the bounded, redacted org
+  context prompt section (CONTRIBUTING, CODEOWNERS, agent files, templates, ADRs)
+  with a digest.
 
 ## There are TWO vendored copies
 
