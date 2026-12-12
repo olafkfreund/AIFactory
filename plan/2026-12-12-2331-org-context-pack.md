@@ -129,6 +129,10 @@ None yet.
 
 ## Evidence
 
+- 1: `for d in apps/backend apps/web-server; do git -C $HUB show $PIN:shared/factory-common/factory_common/org_context.py | cmp - $d/factory_common/org_context.py; done` → no output, exit 0 (PIN 46b35a7f1f8c76a60fc3d0ef20aa70b1775b5df5, an ancestor of hub origin/main)
+- 1: `cmp apps/backend/factory_common/.hub-sha apps/web-server/factory_common/.hub-sha` → no output, exit 0
+- 1: `grep -c '^- .factory_common\.' apps/backend/factory_common/README.md apps/web-server/factory_common/README.md` → 5 and 5
+
 ## Review triage
 
 - claude-plan r1: 6 findings
