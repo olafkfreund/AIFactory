@@ -35,7 +35,7 @@ AIFactory, branch `feat/3905-project-list-role` off `dev`. A slice of olafkfreun
   - End the read transaction in a `finally` as `accessible_project_ids` does (lines 295-306), guarded for `db is None`.
 - **`list_projects`** (`routes/projects.py:523-535`): keep `items = await _visible_projects(request, db)`; then `roles = await project_roles(request, items, db)` and return `[{**project_to_response(pid, pdata), "role": roles[pid]} for pid, pdata in items]`. Import `project_roles` next to `accessible_project_ids` (line 97).
 - **Not changed:** `accessible_project_ids`, `_visible_projects`, `project_to_response`, the by-slug route, the stdio MCP projects route, the route's docstring (so `openapi.yaml` and `openapi-optin.yaml` stay byte-identical).
-- **The field is always present.** It is non-null for every project a running server lists; `null` only when a test replaces the visibility helper.
+- **The field is always present** and normally non-null; `null` only under a concurrent membership change between the visibility and role reads, or a mocked visibility helper. The page shows no badge for `null`.
 - **Frontend type** (`apps/frontend-web/src/shared/types/project.ts`): `export type ProjectRole = 'owner' | 'admin' | 'member' | 'viewer';` and `role?: ProjectRole | null;` on `Project`, with the comment `/** Caller's effective role; only the project list sends it */`.
 - **My projects page** (`apps/frontend-web/src/pages/ProjectsPage.tsx:46`): the name line becomes a flex row with the name and, when `project.role` is set, `<Badge variant="outline">{t(`projectsPage.role.${project.role}`)}</Badge>` from `../components/ui/badge`. Nothing is rendered without a role.
 - **Labels:** `projectsPage.role` in `welcome.json`: en `Owner`, `Admin`, `Member`, `Viewer`; fr `Propriétaire`, `Administrateur`, `Membre`, `Lecteur`; pt-BR `Proprietário`, `Administrador`, `Membro`, `Leitor`.
@@ -46,7 +46,7 @@ AIFactory, branch `feat/3905-project-list-role` off `dev`. A slice of olafkfreun
 | Outcome | Proven by | When |
 |---|---|---|
 | O1 GET /api/projects returns the caller's effective role on every listed project | new test_project_list_role.py role cases (session, team grant, owner, clamped API key) | pre-merge |
-| O2 The listed set and every other route are unchanged | the same file's id-set and by-slug cases, plus the five existing list and authz test files | pre-merge |
+| O2 The listed set and every other route are unchanged | the same file's id-set and by-slug 200 cases, plus the five existing list and authz test files | pre-merge |
 | O3 The My projects page shows the role next to the name | two new ProjectsPage.test.tsx cases, typecheck, eslint and locale parity | pre-merge |
 
 ## Steps
@@ -60,7 +60,7 @@ AIFactory, branch `feat/3905-project-list-role` off `dev`. A slice of olafkfreun
      - `world.jwt("bob")` → `{"p-other": "owner"}`;
      - `_bearer(USER_KEY)` → `{"p-a": "member", "p-team": "member", "p-z": "member"}` (ceiling `member` clamps admin);
      - after `world.db` adds `TeamMembership(team_id="team-x", user_id="vera", role="viewer")`, vera also gets `"p-team": "viewer"`;
-     - `GET /api/projects/by-slug/<slug of p-a>` with alice's session: 200 and `"role" not in body`.
+     - `GET /api/projects/by-slug/<slug of p-a>` with alice's session: 200.
    - Every test function is typed (`-> None`, typed arguments).
    → verify by (repo root):
    ```bash
@@ -118,3 +118,9 @@ Revert the merge commit. No schema, config or API-snapshot change; an older fron
 ## Evidence
 
 ## Review triage
+
+- claude-plan r1: 4 findings
+- claude-plan r1 F1 the by-slug case asserts no role key, which contradicts Factory#3905 plan step 2 (role in project_to_response) => fixed (plan)
+- claude-plan r1 F2 'always non-null' is too strong: null under a concurrent membership change or a mocked visibility helper => fixed (plan)
+- claude-plan r1 F3 the query cost is up to four reads per visible project, not two or three => fixed (spec/2026-12-12-3905-project-list-role.md)
+- claude-plan r1 F4 the list returns full settings while by-slug strips tokens for viewers (projects.py:535) => rejected: out of scope, tracked separately
