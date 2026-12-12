@@ -80,3 +80,6 @@ Revert the merge commit. No data or schema changes.
 - O2: tests/audit/test_task_action_audit.py
 
 ## Review triage
+- claude-diff r1: 2 findings
+- claude-diff r1 F1 two REST tests that share the correction_calls stub now also run the audit branch => rejected: they assert no rows, so no test intent is hidden
+- claude-diff r1 F2 the one step landed in two commits => rejected: recorded under Deviations
