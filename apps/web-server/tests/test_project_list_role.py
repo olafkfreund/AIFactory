@@ -116,7 +116,7 @@ def _grant_reads(world: Any, count: int) -> int:  # noqa: F811
 def test_grant_reads_do_not_grow_with_the_project_count(world: Any) -> None:  # noqa: F811
     few, many = _grant_reads(world, 2), _grant_reads(world, 8)
     assert few == many, f"{few} grant reads for 2 projects, {many} for 8"
-    assert many <= 3
+    assert 0 < many <= 3  # 0 would mean the listener missed the engine
 
 
 _HAND_BUILT: dict[str, dict[str, object]] = {
