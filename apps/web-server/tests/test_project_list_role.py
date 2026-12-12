@@ -30,8 +30,10 @@ def _roles(world: Any, headers: dict[str, str]) -> dict[str, str | None]:  # noq
         ("bob", {"p-other": "owner"}),
     ],
 )
-def test_the_list_carries_the_team_grant(  # noqa: F811
-    world: Any, who: str, roles: dict[str, str]
+def test_the_list_carries_the_team_grant(
+    world: Any,  # noqa: F811
+    who: str,
+    roles: dict[str, str],
 ) -> None:
     _projects()
     assert _roles(world, world.jwt(who)) == roles

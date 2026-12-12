@@ -47,6 +47,7 @@ from server.project_store import (
 )
 from server.pty.access import project_id_for_path
 from server.repo_ref import parse_repo_ref
+from server.routes.project_authz import project_roles
 from server.services import (
     github_app,
     project_settings_store,
@@ -95,7 +96,6 @@ from . import changelog, context, files, git, github
 from .project_authz import (
     ProjectAccess,
     accessible_project_ids,
-    project_roles,
     authorize_project_for_user,
     require_project_access,
     require_project_role,
