@@ -69,4 +69,11 @@ None yet.
 
 ## Evidence
 
+- 1 red: `env -u PYTHONPATH PYTHONPATH=apps/backend:apps/web-server /mnt/code/Source-home/GitHub/AIFactory/apps/backend/.venv/bin/python -m pytest -q -p no:cacheprovider tests/audit/test_task_action_audit.py -k duplicate_writes_no_row` (before the fix) → 1 failed: rows held one `mcp.task.apply_correction` row, expected none
+- 1: `env -u PYTHONPATH PYTHONPATH=apps/backend:apps/web-server /mnt/code/Source-home/GitHub/AIFactory/apps/backend/.venv/bin/python -m pytest -q -p no:cacheprovider tests/audit/test_task_action_audit.py tests/test_mcp_task_control.py` → 86 passed
+- 1: `ruff check apps/web-server/server/mcp_stdio/router.py tests/audit/test_task_action_audit.py` → All checks passed!
+- 1: `ruff format --check apps/web-server/server/mcp_stdio/router.py tests/audit/test_task_action_audit.py` → 2 files already formatted
+- O1: tests/audit/test_task_action_audit.py
+- O2: tests/audit/test_task_action_audit.py
+
 ## Review triage
