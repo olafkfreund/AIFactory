@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 3905
 intent: intent/2026-12-12-3905-project-list-role.md
 ---
