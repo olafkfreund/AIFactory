@@ -59,8 +59,7 @@ AIFactory, branch `perf/2337-org-grants-batched`, written on top of PR #2339 (`p
    ```bash
    V=/mnt/code/Source-home/GitHub/AIFactory/apps/backend/.venv/bin
    env -u PYTHONPATH PYTHONPATH=apps/backend:apps/web-server $V/python -m pytest -q -p no:cacheprovider -o asyncio_mode=auto \
-     apps/web-server/tests/test_user_grants_read.py apps/web-server/tests/test_service_keys_registry.py \
-     apps/web-server/tests/test_project_list_role.py
+     apps/web-server/tests/test_user_grants_read.py apps/web-server/tests/test_project_list_role.py
    $V/python scripts/cq_ratchet.py --base origin/dev --ruff $V/ruff --config standards/ruff.toml --paths 'apps/backend/*.py' 'apps/web-server/*.py' 'scripts/*.py'
    $V/python scripts/cq_ratchet.py --tool mypy --base origin/dev --mypy $V/mypy --config standards/mypy.ini --paths 'apps/backend/*.py' 'apps/web-server/*.py' 'scripts/*.py'
    $V/ruff format --check apps/web-server/server/routes/organizations.py apps/web-server/tests/test_user_grants_read.py
@@ -69,6 +68,7 @@ AIFactory, branch `perf/2337-org-grants-batched`, written on top of PR #2339 (`p
    Expected: all tests pass, both ratchets report no regressed file, the format check is clean, and the last `grep` prints nothing.
    Deps: none
    Traps:
+   - `apps/web-server/tests/test_service_keys_registry.py` is not in the gate: it cannot be set up on this venv (stale `mcp` package) and it only calls `_team_grant` directly, which this plan does not change.
    - The machine is loaded: run only the files above. Set `TMPDIR=/tmp/claude-1000/s/923992629301/scratchpad` if tmp space complains.
    - Keep the import relative and only swap the name: a new absolute or relative import line changes the strict-ruff count for `organizations.py`.
    - `test_user_grants_read.py` has untyped legacy tests; the two new functions and the helper need full annotations so the mypy ratchet count for the file does not rise.
@@ -96,3 +96,8 @@ None yet.
 ## Evidence
 
 ## Review triage
+
+- claude-plan r1: 3 findings
+- claude-plan r1 F1 [major] test_service_keys_registry.py cannot run on the gate's venv (stale mcp, 18 setup errors) and only calls _team_grant directly => fixed (plan)
+- claude-plan r1 F2 add tests for the tenant filter and the corrupt-data case on this route => rejected: the tenant filter is covered by the existing test, and the corrupt-data case is the accepted difference from #2336
+- claude-plan r1 F3 the role filter may not narrow for mypy in the batched form => rejected: mypy narrowing holds
