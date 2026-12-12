@@ -1,5 +1,5 @@
 ---
-status: approved
+status: draft
 issue: 2183
 spec: spec/2026-12-05-2183-authz-guard-registry.md
 coders:
@@ -8,15 +8,20 @@ coders:
   3: claude # Fable-only wave; needs steps 1-2
   4: claude # Fable-only wave; needs steps 1-3
   5: claude # Fable-only wave; verification after step 4
+  6: codex # owner (2026-12-12): Codex and agy as parallel teams; heavy and long
+  7: codex # same session as step 6
 tiers:
   1: "standard — new local helper in the authz module, no run-time path, checked by step 2's tests"
   2: "heavy — rewrites the security gate for route authorization"
   3: "heavy — registering a non-guard would silently pass routes; the list is fixed here"
   4: "heavy — 58 declarations on security handlers; no mechanical proof the body calls the guard"
   5: "light — runs existing suites and linters, writes the PR notes"
+  6: "heavy — merge of dev into five authz files (pty access, project_authz, websocket events and task access, the route-table test); a wrong resolution drops a guard"
+  7: "heavy — the security gate must credit a dependency only for the resource it authorizes (diff review round 3)"
 reviewers:
   - codex (plan) # default plan reviewer; steps are heavy
   - codex (diff) # provider other than the implementer
+  - agy (diff) # steps 6-7 are implemented by Codex, so agy reviews the final diff
 files:
   - plan/2026-12-05-2183-authz-guard-registry.md
   - apps/web-server/server/routes/project_authz.py
@@ -38,6 +43,8 @@ files:
   - apps/web-server/server/routes/tasks.py
   - apps/web-server/server/routes/terminal.py
   - apps/web-server/server/routes/worktree_tools.py
+  - apps/web-server/server/websockets/events.py # step 6 dev merge
+  - apps/web-server/server/websockets/task_access.py # step 6 dev merge
   - apps/web-server/server/websockets/events.py
   - apps/web-server/server/websockets/logs.py
   - apps/web-server/server/websockets/progress.py
@@ -319,6 +326,19 @@ Baseline on `dev` (34e19b4b), run by the designer on 2026-12-05 with the main cl
    PR body must contain: links to `intent/`, `spec/`, `plan/` for this slug; who did which step; the red output count from step 2; any "allowlist findings" and unguarded-handler findings; the accepted limit of `guarded_by`; and "Follow-ups to file: PFactory (route-table test, see PFactory#1103) and TFactory (see TFactory#1651) need the same registry; not implemented here."
    Deps: 4
    Traps: never merge; the coordinator merges. `gh` watch commands need `--interval 60`. A shared CI blocker means stop and report blocked.
+
+6. Merge `origin/dev` into the branch (scope extension, 2026-12-12). Resolve the conflicts in `apps/web-server/server/pty/access.py`, `apps/web-server/server/routes/project_authz.py`, `apps/web-server/server/websockets/events.py`, `apps/web-server/server/websockets/task_access.py` and `apps/web-server/tests/test_project_authz_route_table.py`. Keep every dev guard and behaviour, and keep this plan's registry, `@guarded_by` declarations and walker. Every route or WebSocket that dev added must pass the walker: registered, declared with `@guarded_by`, or allowlisted with a reason.
+   → verify by `## Tests` all green.
+   Deps: 5
+   Traps: do not weaken a dev guard to make the walker pass; declare it instead.
+
+7. Diff review round 3, folded in:
+   - (a) A guard registry entry names the path parameters its guard authorizes: project guards name `project_id` (and `slug` where used); task guards name `task_id` and `spec_id`. The walker credits a dependency guard on a route only when the route's path has one of the parameters that guard authorizes. Otherwise the route needs `@guarded_by` or an allowlist entry. Add negative tests: a project guard as a dependency on a route whose only path parameter is `task_id` is not credited, and a task guard on a `project_id` route is not credited.
+   - (b) Each public allowlist entry for an OAuth or email callback route states, in its reason, how the request is bound to the caller (the state parameter and the function that checks it). A test asserts that every callback allowlist reason names that function.
+   - (c) Record red and green runs for (a) and (b) under `## Evidence`, plus the walker's intermediate route-gate counts before and after.
+   → verify by `## Tests` all green.
+   Deps: 6
+   Traps: tests only, plus registry metadata in `project_authz.py`; no change to run-time authorization.
 
 ## Post-merge
 
