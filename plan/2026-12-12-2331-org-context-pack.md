@@ -3,7 +3,7 @@ status: draft
 issue: 2331
 spec: spec/2026-12-12-2331-org-context-pack.md
 tiers:
-  1: "standard — mechanical byte copy and pin bump, but four files; checked by cmp and the drift gate"
+  1: "standard — mechanical byte copy, pin bump and two README bullets, but six files; checked by cmp and the drift gate"
   2: "standard — local new logic in one function plus a helper move, with a new regression test"
   3: "light — one table row in one docs file, checked by grep"
 reviewers:
@@ -14,6 +14,8 @@ files:
   - apps/backend/factory_common/.hub-sha
   - apps/web-server/factory_common/org_context.py # byte copy, required by the drift gate
   - apps/web-server/factory_common/.hub-sha
+  - apps/backend/factory_common/README.md # module list
+  - apps/web-server/factory_common/README.md # module list
   - apps/backend/core/client.py
   - tests/test_org_context_prompt.py
   - docs/docs/environment-reference.md
@@ -35,11 +37,17 @@ AIFactory, branch `feat/2331-org-context-pack` off `dev`. The PR says `Closes #2
   - `should_use_org_context()` sits next to `should_use_claude_md()`.
   - A module-level `_system_prompt(base_instructions: str, project_dir: Path, model: str | None) -> str` takes over the block from "Include CLAUDE.md if enabled and present" to the `build_cached_system_str` call (about lines 1067-1088), prints included. `create_client` calls it and keeps the name `base_prompt`.
   - Flag off: today's path, byte-identical output.
-  - Flag on: `CLAUDE.md` is not loaded separately, whatever `USE_CLAUDE_MD` says. `build_org_context(project_dir)` is called with no `branch_rules`. Its `.text`, or `None` when it returns `None`, goes to `build_cached_system_str` as `project_context`; `claude_md_content` is `None`. One line is printed: `   - Org context: <n> source(s) in system prompt` or `   - Org context: no org files found`.
+  - Flag on: `CLAUDE.md` is not loaded separately, whatever `USE_CLAUDE_MD` says. `build_org_context(project_dir)` is called with no `branch_rules`. Its `.text`, or `None` when it returns `None`, goes to `build_cached_system_str` as `project_context`; `claude_md_content` is `None`. One status line is printed, `   - Org context: <n> source(s) in system prompt` or `   - Org context: no org files found`, followed by the same blank `print()` that follows the `CLAUDE.md` status line today, so the console block keeps its shape on both paths.
   - `from factory_common.org_context import build_org_context` is imported inside the flag-on branch.
 - **`apps/backend/core/cache.py` is not changed.** `project_context` already exists and renders under `# Project Context` in the static prefix.
 - **Not in this task:** branch rules, a settings toggle, `.factory.yml` overrides (#2174), PFactory and TFactory.
-- **Known behaviour while the flag is on:** `CLAUDE.md` is presented as reference material and capped at 16,000 bytes by the pack. The docs row says so.
+- **READMEs.** Both `apps/*/factory_common/README.md` module lists name five modules after this change: `secrets`, `http`, `logsafe`, `url_safety`, `org_context`. The backend list gains `org_context`; the web-server list gains `url_safety` (already vendored there, missing from the list) and `org_context`.
+- **Known behaviour while the flag is on.** `CLAUDE.md` is handled by the pack, which changes four things. The docs row and the PR body name all four:
+  - (a) bytes past 16,000 are dropped, with a `[truncated: CLAUDE.md cut at 16000 bytes]` line;
+  - (b) the text is passed through `redact()` and the pack's own tags in it are escaped;
+  - (c) it is framed as reference material under `# Project Context`, not as instructions under `# Project Instructions (from CLAUDE.md)`;
+  - (d) it is included even when `USE_CLAUDE_MD` is unset.
+- **Branch rules** are deferred to a follow-up issue, filed when the PR opens (see Post-merge).
 
 ## Done when
 
@@ -47,7 +55,7 @@ AIFactory, branch `feat/2331-org-context-pack` off `dev`. The PR says `Closes #2
 |---|---|---|
 | O1 With the flag unset the system prompt is byte-identical to today's, with USE_CLAUDE_MD on and off | two flag-off tests in tests/test_org_context_prompt.py comparing against literal expected strings | pre-merge |
 | O2 With the flag on and CONTRIBUTING.md plus CODEOWNERS in the repo the prompt holds the pack with both files | flag-on test: org-context tag and both file texts present, before the base instructions | pre-merge |
-| O3 With the flag on CLAUDE.md text appears exactly once, also with USE_CLAUDE_MD=true | flag-on test: marker string counted once, Project Instructions heading absent | pre-merge |
+| O3 With the flag on CLAUDE.md text appears exactly once, also with USE_CLAUDE_MD=true | flag-on test: marker string counted once, Project Instructions heading absent; plus the cap test: a 20 KB CLAUDE.md gives the line [truncated: CLAUDE.md cut at 16000 bytes] | pre-merge |
 | O4 With the flag on and none of the pack's files the prompt is the base instructions alone | flag-on test on an empty temp repo | pre-merge |
 | O5 Both vendored copies hold org_context.py byte-identical to the hub at one shared pin on hub main | cmp against the hub file at the pinned commit, equal .hub-sha files, and the factory_common drift check on the PR | pre-merge |
 
@@ -61,7 +69,7 @@ V=/mnt/code/Source-home/GitHub/AIFactory/apps/backend/.venv/bin
 HUB=/mnt/code/Source-home/GitHub/Factory
 ```
 
-1. **Re-vendor.** `git -C $HUB fetch -q origin`, then `PIN=$(git -C $HUB rev-parse origin/main)`. Confirm the hub diff is still one file: `git -C $HUB diff --stat b3844b8b224d1ec198afd7a77221eb67b45fe217 $PIN -- shared/factory-common/factory_common/` must list only `org_context.py`; if it lists more, stop and report. Write `git -C $HUB show $PIN:shared/factory-common/factory_common/org_context.py` to `apps/backend/factory_common/org_context.py` and to `apps/web-server/factory_common/org_context.py`. Write `$PIN` (40 hex characters and a newline) to both `.hub-sha` files.
+1. **Re-vendor.** `git -C $HUB fetch -q origin`, then `PIN=$(git -C $HUB rev-parse origin/main)`. Confirm the hub diff is still one file: `git -C $HUB diff --stat b3844b8b224d1ec198afd7a77221eb67b45fe217 $PIN -- shared/factory-common/factory_common/` must list only `org_context.py`; if it lists more, stop and report. Write `git -C $HUB show $PIN:shared/factory-common/factory_common/org_context.py` to `apps/backend/factory_common/org_context.py` and to `apps/web-server/factory_common/org_context.py`. Write `$PIN` (40 hex characters and a newline) to both `.hub-sha` files. In `apps/backend/factory_common/README.md` add a `factory_common.org_context` bullet after `url_safety`: `build_org_context()`, the bounded, redacted org context prompt section with a digest. In `apps/web-server/factory_common/README.md` add a `factory_common.url_safety` bullet (the SSRF guard `assert_safe_outbound_url()`) and the same `org_context` bullet after `logsafe`.
    → verify by:
    ```bash
    PIN=$(cat apps/backend/factory_common/.hub-sha)
@@ -69,17 +77,19 @@ HUB=/mnt/code/Source-home/GitHub/Factory
    for d in apps/backend apps/web-server; do git -C $HUB show $PIN:shared/factory-common/factory_common/org_context.py | cmp - $d/factory_common/org_context.py; done
    git -C $HUB merge-base --is-ancestor $PIN origin/main
    env -u PYTHONPATH PYTHONPATH=apps/backend $V/python -c "from factory_common.org_context import build_org_context"
+   grep -c '^- `factory_common\.' apps/backend/factory_common/README.md apps/web-server/factory_common/README.md
    ```
-   All exit 0 with no output.
+   All exit 0; the `grep` prints 5 for each README and nothing else prints.
    Deps: none
    Traps: never edit or format the vendored file (both directories are excluded from `ruff format`); the pin must be a commit on hub `main` (`.github/scripts/assert-hub-pin-on-main.sh`); both copies move in one commit.
 
-2. **Flag, helper and tests.** Write `tests/test_org_context_prompt.py` first, with the SDK pre-mock and import style of `tests/test_mcp_env_keys.py`. Each test uses `tmp_path` as the repo, `monkeypatch.setenv`/`delenv` for `AIFACTORY_ORG_CONTEXT` and `USE_CLAUDE_MD`, calls `core.client._system_prompt("BASE", tmp_path, None)`, and is typed (`-> None`, typed arguments):
-   - flag unset, `USE_CLAUDE_MD` unset → result `== "BASE"`;
-   - flag unset, `USE_CLAUDE_MD=true`, `CLAUDE.md` holding `hello` → result `== "# Project Instructions (from CLAUDE.md)\n\nhello\n\nBASE"`;
-   - flag on, `CONTRIBUTING.md` and `CODEOWNERS` with distinct marker strings → result contains `<org-context>` and both markers, each at an index below that of `BASE`, and ends with `BASE`;
-   - flag on, `USE_CLAUDE_MD=true`, `CLAUDE.md` holding a marker → `result.count(marker) == 1` and `"Project Instructions (from CLAUDE.md)"` not in the result;
-   - flag on, empty repo → result `== "BASE"`.
+2. **Flag, helper and tests.** Write `tests/test_org_context_prompt.py` first, with the SDK pre-mock and import style of `tests/test_mcp_env_keys.py`. Each test uses `tmp_path` as the repo, `monkeypatch.setenv`/`delenv` for `AIFACTORY_ORG_CONTEXT` and `USE_CLAUDE_MD`, calls `core.client._system_prompt("BASE_MARK", tmp_path, None)`, and is typed (`-> None`, typed arguments):
+   - flag unset, `USE_CLAUDE_MD` unset → result `== "BASE_MARK"`;
+   - flag unset, `USE_CLAUDE_MD=true`, `CLAUDE.md` holding `hello` → result `== "# Project Instructions (from CLAUDE.md)\n\nhello\n\nBASE_MARK"`;
+   - flag on, `CONTRIBUTING.md` holding `CONTRIB_MARK` and `CODEOWNERS` holding `OWNERS_MARK` → result contains `<org-context>` and both markers, each at an index below `result.rindex("BASE_MARK")`, and ends with the base instructions; `capsys` shows the status line `   - Org context: 2 source(s) in system prompt` followed by one blank line;
+   - flag on, `USE_CLAUDE_MD=true`, `CLAUDE.md` holding `CLAUDE_MARK` → `result.count("CLAUDE_MARK") == 1` and `"Project Instructions (from CLAUDE.md)"` not in the result;
+   - flag on, a 20,000-byte `CLAUDE.md` → result contains the line `[truncated: CLAUDE.md cut at 16000 bytes]`;
+   - flag on, empty repo → result `== "BASE_MARK"`.
 
    Run the tests and keep the failing output for the red line (`_system_prompt` does not exist yet). Then change `apps/backend/core/client.py` as the wiring decision says and run again.
    → verify by:
@@ -92,17 +102,18 @@ HUB=/mnt/code/Source-home/GitHub/Factory
    Tests pass; both ratchets report no regression; format is clean.
    Red run: the same pytest command before the `client.py` change fails on every test with `AttributeError` for `_system_prompt`.
    Deps: 1
-   Traps: the three status prints move with the block, unchanged, so the flag-off console output stays the same; `create_client` passes its existing `model` and `project_dir` values; do not touch `core/cache.py`; the new test file lives in `tests/` (a collected path) and is not a production module.
+   Traps: the three status prints and the blank `print()` move with the block, unchanged, so the flag-off console output stays the same; `create_client` passes its existing `model` and `project_dir` values; do not touch `core/cache.py`; the new test file lives in `tests/` (a collected path) and is not a production module.
 
 3. **Docs.** In `docs/docs/environment-reference.md`, directly under the `USE_CLAUDE_MD` row (about line 243), add:
-   `| `AIFACTORY_ORG_CONTEXT` | off | no | Inject the repository's org context pack (CONTRIBUTING, CODEOWNERS, AGENTS.md, CLAUDE.md, PR and issue templates, ADRs) into the agent context as reference material (`core/client.py`). While on it replaces the `USE_CLAUDE_MD` injection, and `CLAUDE.md` is capped at 16,000 bytes. |`
+   `| `AIFACTORY_ORG_CONTEXT` | off | no | Inject the repository's org context pack (CONTRIBUTING, CODEOWNERS, AGENTS.md, CLAUDE.md, PR and issue templates, ADRs) into the agent context as reference material (`core/client.py`). While on it replaces the `USE_CLAUDE_MD` injection: `CLAUDE.md` is included even when `USE_CLAUDE_MD` is unset, is cut at 16,000 bytes, is redacted and tag-escaped, and appears under `# Project Context` instead of `# Project Instructions`. |`
    → verify by: `grep -c 'AIFACTORY_ORG_CONTEXT' docs/docs/environment-reference.md` → 1
    Deps: 2
    Traps: none
 
 ## Post-merge
 
-None. The flag is off by default; nothing is deployed or configured.
+1. No deploy and no configuration: the flag is off by default.
+2. Follow-up, filed when the PR opens and linked from the PR body: an AIFactory issue to pass `branch_rules` to `build_org_context` from the protection and required checks the PR endgame already builds.
 
 ## Tests
 
@@ -119,3 +130,11 @@ None yet.
 ## Evidence
 
 ## Review triage
+
+- claude-plan r1: 6 findings
+- claude-plan r1 F1 no test for the 16,000-byte CLAUDE.md cap and no Done-when row for it => fixed (plan): sixth test added in step 2; the proof sits in the O3 row, because the table is one row per intent outcome and the intent has five
+- claude-plan r1 F2 Known behaviour names only two of the four flag-on CLAUDE.md changes => fixed (plan)
+- claude-plan r1 F3 the branch_rules deferral has no follow-up issue => fixed (plan)
+- claude-plan r1 F4 the blank print() after the status line is unspecified on the flag-on path => fixed (plan)
+- claude-plan r1 F5 the two factory_common README module lists go stale => fixed (plan)
+- claude-plan r1 F6 marker strings could match the base text by accident => fixed (plan)
