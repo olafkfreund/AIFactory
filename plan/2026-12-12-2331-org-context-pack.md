@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 2331
 spec: spec/2026-12-12-2331-org-context-pack.md
 tiers:
