@@ -169,3 +169,28 @@ def test_task_and_its_api_shape_carry_the_detail(
     payload = task_service.task_to_dict(task)
     assert payload["reviewReason"] == "handback_refused"
     assert payload["reviewDetail"] == SENTENCE
+
+
+def test_stalled_review_reason_and_detail_reach_the_task(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    spec_dir = _spec(tmp_path)
+    detail = "Peer review stalled: cycle 3 was requested but never started"
+    task_control.write_control(
+        spec_dir,
+        status="human_review",
+        review_reason="review_stalled",
+        review_detail=detail,
+    )
+    monkeypatch.setattr(
+        task_service, "load_projects", lambda: {"p1": {"path": str(tmp_path)}}
+    )
+    monkeypatch.setattr(task_service, "resolve_project_path", lambda _pid: tmp_path)
+
+    metadata = load_spec_metadata(spec_dir)
+    assert metadata["status"] == "human_review"
+    assert metadata["reviewReason"] == "review_stalled"
+    assert metadata["reviewDetail"] == detail
+    payload = task_service.task_to_dict(task_service.spec_to_task("p1", spec_dir))
+    assert payload["reviewReason"] == "review_stalled"
+    assert payload["reviewDetail"] == detail

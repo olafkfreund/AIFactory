@@ -40,6 +40,15 @@ describe('merge review visibility', () => {
       variant: 'destructive',
     });
   });
+
+  // #2343: a stalled peer review is a state to look at, not a merge to review.
+  it('hides merge actions and shows a warning badge for a stalled review', () => {
+    expect(showsMergeReview('review_stalled')).toBe(false);
+    expect(reviewReasonBadge('review_stalled')).toMatchObject({
+      label: 'Review stalled',
+      variant: 'warning',
+    });
+  });
 });
 
 describe('REVIEW_REASON_BADGES', () => {

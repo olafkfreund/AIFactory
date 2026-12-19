@@ -108,12 +108,13 @@ def read_control(spec_dir: Path) -> dict[str, Any]:
     return {}
 
 
-def write_control(
+def write_control(  # noqa: PLR0913 - keyword-only fields of one control record
     spec_dir: Path,
     *,
     status: str | None = None,
     review_reason: str | None = None,
     clear_review_reason: bool = False,
+    review_detail: str | None = None,
     updated_by: str = "web_server",
 ) -> dict[str, Any]:
     """Atomically persist control-plane state for a spec.
@@ -130,6 +131,9 @@ def write_control(
             unless ``clear_review_reason`` is set.
         clear_review_reason: When True, explicitly removes ``reviewReason``
             (used when moving a task out of a human-review column).
+        review_detail: One sentence explaining ``review_reason``, stored as
+            ``reviewDetail``. A write that sets or clears the reason replaces
+            the old detail with this one (or drops it when ``None``).
         (Writing ``review_reason="plan_review"`` also removes the plan approval,
         so every return-to-planning path clears it in one place, #1922.)
         updated_by: Audit tag for who/what made the change.
@@ -146,8 +150,13 @@ def write_control(
         current["status"] = status
     if clear_review_reason:
         current.pop("reviewReason", None)
+        current.pop("reviewDetail", None)
     elif review_reason is not None:
         current["reviewReason"] = review_reason
+        if review_detail is None:
+            current.pop("reviewDetail", None)
+        else:
+            current["reviewDetail"] = review_detail
 
     if review_reason == "plan_review":
         for key in _PLAN_APPROVAL_KEYS:

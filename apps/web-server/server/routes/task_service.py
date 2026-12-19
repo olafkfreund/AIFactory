@@ -940,7 +940,7 @@ def load_spec_metadata(spec_dir: Path) -> dict:
         # reviewReason is owned alongside status: take the store's value
         # (which may be absent, meaning "no review reason").
         metadata["reviewReason"] = control.get("reviewReason")
-        metadata["reviewDetail"] = None
+        metadata["reviewDetail"] = control.get("reviewDetail")
 
     # A fix TFactory refused (#2341). The build writes a control status at
     # every checkpoint, so the refusal is shown when it is NEWER than the
