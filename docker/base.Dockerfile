@@ -2,7 +2,7 @@
 # The OpenSSL 4 floors address CVE-2026-107494 and CVE-2026-124709.
 # The upstream /etc/apk/world pins exact versions (glibc-2.44=2.44-r25), which
 # `apk upgrade` honours. Each refresh drops the constraints first (#2355).
-FROM cgr.dev/chainguard/python:latest-dev@sha256:b73b9e61fa9e0c6ec59c68ee2db1a08a4a61b969dbe03a39c309033749ef7f78 AS py-build
+FROM cgr.dev/chainguard/python:latest-dev@sha256:c0762e152bcd40a4e5320124fc00634cbaf170f9a76b52bde279801f0aad77cd AS py-build
 LABEL org.opencontainers.image.source="https://github.com/olafkfreund/AIFactory"
 USER root
 ARG SECURITY_REFRESH=0
@@ -13,7 +13,7 @@ RUN echo "security refresh: ${SECURITY_REFRESH}" \
         libxml2-dev libxslt-dev pkgconf openssl-dev libtool \
         "openssl-4.0-libcrypto>=4.0.4-r0" "openssl-4.0-libssl>=4.0.4-r0"
 
-FROM cgr.dev/chainguard/python:latest-dev@sha256:b73b9e61fa9e0c6ec59c68ee2db1a08a4a61b969dbe03a39c309033749ef7f78 AS runtime
+FROM cgr.dev/chainguard/python:latest-dev@sha256:c0762e152bcd40a4e5320124fc00634cbaf170f9a76b52bde279801f0aad77cd AS runtime
 LABEL org.opencontainers.image.source="https://github.com/olafkfreund/AIFactory"
 USER root
 ARG SECURITY_REFRESH=0
@@ -100,7 +100,7 @@ RUN git lfs uninstall --system
 FROM runtime AS build-runtime
 RUN apk add --no-cache chromium
 
-FROM cgr.dev/chainguard/python:latest-dev@sha256:b73b9e61fa9e0c6ec59c68ee2db1a08a4a61b969dbe03a39c309033749ef7f78 AS gateway
+FROM cgr.dev/chainguard/python:latest-dev@sha256:c0762e152bcd40a4e5320124fc00634cbaf170f9a76b52bde279801f0aad77cd AS gateway
 LABEL org.opencontainers.image.source="https://github.com/olafkfreund/AIFactory"
 USER root
 ARG SECURITY_REFRESH=0
