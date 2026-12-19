@@ -177,6 +177,30 @@ def test_repository_operations_errors_and_audit(api):  # noqa: F811
     ]
 
 
+def test_url_forms_of_one_repository_are_one_claim(api) -> None:  # noqa: F811
+    """A browser URL is the repository it shows; Azure's clone URL is accepted (#2332)."""
+    client, tmp = api
+    a, b = _project(client, tmp, "a"), _project(client, tmp, "b")
+    r = client.post(
+        f"/api/projects/{a}/repositories",
+        json={"url": "https://github.com/Owner/One"},
+        headers=ALICE,
+    )
+    assert r.status_code == 201, r.text
+    r = client.post(
+        f"/api/projects/{b}/repositories",
+        json={"url": "https://github.com/Owner/One/tree/main"},
+        headers=ALICE,
+    )
+    assert (r.status_code, r.json()["detail"]) == (409, TAKEN)
+    r = client.post(
+        f"/api/projects/{b}/repositories",
+        json={"url": "https://org@dev.azure.com/org/proj/_git/repo"},
+        headers=ALICE,
+    )
+    assert (r.status_code, r.json()["namespace"]) == (201, "org/proj/repo")
+
+
 def test_create_with_a_taken_repository_is_refused_before_the_clone(api):  # noqa: F811
     client, tmp = api
     pid = _project(client, tmp, "app")
