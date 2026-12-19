@@ -4,10 +4,10 @@ issue: 2343
 spec: spec/2026-12-12-2343-redrive-review-reason.md
 tiers:
   1: "standard — one argument in the control writer, one call in the redrive and one line in the task view, with regression tests; four code files"
-  2: "light — one union member, one badge row, one helper branch and one condition, with an existing type check and tests; the same pattern #2341 added"
+  2: "standard — a new union member, badge row, helper branch, exported set and header condition across seven frontend files, with new regression tests; more than the light size limit"
 reviewers:
-  - claude (plan) # step 1 is not light; a fresh Opus agent reviews the plan
-  - claude (diff) # a fresh Opus agent reviews the diff against this plan
+  - claude (plan) # no step is light; a fresh Claude agent reviews the plan (reviewed READY on 2026-12-12)
+  - claude (diff) # a fresh Claude agent reviews the diff against this plan
 files:
   - intent/2026-12-12-2343-redrive-review-reason.md
   - spec/2026-12-12-2343-redrive-review-reason.md
@@ -44,6 +44,7 @@ AIFactory, branch `fix/2343-redrive-review-reason`, created off `dev` (`876b46ee
 - **D3** `apps/web-server/server/routes/task_service.py`, `load_spec_metadata`, control overlay: the line #2346 adds, `metadata["reviewDetail"] = None`, becomes `metadata["reviewDetail"] = control.get("reviewDetail")`.
 - **D4** `apps/frontend-web/src/shared/types/task.ts`: `ReviewReason` gains `'review_stalled'` with a comment line. `shared/constants/task.ts`: `REVIEW_REASON_BADGES.review_stalled = { label: 'Review stalled', labelKey: 'reviewReason.reviewStalled', variant: 'warning' }`; `showsMergeReview` also returns false for `'review_stalled'`; a new export `REVIEW_REASONS_WITH_DETAIL: ReadonlySet<ReviewReason> = new Set(['handback_refused', 'review_stalled'])`. The three `tasks.json` locale files gain `reviewReason.reviewStalled` ("Review stalled"; fr "Revue bloquée"; pt-BR "Revisão parada").
 - **D5** `components/task-detail/TaskHeader.tsx`: in the detail line's condition, `task.reviewReason === 'handback_refused'` becomes `task.reviewReason !== undefined && REVIEW_REASONS_WITH_DETAIL.has(task.reviewReason)`. The rest of the condition (`status === 'human_review'`, detail set) and the plain-text rendering stay.
+- **Other portals (checked 2026-12-19):** no component in AIFactory, PFactory, TFactory or CFactory `origin/dev` renders `reviewReason` as raw text, and only AIFactory has `review_redrive`; PFactory and TFactory never receive the sentence. No change outside AIFactory.
 - **Not done:** no rewrite of control files of tasks escalated before this change; no change to the other `write_control` callers; no websocket change; no card tooltip.
 
 ## Done when
@@ -67,8 +68,8 @@ AIFactory, branch `fix/2343-redrive-review-reason`, created off `dev` (`876b46ee
 
    → verify by:
    ```bash
-   cd /tmp/claude-1000/s/923992629301/scratchpad/wt/aif2343 || exit 1
-   export HOME=/tmp/claude-1000/s/660918055287/scratchpad/home2343 && mkdir -p "$HOME"
+   cd /tmp/claude-1000/s/284146946909/scratchpad/teams/aif2343/AIFactory || exit 1
+   export HOME=/tmp/claude-1000/s/284146946909/scratchpad/teams/aif2343/home && mkdir -p "$HOME"
    V=/mnt/code/Source-home/GitHub/AIFactory/apps/backend/.venv/bin
    env -u PYTHONPATH PYTHONPATH=apps/backend:apps/web-server $V/python -m pytest -q -p no:cacheprovider tests/test_task_control_plane.py tests/test_review_redrive.py tests/test_kubejob_review_redrive.py apps/web-server/tests/test_task_refused_handback.py
    env -u PYTHONPATH PYTHONPATH=apps/backend:apps/web-server $V/python -m pytest -q -p no:cacheprovider $(git grep -l -E 'write_control|review_redrive' -- tests apps/web-server/tests)
@@ -92,8 +93,8 @@ AIFactory, branch `fix/2343-redrive-review-reason`, created off `dev` (`876b46ee
 
    → verify by:
    ```bash
-   cd /tmp/claude-1000/s/923992629301/scratchpad/wt/aif2343/apps/frontend-web || exit 1
-   export HOME=/tmp/claude-1000/s/660918055287/scratchpad/home2343 && mkdir -p "$HOME"
+   cd /tmp/claude-1000/s/284146946909/scratchpad/teams/aif2343/AIFactory/apps/frontend-web || exit 1
+   export HOME=/tmp/claude-1000/s/284146946909/scratchpad/teams/aif2343/home && mkdir -p "$HOME"
    npm run typecheck
    npx vitest run src/stores/__tests__/review-reason.test.ts src/components/task-detail/TaskHeader.test.tsx
    npx vitest run
@@ -103,7 +104,7 @@ AIFactory, branch `fix/2343-redrive-review-reason`, created off `dev` (`876b46ee
    Red run: the two test files before D4-D5.
    Deps: 1
    Traps:
-   - The worktree has no `node_modules`, and the main checkout has no frontend dev dependencies. Do not symlink from the main checkout. Either run `npm ci --ignore-scripts` at this worktree's root (ignored by git), or call the tools of the `aif2341` worktree's install by path (`/tmp/claude-1000/s/923992629301/scratchpad/wt/aif2341/node_modules/.bin/…`). Record which one under Deviations. `git status` must show nothing new from it.
+   - The worktree has no `node_modules`, and the main checkout has no frontend dev dependencies. Do not symlink from the main checkout. Run `npm ci --ignore-scripts` at this worktree's root (ignored by git). `git status` must show nothing new from it.
    - `REVIEW_REASON_BADGES` is a `Record` over the union: the type check fails until the badge exists. Fix every place `tsc` names; do not cast.
    - `git fetch origin` before the last checks; if `origin/dev` moved, rebase the unpushed branch and rerun both steps' commands.
 
