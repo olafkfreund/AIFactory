@@ -92,6 +92,9 @@ export function TaskHeader({
             </Tooltip>
           )}
         </div>
+        {task.status === 'human_review' && task.reviewReason === 'handback_refused' && task.reviewDetail && (
+          <p className="mt-2 text-xs text-destructive break-words">{task.reviewDetail}</p>
+        )}
       </div>
       <div className="flex items-center gap-1 shrink-0 -mr-1 -mt-1">
         <Tooltip>

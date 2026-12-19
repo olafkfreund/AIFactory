@@ -647,6 +647,8 @@ async def apply_correction(  # noqa: PLR0912, PLR0915 - receipt reservation and 
                 "duplicate": True,
             }
         (spec / "handback_pushed.json").unlink(missing_ok=True)
+        # A new cycle starts clean: the old refusal belongs to the old fix (#2341).
+        (spec / "handback_refused.json").unlink(missing_ok=True)
 
     # Record the handback (manifest hash for audit + assertion baseline) before
     # anything writes to the tree, so the end-of-cycle guard has a clean before.
