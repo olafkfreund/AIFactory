@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 2340
 tiers:
   1: "light — one assertion added to an existing test, no behaviour change"
