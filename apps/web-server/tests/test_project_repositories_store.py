@@ -568,9 +568,13 @@ def test_rekey_leaves_a_repository_with_its_holder() -> None:
     _save("a", R1)
     _save("b", R2)
     _age("b", OLD)
+    before = project_registry.load_projects()["b"]["repo_identity"]
     assert _rekey() == {"rekeyed": 1, "conflict": 1}
     assert _rows("a") == [("Owner/One", "ok", True)]
     assert _rows("b") == [("Owner/One", "conflict", False)]
+    after = project_registry.load_projects()["b"]["repo_identity"]
+    assert after is not None
+    assert after == before  # #2194: only conflict rows left, the value is kept
     assert _rekey_sources() == ["rekey"]
     _assert_settled()
 
