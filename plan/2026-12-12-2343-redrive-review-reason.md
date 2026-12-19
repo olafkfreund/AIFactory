@@ -122,7 +122,11 @@ Revert the merge commit. A `reviewDetail` left in a `task_control.json` is then 
 
 ## Deviations
 
-None yet.
+- #2346 was still open (CI queued) on 2026-12-19, so the branch carries `fix/2341-refused-handback` (head 08f52c38, merged in) instead of being rebased onto `dev`, and the PR is stacked on that branch. Retarget to `dev` once #2346 merges.
+- `write_control` now has six parameters, so `# noqa: PLR0913` (house style, as in `agent_sandbox/env.py`) keeps the ruff ratchet at 0 regressed.
+- Ratchet base for the checks is `origin/fix/2341-refused-handback`, not `origin/dev`.
+- A write with `clear_review_reason=True` and a `review_detail` drops the detail (the clear wins); covered in `test_review_detail_is_stored_with_the_reason_and_dropped_with_it`.
+- Wider server run: `test_question_checker`, `test_question_guards`, `test_questions_mcp`, `test_project_tenant_check` fail at collection on the stale `mcp` in the shared venv (`Server.__init__() ... on_list_tools`), unrelated to this change.
 
 ## Evidence
 

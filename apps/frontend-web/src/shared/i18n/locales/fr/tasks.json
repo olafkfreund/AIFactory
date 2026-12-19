@@ -48,7 +48,8 @@
     "prOpen": "PR ouverte",
     "prClosed": "PR fermée",
     "noWork": "Aucun travail produit",
-    "handbackRefused": "Refusé par TFactory"
+    "handbackRefused": "Refusé par TFactory",
+    "reviewStalled": "Revue bloquée"
   },
   "needsInput": {
     "title": "Réponse requise",
