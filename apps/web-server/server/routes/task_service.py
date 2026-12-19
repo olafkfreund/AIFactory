@@ -498,6 +498,39 @@ def _coerce_subtask_status(raw: object) -> str:
     return _SUBTASK_STATUS_SYNONYMS.get(s, "pending")
 
 
+# The request never reached a decision about the fix: credentials or task are wrong.
+_HANDBACK_REJECTED_STATUSES = frozenset({401, 403, 404})
+
+
+def _aware_time(value: object) -> datetime | None:
+    """An ISO time with a timezone, else None (a hand-edited file must not raise)."""
+    if not isinstance(value, str):
+        return None
+    try:
+        parsed = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo is not None else None
+
+
+def _refused_handback(spec_dir: Path) -> tuple[datetime, str] | None:
+    """When TFactory refused the task's fix: (time, one sentence), else None."""
+    try:
+        record = json.loads((spec_dir / "handback_refused.json").read_text())
+    except (OSError, ValueError):
+        return None
+    refused_at = _aware_time(record.get("at")) if isinstance(record, dict) else None
+    if refused_at is None:
+        return None
+    status = record.get("status")
+    what = (
+        "rejected the handback"
+        if status in _HANDBACK_REJECTED_STATUSES
+        else "refused the fix"
+    )
+    return refused_at, f"TFactory {what} ({status}): {record.get('reason')}"
+
+
 def load_spec_metadata(spec_dir: Path) -> dict:
     """Load metadata for a spec from its files."""
     metadata = {
@@ -511,6 +544,7 @@ def load_spec_metadata(spec_dir: Path) -> dict:
         "archivedAt": None,
         "archivedInVersion": None,
         "reviewReason": None,
+        "reviewDetail": None,
         "github_issue": None,
         "originator": None,
         "agent_identity": None,
@@ -906,6 +940,19 @@ def load_spec_metadata(spec_dir: Path) -> dict:
         # reviewReason is owned alongside status: take the store's value
         # (which may be absent, meaning "no review reason").
         metadata["reviewReason"] = control.get("reviewReason")
+        metadata["reviewDetail"] = None
+
+    # A fix TFactory refused (#2341). The build writes a control status at
+    # every checkpoint, so the refusal is shown when it is NEWER than the
+    # control state; a control decision made after it still wins.
+    refusal = _refused_handback(spec_dir)
+    if refusal is not None:
+        refused_at, detail = refusal
+        control_at = _aware_time(control.get("updatedAt"))
+        if not control.get("status") or control_at is None or refused_at > control_at:
+            metadata["status"] = "human_review"
+            metadata["reviewReason"] = "handback_refused"
+            metadata["reviewDetail"] = detail
 
     return metadata
 
@@ -1056,6 +1103,7 @@ def spec_to_task(project_id: str, spec_dir: Path) -> Task:
         branch_name=metadata["branch_name"],
         metadata=task_metadata,
         review_reason=metadata.get("reviewReason"),
+        review_detail=metadata.get("reviewDetail"),
         github_issue=metadata.get("github_issue"),
         originator=metadata["originator"],
         agent_identity=metadata["agent_identity"],
@@ -1366,6 +1414,7 @@ def task_to_dict(task: Task) -> dict:
         "worktreePath": task.worktree_path,
         "branchName": task.branch_name,
         "reviewReason": task.review_reason,
+        "reviewDetail": task.review_detail,
         "specsPath": specs_path,  # Path to spec directory for Files tab
     }
 
