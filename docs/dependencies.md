@@ -35,7 +35,7 @@ AIFactory **declares** **17** backend, **38** web-server, and **47** frontend ru
 | `aiosqlite` | `>=0.20.0` |
 | `alembic` | `>=1.13.0` |
 | `asyncpg` | `>=0.30.0` |
-| `authlib` | `>=1.9.1` |
+| `authlib` | `>=1.9.1,<1.10` |
 | `azure-identity` | `>=1.20.0` |
 | `azure-keyvault-keys` | `>=4.10.0` |
 | `bashlex` | `>=0.18` |
@@ -152,6 +152,6 @@ AIFactory **declares** **17** backend, **38** web-server, and **47** frontend ru
 | `tsx` | `^4.20.0` |
 | `typescript` | `^5.9.3` |
 | `typescript-eslint` | `^8.61.1` |
-| `vite` | `^7.3.7` |
+| `vite` | `^7.3.8` |
 | `vitest` | `^4.1.12` |
 
