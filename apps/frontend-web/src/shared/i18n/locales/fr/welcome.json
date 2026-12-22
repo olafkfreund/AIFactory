@@ -27,6 +27,12 @@
     "notFound": "Projet introuvable : {{ref}}",
     "backHome": "Retour à mes projets",
     "retry": "Réessayer",
-    "chooseProject": "Choisir un projet"
+    "chooseProject": "Choisir un projet",
+    "role": {
+      "owner": "Propriétaire",
+      "admin": "Administrateur",
+      "member": "Membre",
+      "viewer": "Lecteur"
+    }
   }
 }

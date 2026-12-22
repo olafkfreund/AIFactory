@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import Any
 
 from core.outbound_scrub import wrap_client_outbound_scrub
+from factory_common.org_context import build_org_context
 
 logger = logging.getLogger(__name__)
 
@@ -563,6 +564,49 @@ def load_claude_md(project_dir: Path) -> str | None:
     return None
 
 
+def should_use_org_context() -> bool:
+    """Check if the repository's org context pack replaces the CLAUDE.md injection."""
+    return os.environ.get("AIFACTORY_ORG_CONTEXT", "").lower() == "true"
+
+
+def _system_prompt(base_instructions: str, project_dir: Path, model: str | None) -> str:
+    """Static repository content first, then *base_instructions*, as one string."""
+    from core.cache import build_cached_system_str
+
+    _claude_md_content: str | None = None
+    _org_context: str | None = None
+    if should_use_org_context():
+        # #2331: the pack holds CLAUDE.md, so the separate injection stays off.
+        _pack = build_org_context(project_dir)
+        if _pack:
+            _org_context = _pack.text
+            _status = f"Org context: {len(_pack.sources)} source(s) in system prompt"
+        else:
+            _status = "Org context: no org files found"
+    elif should_use_claude_md():
+        _claude_md_content = load_claude_md(project_dir)
+        if _claude_md_content:
+            _status = "CLAUDE.md: included in system prompt"
+        else:
+            _status = "CLAUDE.md: not found in project root"
+    else:
+        _status = "CLAUDE.md: disabled by project settings"
+    print(f"   - {_status}")
+    print()
+
+    # Collapse into a single string for ClaudeAgentOptions.system_prompt.
+    # Static prefix (CLAUDE.md or the org context pack) comes first so the
+    # server-side cache prefix hash covers the largest stable portion of the prompt.
+    _prompt: str = build_cached_system_str(
+        base_instructions=base_instructions,
+        claude_md_content=_claude_md_content,
+        project_context=_org_context,
+        model=model,
+        project_dir=str(project_dir.resolve()),
+    )
+    return _prompt
+
+
 def _graphify_server_config(agent_type: str, graph_json: Path) -> dict[str, Any] | None:
     """MCP server dict for the opt-in graphify code-graph tool, or None.
 
@@ -1052,8 +1096,6 @@ def create_client(
     # For direct Anthropic API callers (not SDK sessions) use
     # core.cache.build_cached_system_blocks instead — it attaches an explicit
     # cache_control marker so the 5-min (or 1-h) KV cache is guaranteed.
-    from core.cache import build_cached_system_str
-
     _base_instructions = (
         f"You are an expert full-stack developer building production-quality software. "
         f"Your working directory is: {project_dir.resolve()}\n"
@@ -1065,27 +1107,7 @@ def create_client(
         f"and build-progress.txt updates."
     )
 
-    # Include CLAUDE.md if enabled and present
-    _claude_md_content: str | None = None
-    if should_use_claude_md():
-        _claude_md_content = load_claude_md(project_dir)
-        if _claude_md_content:
-            print("   - CLAUDE.md: included in system prompt")
-        else:
-            print("   - CLAUDE.md: not found in project root")
-    else:
-        print("   - CLAUDE.md: disabled by project settings")
-    print()
-
-    # Collapse into a single string for ClaudeAgentOptions.system_prompt.
-    # Static prefix (CLAUDE.md) comes first so the server-side cache prefix hash
-    # covers the largest stable portion of the prompt.
-    base_prompt = build_cached_system_str(
-        base_instructions=_base_instructions,
-        claude_md_content=_claude_md_content,
-        model=model,
-        project_dir=str(project_dir.resolve()),
-    )
+    base_prompt = _system_prompt(_base_instructions, project_dir, model)
 
     # Act-loop hardening (#474/#475/#476). Bind this worktree to a per-run
     # guardrail controller + mutation ledger; the bridge hooks below are all

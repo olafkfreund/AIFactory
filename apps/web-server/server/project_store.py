@@ -1198,10 +1198,11 @@ async def _remove_repository(
         if repo.primary_for is not None and any(r.status != "conflict" for r in others):
             raise RepoRuleError("Promote another repository first")
         result = _op_result(repo)
+        was_primary = repo.primary_for is not None
         await s.execute(
             delete(ProjectRepository).where(ProjectRepository.id == repo_id)
         )
-        if not others:
+        if was_primary or not others:
             project.repo_identity = None
         return result
 
@@ -1339,6 +1340,113 @@ async def _backfill_repositories() -> dict[str, int]:
 async def abackfill_repositories() -> dict[str, int]:
     """Startup hook: give each project not yet handled its repo row, once."""
     return await _arun(_backfill_repositories())
+
+
+_Identity = tuple[str, str, str, str]  # provider, instance, namespace, match key
+
+
+def _stored_identity(repo: Any) -> _Identity:
+    return repo.provider, repo.instance, repo.namespace, repo.match_key
+
+
+def _current_identity(repo: Any) -> _Identity | None:
+    """What the parser makes of a stored row today; ``None`` when it does not parse."""
+    # a stored port is never its scheme's default: use the scheme that keeps it
+    scheme = "ssh://git@" if repo.instance.endswith(":443") else "https://"
+    ref = parse_repo_ref(
+        f"{scheme}{repo.instance}/{repo.namespace}", provider_hint=repo.provider
+    )
+    if ref is None:
+        return None
+    # a provider an admin set stays
+    provider = ref.provider if repo.provider == "unresolved" else repo.provider
+    return provider, ref.instance, ref.namespace, ref.match_key
+
+
+async def _rekey_project(s: AsyncSession, pid: str) -> tuple[int, int]:
+    """Re-key one project's rows; ``(rows re-keyed, rows now in conflict)``."""
+    project = await _lock_project(s, pid)
+    if project is None:
+        return 0, 0
+    repos = await _project_repos(s, pid)  # read under the lock, primary first
+    was_conflict = {r.id for r in repos if r.status == "conflict"}
+    keys = {r.match_key for r in repos}
+    rekeyed, wrote = 0, False
+    for repo in repos:
+        new = _current_identity(repo)
+        if new is None or new == _stored_identity(repo):
+            continue
+        if new[3] != repo.match_key and new[3] in keys:
+            # one match key per project (uq_project_repos_project_match): the
+            # row that has it keeps it, this one keeps its stored identity
+            if repo.status != "conflict":
+                repo.status, repo.active_claim = "conflict", None
+                if repo.primary_for is not None:
+                    repo.primary_for, repo.role = None, "service"
+                await s.flush()
+                await _audit_conflict(s, project, repo, "rekey")
+                wrote = True
+            continue
+        keys.discard(repo.match_key)
+        keys.add(new[3])
+        if repo.status == "unresolved" and new[0] != "unresolved":
+            repo.status = "ok"
+        # the claim is not written here: _reclaim below takes it again
+        repo.provider, repo.instance, repo.namespace, repo.match_key = new
+        rekeyed, wrote = rekeyed + 1, True
+    if not wrote:
+        return 0, 0
+    await s.flush()
+    await _reclaim(s, project, "rekey")
+    primary = next((r for r in repos if r.primary_for is not None), None)
+    if primary is not None:
+        project.repo_identity = _identity_of(primary)
+    conflicts = [
+        r for r in repos if r.status == "conflict" and r.id not in was_conflict
+    ]
+    return rekeyed, len(conflicts)
+
+
+async def _rekey_repositories() -> dict[str, int]:
+    counts = {"rekeyed": 0, "conflict": 0}
+    sessions = await _get_sessions()
+    async with _repo_lock(), sessions() as s, s.begin():
+        await _bulk_lock(s)
+        await _open_transaction(s)
+        # columns, not rows: this scan only picks projects, each is read again
+        # under its own lock
+        scan = await s.execute(
+            select(
+                ProjectRepository.project_id,
+                ProjectRepository.provider,
+                ProjectRepository.instance,
+                ProjectRepository.namespace,
+                ProjectRepository.match_key,
+            )
+            .join(Project, Project.id == ProjectRepository.project_id)
+            .order_by(Project.archived_at.isnot(None), Project.created_at, Project.id)
+        )
+        ids = dict.fromkeys(
+            row.project_id
+            for row in scan
+            if _current_identity(row) not in (None, _stored_identity(row))
+        )
+        for pid in ids:
+            try:
+                async with s.begin_nested():
+                    rekeyed, conflicts = await _rekey_project(s, pid)
+            except Exception:
+                # one bad project must not stop the rest; it is retried next start
+                logger.exception("Repository re-key failed for project %s", pid)
+                continue
+            counts["rekeyed"] += rekeyed
+            counts["conflict"] += conflicts
+    return counts
+
+
+async def arekey_repositories() -> dict[str, int]:
+    """Startup hook: give stored rows the identity the parser gives them today (#2332)."""
+    return await _arun(_rekey_repositories())
 
 
 def get_project(
