@@ -186,11 +186,52 @@ Revert the commits. Kept files stay under `.aifactory/` and are harmless.
 
 ## Deviations
 
-None yet.
+Each takes the choice that keeps the user's file, or refuses.
+
+- Publish: a moved file is restored by a hard link only. The `os.rename`
+  fallback in Decisions can replace a save made between the check and the
+  rename, so anything that cannot be linked back (a directory swapped in just
+  before the move included) stays in the kept place and is named.
+- Publish: hard link support is probed with the temporary file before the
+  original is moved. Without it nothing is moved.
+- Kept place (manager addition): `.aifactory/replaced/.gitignore` containing
+  `*`, so kept originals cannot be committed where `.aifactory/` is not
+  ignored. It is created exclusively and only read afterwards; a request is
+  refused unless it is a regular file containing exactly that.
+- Kept place: a symlinked `.aifactory` or task directory is refused too.
+- A project path that is not the root of its git checkout is refused: status
+  and diff name paths from the root.
+- An empty AI result is refused when the local or the task side is not empty.
+- Before the move the parents are checked again, and a kept path that is
+  already taken (a case-insensitive disk) is refused.
+- A file name that is not UTF-8 is answered and logged with backslash escapes.
+- The pause message also names the kept place when a moved file was left there.
+- `origin/dev` was merged, not rebased onto (no force push). Its squash of
+  PR #2375 is the same tree as the commit this branch started from.
+- Test runs: a virtualenv inside the worktree, and `-n 6` for the whole
+  web-server suite. One `pre-commit run` with a stale file list also ran the
+  repository's root test hook without the temporary `HOME`; it stopped at
+  `test_worktree_cleanup.py::test_failed_removal_is_returned_and_logged`,
+  which passes on its own (34 of 34 in that file).
 
 ## Evidence
 
-None yet.
+- 1 red: `pytest tests/test_resolve_uncommitted_keeps_changes.py` → 6 failed before the change
+- 1: 56204f2f
+- 2 red: `pytest tests/test_resolve_uncommitted_keeps_changes.py` → 21 failed, 8 passed before the change
+- 2: c2b1f562
+- 3 red: `pytest` on the new file and `test_merge_paused_guard.py` → 20 failed, 110 passed before the change
+- 3: 5d0dda82
+- 3: 73433ae2
+- 4 red: `pytest` on the same two files → 15 failed, 119 passed before the change
+- 4: 2537121b
+- 5: 9322fb99
+- O1: apps/web-server/tests/test_resolve_uncommitted_keeps_changes.py
+- O2: apps/web-server/tests/test_resolve_uncommitted_keeps_changes.py
+- O3: apps/web-server/tests/test_resolve_uncommitted_keeps_changes.py
+- O4: apps/web-server/tests/test_resolve_uncommitted_keeps_changes.py
+- O5: apps/web-server/tests/test_merge_paused_guard.py
+- O5: `pytest apps/web-server/tests -n 6` → 2125 passed after merging dev
 
 ## Review triage
 
@@ -207,3 +248,13 @@ None yet.
 - codex r2 F2 [blocker] a death after the move leaves the path empty; without hard links the original cannot be put back => rejected: the empty path is the chosen trade-off (spec choice 7, intent question 7, owner decides), the original is kept and logged; fixed part (061bd677): put-back falls back to rename, death between move and link is tested
 - codex r2 F3 tracked obstructions with work under them are missed => fixed (061bd677)
 - codex r2 F4 the recovery command truncates the live file; spec and plan disagree on the pause suffix => fixed (061bd677)
+- codex r3: 4 findings
+- codex r3 F1 [blocker] diff review: the restore by rename can replace a concurrent save => fixed (7230d2fc)
+- codex r3 F2 an AI failure with an empty message counted as merged => fixed (7230d2fc)
+- codex r3 F3 a symlinked `.aifactory` moves originals outside the checkout => fixed (7230d2fc)
+- codex r3 F4 an empty or unrelated ignore file was accepted => fixed (7230d2fc)
+- codex r4: 4 findings
+- codex r4 F1 [blocker] writing the ignore file can truncate an existing file => fixed (73433ae2)
+- codex r4 F2 [blocker] probe cleanup can unlink a file this call did not create => fixed (73433ae2)
+- codex r4 F3 restoring a directory can replace an empty one => fixed (73433ae2)
+- codex r4 F4 a FIFO at the ignore path blocks the server => fixed (73433ae2)
