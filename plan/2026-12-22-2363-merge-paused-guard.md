@@ -88,19 +88,24 @@ Line numbers are from `dev` at `b05efd16`; locate by the quoted code.
      `require_unpaused(spec_dir)`, then raise
      `HTTPException(409, "the merge in progress changed")` unless
      `_rev(repo, "MERGE_HEAD") == merge_sha`.
-   - Ownership rule, project checkout only: when `_rev(project_path,
-     "MERGE_HEAD")` is set and differs from `_rev(project_path, task_ref)`, or
-     `task_ref` is `None`, raise
-     `HTTPException(409, "another merge is in progress in the project checkout")`.
-     No `MERGE_HEAD` passes.
+   - A third helper, `_task_merge_sha(repo: Path, task_ref: str | None)
+     -> str | None`, project checkout only: `merge_sha = _rev(repo,
+     "MERGE_HEAD")`; when it is set and `task_ref` is `None` or
+     `_rev(repo, task_ref)` differs, raise
+     `HTTPException(409, "another merge is in progress in the project checkout")`;
+     return `merge_sha`. The value it returns is the baseline for every later
+     check: never read `MERGE_HEAD` a second time to set it. Where the request
+     resumes a merge that was present (below), a `None` result is also a 409
+     (`the merge in progress changed`).
    - `resolve_worktree_conflicts`: `require_unpaused` after
-     `if not spec_dir.exists()` (line 604). Apply the ownership rule (with
-     `work_ref`) before `if merge_head.exists():` (line 649). `require_unpaused`
-     directly before `merge_result = subprocess.run(` with
-     `"merge", work_ref, "--no-commit"` (line 660). Set
-     `merge_sha = _rev(project_path, "MERGE_HEAD")` once, right after that
-     `if/else` has resumed or started the merge: after the `git merge` run and
-     before the `returncode == 0` branch, and in the resume branch. Call
+     `if not spec_dir.exists()` (line 604). In the `if merge_head.exists():`
+     branch (line 649) set
+     `merge_sha = _task_merge_sha(project_path, work_ref)` (resume: `None` is a
+     409). In the `else` branch call `require_unpaused` directly before
+     `merge_result = subprocess.run(` with `"merge", work_ref, "--no-commit"`
+     (line 660), and set `merge_sha = _task_merge_sha(project_path, work_ref)`
+     right after that run, before the `returncode == 0` branch (`None` is
+     allowed: already up to date). Call
      `_require_unchanged(spec_dir, project_path, merge_sha)`: directly before
      the commit run after a clean merge (line 675); right after
      `await conflict_service.resolve_conflict_markers(` (line 873), before the
@@ -111,15 +116,17 @@ Line numbers are from `dev` at `b05efd16`; locate by the quoted code.
      loop's `Task ... not found` return (line 1036).
    - `resolve_git_merge_conflicts`: `require_unpaused` after its loop's
      `Task ... not found` return (line 1389). After `work_path` is chosen and
-     before conflicted files are read: when `work_path == project_path`, apply
-     the ownership rule, taking `task_ref` from `resolve_work_ref` as
-     `resolve_worktree_conflicts` does (second item of its result;
-     `spec_id=task_id`, `worktree_path=worktree_path`, base from
-     `git rev-parse --abbrev-ref HEAD`, `develop` on failure). Call it only when
-     `MERGE_HEAD` is set. When `work_path` is the task checkout, skip the
-     ownership rule. In both cases set
-     `merge_sha = _rev(work_path, "MERGE_HEAD")` and call
-     `_require_unchanged(spec_dir, work_path, merge_sha)` right after
+     before conflicted files are read, set `merge_sha`:
+     - project checkout because `merge_head_main.exists()`: get `task_ref` from
+       `resolve_work_ref` as `resolve_worktree_conflicts` does (second item of
+       its result; `spec_id=task_id`, `worktree_path=worktree_path`, base from
+       `git rev-parse --abbrev-ref HEAD`, `develop` on failure), then
+       `merge_sha = _task_merge_sha(project_path, task_ref)` (resume: `None`
+       is a 409);
+     - project checkout with no merge (the marker scan): `merge_sha = None`;
+     - task checkout: `merge_sha = _rev(work_path, "MERGE_HEAD")`, no
+       ownership rule.
+     Call `_require_unchanged(spec_dir, work_path, merge_sha)` right after
      `await conflict_service.resolve_conflict_markers(` (line 1525) and directly
      before the commit run (line 1616, after the `git name-rev` lookup).
    - Add `except HTTPException: raise` above the `except Exception` of all four
@@ -166,6 +173,10 @@ None. It ships with the next release; no migration or setting.
   conflicts on the same path), and separately only aborts it: 409, HEAD, the
   file's bytes and `git ls-files --stage` are as they were when the fake call
   returned.
+- the merge is swapped for task A's right after the ownership read of task B's
+  request (wrap `_rev` to swap on its first `MERGE_HEAD` read), for both
+  routes: 409; HEAD, file bytes and `git ls-files --stage` stay as the swap
+  left them.
 - `resolve-git-merge` in a task checkout that is its own clone with a conflicted
   merge: unpaused it commits there; a pause written by the fake AI call gives
   409 and no commit.
@@ -207,3 +218,5 @@ None yet.
 - codex r2 F1 [blocker] a merge replaced during the AI call could be overwritten and staged before the check => fixed (check after each await, step 3)
 - codex r2 F2 [blocker] a merge that disappears during the AI call passed the check => fixed (MERGE_HEAD must be unchanged, step 3)
 - codex r2 F3 [blocker] the commit in the task checkout had no defined late check => fixed (same unchanged and pause check there, step 3)
+- codex r3: 1 finding
+- codex r3 F1 [blocker] the baseline merge was read a second time after the ownership check => fixed (single read, step 3; no review round left, so this fix is not reviewed)

@@ -36,7 +36,9 @@ Resolve routes, same module:
   start: today they take any `MERGE_HEAD` in the project checkout, whichever
   task it came from. They now refuse (409) unless it is the requested task's
   branch head;
-- both remember the `MERGE_HEAD` they are working on (or that there was none).
+- both read `MERGE_HEAD` once, check ownership on that value and remember that
+  same value (or that there was none). It is never read again as the baseline,
+  so a merge swapped in after the check cannot become it.
   After every AI await, before the result is written, and directly before every
   `git commit`, the task must still be unpaused and `MERGE_HEAD` unchanged. This
   covers a pause, and a merge aborted or replaced while the AI was working, so a
