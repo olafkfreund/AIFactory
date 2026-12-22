@@ -1295,7 +1295,7 @@ def _publish(
                 os.link(temp, target)  # fails if anything is at the path again
                 problem = None
         except FileExistsError:
-            pass
+            pass  # something is at the path again: the default problem stands
         except OSError as e:
             problem = f"the merged text could not be put there ({e.strerror})"
         finally:
