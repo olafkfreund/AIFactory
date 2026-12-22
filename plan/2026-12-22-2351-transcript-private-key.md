@@ -1,5 +1,7 @@
 ---
-status: draft
+status: approved
+approved_digest: f6465bb98b1f313e
+spec_digest: 4bdbe037286cc3fd
 issue: 2351
 spec: spec/2026-12-22-2351-transcript-private-key.md
 coders:
