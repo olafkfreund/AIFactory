@@ -100,10 +100,11 @@ Line numbers are from `dev` at `b05efd16`; locate by the quoted code.
      loop's `Task ... not found` return (line 1036).
    - `resolve_git_merge_conflicts`: `require_unpaused` after its loop's
      `Task ... not found` return (line 1389). When `work_path == project_path`,
-     resolve the task branch with `resolve_task_branch_fetching` as
-     `resolve_worktree_conflicts` does (`spec_id=task_id`, base from
-     `git rev-parse --abbrev-ref HEAD`, `develop` on failure; `task_ref` is
-     `None` when it cannot be resolved) and call `_require_mergeable` before the
+     get `task_ref` with `resolve_work_ref` as `resolve_worktree_conflicts`
+     does (second item of its result; `spec_id=task_id`,
+     `worktree_path=worktree_path`, base from `git rev-parse --abbrev-ref HEAD`,
+     `develop` on failure; it is `None` when the branch cannot be resolved) and
+     call `_require_mergeable` before the
      conflicted files are read. Call it again directly before the commit run
      (line 1616, after the `git name-rev` lookup).
    - In both `try:` blocks that wrap a guarded commit, add
