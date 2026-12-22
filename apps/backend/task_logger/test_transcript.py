@@ -135,7 +135,8 @@ def test_cut_and_armored_private_keys_are_redacted(tmp_path):
 
 def test_value_masking_cannot_unmask_a_private_key(tmp_path, monkeypatch):
     monkeypatch.setenv("CUSTOM_KEY_FOR_TEST", "PRIVATE KEY")
-    pem = "-----BEGIN RSA PRIVATE KEY-----\nfakebody\n-----END RSA PRIVATE KEY-----"
+    begin, end = "-----BEGIN ", "-----END "
+    pem = f"{begin}RSA PRIVATE KEY-----\nfakebody\n{end}RSA PRIVATE KEY-----"
     transcript.start(tmp_path)
     transcript.tool_start("Read", {"pem": pem}, "id-1")
     assert "fakebody" not in transcript.written_files()[0].read_text()

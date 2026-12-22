@@ -83,6 +83,9 @@ Revert the pull request: files and pins return together, and so does the weaker 
   8 `tests/rmux` tests (the temporary directory path is too long for a socket).
 - One `tests/helm` test failed once in the split run and passed when its file was run alone (20 passed).
 - The pre-commit hook needed the repository's pinned ruff 0.14.10 first on `PATH`; no hook was skipped.
+- The CI secret scan flagged one fake key in a test as the shared plan writes it. The test now builds it at
+  run time, and `.gitleaksignore` (not in `files:`) names that one finding in the earlier commit, as the
+  repository did for #2151. History was not rewritten.
 
 ## Evidence
 
