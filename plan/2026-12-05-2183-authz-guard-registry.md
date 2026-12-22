@@ -428,6 +428,12 @@ cannot establish which field the guard reads. Giving these guards explicit
 FastAPI parameter bindings would go beyond the approved tests and registry
 metadata change.
 
+Step 8: `origin/dev` was merged a second time (b436f0ea, AIFactory#2339), after the
+pull request conflicted and so could not run CI. AIFactory#2339 added
+`visible_project_roles`, which `list_projects` now reads in place of
+`accessible_project_ids`. It is registered with `@project_guard` and
+`list_projects` declares it: one guard more than the list in steps 1 and 3.
+
 ## Evidence
 
 - 6: After resolving all five conflicts, the step 6 walker classified 389 unique method/path pairs: 167 dependency, 58 declaration, 164 allowlist, 0 unguarded and 0 missing required dependency.
@@ -449,6 +455,7 @@ metadata change.
 - 8: each dependency removed in turn (swapped for a no-op or for the scope-only check on the two create-and-run routes), its own refusal test run, file restored: all eight tests failed, each on the sink's 418, meaning the refused caller reached the handler.
 - 8: `ruff check` and `ruff format --check` clean on the 25 changed Python files; `cq_ratchet.py --config standards/ruff.toml --base origin/dev` → 1 improved, 24 unchanged, 0 regressed. Registry/WebSocket/token/MCP suites 27 passed; containment suites 27 passed. Run in a fresh venv built from the requirements files (mcp 2.4.0, authlib 1.9.12).
 - 8: full `apps/web-server/tests`: 1958 passed, 1 failed; full `tests -m "not slow"`: 8790 passed, 2 failed, 60 skipped. `test_e2e_workflows.py::...::test_project_onboarding_workflow` and `test_worktree_cleanup.py::test_failed_removal_is_returned_and_logged` pass when run alone (on this branch and on dev). `rmux/test_wrapper.py::...::test_never_returns_slash_tmp` fails on dev too here, because the temporary HOME is under `/tmp`.
+- 8, after the second dev merge (two files conflicted: `project_authz.py` and the route-table test): route-table suite 91 passed; the eight guard removals repeated, all eight tests failed; ruff, format and the ruff ratchet clean; five root suites for MCP stdio and project containment 95 passed; full `apps/web-server/tests` 1961 passed, 1 failed (the same onboarding test, which passes alone).
 
 ## Review triage
 
