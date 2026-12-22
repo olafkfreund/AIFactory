@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 2374
 intent: intent/2026-12-22-2374-resolve-uncommitted-keeps-changes.md
 ---
