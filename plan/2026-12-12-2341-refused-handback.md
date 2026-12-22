@@ -175,6 +175,7 @@ Revert the merge commit. A `handback_refused.json` left in a spec directory is t
 - Rebased onto `origin/dev` `876b46ee` (#2334 merged; it touches none of these files). All commands below were run again on the rebased branch.
 - Diff review F1: `handback_refused` was added to `isTaskFailed` in `apps/frontend-web/src/components/TaskCard.tsx` (the pipeline board uses the same function), with a rendered board test in `apps/frontend-web/src/components/pipeline/PipelineStages.test.tsx`. Both files are outside the plan's `files:`.
 - Diff review F2: `_clean_refusal_text` also replaces the JSON-escaped spelling of each configured token, with a test.
+- After merging `origin/dev` `15f2be63`: `apps/web-server/openapi.yaml` and `openapi-optin.yaml` were regenerated for the new `review_detail` field (both outside the plan's `files:`). `docs/dependencies.md` was not regenerated: its stale `authlib` line comes from `dev` (#2360), so `refresh-and-validate` stays red.
 
 ## Evidence
 
