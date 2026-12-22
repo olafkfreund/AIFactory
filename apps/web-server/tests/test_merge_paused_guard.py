@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import subprocess
 from collections.abc import Callable
 from pathlib import Path
@@ -288,6 +289,12 @@ def test_unpaused_pr_merge_calls_gh_once(
     assert read_control(spec_dir)["status"] == "done"
 
 
+def _kept_place(repo: Path) -> str:
+    """The one directory a request made for the files it replaced."""
+    [kept] = (repo / ".aifactory/replaced" / SPEC).iterdir()
+    return kept.relative_to(repo).as_posix()
+
+
 # -- resolve routes, entry ---------------------------------------------------
 
 
@@ -346,7 +353,7 @@ def test_resolve_uncommitted_reads_the_named_project(
 
 @pytest.mark.parametrize("ai_raises", [False, True], ids=["returns", "raises"])
 @pytest.mark.parametrize("reason", REASONS)
-def test_resolve_uncommitted_refuses_a_late_pause_and_keeps_the_stash(
+def test_resolve_uncommitted_refuses_a_late_pause_and_changes_nothing(
     client: TestClient,
     repo: Path,
     reason: str,
@@ -372,14 +379,14 @@ def test_resolve_uncommitted_refuses_a_late_pause_and_keeps_the_stash(
 
     _refused(
         response,
-        f"task is paused: {reason}; your uncommitted changes are kept in git stash",
+        f"task is paused: {reason}; your uncommitted changes are untouched",
     )
-    assert (repo / "f.txt").read_text() == "base\n"
-    assert _git(repo, "show", "stash@{0}:f.txt") == "local\n"
+    assert (repo / "f.txt").read_text() == "local\n"
+    assert _git(repo, "stash", "list") == ""
 
 
 @pytest.mark.parametrize("reason", REASONS)
-def test_resolve_uncommitted_keeps_the_stash_when_paused_after_the_write(
+def test_resolve_uncommitted_refuses_a_pause_set_after_the_write(
     client: TestClient, repo: Path, reason: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     spec_dir = _conflict(repo)
@@ -393,48 +400,64 @@ def test_resolve_uncommitted_keeps_the_stash_when_paused_after_the_write(
         "server.services.conflict_service.get_conflict_service",
         lambda _path: Service(),
     )
-    real_write = Path.write_text
+    real_link = os.link
 
-    def write(path: Path, data: str, *args: Any, **kwargs: Any) -> int:
-        written = real_write(path, data, *args, **kwargs)
-        if path == repo / "f.txt":
+    def link(src: Any, dst: Any, **kwargs: Any) -> None:
+        real_link(src, dst, **kwargs)
+        if Path(dst) == repo / "f.txt":
             _pause(spec_dir, reason)
-        return written
 
-    monkeypatch.setattr(Path, "write_text", write)
+    monkeypatch.setattr(os, "link", link)
 
     response = client.post(f"{URL}/resolve-uncommitted")
 
     _refused(
         response,
-        f"task is paused: {reason}; your uncommitted changes are kept in git stash",
+        f"task is paused: {reason}; merged: f.txt; originals in {_kept_place(repo)}",
     )
     assert (repo / "f.txt").read_text() == "resolved\n"
-    assert _git(repo, "show", "stash@{0}:f.txt") == "local\n"
-
-
-@pytest.mark.parametrize("reason", REASONS)
-def test_resolve_uncommitted_does_not_retry_the_stash_on_a_paused_task(
-    client: TestClient, repo: Path, reason: str, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    spec_dir = _conflict(repo)
-    (repo / "f.txt").write_text("local\n")
-
-    def before(argv: list[str]) -> Any:
-        if "--include-untracked" in argv:
-            _pause(spec_dir, reason)
-            return subprocess.CompletedProcess(argv, 1, "", "the first stash failed")
-        return None
-
-    _record(monkeypatch, before)
-
-    _refused(client.post(f"{URL}/resolve-uncommitted"), f"task is paused: {reason}")
-
-    assert (repo / "f.txt").read_text() == "local\n"
     assert _git(repo, "stash", "list") == ""
 
 
-def test_resolve_uncommitted_keeps_the_stash_on_an_unexpected_error(
+@pytest.mark.parametrize("reason", REASONS)
+def test_resolve_uncommitted_stops_at_a_pause_between_two_files(
+    client: TestClient, repo: Path, reason: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    spec_dir = _conflict(repo)
+    _commit(repo / ".aifactory/worktrees/tasks" / SPEC, "g.txt", "task\n")
+    _commit(repo, "g.txt", "base\n")
+    (repo / "f.txt").write_text("local\n")
+    (repo / "g.txt").write_text("local\n")
+
+    class Service:
+        async def ai_merge_three_way(self, **_kw: str) -> dict[str, Any]:
+            return {"success": True, "content": "resolved\n"}
+
+    monkeypatch.setattr(
+        "server.services.conflict_service.get_conflict_service",
+        lambda _path: Service(),
+    )
+    real_link = os.link
+
+    def link(src: Any, dst: Any, **kwargs: Any) -> None:
+        real_link(src, dst, **kwargs)
+        if Path(dst) == repo / "f.txt":
+            _pause(spec_dir, reason)
+
+    monkeypatch.setattr(os, "link", link)
+
+    response = client.post(f"{URL}/resolve-uncommitted")
+
+    _refused(
+        response,
+        f"task is paused: {reason}; merged: f.txt; originals in {_kept_place(repo)}",
+    )
+    assert (repo / "f.txt").read_text() == "resolved\n"
+    assert (repo / "g.txt").read_text() == "local\n"
+    assert _git(repo, "stash", "list") == ""
+
+
+def test_resolve_uncommitted_changes_nothing_on_an_unexpected_error(
     client: TestClient, repo: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _conflict(repo)
@@ -460,7 +483,8 @@ def test_resolve_uncommitted_keeps_the_stash_on_an_unexpected_error(
     with pytest.raises(RecursionError):
         client.post(f"{URL}/resolve-uncommitted")
 
-    assert _git(repo, "show", "stash@{0}:f.txt") == "local\n"
+    assert (repo / "f.txt").read_text() == "local\n"
+    assert _git(repo, "stash", "list") == ""
 
 
 # -- an unreadable control file -----------------------------------------------
