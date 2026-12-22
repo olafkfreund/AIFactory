@@ -67,3 +67,12 @@ None yet.
 - 1: `npm run test` → Tests 447 passed | 6 skipped (453)
 - O1: `npx vitest run src/components/ui/MarkdownBody.test.tsx` → 9 passed
 - O2: `npx vitest run src/components/ui/MarkdownBody.test.tsx` → sanitiser test passes
+- 1: `npm ci` (npm 11.19.1, Node 24.22.3) → exit 0
+- 1: `npm run typecheck` → exit 0
+- 1: `npm run lint` → 0 errors, 2006 warnings, exit 0
+- 1: `npm run build` → exit 0
+
+## Review triage
+
+- codex-diff r1: 1 finding
+- codex-diff r1 F1 evidence did not record the clean install and build => fixed (plan/2026-12-22-2368-markdown-raw-html.md)
