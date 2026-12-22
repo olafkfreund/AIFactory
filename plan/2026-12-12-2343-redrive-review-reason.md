@@ -27,6 +27,8 @@ files:
   - apps/frontend-web/src/components/task-detail/TaskHeader.tsx
   - apps/frontend-web/src/stores/__tests__/review-reason.test.ts
   - apps/frontend-web/src/components/task-detail/TaskHeader.test.tsx
+  - apps/frontend-web/src/components/task-detail/TaskDetailModal.tsx # deviation, see below
+  - apps/frontend-web/src/components/task-detail/TaskDetailModal.test.tsx # deviation, see below
 dependencies:
   - "AIFactory#2346 merged (#2341): it adds review_detail / reviewDetail, the header line and the tests this plan extends"
 ---
@@ -128,7 +130,13 @@ Revert the merge commit. A `reviewDetail` left in a `task_control.json` is then 
 - A write with `clear_review_reason=True` and a `review_detail` drops the detail (the clear wins); covered in `test_review_detail_is_stored_with_the_reason_and_dropped_with_it`.
 - Wider server run: `test_question_checker`, `test_question_guards`, `test_questions_mcp`, `test_project_tenant_check` fail at collection on the stale `mcp` in the shared venv (`Server.__init__() ... on_list_tools`), unrelated to this change.
 - 2026-12-22 retarget: #2346 was squash-merged into `dev` (`86cb60a0`) and the PR's base is now `dev`. `origin/dev` was merged in (not rebased), with `08f52c38` as the merge base for resolution; the diff against `dev` matches the earlier diff against `08f52c38` (same 18 files, same hunks). The ratchet base is `origin/dev` again.
+- 2026-12-22 diff review (Codex): D5 names `TaskHeader.tsx`, which the app never mounts; `App.tsx` opens `TaskDetailModal`, which builds its own header. O3 needs the sentence there, so `TaskDetailModal.tsx` shows it under the header badges (same condition), covered by the new `TaskDetailModal.test.tsx`. This also shows #2341's `handback_refused` sentence there. The `TaskHeader` change stays.
 
 ## Evidence
 
 ## Review triage
+
+- diff-codex r1: 3 findings
+- diff-codex r1 F1 [blocker] the mounted task detail modal never shows the sentence => fixed, see Deviations
+- diff-codex r1 F2 a stalled task with no completed subtasks shows Incomplete, not Review stalled => deferred: predates this change, and exempting it removes Resume Task, which the spec did not decide
+- diff-codex r1 F3 the modal header badge is not translated => deferred: the modal shows every reason's English label
