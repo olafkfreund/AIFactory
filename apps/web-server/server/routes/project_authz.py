@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import logging
+import weakref
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeVar
 
 from fastapi import Depends, HTTPException, Request
 from sqlalchemy import select
@@ -49,6 +51,62 @@ class ProjectAccess:
     stored_team_id: str | None = None
     tenant_id: str | None = None
     archived: bool = False
+
+
+_T = TypeVar("_T")
+
+# Registry read by the route-table authz test (#2183); nothing here runs on a request.
+_PROJECT_GUARDS: weakref.WeakKeyDictionary[object, frozenset[str]] = (
+    weakref.WeakKeyDictionary()
+)
+ENDPOINT_GUARDS: dict[object, tuple[object, ...]] = {}
+
+
+def project_guard(obj: _T, *, path_params: tuple[str, ...] = ()) -> _T:
+    """Register a project-access guard (function, class or dependency closure)."""
+    _PROJECT_GUARDS[obj] = frozenset(path_params)
+    return obj
+
+
+def project_guard_for(*path_params: str) -> Callable[[_T], _T]:
+    """Register a dependency for the route parameters it authorizes."""
+
+    def register(obj: _T) -> _T:
+        return project_guard(obj, path_params=path_params)
+
+    return register
+
+
+def dependency_guard_params(obj: object) -> frozenset[str]:
+    """A class dependency constructs a checker without running its check."""
+    if not isinstance(obj, type):
+        for guard, params in _PROJECT_GUARDS.items():
+            if obj is guard:
+                return params
+        for cls in type(obj).__mro__:
+            if cls in _PROJECT_GUARDS:
+                return _PROJECT_GUARDS[cls]
+    return frozenset()
+
+
+def is_project_guard(obj: object) -> bool:
+    return any(
+        obj is guard or (isinstance(guard, type) and isinstance(obj, guard))
+        for guard in _PROJECT_GUARDS
+    )
+
+
+def guarded_by(*guards: object) -> Callable[[_T], _T]:
+    """Declare the registered guard(s) a route handler calls in its body, or runs as
+    a dependency the route-table test cannot credit (it reads the raw Request)."""
+    if not guards or not all(is_project_guard(g) for g in guards):
+        raise ValueError("guarded_by needs registered project guards")
+
+    def mark(endpoint: _T) -> _T:
+        ENDPOINT_GUARDS[endpoint] = guards
+        return endpoint
+
+    return mark
 
 
 def scope_ceiling(scopes: object) -> str | None:
@@ -261,6 +319,7 @@ async def _effective_role(
     return None, team_id
 
 
+@project_guard
 async def require_project_role(
     principal: dict[str, object] | None,
     project_id: str | None,
@@ -323,6 +382,7 @@ async def require_project_role(
             await db.rollback()
 
 
+@project_guard
 async def authorize_project_for_user(
     user: dict | None,
     project_id: str | None,
@@ -348,6 +408,7 @@ async def project_matches_request_tenant(project_id: str | None) -> bool:
     )
 
 
+@project_guard
 async def authorize_host_path(
     request: Request, db: AsyncSession, path: Path, role: str = "member"
 ) -> str:
@@ -370,6 +431,7 @@ async def authorize_host_path(
     return org_id
 
 
+@project_guard
 async def visible_project_roles(request: Request, db: AsyncSession) -> dict[str, str]:
     """Registered projects the caller may see, each with the role
     require_project_role enforces, from one batched grant read (#2336)."""
@@ -408,6 +470,7 @@ async def visible_project_roles(request: Request, db: AsyncSession) -> dict[str,
             await db.rollback()
 
 
+@project_guard
 async def accessible_project_ids(
     request: Request, db: AsyncSession, minimum_role: str = "viewer"
 ) -> set[str]:
@@ -450,6 +513,7 @@ async def _audit_authz_denial(
         pass
 
 
+@project_guard_for("project_id", "projectId")
 class ProjectAccessChecker:
     """FastAPI dependency for a project ID in a path parameter."""
 
@@ -486,6 +550,7 @@ class ProjectAccessChecker:
         return await self._authorize(pid, request, db)
 
 
+@project_guard_for("task_id")
 class TaskAccessChecker(ProjectAccessChecker):
     """Like :class:`ProjectAccessChecker` but keyed on a ``task_id`` path param
     of the form ``project_id:spec_id`` (the form task/execution routes use)."""
@@ -529,6 +594,7 @@ def _roles_at_or_above(minimum_role: str) -> list[str]:
     return [role for role, level in ROLE_LEVELS.items() if level >= threshold]
 
 
+@project_guard
 async def accessible_org_ids(
     request: Request, db: AsyncSession, minimum_role: str = "viewer"
 ) -> set[str] | None:
