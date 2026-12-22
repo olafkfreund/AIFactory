@@ -1237,7 +1237,8 @@ def _kept_place(project: Path, task_id: str) -> Path:
     if not stat.S_ISREG(os.lstat(ignore).st_mode) or ignore.read_bytes() != b"*\n":
         raise OSError(f"{ignore} does not ignore everything; remove it")
     kept = task_dir / uuid.uuid4().hex
-    kept.mkdir()
+    # Owner only: a file moved out of a private directory must stay private.
+    kept.mkdir(mode=0o700)
     return kept
 
 

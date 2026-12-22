@@ -213,6 +213,8 @@ Each takes the choice that keeps the user's file, or refuses.
   repository's root test hook without the temporary `HOME`; it stopped at
   `test_worktree_cleanup.py::test_failed_removal_is_returned_and_logged`,
   which passes on its own (34 of 34 in that file).
+- The kept directory of each request is readable by its owner only (`0700`), so a file that was private because of its parent directory stays private.
+- The spec's recovery command is `cp -np <kept>/<path> <path>.recovered`: without `-n` a second try replaces an earlier recovered copy.
 
 ## Evidence
 
@@ -258,3 +260,8 @@ Each takes the choice that keeps the user's file, or refuses.
 - codex r4 F2 [blocker] probe cleanup can unlink a file this call did not create => fixed (73433ae2)
 - codex r4 F3 restoring a directory can replace an empty one => fixed (73433ae2)
 - codex r4 F4 a FIFO at the ignore path blocks the server => fixed (73433ae2)
+- codex r5: 4 findings
+- codex r5 F1 [blocker] a file under a private parent directory becomes readable in the kept directory => fixed (the request's directory is `0700`; asserted in `test_the_replaced_file_is_kept_with_its_bytes_and_mode`)
+- codex r5 F2 the ignore file gets CRLF on Windows and is then refused => rejected: the server imports `fcntl` and does not start on native Windows
+- codex r5 F3 `os.fchmod` is Unix-only => rejected: same reason
+- codex r5 F4 the spec's recovery command replaces an earlier recovered copy => fixed (corrected command under Deviations)

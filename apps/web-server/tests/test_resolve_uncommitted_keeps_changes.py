@@ -587,6 +587,7 @@ def test_the_replaced_file_is_kept_with_its_bytes_and_mode(
     assert data["keptIn"].startswith(f".aifactory/replaced/{SPEC}/")
     assert data["keptIn"] in caplog.text
     kept = repo / data["keptIn"]
+    assert stat.S_IMODE(kept.stat().st_mode) == 0o700
     assert (kept / "f.txt").read_bytes() == b"local\r\n"
     assert stat.S_IMODE((kept / "f.txt").stat().st_mode) == 0o640
     assert stat.S_IMODE((repo / "f.txt").stat().st_mode) == 0o640
