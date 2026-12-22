@@ -1227,14 +1227,15 @@ def _kept_place(project: Path, task_id: str) -> Path:
     """
     replaced = project / ".aifactory" / "replaced"
     task_dir = replaced / task_id
-    ignore = replaced / ".gitignore"
-    if any(p.is_symlink() for p in (replaced.parent, replaced, task_dir, ignore)):
+    if any(p.is_symlink() for p in (replaced.parent, replaced, task_dir)):
         raise OSError("the directory for replaced files goes through a symlink")
     task_dir.mkdir(parents=True, exist_ok=True)
-    if not ignore.exists() or not ignore.stat().st_size:  # new, or cut short
-        ignore.write_text("*\n")
-    if ignore.read_bytes() != b"*\n":
-        raise OSError(f"{ignore} does not ignore everything")
+    ignore = replaced / ".gitignore"
+    with suppress(FileExistsError), ignore.open("x") as handle:
+        handle.write("*\n")
+    # An existing one is only read: it may be a link to a file of the user's.
+    if not stat.S_ISREG(os.lstat(ignore).st_mode) or ignore.read_bytes() != b"*\n":
+        raise OSError(f"{ignore} does not ignore everything; remove it")
     kept = task_dir / uuid.uuid4().hex
     kept.mkdir()
     return kept
@@ -1249,13 +1250,13 @@ def _read_regular(path: Path) -> tuple[bytes, int] | None:
 
 
 def _put_back(kept: Path, target: Path) -> bool:
-    """Return a moved file to its path without replacing anything there."""
+    """Return a moved file to its path without replacing anything there.
+
+    Only by a link, which fails if the path is occupied. A rename would replace
+    what appeared there, so a directory moved by mistake stays in the kept place.
+    """
     try:
-        if stat.S_ISDIR(os.lstat(kept).st_mode):
-            # A directory cannot be linked; renaming one never replaces a file.
-            kept.rename(target)
-        else:
-            os.link(kept, target, follow_symlinks=False)  # fails if occupied
+        os.link(kept, target, follow_symlinks=False)
     except OSError:
         return False
     return True
@@ -1283,6 +1284,7 @@ def _publish(
             os.link(temp, probe)  # without hard links, nothing can be published
         except OSError:
             return "hard links are not supported here, so it was not moved"
+        probe.unlink()  # only the one this call made
         try:
             target.rename(kept)
         except FileNotFoundError:
@@ -1300,9 +1302,8 @@ def _publish(
             if problem and not _put_back(kept, target):
                 problem = f"{problem}; {_LEFT_IN_KEPT}"
     finally:
-        for leftover in (probe, temp):
-            with suppress(OSError):
-                leftover.unlink()
+        with suppress(OSError):
+            temp.unlink()
     return problem
 
 

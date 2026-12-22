@@ -670,7 +670,7 @@ def test_a_save_just_before_the_move_stays_at_the_path(
     assert leftovers(repo) == []
 
 
-def test_a_directory_appearing_before_the_move_is_put_back(
+def test_a_directory_appearing_before_the_move_stays_in_the_kept_place(
     repo: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     target = overlap(repo)
@@ -685,12 +685,38 @@ def test_a_directory_appearing_before_the_move_is_put_back(
             target.mkdir()
             (target / "inside").write_text("theirs\n")
         real(src, dst)
+        if Path(src) == target:
+            target.mkdir()  # and another one takes its place
 
     monkeypatch.setattr(os, "rename", rename)
 
-    assert "changed while merging" in failures(run_route())["f.txt"]
+    reason = failures(run_route())["f.txt"]
 
-    assert (target / "inside").read_text() == "theirs\n"
+    assert "your file is in the kept place" in reason
+    assert list(target.iterdir()) == []  # not replaced by the moved one
+    assert (kept_copies(repo)[0] / "inside").read_text() == "theirs\n"
+
+
+def test_a_file_at_the_probe_name_survives(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    overlap(repo)
+    stub_ai(monkeypatch)
+    real = os.link
+    taken: list[Path] = []
+
+    def link(src: Any, dst: Any, **kwargs: Any) -> None:
+        if str(dst).endswith("-link"):
+            taken.append(Path(dst))
+            Path(dst).write_text("theirs\n")
+        real(src, dst, **kwargs)
+
+    monkeypatch.setattr(os, "link", link)
+
+    assert "f.txt" in failures(run_route())
+
+    assert taken[0].read_text() == "theirs\n"
+    assert (repo / "f.txt").read_text() == "local\n"
 
 
 def test_a_file_created_before_the_publish_is_not_overwritten(
@@ -764,7 +790,16 @@ def test_a_restore_never_replaces_a_save(
 
 
 @pytest.mark.parametrize(
-    "damage", ["read-only", "symlink", "symlinked-aifactory", "file", "gitignore"]
+    "damage",
+    [
+        "read-only",
+        "symlink",
+        "symlinked-aifactory",
+        "file",
+        "gitignore",
+        "empty-gitignore",
+        "fifo-gitignore",
+    ],
 )
 def test_an_unusable_kept_place_writes_nothing(
     repo: Path, tmp_path: Path, damage: str, monkeypatch: pytest.MonkeyPatch
@@ -782,6 +817,13 @@ def test_an_unusable_kept_place_writes_nothing(
     elif damage == "gitignore":
         replaced.mkdir()
         (replaced / ".gitignore").write_text("*.log\n")
+    elif damage == "empty-gitignore":  # may be a link to a file of the user's
+        replaced.mkdir()
+        (tmp_path / "mine").touch()
+        os.link(tmp_path / "mine", replaced / ".gitignore")
+    elif damage == "fifo-gitignore":
+        replaced.mkdir()
+        os.mkfifo(replaced / ".gitignore")
     else:
         replaced.write_text("not a directory\n")
     calls = stub_ai(monkeypatch)
@@ -793,21 +835,9 @@ def test_an_unusable_kept_place_writes_nothing(
     assert "nothing was changed" in body(result)["error"]
     assert calls == []
     assert_only(before, repo, {})
+    assert damage != "empty-gitignore" or (tmp_path / "mine").read_bytes() == b""
     assert not list((tmp_path / "elsewhere").glob("replaced/*"))
     assert damage != "symlink" or not list((tmp_path / "elsewhere").iterdir())
-
-
-def test_an_empty_ignore_file_left_by_a_death_is_completed(
-    repo: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    overlap(repo)
-    (repo / ".aifactory/replaced").mkdir()
-    (repo / ".aifactory/replaced/.gitignore").touch()
-    stub_ai(monkeypatch)
-
-    assert run_route()["success"] is True
-
-    assert (repo / ".aifactory/replaced/.gitignore").read_text() == "*\n"
 
 
 def test_a_death_between_the_move_and_the_publish_keeps_the_original(
