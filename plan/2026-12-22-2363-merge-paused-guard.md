@@ -152,8 +152,10 @@ Line numbers are from `dev` at `b05efd16`; locate by the quoted code.
    `resolve-git-merge` stay as they are.
    `test_a_failing_commit_is_not_reported_as_success` relies on committing
    staged work with no merge: give its task branch one real commit in the
-   test's `_stage` worktree for that test, so the refused commit is a merge
-   commit, and keep its assertions. `test_worktree_branch_as_truth.py` and
+   test's `_stage` worktree for that test, made before the failing signing
+   program is configured, and drop its staged `new.txt` so the project index
+   is clean when the merge starts; the refused commit is then the merge
+   commit. Keep its assertions. `test_worktree_branch_as_truth.py` and
    `test_spec_id_path_traversal.py` also cover this module; keep them passing
    without weakening them.
    Skills: none
@@ -197,7 +199,11 @@ Line numbers are from `dev` at `b05efd16`; locate by the quoted code.
   clean `git merge --no-commit`; by the fake conflict service during AI
   resolution; after the last successful `git add` (the guard before the final
   commit); and, with the two file-listing calls stubbed to find nothing, during
-  that listing (the guard before the `--no-edit` commit).
+  that listing (the guard before the `--no-edit` commit). Every late-pause
+  and replaced-merge case asserts the exact 409 `detail` (the pause reason,
+  or `the merge in progress changed`) and, by recording the `subprocess.run`
+  calls, that no `git commit` ran: git itself refuses to commit unmerged
+  files, so an unchanged HEAD alone does not prove the guard.
 - the fake AI call replaces the merge (abort, then another branch that
   conflicts on the same path; and again the same commit merged anew), and
   separately only aborts it: 409, HEAD, the file's bytes and
@@ -274,3 +280,6 @@ None yet.
 - codex r8 F2 [blocker] no late-pause test reached the two final commit guards on their own => fixed (Tests)
 - codex r8 F3 the marker-free replacement test swapped too early => fixed (Tests)
 - codex r8 F4 step 1 expected the nothing-to-merge test to pass on unchanged code => fixed (step 1)
+- codex r9: 2 findings
+- codex r9 F1 [blocker] the `--no-edit` late-pause test would pass with its guard removed, since git refuses to commit unmerged files => fixed (assert the exact detail and that no commit ran, Tests)
+- codex r9 F2 the failing-commit fixture change was not explicit => fixed (step 3)
