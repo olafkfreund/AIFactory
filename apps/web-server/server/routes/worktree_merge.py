@@ -1237,7 +1237,7 @@ async def resolve_uncommitted_conflicts(
         task_files = set()
 
     # Find conflicting files
-    conflicting_files = list(set(uncommitted_files) & task_files)
+    conflicting_files = sorted(set(uncommitted_files) & task_files)
 
     if not conflicting_files:
         return {
@@ -1248,194 +1248,114 @@ async def resolve_uncommitted_conflicts(
     # The branch lookup above may fetch; a pause written meanwhile counts.
     require_unpaused(spec_dir)
 
-    # Stash uncommitted changes (include untracked files)
-    stash_message = f"aifactory-temp-{task_id}"
-    stash_created = False
-    try:
-        # First try with --include-untracked to catch new files
-        result = subprocess.run(
-            ["git", "stash", "push", "--include-untracked", "-m", stash_message],
-            cwd=project_path,
-            capture_output=True,
-            text=True,
-            env=child_env(),
-        )
-        if result.returncode == 0 and "No local changes to save" not in result.stdout:
-            stash_created = True
-            logger.info(f"Stashed changes: {result.stdout.strip()}")
-        elif result.returncode != 0:
-            # Fallback: try without --include-untracked (for older git or if no untracked)
-            require_unpaused(spec_dir)
-            result = subprocess.run(
-                ["git", "stash", "push", "-m", stash_message],
-                cwd=project_path,
-                capture_output=True,
-                text=True,
-                env=child_env(),
-            )
-            if (
-                result.returncode == 0
-                and "No local changes to save" not in result.stdout
-            ):
-                stash_created = True
-                logger.info(f"Stashed changes (fallback): {result.stdout.strip()}")
-            elif result.returncode != 0 and "No local changes to save" not in (
-                result.stderr + result.stdout
-            ):
-                return {
-                    "success": False,
-                    "error": f"Failed to stash changes: {result.stderr or result.stdout}",
-                }
-    except subprocess.CalledProcessError as e:
-        return {
-            "success": False,
-            "error": client_error(logger, "Failed to stash changes", e),
-        }
-
     resolved_files = []
     failed_files = []
 
-    try:
-        for file_path in conflicting_files:
+    for file_path in conflicting_files:
+        try:
+            # Get base version (from base branch)
+            base_content = ""
             try:
-                # Get base version (from base branch)
-                base_content = ""
-                try:
-                    result = subprocess.run(
-                        ["git", "show", f"{base_branch}:{file_path}"],
-                        cwd=project_path,
-                        capture_output=True,
-                        text=True,
-                        env=child_env(),
-                    )
-                    if result.returncode == 0:
-                        base_content = result.stdout
-                except Exception:
-                    # Falls through to an empty base_content, which the AI
-                    # three-way merge below reads as "no base version" — log
-                    # so a genuine git failure isn't indistinguishable from
-                    # that.
-                    logger.warning(
-                        "failed to read base version of %s from %s",
-                        sanitize_log(file_path),
-                        sanitize_log(base_branch),
-                        exc_info=True,
-                    )
+                result = subprocess.run(
+                    ["git", "show", f"{base_branch}:{file_path}"],
+                    cwd=project_path,
+                    capture_output=True,
+                    text=True,
+                    env=child_env(),
+                )
+                if result.returncode == 0:
+                    base_content = result.stdout
+            except Exception:
+                # Falls through to an empty base_content, which the AI
+                # three-way merge below reads as "no base version" — log
+                # so a genuine git failure isn't indistinguishable from
+                # that.
+                logger.warning(
+                    "failed to read base version of %s from %s",
+                    sanitize_log(file_path),
+                    sanitize_log(base_branch),
+                    exc_info=True,
+                )
 
-                # Get local version (uncommitted changes)
-                # If we stashed, get from stash; otherwise read from working directory
-                local_content = ""
-                try:
-                    if stash_created:
-                        result = subprocess.run(
-                            ["git", "show", f"stash@{{0}}:{file_path}"],
-                            cwd=project_path,
-                            capture_output=True,
-                            text=True,
-                            env=child_env(),
-                        )
-                        if result.returncode == 0:
-                            local_content = result.stdout
-                    else:
-                        # Read directly from working directory
-                        working_file = project_path / file_path
-                        if working_file.exists():
-                            local_content = working_file.read_text()
-                except Exception:
-                    logger.warning(
-                        "failed to read local version of %s",
-                        sanitize_log(file_path),
-                        exc_info=True,
-                    )
+            # Get local version (uncommitted changes): the working file
+            local_content = ""
+            try:
+                working_file = project_path / file_path
+                if working_file.exists():
+                    local_content = working_file.read_text()
+            except Exception:
+                logger.warning(
+                    "failed to read local version of %s",
+                    sanitize_log(file_path),
+                    exc_info=True,
+                )
 
-                # Get task branch version
-                task_content = ""
-                try:
-                    result = subprocess.run(
-                        ["git", "show", f"{spec_branch}:{file_path}"],
-                        cwd=project_path,
-                        capture_output=True,
-                        text=True,
-                        env=child_env(),
-                    )
-                    if result.returncode == 0:
-                        task_content = result.stdout
-                except Exception:
-                    logger.warning(
-                        "failed to read task version of %s from %s",
-                        sanitize_log(file_path),
-                        sanitize_log(spec_branch),
-                        exc_info=True,
-                    )
+            # Get task branch version
+            task_content = ""
+            try:
+                result = subprocess.run(
+                    ["git", "show", f"{spec_branch}:{file_path}"],
+                    cwd=project_path,
+                    capture_output=True,
+                    text=True,
+                    env=child_env(),
+                )
+                if result.returncode == 0:
+                    task_content = result.stdout
+            except Exception:
+                logger.warning(
+                    "failed to read task version of %s from %s",
+                    sanitize_log(file_path),
+                    sanitize_log(spec_branch),
+                    exc_info=True,
+                )
 
-                # Use AI to merge the three versions
-                from ..services.conflict_service import get_conflict_service
+            # Use AI to merge the three versions
+            from ..services.conflict_service import get_conflict_service
 
-                conflict_service = get_conflict_service(project_path)
-                try:
-                    merge_result = await conflict_service.ai_merge_three_way(
-                        file_path=file_path,
-                        base_content=base_content,
-                        local_content=local_content,
-                        task_content=task_content,
-                        local_label="your uncommitted changes",
-                        task_label=f"task {task_id} changes",
-                    )
-                finally:
-                    # Also when the call raised: a pause must keep the stash.
-                    require_unpaused(spec_dir)
+            conflict_service = get_conflict_service(project_path)
+            try:
+                merge_result = await conflict_service.ai_merge_three_way(
+                    file_path=file_path,
+                    base_content=base_content,
+                    local_content=local_content,
+                    task_content=task_content,
+                    local_label="your uncommitted changes",
+                    task_label=f"task {task_id} changes",
+                )
+            finally:
+                # Also when the call raised: a pause stops the run.
+                require_unpaused(spec_dir)
 
-                if merge_result.get("success"):
-                    # Write merged content to working directory
-                    full_path = project_path / file_path
-                    full_path.parent.mkdir(parents=True, exist_ok=True)
-                    full_path.write_text(merge_result.get("content", ""))
-                    resolved_files.append(file_path)
-                else:
-                    failed_files.append(
-                        {
-                            "file": file_path,
-                            "error": merge_result.get("error", "Unknown error"),
-                        }
-                    )
-
-            except HTTPException:
-                raise
-            except Exception as e:
-                logger.error(f"Failed to resolve {file_path}: {e}")
+            if merge_result.get("success"):
+                # Write merged content to working directory
+                full_path = project_path / file_path
+                full_path.parent.mkdir(parents=True, exist_ok=True)
+                full_path.write_text(merge_result.get("content", ""))
+                resolved_files.append(file_path)
+            else:
                 failed_files.append(
                     {
                         "file": file_path,
-                        "error": client_error(
-                            logger, "resolve uncommitted conflicts failed", e
-                        ),
+                        "error": merge_result.get("error", "Unknown error"),
                     }
                 )
 
-        # A pause set since the last AI call still keeps the stash.
-        if stash_created:
-            require_unpaused(spec_dir)
-
-    except HTTPException as e:
-        if not stash_created:
+        except HTTPException:
             raise
-        raise HTTPException(
-            409, f"{e.detail}; your uncommitted changes are kept in git stash"
-        ) from e
-
-    # Only a completed run reaches this: any error above keeps the stash.
-    if stash_created:
-        try:
-            subprocess.run(
-                ["git", "stash", "drop"],
-                cwd=project_path,
-                capture_output=True,
-                text=True,
-                env=child_env(),
+        except Exception as e:
+            logger.error(f"Failed to resolve {file_path}: {e}")
+            failed_files.append(
+                {
+                    "file": file_path,
+                    "error": client_error(
+                        logger, "resolve uncommitted conflicts failed", e
+                    ),
+                }
             )
-            logger.info("Dropped stash after merge")
-        except Exception:
-            logger.warning("Failed to drop stash - may need manual cleanup")
+
+    # A pause set since the last AI call still counts.
+    require_unpaused(spec_dir)
 
     if failed_files:
         return {
