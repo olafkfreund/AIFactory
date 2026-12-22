@@ -15,19 +15,23 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-
 from server.routes import worktree_merge
 from test_merge_paused_guard import (
     SPEC,
     TASK_ID,
     _commit,
     _git,
+    _init,
     _projects,
     _task,
-    repo,  # noqa: F401 - fixture
 )
 
 Snapshot = tuple[dict[str, tuple[Any, Any]], bytes, str]
+
+
+@pytest.fixture
+def repo(tmp_path: Path) -> Path:
+    return _init(tmp_path / "repo")
 
 
 @pytest.fixture(autouse=True)
@@ -44,7 +48,7 @@ def snapshot(repo: Path) -> Snapshot:
             continue
         mode = path.lstat().st_mode
         if stat.S_ISLNK(mode):
-            files[name.as_posix()] = ("link", os.readlink(path))
+            files[name.as_posix()] = ("link", str(path.readlink()))
         elif stat.S_ISREG(mode):
             files[name.as_posix()] = (stat.S_IMODE(mode), path.read_bytes())
     index = (repo / ".git/index").read_bytes()
@@ -76,9 +80,12 @@ def stub_ai(
     class Service:
         async def ai_merge_three_way(self, **kw: str) -> dict[str, Any]:
             calls.append(kw)
-            if during and (answer := during(kw["file_path"])) is not None:
-                return answer
-            return {"success": True, "content": f"merged {kw['file_path']}\n"}
+            answer: dict[str, Any] | None = None
+            if during:
+                answer = during(kw["file_path"])
+            if answer is None:
+                answer = {"success": True, "content": f"merged {kw['file_path']}\n"}
+            return answer
 
     monkeypatch.setattr(
         "server.services.conflict_service.get_conflict_service",
@@ -227,7 +234,10 @@ def test_a_server_death_between_two_files_loses_nothing(
 
 
 def body(result: Any) -> dict[str, Any]:
-    return result if isinstance(result, dict) else json.loads(result.body)
+    answer: dict[str, Any] = (
+        result if isinstance(result, dict) else json.loads(result.body)
+    )
+    return answer
 
 
 def failures(result: Any) -> dict[str, str]:
@@ -312,10 +322,10 @@ def unmerged(repo: Path) -> dict[str, str]:
 
 
 def ignored_file_the_task_adds(repo: Path) -> dict[str, str]:
-    make_task(repo, secret__env="task\n")
-    ignore(repo, "secret.env")
-    (repo / "secret.env").write_text("local\n")
-    return {"secret.env": "ignored by git"}
+    make_task(repo, local__env="task\n")
+    ignore(repo, "local.env")
+    (repo / "local.env").write_text("local\n")
+    return {"local.env": "ignored by git"}
 
 
 def file_where_the_task_adds_a_directory(repo: Path) -> dict[str, str]:
@@ -427,7 +437,9 @@ def test_a_name_with_a_space_and_non_ascii_is_merged(
     assert_only(before, repo, {name: f"merged {name}\n".encode()})
 
 
-@pytest.mark.parametrize("answer", [{"success": True, "content": ""}, {"success": True}])
+@pytest.mark.parametrize(
+    "answer", [{"success": True, "content": ""}, {"success": True}]
+)
 def test_an_empty_ai_result_is_refused(
     repo: Path, answer: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -441,7 +453,9 @@ def test_an_empty_ai_result_is_refused(
     assert_only(before, repo, {})
 
 
-def fail_git(monkeypatch: pytest.MonkeyPatch, wanted: Callable[[list[str]], bool]) -> None:
+def fail_git(
+    monkeypatch: pytest.MonkeyPatch, wanted: Callable[[list[str]], bool]
+) -> None:
     real = subprocess.run
 
     def run(argv: list[str], *args: Any, **kwargs: Any) -> Any:
@@ -647,7 +661,7 @@ def test_a_directory_appearing_before_the_move_is_put_back(
     target = overlap(repo)
     stub_ai(monkeypatch)
     real = os.rename
-    done = []
+    done: list[bool] = []
 
     def rename(src: Any, dst: Any) -> None:
         if Path(src) == target and not done:

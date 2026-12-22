@@ -36,6 +36,7 @@ import subprocess
 import tempfile
 import uuid
 from contextlib import suppress
+from dataclasses import dataclass
 from pathlib import Path
 
 from factory_common.logsafe import sanitize_log
@@ -1088,6 +1089,18 @@ _UNMERGED = frozenset({"DD", "AU", "UD", "UA", "DU", "AA", "UU"})
 _LEFT_IN_KEPT = "your file is in the kept place"
 
 
+@dataclass(frozen=True)
+class _Run:
+    """What one request compares, and where it keeps the files it replaces."""
+
+    repo: Path
+    spec_dir: Path
+    task_id: str
+    kept_dir: Path
+    head: dict[str, tuple[str, str]]
+    task: dict[str, tuple[str, str]]
+
+
 def _git_bytes(repo: Path, *args: str) -> bytes:
     """Raw output of a read-only git command; a failure raises."""
     return subprocess.run(  # noqa: S603 - fixed argv plus config pins
@@ -1154,18 +1167,17 @@ def _overlaps(
     head: dict[str, tuple[str, str]],
 ) -> bool:
     """Does the checkout hold anything that writing *path* could lose?"""
-    if path in changed:
+    blocked = _parent_in_the_way(repo, path)
+    if path in changed or (
+        blocked and (blocked[0] in changed or blocked[0] not in head)
+    ):
         return True
-    if blocked := _parent_in_the_way(repo, path):
-        if blocked[0] in changed or blocked[0] not in head:
-            return True
     target = repo / path
     if not os.path.lexists(target):
         return False
-    if path not in head:  # status does not list ignored files
-        return True
-    if not stat.S_ISDIR(os.lstat(target).st_mode):
-        return False
+    # Status does not list ignored files: anything HEAD does not track counts.
+    if path not in head or not stat.S_ISDIR(os.lstat(target).st_mode):
+        return path not in head
     if any(name.startswith(f"{path}/") for name in changed):
         return True
     return bool(
@@ -1183,27 +1195,28 @@ def _refusal(
     task: dict[str, tuple[str, str]],
 ) -> str | None:
     """Why *path* must be left as it is, or None when it can be merged."""
+    target = repo / path
+    blocked = _parent_in_the_way(repo, path)
+    reason = None
     if codes & _UNMERGED:
-        return "it has unresolved merge conflicts"
-    if any("R" in code or "C" in code for code in codes):
-        return "it is renamed or copied in the checkout"
-    if blocked := _parent_in_the_way(repo, path):
-        if stat.S_ISLNK(blocked[1]):
-            return "a parent directory is a symlink"
-        return "a parent is not a directory"
-    try:
-        mode = os.lstat(repo / path).st_mode
-    except FileNotFoundError:
-        return "it is missing in the checkout"
-    if not stat.S_ISREG(mode):
-        return "it is not a regular file"
-    if not codes:
-        return "it is ignored by git"
-    if task.get(path, ("", ""))[0] not in _BLOB_MODES:
-        return "the task branch has no regular file here"
-    if path in head and head[path][0] not in _BLOB_MODES:
-        return "the committed version is not a regular file"
-    return None
+        reason = "it has unresolved merge conflicts"
+    elif any("R" in code or "C" in code for code in codes):
+        reason = "it is renamed or copied in the checkout"
+    elif blocked and stat.S_ISLNK(blocked[1]):
+        reason = "a parent directory is a symlink"
+    elif blocked:
+        reason = "a parent is not a directory"
+    elif not os.path.lexists(target):
+        reason = "it is missing in the checkout"
+    elif not stat.S_ISREG(os.lstat(target).st_mode):
+        reason = "it is not a regular file"
+    elif not codes:
+        reason = "it is ignored by git"
+    elif task.get(path, ("", ""))[0] not in _BLOB_MODES:
+        reason = "the task branch has no regular file here"
+    elif path in head and head[path][0] not in _BLOB_MODES:
+        reason = "the committed version is not a regular file"
+    return reason
 
 
 def _kept_place(project: Path, task_id: str) -> Path:
@@ -1247,7 +1260,7 @@ def _put_back(kept: Path, target: Path) -> bool:
         if os.path.lexists(target):
             return False
         try:
-            os.rename(kept, target)
+            kept.rename(target)
         except OSError:
             return False
     return True
@@ -1271,7 +1284,7 @@ def _publish(
             file.write(content)
             os.fchmod(file.fileno(), before[1])
         try:
-            os.rename(target, kept)
+            target.rename(kept)
         except FileNotFoundError:
             return "it changed while merging"
         problem: str | None = "it changed while merging"
@@ -1297,16 +1310,9 @@ def _shown(path: str) -> str:
     return path.encode(errors="backslashreplace").decode()
 
 
-async def _merge_uncommitted_file(
-    repo: Path,
-    kept_dir: Path,
-    spec_dir: Path,
-    task_id: str,
-    path: str,
-    head: dict[str, tuple[str, str]],
-    task: dict[str, tuple[str, str]],
-) -> str | None:
+async def _merge_uncommitted_file(run: _Run, path: str) -> str | None:
     """AI-merge one overlapping file. Returns why it was left, if it was."""
+    repo, head, task = run.repo, run.head, run.task
     target = repo / path
     before = _read_regular(target)
     if before is None:
@@ -1314,7 +1320,9 @@ async def _merge_uncommitted_file(
     try:
         texts = {
             "local_content": before[0].decode(),
-            "task_content": _git_bytes(repo, "cat-file", "blob", task[path][1]).decode(),
+            "task_content": _git_bytes(
+                repo, "cat-file", "blob", task[path][1]
+            ).decode(),
             "base_content": _git_bytes(repo, "cat-file", "blob", head[path][1]).decode()
             if path in head
             else "",
@@ -1328,12 +1336,12 @@ async def _merge_uncommitted_file(
         result = await get_conflict_service(repo).ai_merge_three_way(
             file_path=path,
             local_label="your uncommitted changes",
-            task_label=f"task {task_id} changes",
+            task_label=f"task {run.task_id} changes",
             **texts,
         )
     finally:
         # Also when the call raised: a pause stops the run.
-        require_unpaused(spec_dir)
+        require_unpaused(run.spec_dir)
 
     if not result.get("success"):
         return str(result.get("error", "Unknown error"))
@@ -1348,11 +1356,11 @@ async def _merge_uncommitted_file(
     logging.getLogger(__name__).info(
         "Moving %s to %s/%s in %s before writing the merge",
         sanitize_log(path),
-        kept_dir.relative_to(repo).as_posix(),
+        run.kept_dir.relative_to(repo).as_posix(),
         sanitize_log(path),
         sanitize_log(str(repo)),
     )
-    return _publish(target, kept_dir / path, merged, before)
+    return _publish(target, run.kept_dir / path, merged, before)
 
 
 @router.post("/{task_id}/worktree/resolve-uncommitted")
@@ -1529,6 +1537,7 @@ async def resolve_uncommitted_conflicts(
             ),
         }
     kept_in = kept_dir.relative_to(project_path).as_posix()
+    run = _Run(project_path, spec_dir, task_id, kept_dir, head, task)
 
     resolved_files: list[str] = []
     failed_files: list[dict[str, str]] = []
@@ -1542,9 +1551,7 @@ async def resolve_uncommitted_conflicts(
                     changed.get(file_path, set()),
                     head,
                     task,
-                ) or await _merge_uncommitted_file(
-                    project_path, kept_dir, spec_dir, task_id, file_path, head, task
-                )
+                ) or await _merge_uncommitted_file(run, file_path)
             except HTTPException:
                 raise
             except Exception as e:
@@ -1561,7 +1568,9 @@ async def resolve_uncommitted_conflicts(
     except HTTPException as e:
         note = "your uncommitted changes are untouched"
         if resolved_files or any(_LEFT_IN_KEPT in f["error"] for f in failed_files):
-            note = f"merged: {', '.join(resolved_files) or 'none'}; originals in {kept_in}"
+            note = (
+                f"merged: {', '.join(resolved_files) or 'none'}; originals in {kept_in}"
+            )
         raise HTTPException(e.status_code, f"{e.detail}; {note}") from e
 
     data: dict[str, object] = {
