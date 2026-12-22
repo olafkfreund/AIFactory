@@ -159,3 +159,6 @@ Revert the merge commit. No data or schema is touched.
 - claude-diff r1 F1 count test has no lower bound, so a missed listener passes vacuously => fixed (5ecd8a1a)
 - claude-diff r1 F2 tenant_check evidence omits -o asyncio_mode=auto => fixed (5ecd8a1a)
 - claude-diff r1 F3 accessible_project_ids now raises KeyError for an unknown role on every path => rejected: every caller passes a literal role; stricter is fine
+- claude-diff r2: 2 findings
+- claude-diff r2 F1 the autouse _team_grants stub copies the one in test_questions_mcp.py and could be a shared fixture => rejected: style only
+- claude-diff r2 F2 the stub is autouse and also covers tests that never reach the list path => rejected: it delegates to the real _team_grant, so it does no harm
