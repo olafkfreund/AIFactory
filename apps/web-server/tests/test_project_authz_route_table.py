@@ -48,6 +48,7 @@ PROJECT_AUTHZ_PRIMITIVES: frozenset[str] = frozenset(
         "TaskAccessChecker",
         "QuestionAccessChecker",
         "accessible_project_ids",
+        "visible_project_roles",
         "accessible_org_ids",
         "resolve_owner_org_id",
         "require_acw_access",
