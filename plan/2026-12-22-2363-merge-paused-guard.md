@@ -194,6 +194,8 @@ Line numbers are from `dev` at `b05efd16`; locate by the quoted code.
   unchanged; after `abort-merge` the same unpaused request merges. This rule
   reads no branch name, so it also covers branches that share a commit or have
   moved since.
+- `resolve-conflicts`, a pause written as `merge_driver_pins` returns: 409
+  with the detail and no `git merge` ran.
 - `resolve-conflicts`, a real repo, 409 with HEAD unchanged and `MERGE_HEAD`
   still there. Each case reaches a different guard: a pause written after a
   clean `git merge --no-commit`; by the fake conflict service during AI
@@ -283,3 +285,5 @@ None yet.
 - codex r9: 2 findings
 - codex r9 F1 [blocker] the `--no-edit` late-pause test would pass with its guard removed, since git refuses to commit unmerged files => fixed (assert the exact detail and that no commit ran, Tests)
 - codex r9 F2 the failing-commit fixture change was not explicit => fixed (step 3)
+- codex r10: 1 finding
+- codex r10 F1 no test reached the pause check directly before `git merge` => fixed (Tests)
