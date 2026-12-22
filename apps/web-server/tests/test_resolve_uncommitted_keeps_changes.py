@@ -437,6 +437,21 @@ def test_a_name_with_a_space_and_non_ascii_is_merged(
     assert_only(before, repo, {name: f"merged {name}\n".encode()})
 
 
+def test_an_ai_failure_without_a_message_is_not_a_success(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    make_task(repo, f__txt="task\n")
+    (repo / "f.txt").write_text("local\n")
+    stub_ai(monkeypatch, lambda _path: {"success": False, "error": ""})
+    before = snapshot(repo)
+
+    result = run_route()
+
+    assert result.status_code == 409
+    assert failures(result) == {"f.txt": "Unknown error"}
+    assert_only(before, repo, {})
+
+
 @pytest.mark.parametrize(
     "answer", [{"success": True, "content": ""}, {"success": True}]
 )
@@ -713,13 +728,44 @@ def test_without_hard_links_the_original_stays_at_the_path(
     monkeypatch.setattr(os, "link", link)
     before = snapshot(repo)
 
-    assert "could not be put there" in failures(run_route())["f.txt"]
+    assert "hard links are not supported" in failures(run_route())["f.txt"]
 
     assert target.read_text() == "local\n"
     assert_only(before, repo, {})
+    assert kept_copies(repo) == []
 
 
-@pytest.mark.parametrize("damage", ["read-only", "symlink", "file"])
+def test_a_restore_never_replaces_a_save(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    target = overlap(repo)
+    stub_ai(monkeypatch)
+    real_link, real_rename = os.link, os.rename
+
+    def link(src: Any, dst: Any, **kwargs: Any) -> None:
+        if Path(dst) == target:  # both the publish and the restore
+            raise PermissionError(errno.EPERM, "Operation not permitted")
+        real_link(src, dst, **kwargs)
+
+    def rename(src: Any, dst: Any) -> None:
+        if Path(dst) == target:  # another writer, at the worst moment
+            target.write_text("saved meanwhile\n")
+        real_rename(src, dst)
+
+    monkeypatch.setattr(os, "link", link)
+    monkeypatch.setattr(os, "rename", rename)
+
+    reason = failures(run_route())["f.txt"]
+
+    assert "your file is in the kept place" in reason
+    assert not target.exists()  # nothing was renamed onto the path
+    assert kept_copies(repo)[0].read_text() == "local\n"
+    assert leftovers(repo) == []
+
+
+@pytest.mark.parametrize(
+    "damage", ["read-only", "symlink", "symlinked-aifactory", "file", "gitignore"]
+)
 def test_an_unusable_kept_place_writes_nothing(
     repo: Path, tmp_path: Path, damage: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -730,6 +776,12 @@ def test_an_unusable_kept_place_writes_nothing(
     elif damage == "symlink":
         (tmp_path / "elsewhere").mkdir()
         replaced.symlink_to(tmp_path / "elsewhere")
+    elif damage == "symlinked-aifactory":
+        (repo / ".aifactory").rename(tmp_path / "elsewhere")
+        (repo / ".aifactory").symlink_to(tmp_path / "elsewhere")
+    elif damage == "gitignore":
+        replaced.mkdir()
+        (replaced / ".gitignore").write_text("*.log\n")
     else:
         replaced.write_text("not a directory\n")
     calls = stub_ai(monkeypatch)
@@ -741,7 +793,21 @@ def test_an_unusable_kept_place_writes_nothing(
     assert "nothing was changed" in body(result)["error"]
     assert calls == []
     assert_only(before, repo, {})
-    assert not list((tmp_path / "elsewhere").glob("*"))
+    assert not list((tmp_path / "elsewhere").glob("replaced/*"))
+    assert damage != "symlink" or not list((tmp_path / "elsewhere").iterdir())
+
+
+def test_an_empty_ignore_file_left_by_a_death_is_completed(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    overlap(repo)
+    (repo / ".aifactory/replaced").mkdir()
+    (repo / ".aifactory/replaced/.gitignore").touch()
+    stub_ai(monkeypatch)
+
+    assert run_route()["success"] is True
+
+    assert (repo / ".aifactory/replaced/.gitignore").read_text() == "*\n"
 
 
 def test_a_death_between_the_move_and_the_publish_keeps_the_original(

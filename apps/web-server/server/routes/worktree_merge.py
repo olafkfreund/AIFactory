@@ -1227,11 +1227,14 @@ def _kept_place(project: Path, task_id: str) -> Path:
     """
     replaced = project / ".aifactory" / "replaced"
     task_dir = replaced / task_id
-    if replaced.is_symlink() or task_dir.is_symlink():
-        raise OSError("the directory for replaced files is a symlink")
+    ignore = replaced / ".gitignore"
+    if any(p.is_symlink() for p in (replaced.parent, replaced, task_dir, ignore)):
+        raise OSError("the directory for replaced files goes through a symlink")
     task_dir.mkdir(parents=True, exist_ok=True)
-    with suppress(FileExistsError), (replaced / ".gitignore").open("x") as ignore:
-        ignore.write("*\n")
+    if not ignore.exists() or not ignore.stat().st_size:  # new, or cut short
+        ignore.write_text("*\n")
+    if ignore.read_bytes() != b"*\n":
+        raise OSError(f"{ignore} does not ignore everything")
     kept = task_dir / uuid.uuid4().hex
     kept.mkdir()
     return kept
@@ -1246,23 +1249,15 @@ def _read_regular(path: Path) -> tuple[bytes, int] | None:
 
 
 def _put_back(kept: Path, target: Path) -> bool:
-    """Return a moved file to its path, only while that path is empty."""
-    if os.path.lexists(target):
-        return False
+    """Return a moved file to its path without replacing anything there."""
     try:
-        os.link(kept, target, follow_symlinks=False)
-    except FileExistsError:
-        return False
-    except OSError:
-        # shortcut: without hard links (and for a directory) this renames, so a
-        # file created between the check and the rename would be replaced; use
-        # renameat2(RENAME_NOREPLACE) if such a disk has other writers.
-        if os.path.lexists(target):
-            return False
-        try:
+        if stat.S_ISDIR(os.lstat(kept).st_mode):
+            # A directory cannot be linked; renaming one never replaces a file.
             kept.rename(target)
-        except OSError:
-            return False
+        else:
+            os.link(kept, target, follow_symlinks=False)  # fails if occupied
+    except OSError:
+        return False
     return True
 
 
@@ -1279,10 +1274,15 @@ def _publish(
         return "the place to keep it is already taken"
     handle, name = tempfile.mkstemp(prefix=".aifactory-merge-", dir=target.parent)
     temp = Path(name)
+    probe = temp.with_name(f"{temp.name}-link")
     try:
         with os.fdopen(handle, "wb") as file:
             file.write(content)
             os.fchmod(file.fileno(), before[1])
+        try:
+            os.link(temp, probe)  # without hard links, nothing can be published
+        except OSError:
+            return "hard links are not supported here, so it was not moved"
         try:
             target.rename(kept)
         except FileNotFoundError:
@@ -1300,8 +1300,9 @@ def _publish(
             if problem and not _put_back(kept, target):
                 problem = f"{problem}; {_LEFT_IN_KEPT}"
     finally:
-        with suppress(OSError):
-            temp.unlink()
+        for leftover in (probe, temp):
+            with suppress(OSError):
+                leftover.unlink()
     return problem
 
 
@@ -1344,7 +1345,7 @@ async def _merge_uncommitted_file(run: _Run, path: str) -> str | None:
         require_unpaused(run.spec_dir)
 
     if not result.get("success"):
-        return str(result.get("error", "Unknown error"))
+        return str(result.get("error") or "Unknown error")
     content = result.get("content")
     if not isinstance(content, str) or (
         not content and (texts["local_content"] or texts["task_content"])
