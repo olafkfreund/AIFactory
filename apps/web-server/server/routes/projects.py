@@ -47,7 +47,7 @@ from server.project_store import (
 )
 from server.pty.access import project_id_for_path
 from server.repo_ref import parse_repo_ref
-from server.routes.project_authz import project_roles
+from server.routes.project_authz import visible_project_roles
 from server.services import (
     github_app,
     project_settings_store,
@@ -507,18 +507,26 @@ async def _resolve_git_credential(cred_id: str) -> tuple[str, str] | None:
     return None
 
 
+async def _visible_project_roles(
+    request: Request, db: AsyncSession
+) -> list[tuple[str, dict[str, Any], str]]:
+    """Active projects the caller may see, with the caller's role on each."""
+    projects = await aload_projects()
+    roles = await visible_project_roles(request, db)
+    # Multi-tenancy (#925): scope to the caller's tenant when the flag is on;
+    # a project with no stamp belongs to the default tenant.
+    return [
+        (pid, p, roles[pid])
+        for pid, p in projects.items()
+        if pid in roles and project_in_tenant(p.get("tenant_id"), request)
+    ]
+
+
 async def _visible_projects(
     request: Request, db: AsyncSession
 ) -> list[tuple[str, dict[str, Any]]]:
     """Active projects the caller may see (org filter, then tenant filter)."""
-    projects = await aload_projects()
-    allowed = await accessible_project_ids(request, db)
-    items = [(pid, p) for pid, p in projects.items() if pid in allowed]
-    # Multi-tenancy (#925): scope to the caller's tenant when the flag is on;
-    # a project with no stamp belongs to the default tenant.
-    return [
-        (pid, p) for pid, p in items if project_in_tenant(p.get("tenant_id"), request)
-    ]
+    return [(pid, p) for pid, p, _ in await _visible_project_roles(request, db)]
 
 
 @router.get("")
@@ -532,10 +540,9 @@ async def list_projects(
     projects owned by an org they belong to. Returns the array directly
     (the frontend api-client.ts adds the {success, data} wrapper).
     """
-    items = await _visible_projects(request, db)
-    roles = await project_roles(request, items, db)
     return [
-        {**project_to_response(pid, pdata), "role": roles[pid]} for pid, pdata in items
+        {**project_to_response(pid, pdata), "role": role}
+        for pid, pdata, role in await _visible_project_roles(request, db)
     ]
 
 
