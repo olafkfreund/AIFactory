@@ -1355,9 +1355,9 @@ async def _merge_uncommitted_file(run: _Run, path: str) -> str | None:
         return "it changed while merging"
     logging.getLogger(__name__).info(
         "Moving %s to %s/%s in %s before writing the merge",
-        sanitize_log(path),
+        sanitize_log(_shown(path)),
         run.kept_dir.relative_to(repo).as_posix(),
-        sanitize_log(path),
+        sanitize_log(_shown(path)),
         sanitize_log(str(repo)),
     )
     return _publish(target, run.kept_dir / path, merged, before)
