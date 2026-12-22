@@ -59,7 +59,7 @@ Base: PR #2375; after it merges, rebase on `dev`.
   `os.link(kept, path, follow_symlinks=False)`, else `os.rename` where links are
   unsupported; otherwise leave it kept and name it. Always remove `tmp`. Never
   `os.replace` or `write_text` onto the live path.
-- Pause: `require_unpaused` on entry, after the branch lookup (before the ref),
+- Pause: `require_unpaused` on entry, after the branch lookup,
   after each AI call in a `finally`, and after the loop. Entry and
   branch-lookup refusals keep the bare `task is paused: <reason>` (existing
   tests). After the AI step, with nothing moved, it ends `; your uncommitted
