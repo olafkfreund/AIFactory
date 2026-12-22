@@ -286,6 +286,8 @@ merged at `f04f2c7a`, and again at `11fa0d26` for the PR review fixes.
 - PR review red: `pytest apps/web-server/tests/test_merge_paused_guard.py` at
   `11fa0d26` with the new tests → 4 failed, 59 passed; green after the fixes.
   Removing the check before `git add` fails the `before_add` case
+- `origin/dev` merged again at `b43bba3c` (docs only) before the second
+  review fixes; ruff and mypy ratchets → 0 regressed
 - Second diff review red: the same command with the new tests, before the
   fixes → 7 failed, 63 passed; green after them
 - After the second fixes: `pytest apps/web-server/tests -q -o
