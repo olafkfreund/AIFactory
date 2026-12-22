@@ -28,6 +28,9 @@ def _mask(value: object) -> object:
         }
     if isinstance(value, list | tuple):
         return [_mask(item) for item in value]
+    if isinstance(value, str):
+        # Per value: a cut key must not take the sibling fields with it.
+        return scrub(value)
     return value
 
 

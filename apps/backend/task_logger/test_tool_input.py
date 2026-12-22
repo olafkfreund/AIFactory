@@ -108,3 +108,9 @@ def test_a_token_next_to_a_key_cannot_unmask_it():
     text = "sk-ant-" + "q" * 12 + pem
     assert "fakebody" not in scrub(text)
     assert "fakebody" not in describe_tool_input({"command": text})
+
+
+def test_a_cut_key_in_the_json_fallback_keeps_the_other_fields():
+    cut = "-----BEGIN " + "RSA PRIVATE KEY-----\nfakebody"
+    out = describe_tool_input({"content": cut, "status": "ok", "n": 1})
+    assert out == '{"content":"***REDACTED***","status":"ok","n":1}'

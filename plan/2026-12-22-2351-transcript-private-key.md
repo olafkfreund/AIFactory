@@ -87,6 +87,12 @@ Revert the pull request: files and pins return together, and so does the weaker 
   run time, and `.gitleaksignore` (not in `files:`) names that one finding in the earlier commit, as the
   repository did for #2151. History was not rewritten.
 
+- Diff review round (2026-12-22): in the `describe_tool_input` JSON fallback, a key with no footer also
+  redacted the sibling fields after it. `_mask` now scrubs each string value before serializing; the final
+  scrub stays. New test `test_a_cut_key_in_the_json_fallback_keeps_the_other_fields` failed before the
+  change (1 failed, 19 passed in `apps/backend/task_logger`) and passes after it (20 passed). The same
+  round's rule-order note on `redact()` stays with olafkfreund/Factory#4039, as the shared plan records.
+
 ## Evidence
 
 None yet.
