@@ -1292,6 +1292,11 @@ def _publish(
     return problem
 
 
+def _shown(path: str) -> str:
+    """A path that can go into a JSON answer, whatever its bytes."""
+    return path.encode(errors="backslashreplace").decode()
+
+
 async def _merge_uncommitted_file(
     repo: Path,
     kept_dir: Path,
@@ -1525,49 +1530,59 @@ async def resolve_uncommitted_conflicts(
         }
     kept_in = kept_dir.relative_to(project_path).as_posix()
 
-    resolved_files = []
-    failed_files = []
+    resolved_files: list[str] = []
+    failed_files: list[dict[str, str]] = []
 
-    for file_path in conflicting_files:
-        try:
-            problem = _refusal(
-                project_path, file_path, changed.get(file_path, set()), head, task
-            ) or await _merge_uncommitted_file(
-                project_path, kept_dir, spec_dir, task_id, file_path, head, task
-            )
-        except HTTPException:
-            raise
-        except Exception as e:
-            problem = client_error(logger, "resolve uncommitted conflicts failed", e)
-        if problem:
-            failed_files.append({"file": file_path, "error": problem})
-        else:
-            resolved_files.append(file_path)
+    try:
+        for file_path in conflicting_files:
+            try:
+                problem = _refusal(
+                    project_path,
+                    file_path,
+                    changed.get(file_path, set()),
+                    head,
+                    task,
+                ) or await _merge_uncommitted_file(
+                    project_path, kept_dir, spec_dir, task_id, file_path, head, task
+                )
+            except HTTPException:
+                raise
+            except Exception as e:
+                problem = client_error(
+                    logger, "resolve uncommitted conflicts failed", e
+                )
+            if problem:
+                failed_files.append({"file": _shown(file_path), "error": problem})
+            else:
+                resolved_files.append(_shown(file_path))
 
-    # A pause set since the last AI call still counts.
-    require_unpaused(spec_dir)
+        # A pause set since the last AI call still counts.
+        require_unpaused(spec_dir)
+    except HTTPException as e:
+        note = "your uncommitted changes are untouched"
+        if resolved_files or any(_LEFT_IN_KEPT in f["error"] for f in failed_files):
+            note = f"merged: {', '.join(resolved_files) or 'none'}; originals in {kept_in}"
+        raise HTTPException(e.status_code, f"{e.detail}; {note}") from e
 
-    if failed_files:
-        return {
-            "success": len(resolved_files) > 0,
-            "data": {
-                "resolved": resolved_files,
-                "failed": failed_files,
-                "keptIn": kept_in,
-                "message": f"Resolved {len(resolved_files)} files, {len(failed_files)} failed",
-            },
-            "error": f"{len(failed_files)} files could not be resolved",
-        }
-
-    return {
-        "success": True,
-        "data": {
-            "resolved": resolved_files,
-            "failed": [],
-            "keptIn": kept_in,
-            "message": f"Successfully resolved {len(resolved_files)} conflicting files",
-        },
+    data: dict[str, object] = {
+        "resolved": resolved_files,
+        "failed": failed_files,
+        "keptIn": kept_in,
+        "message": f"Successfully resolved {len(resolved_files)} conflicting files",
     }
+    if failed_files:
+        reasons = "; ".join(f"{f['file']}: {f['error']}" for f in failed_files)
+        data["message"] = (
+            f"Resolved {len(resolved_files)} files, {len(failed_files)} failed"
+        )
+        return {
+            "success": False,
+            "data": data,
+            "error": f"Not merged: {reasons}. "
+            f"Merged: {', '.join(resolved_files) or 'none'}. "
+            f"Replaced files are kept in {kept_in}",
+        }
+    return {"success": True, "data": data}
 
 
 @router.post("/{task_id}/worktree/resolve-git-merge")

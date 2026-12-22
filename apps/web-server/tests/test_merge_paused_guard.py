@@ -289,6 +289,12 @@ def test_unpaused_pr_merge_calls_gh_once(
     assert read_control(spec_dir)["status"] == "done"
 
 
+def _kept_place(repo: Path) -> str:
+    """The one directory a request made for the files it replaced."""
+    [kept] = (repo / ".aifactory/replaced" / SPEC).iterdir()
+    return kept.relative_to(repo).as_posix()
+
+
 # -- resolve routes, entry ---------------------------------------------------
 
 
@@ -371,7 +377,10 @@ def test_resolve_uncommitted_refuses_a_late_pause_and_changes_nothing(
 
     response = client.post(f"{URL}/resolve-uncommitted")
 
-    _refused(response, f"task is paused: {reason}")
+    _refused(
+        response,
+        f"task is paused: {reason}; your uncommitted changes are untouched",
+    )
     assert (repo / "f.txt").read_text() == "local\n"
     assert _git(repo, "stash", "list") == ""
 
@@ -402,7 +411,10 @@ def test_resolve_uncommitted_refuses_a_pause_set_after_the_write(
 
     response = client.post(f"{URL}/resolve-uncommitted")
 
-    _refused(response, f"task is paused: {reason}")
+    _refused(
+        response,
+        f"task is paused: {reason}; merged: f.txt; originals in {_kept_place(repo)}",
+    )
     assert (repo / "f.txt").read_text() == "resolved\n"
     assert _git(repo, "stash", "list") == ""
 
@@ -436,7 +448,10 @@ def test_resolve_uncommitted_stops_at_a_pause_between_two_files(
 
     response = client.post(f"{URL}/resolve-uncommitted")
 
-    assert response.status_code == 409
+    _refused(
+        response,
+        f"task is paused: {reason}; merged: f.txt; originals in {_kept_place(repo)}",
+    )
     assert (repo / "f.txt").read_text() == "resolved\n"
     assert (repo / "g.txt").read_text() == "local\n"
     assert _git(repo, "stash", "list") == ""

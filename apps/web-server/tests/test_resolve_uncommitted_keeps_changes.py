@@ -748,3 +748,68 @@ def test_a_death_between_the_move_and_the_publish_keeps_the_original(
 
     assert not target.exists()
     assert kept_copies(repo)[0].read_text() == "local\n"
+
+
+# -- step 4: the answer --------------------------------------------------------
+
+
+def two_overlaps(repo: Path) -> None:
+    worktree = make_task(repo, f__txt="task\n")
+    _commit(worktree, "g.txt", "task\n")
+    (repo / "f.txt").write_text("local\n")
+    (repo / "g.txt").write_text("local\n")
+
+
+@pytest.mark.parametrize("failing", [["g.txt"], ["f.txt", "g.txt"]])
+def test_a_refused_file_answers_409_with_names_and_the_kept_place(
+    repo: Path, failing: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    two_overlaps(repo)
+    stub_ai(
+        monkeypatch,
+        lambda path: {"success": False, "error": "no answer"}
+        if path in failing
+        else None,
+    )
+
+    result = run_route()
+
+    assert result.status_code == 409
+    answer = body(result)
+    merged = [name for name in ("f.txt", "g.txt") if name not in failing]
+    assert answer["data"]["resolved"] == merged
+    assert list(failures(result)) == failing
+    for name in failing:
+        assert f"{name}: no answer" in answer["error"]
+    assert f"Merged: {', '.join(merged) or 'none'}. " in answer["error"]
+    assert answer["data"]["keptIn"] in answer["error"]
+    assert answer["data"]["message"]
+
+
+def test_all_merged_answers_with_the_kept_place(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    two_overlaps(repo)
+    stub_ai(monkeypatch)
+
+    result = run_route()
+
+    assert result["success"] is True
+    assert result["data"]["failed"] == []
+    assert (repo / result["data"]["keptIn"] / "g.txt").read_text() == "local\n"
+
+
+def test_a_name_that_is_not_utf8_can_be_answered(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    name = os.fsdecode(b"caf\xe9.txt")
+    worktree = make_task(repo)
+    _commit(worktree, name, "task\n")
+    (repo / name).write_text("local\n")
+    stub_ai(monkeypatch, lambda _path: {"success": True, "content": "merged\n"})
+
+    answer = run_route()
+
+    assert answer["data"]["resolved"] == ["caf\\udce9.txt"]
+    json.dumps(answer, ensure_ascii=False).encode()
+    assert (repo / name).read_text() == "merged\n"
