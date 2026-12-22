@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import errno
 import json
+import logging
 import os
 import signal
 import stat
@@ -517,3 +519,232 @@ def test_a_project_below_the_checkout_root_is_refused(
     assert "not the root of its git checkout" in body(result)["error"]
     assert calls == []
     assert_only(before, repo, {})
+
+
+# -- step 3: replaced files are kept -------------------------------------------
+
+
+def overlap(repo: Path, local: str = "local\n") -> Path:
+    """``f.txt`` changed on both sides. Returns the path."""
+    make_task(repo, f__txt="task\n")
+    (repo / "f.txt").write_text(local)
+    return repo / "f.txt"
+
+
+def kept_copies(repo: Path, name: str = "f.txt") -> list[Path]:
+    return list((repo / ".aifactory/replaced").rglob(name))
+
+
+def leftovers(repo: Path) -> list[Path]:
+    return list(repo.rglob(".aifactory-merge-*"))
+
+
+def test_the_replaced_file_is_kept_with_its_bytes_and_mode(
+    repo: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    (repo / "sub").mkdir()
+    _commit(repo, "sub/g.sh", "seed\n")
+    worktree = make_task(repo, f__txt="task\n")
+    _commit(worktree, "sub/g.sh", "task\n")
+    (repo / "f.txt").write_bytes(b"local\r\n")
+    (repo / "f.txt").chmod(0o640)
+    (repo / "sub/g.sh").write_text("local\n")
+    (repo / "sub/g.sh").chmod(0o755)
+    stub_ai(monkeypatch)
+
+    with caplog.at_level(logging.INFO, logger=worktree_merge.__name__):
+        data = run_route()["data"]
+
+    assert data["keptIn"].startswith(f".aifactory/replaced/{SPEC}/")
+    assert data["keptIn"] in caplog.text
+    kept = repo / data["keptIn"]
+    assert (kept / "f.txt").read_bytes() == b"local\r\n"
+    assert stat.S_IMODE((kept / "f.txt").stat().st_mode) == 0o640
+    assert stat.S_IMODE((repo / "f.txt").stat().st_mode) == 0o640
+    assert (kept / "sub/g.sh").read_text() == "local\n"
+    assert stat.S_IMODE((repo / "sub/g.sh").stat().st_mode) == 0o755
+    assert (repo / "sub/g.sh").read_text() == "merged sub/g.sh\n"
+    assert leftovers(repo) == []
+
+
+def test_a_kept_file_is_not_committable_when_aifactory_is_not_ignored(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _commit(repo, ".gitignore", "\n")
+    overlap(repo)
+    stub_ai(monkeypatch)
+
+    assert run_route()["success"] is True
+
+    status = _git(repo, "status", "--porcelain", "--untracked-files=all")
+    assert ".aifactory/replaced" not in status
+    assert kept_copies(repo)
+
+
+def test_a_write_through_an_open_handle_lands_in_the_kept_file(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    target = overlap(repo)
+    stub_ai(monkeypatch)
+
+    with target.open("a") as handle:
+        assert run_route()["success"] is True
+        handle.write("late\n")
+
+    assert kept_copies(repo)[0].read_text() == "local\nlate\n"
+    assert target.read_text() == "merged f.txt\n"
+
+
+@pytest.mark.parametrize("act", ["edit", "chmod", "delete"])
+def test_a_change_during_the_ai_call_is_kept_and_reported(
+    repo: Path, act: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    target = overlap(repo)
+
+    def during(_path: str) -> None:
+        if act == "edit":
+            target.write_text("newer\n")
+        elif act == "chmod":
+            target.chmod(0o755)
+        else:
+            target.unlink()
+
+    stub_ai(monkeypatch, during)
+
+    assert "changed while merging" in failures(run_route())["f.txt"]
+
+    if act == "delete":
+        assert not target.exists()
+    else:
+        assert target.read_text() == ("newer\n" if act == "edit" else "local\n")
+        assert bool(target.stat().st_mode & 0o100) is (act == "chmod")
+    assert leftovers(repo) == []
+
+
+def test_a_save_just_before_the_move_stays_at_the_path(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    target = overlap(repo)
+    stub_ai(monkeypatch)
+    real = os.rename
+
+    def rename(src: Any, dst: Any) -> None:
+        if Path(src) == target:
+            target.write_text("saved just now\n")
+        real(src, dst)
+
+    monkeypatch.setattr(os, "rename", rename)
+
+    assert "changed while merging" in failures(run_route())["f.txt"]
+
+    assert target.read_text() == "saved just now\n"
+    assert leftovers(repo) == []
+
+
+def test_a_directory_appearing_before_the_move_is_put_back(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    target = overlap(repo)
+    stub_ai(monkeypatch)
+    real = os.rename
+    done = []
+
+    def rename(src: Any, dst: Any) -> None:
+        if Path(src) == target and not done:
+            done.append(True)
+            target.unlink()
+            target.mkdir()
+            (target / "inside").write_text("theirs\n")
+        real(src, dst)
+
+    monkeypatch.setattr(os, "rename", rename)
+
+    assert "changed while merging" in failures(run_route())["f.txt"]
+
+    assert (target / "inside").read_text() == "theirs\n"
+
+
+def test_a_file_created_before_the_publish_is_not_overwritten(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    target = overlap(repo)
+    stub_ai(monkeypatch)
+    real = os.link
+
+    def link(src: Any, dst: Any, **kwargs: Any) -> None:
+        if Path(dst) == target and not target.exists():
+            target.write_text("someone else\n")
+        real(src, dst, **kwargs)
+
+    monkeypatch.setattr(os, "link", link)
+
+    reason = failures(run_route())["f.txt"]
+
+    assert "changed while merging" in reason
+    assert "your file is in the kept place" in reason
+    assert target.read_text() == "someone else\n"
+    assert kept_copies(repo)[0].read_text() == "local\n"
+    assert leftovers(repo) == []
+
+
+def test_without_hard_links_the_original_stays_at_the_path(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    target = overlap(repo)
+    stub_ai(monkeypatch)
+
+    def link(*_args: Any, **_kwargs: Any) -> None:
+        raise PermissionError(errno.EPERM, "Operation not permitted")
+
+    monkeypatch.setattr(os, "link", link)
+    before = snapshot(repo)
+
+    assert "could not be put there" in failures(run_route())["f.txt"]
+
+    assert target.read_text() == "local\n"
+    assert_only(before, repo, {})
+
+
+@pytest.mark.parametrize("damage", ["read-only", "symlink", "file"])
+def test_an_unusable_kept_place_writes_nothing(
+    repo: Path, tmp_path: Path, damage: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    overlap(repo)
+    replaced = repo / ".aifactory/replaced"
+    if damage == "read-only":
+        replaced.mkdir(mode=0o500)
+    elif damage == "symlink":
+        (tmp_path / "elsewhere").mkdir()
+        replaced.symlink_to(tmp_path / "elsewhere")
+    else:
+        replaced.write_text("not a directory\n")
+    calls = stub_ai(monkeypatch)
+    before = snapshot(repo)
+
+    result = run_route()
+
+    assert result.status_code == 409
+    assert "nothing was changed" in body(result)["error"]
+    assert calls == []
+    assert_only(before, repo, {})
+    assert not list((tmp_path / "elsewhere").glob("*"))
+
+
+def test_a_death_between_the_move_and_the_publish_keeps_the_original(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    target = overlap(repo)
+    stub_ai(monkeypatch)
+    real = os.link
+
+    def link(src: Any, dst: Any, **kwargs: Any) -> None:
+        if Path(dst) == target:
+            die()
+        real(src, dst, **kwargs)
+
+    monkeypatch.setattr(os, "link", link)
+
+    killed_child(run_route)
+
+    assert not target.exists()
+    assert kept_copies(repo)[0].read_text() == "local\n"

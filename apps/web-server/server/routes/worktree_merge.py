@@ -33,6 +33,7 @@ import os
 import shutil
 import stat
 import subprocess
+import tempfile
 import uuid
 from contextlib import suppress
 from pathlib import Path
@@ -1084,6 +1085,7 @@ async def resolve_worktree_conflicts(
 
 _BLOB_MODES = ("100644", "100755")
 _UNMERGED = frozenset({"DD", "AU", "UD", "UA", "DU", "AA", "UU"})
+_LEFT_IN_KEPT = "your file is in the kept place"
 
 
 def _git_bytes(repo: Path, *args: str) -> bytes:
@@ -1204,8 +1206,95 @@ def _refusal(
     return None
 
 
+def _kept_place(project: Path, task_id: str) -> Path:
+    """A new directory for the files one request replaces. Raises OSError.
+
+    The route never deletes anything in it. It ignores itself, so a kept
+    original is not committed when the project does not ignore ``.aifactory/``.
+    """
+    replaced = project / ".aifactory" / "replaced"
+    task_dir = replaced / task_id
+    if replaced.is_symlink() or task_dir.is_symlink():
+        raise OSError("the directory for replaced files is a symlink")
+    task_dir.mkdir(parents=True, exist_ok=True)
+    with suppress(FileExistsError), (replaced / ".gitignore").open("x") as ignore:
+        ignore.write("*\n")
+    kept = task_dir / uuid.uuid4().hex
+    kept.mkdir()
+    return kept
+
+
+def _read_regular(path: Path) -> tuple[bytes, int] | None:
+    """Bytes and mode of a regular file; None for anything else."""
+    mode = os.lstat(path).st_mode
+    if not stat.S_ISREG(mode):
+        return None
+    return path.read_bytes(), stat.S_IMODE(mode)
+
+
+def _put_back(kept: Path, target: Path) -> bool:
+    """Return a moved file to its path, only while that path is empty."""
+    if os.path.lexists(target):
+        return False
+    try:
+        os.link(kept, target, follow_symlinks=False)
+    except FileExistsError:
+        return False
+    except OSError:
+        # shortcut: without hard links (and for a directory) this renames, so a
+        # file created between the check and the rename would be replaced; use
+        # renameat2(RENAME_NOREPLACE) if such a disk has other writers.
+        if os.path.lexists(target):
+            return False
+        try:
+            os.rename(kept, target)
+        except OSError:
+            return False
+    return True
+
+
+def _publish(
+    target: Path, kept: Path, content: bytes, before: tuple[bytes, int]
+) -> str | None:
+    """Put *content* at *target* and move the file that was there to *kept*.
+
+    Nothing is written over or deleted: a file that changed since *before* was
+    read, or that appears meanwhile, stays. Returns why it was not published.
+    """
+    kept.parent.mkdir(parents=True, exist_ok=True)
+    if os.path.lexists(kept):  # two names, one file: a case-insensitive disk
+        return "the place to keep it is already taken"
+    handle, name = tempfile.mkstemp(prefix=".aifactory-merge-", dir=target.parent)
+    temp = Path(name)
+    try:
+        with os.fdopen(handle, "wb") as file:
+            file.write(content)
+            os.fchmod(file.fileno(), before[1])
+        try:
+            os.rename(target, kept)
+        except FileNotFoundError:
+            return "it changed while merging"
+        problem: str | None = "it changed while merging"
+        try:
+            if _read_regular(kept) == before:
+                os.link(temp, target)  # fails if anything is at the path again
+                problem = None
+        except FileExistsError:
+            pass
+        except OSError as e:
+            problem = f"the merged text could not be put there ({e.strerror})"
+        finally:
+            if problem and not _put_back(kept, target):
+                problem = f"{problem}; {_LEFT_IN_KEPT}"
+    finally:
+        with suppress(OSError):
+            temp.unlink()
+    return problem
+
+
 async def _merge_uncommitted_file(
     repo: Path,
+    kept_dir: Path,
     spec_dir: Path,
     task_id: str,
     path: str,
@@ -1214,10 +1303,12 @@ async def _merge_uncommitted_file(
 ) -> str | None:
     """AI-merge one overlapping file. Returns why it was left, if it was."""
     target = repo / path
-    local = target.read_bytes()
+    before = _read_regular(target)
+    if before is None:
+        return "it is not a regular file"
     try:
         texts = {
-            "local_content": local.decode(),
+            "local_content": before[0].decode(),
             "task_content": _git_bytes(repo, "cat-file", "blob", task[path][1]).decode(),
             "base_content": _git_bytes(repo, "cat-file", "blob", head[path][1]).decode()
             if path in head
@@ -1246,8 +1337,17 @@ async def _merge_uncommitted_file(
         not content and (texts["local_content"] or texts["task_content"])
     ):
         return "the AI returned an empty result"
-    target.write_bytes(content.encode())
-    return None
+    merged = content.encode()
+    if _parent_in_the_way(repo, path):
+        return "it changed while merging"
+    logging.getLogger(__name__).info(
+        "Moving %s to %s/%s in %s before writing the merge",
+        sanitize_log(path),
+        kept_dir.relative_to(repo).as_posix(),
+        sanitize_log(path),
+        sanitize_log(str(repo)),
+    )
+    return _publish(target, kept_dir / path, merged, before)
 
 
 @router.post("/{task_id}/worktree/resolve-uncommitted")
@@ -1411,6 +1511,20 @@ async def resolve_uncommitted_conflicts(
     # The branch lookup above may fetch; a pause written meanwhile counts.
     require_unpaused(spec_dir)
 
+    try:
+        kept_dir = _kept_place(project_path, task_id)
+    except OSError as e:
+        return {
+            "success": False,
+            "error": client_error(
+                logger,
+                "Could not create the place that keeps replaced files; "
+                "nothing was changed",
+                e,
+            ),
+        }
+    kept_in = kept_dir.relative_to(project_path).as_posix()
+
     resolved_files = []
     failed_files = []
 
@@ -1419,7 +1533,7 @@ async def resolve_uncommitted_conflicts(
             problem = _refusal(
                 project_path, file_path, changed.get(file_path, set()), head, task
             ) or await _merge_uncommitted_file(
-                project_path, spec_dir, task_id, file_path, head, task
+                project_path, kept_dir, spec_dir, task_id, file_path, head, task
             )
         except HTTPException:
             raise
@@ -1439,6 +1553,7 @@ async def resolve_uncommitted_conflicts(
             "data": {
                 "resolved": resolved_files,
                 "failed": failed_files,
+                "keptIn": kept_in,
                 "message": f"Resolved {len(resolved_files)} files, {len(failed_files)} failed",
             },
             "error": f"{len(failed_files)} files could not be resolved",
@@ -1449,6 +1564,7 @@ async def resolve_uncommitted_conflicts(
         "data": {
             "resolved": resolved_files,
             "failed": [],
+            "keptIn": kept_in,
             "message": f"Successfully resolved {len(resolved_files)} conflicting files",
         },
     }

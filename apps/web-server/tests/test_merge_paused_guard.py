@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import subprocess
 from collections.abc import Callable
 from pathlib import Path
@@ -390,15 +391,14 @@ def test_resolve_uncommitted_refuses_a_pause_set_after_the_write(
         "server.services.conflict_service.get_conflict_service",
         lambda _path: Service(),
     )
-    real_write = Path.write_bytes
+    real_link = os.link
 
-    def write(path: Path, data: bytes) -> int:
-        written = real_write(path, data)
-        if path == repo / "f.txt":
+    def link(src: Any, dst: Any, **kwargs: Any) -> None:
+        real_link(src, dst, **kwargs)
+        if Path(dst) == repo / "f.txt":
             _pause(spec_dir, reason)
-        return written
 
-    monkeypatch.setattr(Path, "write_bytes", write)
+    monkeypatch.setattr(os, "link", link)
 
     response = client.post(f"{URL}/resolve-uncommitted")
 
@@ -425,15 +425,14 @@ def test_resolve_uncommitted_stops_at_a_pause_between_two_files(
         "server.services.conflict_service.get_conflict_service",
         lambda _path: Service(),
     )
-    real_write = Path.write_bytes
+    real_link = os.link
 
-    def write(path: Path, data: bytes) -> int:
-        written = real_write(path, data)
-        if path == repo / "f.txt":
+    def link(src: Any, dst: Any, **kwargs: Any) -> None:
+        real_link(src, dst, **kwargs)
+        if Path(dst) == repo / "f.txt":
             _pause(spec_dir, reason)
-        return written
 
-    monkeypatch.setattr(Path, "write_bytes", write)
+    monkeypatch.setattr(os, "link", link)
 
     response = client.post(f"{URL}/resolve-uncommitted")
 
