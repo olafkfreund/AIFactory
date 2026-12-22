@@ -702,6 +702,15 @@ async def resolve_worktree_conflicts(
         sanitize_log(worktree_branch),
         sanitize_log(task_id),
     )
+    # One commit id, so "Already up to date" is judged on what was merged.
+    work_commit = subprocess.run(  # noqa: S603 - fixed argv
+        ["git", "rev-parse", "--verify", f"{work_ref}^{{commit}}"],  # noqa: S607
+        cwd=project_path,
+        capture_output=True,
+        text=True,
+        check=True,
+        env=child_env(),
+    ).stdout.strip()
     # The token marks this request's merge in MERGE_MSG until it ends.
     token = uuid.uuid4().hex
     require_unpaused(spec_dir)
@@ -710,7 +719,7 @@ async def resolve_worktree_conflicts(
             "git",
             *pins,
             "merge",
-            work_ref,
+            work_commit,
             "--no-commit",
             "--no-ff",
             "-m",
@@ -725,7 +734,7 @@ async def resolve_worktree_conflicts(
     if not _is_own_merge(project_path, token):
         # No merge of ours to finish; a commit would take whatever else is staged.
         if merge_result.returncode == 0:
-            if not _is_merged(project_path, work_ref):
+            if not _is_merged(project_path, work_commit):
                 raise HTTPException(409, "the merge in progress changed")
             return {
                 "success": True,
@@ -1380,14 +1389,8 @@ async def resolve_uncommitted_conflicts(
                         }
                     )
 
-            except HTTPException as e:
-                if not stash_created:
-                    raise
-                # Dropping the stash now would lose the user's changes.
-                stash_created = False
-                raise HTTPException(
-                    409, f"{e.detail}; your uncommitted changes are kept in git stash"
-                ) from e
+            except HTTPException:
+                raise
             except Exception as e:
                 logger.error(f"Failed to resolve {file_path}: {e}")
                 failed_files.append(
@@ -1399,6 +1402,18 @@ async def resolve_uncommitted_conflicts(
                     }
                 )
 
+        # A pause set since the last AI call still keeps the stash.
+        if stash_created:
+            require_unpaused(spec_dir)
+
+    except HTTPException as e:
+        if not stash_created:
+            raise
+        # Dropping the stash now would lose the user's changes.
+        stash_created = False
+        raise HTTPException(
+            409, f"{e.detail}; your uncommitted changes are kept in git stash"
+        ) from e
     finally:
         # Drop the stash only if we created one
         if stash_created:
@@ -2028,6 +2043,8 @@ async def merge_worktree(
         ".aifactory-security.json",
         ".aifactory-status",
     ]
+    # The branch lookup above may fetch; a pause written meanwhile counts.
+    require_unpaused(spec_dir)
     for fname in _INTERNAL_MERGE_BLOCKERS:
         blocker = project_path / fname
         if blocker.exists():

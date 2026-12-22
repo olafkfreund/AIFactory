@@ -258,6 +258,13 @@ Revert the squash commit. No data, schema or setting changes.
   AI-resolved file, and `MERGE_MSG` is read once (diff review F3, F4). It is
   also checked directly before that file is written (PR review F2). A short
   window remains between any check and the write that follows it.
+- Second diff review: `/merge` checks the pause again before it removes the
+  generated marker files, and `resolve-uncommitted` checks it again directly
+  before the stash is dropped (one handler now covers every refusal after the
+  stash). The merged files stay written in that case and the stash is kept.
+- Second diff review: `resolve-conflicts` resolves the task ref to one commit
+  id and uses it for both `git merge` and the containment check, so conflict
+  markers are labelled with the id, not the branch name.
 - Tests: the test repositories set `rerere.enabled=false`, because a
   developer's own git settings otherwise resolve the conflicts.
 
@@ -279,6 +286,12 @@ merged at `f04f2c7a`, and again at `11fa0d26` for the PR review fixes.
 - PR review red: `pytest apps/web-server/tests/test_merge_paused_guard.py` at
   `11fa0d26` with the new tests → 4 failed, 59 passed; green after the fixes.
   Removing the check before `git add` fails the `before_add` case
+- Second diff review red: the same command with the new tests, before the
+  fixes → 7 failed, 63 passed; green after them
+- After the second fixes: `pytest apps/web-server/tests -q -o
+  asyncio_mode=auto -n 6` → 2031 passed, 1 failed
+  (`test_project_onboarding_workflow`, which fails the same way on a clean
+  `origin/dev` checkout at `b43bba3c`); the three root test files → 69 passed
 - O1: `apps/web-server/tests/test_merge_paused_guard.py`
 - O2: `apps/web-server/tests/test_merge_paused_guard.py`
 - O3: `apps/web-server/tests/test_merge_paused_guard.py`
@@ -339,3 +352,7 @@ merged at `f04f2c7a`, and again at `11fa0d26` for the PR review fixes.
 - PR review (Codex, on c5d4a7ca): 2 findings
 - PR review F1 [material] a pause set during an AI call that then raised let resolve-uncommitted drop the stash => fixed (check on the exceptional exit too; test added)
 - PR review F2 the AI result was written before the ownership check => fixed (check directly before the write; the test now asserts the file bytes, and a second case keeps the check before `git add` covered)
+- Second diff review: 3 findings
+- Second review F1 `/merge` removed marker files after a pause set during the branch lookup => fixed (check before the removal; test added)
+- Second review F2 a pause set after the last AI call still let resolve-uncommitted drop the stash => fixed (check before the drop; test added)
+- Second review F3 containment was checked against the ref name, not the merged commit => fixed (one commit id for both; test added)

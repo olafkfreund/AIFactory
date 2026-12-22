@@ -234,6 +234,28 @@ def test_pr_merge_refuses_task_paused_during_pr_lookup(
     assert read_control(spec_dir)["status"] != "done"
 
 
+@pytest.mark.parametrize("reason", REASONS)
+def test_merge_keeps_the_checkout_files_of_task_paused_during_branch_lookup(
+    client: TestClient, repo: Path, reason: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    spec_dir = _task(repo)
+    status_file = repo / ".aifactory-status"
+    status_file.write_text("running\n")
+
+    def lookup(**_kw: Any) -> tuple[str, None]:
+        _pause(spec_dir, reason)
+        return f"aifactory/{SPEC}", None
+
+    pr_merge = Mock(return_value=(False, ""))
+    monkeypatch.setattr(worktree_merge, "resolve_task_branch_fetching", lookup)
+    monkeypatch.setattr(worktree_merge, "merge_pull_request", pr_merge)
+
+    _refused(client.post(f"{URL}/merge"), f"task is paused: {reason}")
+
+    assert status_file.exists()
+    pr_merge.assert_not_called()
+
+
 def test_unpaused_local_merge_lands(
     client: TestClient, repo: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -352,6 +374,41 @@ def test_resolve_uncommitted_refuses_a_late_pause_and_keeps_the_stash(
         f"task is paused: {reason}; your uncommitted changes are kept in git stash",
     )
     assert (repo / "f.txt").read_text() == "base\n"
+    assert _git(repo, "show", "stash@{0}:f.txt") == "local\n"
+
+
+@pytest.mark.parametrize("reason", REASONS)
+def test_resolve_uncommitted_keeps_the_stash_when_paused_after_the_write(
+    client: TestClient, repo: Path, reason: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    spec_dir = _conflict(repo)
+    (repo / "f.txt").write_text("local\n")
+
+    class Service:
+        async def ai_merge_three_way(self, **_kw: str) -> dict[str, Any]:
+            return {"success": True, "content": "resolved\n"}
+
+    monkeypatch.setattr(
+        "server.services.conflict_service.get_conflict_service",
+        lambda _path: Service(),
+    )
+    real_write = Path.write_text
+
+    def write(path: Path, data: str, *args: Any, **kwargs: Any) -> int:
+        written = real_write(path, data, *args, **kwargs)
+        if path == repo / "f.txt":
+            _pause(spec_dir, reason)
+        return written
+
+    monkeypatch.setattr(Path, "write_text", write)
+
+    response = client.post(f"{URL}/resolve-uncommitted")
+
+    _refused(
+        response,
+        f"task is paused: {reason}; your uncommitted changes are kept in git stash",
+    )
+    assert (repo / "f.txt").read_text() == "resolved\n"
     assert _git(repo, "show", "stash@{0}:f.txt") == "local\n"
 
 
@@ -520,6 +577,22 @@ def test_resolve_conflicts_rechecks_around_writing_an_ai_result(
 
     assert not _committed(calls)
     assert [_state(repo)] == seen
+
+
+def test_resolve_conflicts_checks_containment_of_the_commit_it_merged(
+    client: TestClient, repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _task(repo)
+
+    def after(argv: list[str]) -> None:
+        if "merge" in argv:
+            # Someone else aborts the merge and rewinds the task branch.
+            _git(repo, "merge", "--abort")
+            _git(repo, "update-ref", f"refs/heads/aifactory/{SPEC}", "HEAD")
+
+    _record(monkeypatch, after=after)
+
+    _refused(client.post(f"{URL}/resolve-conflicts"), CHANGED)
 
 
 def test_resolve_conflicts_does_not_call_an_aborted_merge_up_to_date(
