@@ -46,6 +46,12 @@ describe('TaskHeader review detail', () => {
     expect(container.querySelector('b')).toBeNull();
   });
 
+  it('shows the badge and the sentence for a stalled review', () => {
+    renderHeader({ reviewReason: 'review_stalled', reviewDetail: 'Peer review stalled: cycle 3' });
+    expect(screen.getByText('Review stalled')).toBeInTheDocument();
+    expect(screen.getByText('Peer review stalled: cycle 3')).toBeInTheDocument();
+  });
+
   it('shows no detail line when there is no detail', () => {
     renderHeader({ reviewDetail: undefined });
     expect(screen.queryByText(/TFactory refused the fix/)).not.toBeInTheDocument();
