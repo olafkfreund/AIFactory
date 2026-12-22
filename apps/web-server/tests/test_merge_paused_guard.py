@@ -151,13 +151,15 @@ def _committed(calls: list[tuple[list[str], Path]]) -> bool:
 
 
 def _fake_ai(
-    monkeypatch: pytest.MonkeyPatch, during: Callable[[], None] | None = None
+    monkeypatch: pytest.MonkeyPatch,
+    during: Callable[[], None] | None = None,
+    content: str = "resolved\n",
 ) -> None:
     class Service:
         async def resolve_conflict_markers(self, **_kw: str) -> dict[str, Any]:
             if during:
                 during()
-            return {"success": True, "content": "resolved\n"}
+            return {"success": True, "content": content}
 
     monkeypatch.setattr(
         "server.services.conflict_service.get_conflict_service",
@@ -319,6 +321,33 @@ def test_resolve_uncommitted_reads_the_named_project(
     assert (_state(repo), _state(second)) == before
 
 
+@pytest.mark.parametrize("reason", REASONS)
+def test_resolve_uncommitted_refuses_a_late_pause_and_keeps_the_stash(
+    client: TestClient, repo: Path, reason: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    spec_dir = _conflict(repo)
+    (repo / "f.txt").write_text("local\n")
+
+    class Service:
+        async def ai_merge_three_way(self, **_kw: str) -> dict[str, Any]:
+            _pause(spec_dir, reason)
+            return {"success": True, "content": "resolved\n"}
+
+    monkeypatch.setattr(
+        "server.services.conflict_service.get_conflict_service",
+        lambda _path: Service(),
+    )
+
+    response = client.post(f"{URL}/resolve-uncommitted")
+
+    _refused(
+        response,
+        f"task is paused: {reason}; your uncommitted changes are kept in git stash",
+    )
+    assert (repo / "f.txt").read_text() == "base\n"
+    assert _git(repo, "show", "stash@{0}:f.txt") == "local\n"
+
+
 # -- resolve-conflicts, the merge it may write to ----------------------------
 
 
@@ -446,6 +475,43 @@ def test_resolve_conflicts_refuses_to_stage_a_replaced_merge(
 
     assert not _committed(calls)
     assert [_state(repo)] == seen
+
+
+def test_resolve_conflicts_rechecks_before_staging_an_ai_result(
+    client: TestClient, repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _other_clash(repo)
+    _conflict(repo)
+    seen: list[str] = []
+
+    def swap(_content: str) -> str:
+        _replace_merge(repo, "other_branch")
+        seen.append(_git(repo, "ls-files", "--stage"))
+        return "resolved\n"
+
+    # Runs between the post-AI check and the ``git add``.
+    monkeypatch.setattr(worktree_merge, "_clean_conflict_markers", swap)
+    _fake_ai(monkeypatch, content="=======\n")
+    calls = _record(monkeypatch)
+
+    _refused(client.post(f"{URL}/resolve-conflicts"), CHANGED)
+
+    assert not _committed(calls)
+    assert [_git(repo, "ls-files", "--stage")] == seen
+
+
+def test_resolve_conflicts_does_not_call_an_aborted_merge_up_to_date(
+    client: TestClient, repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _task(repo)
+
+    def abort(argv: list[str]) -> None:
+        if "merge" in argv:
+            _git(repo, "merge", "--abort")
+
+    _record(monkeypatch, after=abort)
+
+    _refused(client.post(f"{URL}/resolve-conflicts"), CHANGED)
 
 
 def test_resolve_conflicts_with_nothing_to_merge_commits_nothing(

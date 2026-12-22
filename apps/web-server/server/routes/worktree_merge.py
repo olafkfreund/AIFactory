@@ -556,8 +556,23 @@ def _git_path(repo: Path, name: str) -> Path:
 
 def _is_own_merge(repo: Path, token: str) -> bool:
     """Is the merge in the checkout the one this request started?"""
-    message = _git_path(repo, "MERGE_MSG")
-    return message.is_file() and token in message.read_text(errors="replace")
+    try:
+        message = _git_path(repo, "MERGE_MSG").read_text(errors="replace")
+    except FileNotFoundError:
+        return False
+    return token in message
+
+
+def _is_merged(repo: Path, ref: str) -> bool:
+    """Is *ref* already contained in HEAD?"""
+    result = subprocess.run(  # noqa: S603 - fixed argv
+        ["git", "merge-base", "--is-ancestor", ref, "HEAD"],  # noqa: S607
+        cwd=repo,
+        capture_output=True,
+        check=False,
+        env=child_env(),
+    )
+    return result.returncode == 0
 
 
 def _require_own_merge(spec_dir: Path, repo: Path, token: str) -> None:
@@ -710,6 +725,8 @@ async def resolve_worktree_conflicts(
     if not _is_own_merge(project_path, token):
         # No merge of ours to finish; a commit would take whatever else is staged.
         if merge_result.returncode == 0:
+            if not _is_merged(project_path, work_ref):
+                raise HTTPException(409, "the merge in progress changed")
             return {
                 "success": True,
                 "data": {
@@ -952,6 +969,7 @@ async def resolve_worktree_conflicts(
                 full_path.write_text(resolved_content)
                 logger.info(f"Wrote resolved content to {full_path}")
 
+                _require_own_merge(spec_dir, project_path, token)
                 result = subprocess.run(  # noqa: S603 - fixed argv plus config pins
                     ["git", *pins, "add", file_path],
                     cwd=project_path,
@@ -1208,6 +1226,9 @@ async def resolve_uncommitted_conflicts(
             "data": {"message": "No conflicting files found", "resolved": []},
         }
 
+    # The branch lookup above may fetch; a pause written meanwhile counts.
+    require_unpaused(spec_dir)
+
     # Stash uncommitted changes (include untracked files)
     stash_message = f"aifactory-temp-{task_id}"
     stash_created = False
@@ -1339,6 +1360,7 @@ async def resolve_uncommitted_conflicts(
                     local_label="your uncommitted changes",
                     task_label=f"task {task_id} changes",
                 )
+                require_unpaused(spec_dir)
 
                 if merge_result.get("success"):
                     # Write merged content to working directory
@@ -1354,6 +1376,14 @@ async def resolve_uncommitted_conflicts(
                         }
                     )
 
+            except HTTPException as e:
+                if not stash_created:
+                    raise
+                # Dropping the stash now would lose the user's changes.
+                stash_created = False
+                raise HTTPException(
+                    409, f"{e.detail}; your uncommitted changes are kept in git stash"
+                ) from e
             except Exception as e:
                 logger.error(f"Failed to resolve {file_path}: {e}")
                 failed_files.append(
