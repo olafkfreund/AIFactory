@@ -158,6 +158,8 @@ All take the choice that keeps the user's file; found by prototype (git 2.54.0).
   in the semantic-conflict branch is left: it merges nothing and is older.
 - The staged-change check lists names instead of using `--quiet`; unstaging uses
   literal pathspecs.
+- The smart path's no-conflict branch ran a refused merge a second time; it now
+  stops after the first.
 - Follow-up, not fixed: the AI path drops a rename made by the task and still
   reports success (reproduced; older than this change).
 
@@ -170,6 +172,14 @@ Temporary repositories and HOME.
 - After the change: the new file and the plan's listed suites, plus the
   merge-driver, diff-flag and module-shadowing gates, pass.
 - ruff format, the ruff and mypy ratchets: pass.
+- Full `tests/` (6 workers): 8804 passed; the failures and errors (Docker, a
+  stale local `mcp`, missing optional packages) are the same as on `origin/dev`.
+  `test_kubejob_build_ownership.py` run alone (random ids under xdist): 44
+  passed. `test_investigate_agent.py` does not import locally
+  (`claude_agent_sdk`).
+- Web-server tests matching merge, worktree, approve and resolve: the failures
+  are the same as on `origin/dev`.
+- Not done: the diff review by a second provider listed in `reviewers:`.
 
 ## Review triage
 
