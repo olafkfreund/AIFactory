@@ -10,6 +10,7 @@ coders:
   5: claude # Fable-only wave; verification after step 4
   6: codex # owner (2026-12-12): Codex and agy as parallel teams; heavy and long
   7: codex # same session as step 6
+  8: claude # manager-assigned implementer (owner decision 2026-12-22)
 tiers:
   1: "standard — new local helper in the authz module, no run-time path, checked by step 2's tests"
   2: "heavy — rewrites the security gate for route authorization"
@@ -18,6 +19,7 @@ tiers:
   5: "light — runs existing suites and linters, writes the PR notes"
   6: "heavy — merge of dev into five authz files (pty access, project_authz, websocket events and task access, the route-table test); a wrong resolution drops a guard"
   7: "heavy — the security gate must credit a dependency only for the resource it authorizes (diff review round 3)"
+  8: "heavy - declarations and refusal tests on eight authorization routes"
 reviewers:
   - codex (plan) # default plan reviewer; steps are heavy
   - codex (diff) # provider other than the implementer
@@ -70,6 +72,7 @@ Approved decisions, complete:
 - The set of registered guards is exactly the list in step 3 plus the `project_authz.py` ones in step 1. Adding another is a deviation: record it under `## Deviations` with the reason.
 - PFactory and TFactory are not changed. The pull request names the two follow-up issues to file.
 - Known limit, accepted: a `guarded_by` declaration proves the handler was declared guarded, not that its body calls the guard.
+- Owner decision 2026-12-22 (option (c), recorded on #2183): the eight routes whose guard is a dependency that reads the raw `Request`, so the walker cannot credit it, are declared with `@guarded_by`. `guarded_by` therefore also covers such a dependency, not only an in-body call. Each of the eight gets one refusal test. No run-time behaviour change. It may merge after a clean Codex diff review and green CI.
 
 All commands run from the repo root of the worktree. Python is `apps/backend/.venv/bin/python` (symlink `apps/backend/.venv` from the main clone if missing). The test command everywhere below is:
 
@@ -340,11 +343,25 @@ Baseline on `dev` (34e19b4b), run by the designer on 2026-12-05 with the main cl
      - A dependency guard is also credited when the route has no path parameter that the guard authorizes, provided the dependency itself reads one of its authorized names as a query or body parameter. The walker checks this from the dependency's FastAPI dependant, not from source text.
      - A route whose path has a parameter the guard does not authorize still gets no credit. For example, a project guard reading query `project_id` on a `/tasks/{task_id}` route is not credited.
      - Add a negative test for that case, and a positive test for a body-bound `project_id` on a pathless route.
-     - The 14 routes (two create-and-run, two worktree-open, five GitHub, five Git) must pass without allowlist entries.
+     - The 14 routes (two create-and-run, two worktree-open, five GitHub, five Git) must pass without allowlist entries. Eight of them get their credit from step 8, not from this walker rule.
    - (e) Fix the ratchet's `TID252` (relative import) in `apps/web-server/server/rmux/bridge.py`, a file this plan already lists.
    → verify by `## Tests` all green.
    Deps: 6
    Traps: tests only, plus registry metadata in `project_authz.py`; no change to run-time authorization.
+
+8. Owner decision 2026-12-22, option (c). Add `@guarded_by(<guard>)` directly under the route decorator of the eight routes, keeping each dependency as it is:
+   - `POST /api/tasks/create-and-run` → `ProjectAccessChecker`
+   - `POST /api/mcp-stdio/tasks/create-and-run` → `authorize_project_for_user` (what `require_acw_access` calls)
+   - `POST /api/tasks/worktree/open-in-ide`, `.../open-in-terminal` → `_worktree_path_member`
+   - `POST /api/git/init` → `_git_body_path_member`
+   - `GET /api/github/auto-detect` → `_github_auto_detect_admin`
+   - `POST /api/github/persist-token` → `_github_persist_token_admin`
+   - `POST /api/github/remote` → `_github_remote_admin`
+
+   Update the `guarded_by` docstring to say it also covers such a dependency. In `test_project_authz_route_table.py` add one refusal test per route, against the real router and the real role check. Each must be refused by the route's own guard (the GitHub routers also run `project_github_token`, so those requests are chosen to pass it), and each must fail when that guard is removed.
+   → verify by `## Tests` all green, and by removing each guard temporarily and seeing its test fail.
+   Deps: 6, 7; then merge `origin/dev` once more first.
+   Traps: no run-time behaviour change; the tests must not launch a process or write outside `tmp_path` even with the guard removed.
 
 ## Post-merge
 
