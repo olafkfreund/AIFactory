@@ -62,3 +62,8 @@ Revert the commit.
 None yet.
 
 ## Evidence
+
+- 1 red: `npx vitest run src/components/ui/MarkdownBody.test.tsx` on the dev lockfile → div and nested div fail, TypeError reading 'chars'
+- 1: `npm run test` → Tests 447 passed | 6 skipped (453)
+- O1: `npx vitest run src/components/ui/MarkdownBody.test.tsx` → 9 passed
+- O2: `npx vitest run src/components/ui/MarkdownBody.test.tsx` → sanitiser test passes
