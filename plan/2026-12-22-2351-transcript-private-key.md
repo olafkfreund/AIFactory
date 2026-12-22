@@ -46,14 +46,14 @@ The shared plan is `olafkfreund/Factory` `plan/2026-12-22-4023-revendor-redact-g
 
 | Outcome | Proven by | When |
 |---|---|---|
-| O1 a key with no footer is redacted in transcripts and tool descriptions | `test_cut_and_armored_private_keys_are_redacted` and `..._are_scrubbed` | pre-merge |
+| O1 a key with no footer is redacted in transcripts and tool descriptions (open for the ENCRYPTED header) | `test_cut_and_armored_private_keys_are_redacted` and `..._are_scrubbed` | pre-merge |
 | O2 PGP armored keys are redacted in the same two places | the same two tests | pre-merge |
 | O3 the task logger keeps no private-key pattern | `grep -nE "PRIVATE KEY" apps/backend/task_logger/transcript.py apps/backend/task_logger/tool_input.py` finds nothing | pre-merge |
-| O4 everything redacted today is still redacted | existing `task_logger` tests and `test_every_label_the_old_pattern_matched_is_still_scrubbed` | pre-merge |
+| O4 everything redacted today is still redacted (open for crossed END labels) | existing `task_logger` tests, `test_every_label_the_old_pattern_matched_is_still_scrubbed` and `test_value_masking_cannot_unmask_a_private_key` | pre-merge |
 
 ## Steps
 
-1. Do step 1 (a to d) of the shared plan on branch `fix/2351-transcript-private-key`: tests first, then the byte copy of `factory_common` (both copies) and factory-github, then delete the two local patterns. One pull request to `dev`, `Refs #2351` and `Refs olafkfreund/Factory#4023`, `#4024`, `#4027`, `#4029`, `#4033` (each with the repository name), no closing keyword.
+1. Do step 1 (a to d) of the shared plan on branch `fix/2351-transcript-private-key`: tests first, then the byte copy of `factory_common` (both copies) and factory-github, then remove the two local patterns. One pull request to `dev`, `Refs #2351` and `Refs olafkfreund/Factory#4023`, `#4024`, `#4027`, `#4029`, `#4033` (each with the repository name), no closing keyword.
    → verify as the shared plan's step 1 says.
    Deps: none
    Traps: as in the shared plan.
@@ -77,4 +77,4 @@ None yet.
 
 ## Review triage
 
-None yet.
+The shared plan's Review triage holds each round and finding; both plans were reviewed together.
