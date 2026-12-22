@@ -286,7 +286,11 @@ def _needs_dependency_guard(route: APIRoute | APIWebSocketRoute) -> bool:
 
 
 def _route_for(app: FastAPI, path: str) -> APIRoute | APIWebSocketRoute:
-    return next(r for r in app.routes if getattr(r, "path", None) == path)
+    return next(
+        r
+        for r in app.routes
+        if isinstance(r, (APIRoute, APIWebSocketRoute)) and r.path == path
+    )
 
 
 def test_handlers_without_a_registered_guard_are_unguarded() -> None:
@@ -326,10 +330,10 @@ def test_declaration_is_not_enough_for_a_path_parameter_rest_route() -> None:
     app = FastAPI()
 
     @app.get("/tasks/{task_id}/x")
-    @project_authz.guarded_by(project_authz.require_project_role)
     async def declared(task_id: str):
         return {"id": task_id}
 
+    project_authz.guarded_by(project_authz.require_project_role)(declared)
     try:
         route = _route_for(app, "/tasks/{task_id}/x")
         assert _route_is_guarded(route)
@@ -390,9 +394,10 @@ def test_dependency_must_authorize_route_parameter(path, guard) -> None:
 def test_query_project_guard_does_not_authorize_task_path() -> None:
     app = FastAPI()
 
-    @project_authz.project_guard_for("project_id")
     async def guard(project_id: str):
         pass
+
+    project_authz.project_guard_for("project_id")(guard)
 
     @app.get("/tasks/{task_id}", dependencies=[Depends(guard)])
     async def endpoint(task_id: str):
@@ -404,9 +409,10 @@ def test_query_project_guard_does_not_authorize_task_path() -> None:
 def test_body_project_guard_authorizes_route_without_path_parameters() -> None:
     app = FastAPI()
 
-    @project_authz.project_guard_for("project_id")
     async def guard(project_id: str = Body(embed=True)):
         pass
+
+    project_authz.project_guard_for("project_id")(guard)
 
     @app.post("/create", dependencies=[Depends(guard)])
     async def endpoint():
