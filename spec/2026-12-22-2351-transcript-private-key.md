@@ -15,18 +15,18 @@ The design is shared with the fleet re-vendor and lives in one place: `olafkfreu
 
 ## Alternatives rejected
 
-A wider local pattern: a second copy of the rule, which is how the gap arose.
+A wider local pattern, or keeping the old one beside the hub rule: a second copy of the rule, which is how the gap arose.
 
 ## Risks
 
-As in the shared spec.
+As in the shared spec. Its D7 lists the malformed shapes that are redacted today and will no longer be.
 
 ## Open questions
 
-The shared spec's two: the `ENCRYPTED PRIVATE KEY` header (O1) and a key with crossed END labels (O4) are not covered by the hub rule. Not approved until the owner settles them.
+None. The owner chose option A (see the intent); the rest is olafkfreund/Factory#4039.
 
 ## Verification
 
 - O1, O2: new tests for a key with no footer and for PGP armor, in transcripts and tool descriptions, fail before and pass after.
 - O3: no private-key pattern remains in `apps/backend/task_logger/`.
-- O4: the existing tests, a per-label test and the two rule-order tests pass.
+- O4: the existing tests, a per-label test and the two rule-order tests pass; the exceptions are the shared spec's D7.

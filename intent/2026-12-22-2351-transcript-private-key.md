@@ -1,6 +1,5 @@
 ---
-status: approved
-approved_digest: 94646644bc1b719c
+status: draft
 issue: 2351
 author: Olaf Krasicki-Freund
 ---
@@ -22,11 +21,15 @@ calling the helper alone does not close the gap today.
 ## Proposed outcome
 
 - **O1.** A private key with no footer is redacted in transcripts and in tool
-  descriptions.
+  descriptions, when its header is one the hub rule covers (plain, RSA, EC,
+  OPENSSH, DSA, PGP, PGP armor). An encrypted-key header is not covered.
 - **O2.** PGP armored private keys are redacted in the same two places.
 - **O3.** AIFactory's task logger keeps no private-key pattern of its own; the
   vendored hub helper is the only one.
-- **O4.** Everything redacted today is still redacted.
+- **O4.** Everything redacted today is still redacted, except malformed text
+  that the hub rule does not cover: a mismatched END line, or a key header
+  written with no space against another secret. No key tool writes these; the
+  shared spec (olafkfreund/Factory, D7) lists them.
 
 ## Affected users and systems
 
@@ -46,8 +49,10 @@ gets the wider redaction too.
 
 ## Open questions
 
-1. Include `tool_input.py`, which the issue does not name? Recommended: yes,
-   it is the same gap and the same one-line removal.
-2. The hub rule redacts from a key header with no footer to the end of the
-   value. A tool output that only quotes a header line loses the rest of that
-   value. Recommended: accept, as the hub did.
+None. Settled by the owner on 2026-12-22 (comments on #2351):
+
+- `tool_input.py`, which the issue does not name, is included.
+- The hub rule redacts from a key header with no footer to the end of the
+  value: accepted.
+- O1 and O4 are narrowed to what the hub rule covers (option A). The remaining
+  key shapes are fixed in the hub first (olafkfreund/Factory#4039).
