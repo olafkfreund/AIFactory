@@ -47,7 +47,8 @@
     "approvalRejected": "Approbation refusée",
     "prOpen": "PR ouverte",
     "prClosed": "PR fermée",
-    "noWork": "Aucun travail produit"
+    "noWork": "Aucun travail produit",
+    "handbackRefused": "Refusé par TFactory"
   },
   "needsInput": {
     "title": "Réponse requise",
