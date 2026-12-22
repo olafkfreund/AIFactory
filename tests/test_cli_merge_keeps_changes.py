@@ -128,8 +128,13 @@ def _refused(repo: Path, entry: str, **kwargs) -> None:
     assert snapshot(repo) == before
 
 
-def _assert_merged_keeping(repo: Path, before: dict, brought: set[str]) -> None:
+def _assert_merged_keeping(
+    repo: Path, before: dict, brought: set[str], no_commit: bool = False
+) -> None:
     after = snapshot(repo)
+    assert (after["merge_head"] is not None) is no_commit
+    staged = _git(repo, "diff", "--cached", "--name-only", "-z").split("\0")
+    assert set(filter(None, staged)) == (brought if no_commit else set())
     assert after["stash"] == before["stash"]
     assert after["branch"] == before["branch"]
     for name in set(before["files"]) | set(after["files"]):
@@ -187,7 +192,7 @@ def test_unrelated_work_is_kept(tmp_path, state, no_commit, entry):
         return
     before = snapshot(repo)
     assert _merge(repo, entry, no_commit=no_commit) is True
-    _assert_merged_keeping(repo, before, {"app.txt", "new.txt"})
+    _assert_merged_keeping(repo, before, {"app.txt", "new.txt"}, no_commit)
 
 
 @pytest.mark.parametrize("entry", ENTRIES)
@@ -320,6 +325,34 @@ def test_unchanged_flagged_files_do_not_block(tmp_path):
     before = snapshot(repo)
     assert _merge(repo, "worktree") is True
     _assert_merged_keeping(repo, before, {"app.txt", "new.txt"})
+
+
+@pytest.mark.parametrize("edited", [False, True])
+def test_assume_unchanged_name_that_is_not_utf8(tmp_path, capfd, edited):
+    name = os.fsdecode(b"caf\xe9.txt")
+    repo = _repo(tmp_path, **{name: "latin-1\n"})
+    _task(repo, **{"app.txt": "task\n", "new.txt": "new\n"})
+    _git(repo, "update-index", "--assume-unchanged", "--", name)
+    if edited:
+        _write(repo, name, "mine\n")
+        _refused(repo, "worktree")
+        assert "caf?.txt" in capfd.readouterr().out
+        return
+    before = snapshot(repo)
+    assert _merge(repo, "worktree") is True
+    _assert_merged_keeping(repo, before, {"app.txt", "new.txt"})
+
+
+def test_merge_without_files_to_protect_needs_no_preview(tmp_path, monkeypatch):
+    repo = _standard(tmp_path)
+    run = WorktreeManager._run_git
+
+    def old_git(self, args, *rest, **kwargs):
+        assert "merge-tree" not in args
+        return run(self, args, *rest, **kwargs)
+
+    monkeypatch.setattr(WorktreeManager, "_run_git", old_git)
+    assert _merge(repo, "worktree") is True
 
 
 @pytest.mark.parametrize("entry", ENTRIES)

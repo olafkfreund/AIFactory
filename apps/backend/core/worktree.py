@@ -655,6 +655,7 @@ class WorktreeManager:
         cwd: Path | None = None,
         timeout: float | None = None,
         env: dict[str, str] | None = None,
+        errors: str = "replace",
     ) -> subprocess.CompletedProcess[str]:
         """Run a git command and return the result.
 
@@ -673,7 +674,7 @@ class WorktreeManager:
             capture_output=True,
             text=True,
             encoding="utf-8",
-            errors="replace",
+            errors=errors,
             env=env if env is not None else _git_env(),
             timeout=timeout,
         )
@@ -751,7 +752,8 @@ class WorktreeManager:
         self, args: list[str], env: dict[str, str] | None = None
     ) -> set[str]:
         """The NUL-separated output of a git command; raises when it fails."""
-        result = self._run_git(args, env=env)
+        # -z prints raw bytes; a name that is not UTF-8 is passed back to git.
+        result = self._run_git(args, env=env, errors="surrogateescape")
         if result.returncode != 0:
             raise WorktreeError(result.stderr.strip() or f"git failed: {args}")
         return set(filter(None, result.stdout.split("\0")))
@@ -812,6 +814,13 @@ class WorktreeManager:
                     + f"\n{merge_retry_hint(staged)}"
                 )
 
+        deleted = self._git_paths([*diff, "--diff-filter=D", "HEAD", "--"])
+        listed = self._git_paths(["ls-files", "-v", "-z"])
+        assumed = [entry[2:] for entry in listed if entry[0].islower()]
+        flagged = set(assumed) | {entry[2:] for entry in listed if entry[0] in "Ss"}
+        if not deleted and not flagged:
+            return None  # git itself refuses every other overlap
+
         merged = self._run_git(
             [
                 *pins,
@@ -831,10 +840,6 @@ class WorktreeManager:
             # What the merge really writes, so renames on the base side count.
             | self._git_paths([*diff, self.base_branch, tree, "--"])
         )
-        deleted = self._git_paths([*diff, "--diff-filter=D", "HEAD", "--"])
-        listed = self._git_paths(["ls-files", "-v", "-z"])
-        assumed = [entry[2:] for entry in listed if entry[0].islower()]
-        flagged = set(assumed) | {entry[2:] for entry in listed if entry[0] in "Ss"}
         at_risk = touched & (deleted | flagged)
         at_risk |= self._edited_behind_git(assumed, pins)
         if not at_risk:
@@ -1406,6 +1411,8 @@ class WorktreeManager:
         except (WorktreeError, OSError) as exc:
             refusal = f"cannot read the checkout: {exc}"
         if refusal:
+            # A name that is not UTF-8 must not make the message itself fail.
+            refusal = refusal.encode("utf-8", "replace").decode()
             print(f"Error: merge refused: {refusal}")  # noqa: T201
             logger.error("Merge refused for '%s'", spec_name)
             return False

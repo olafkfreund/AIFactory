@@ -214,6 +214,12 @@ Temporary repositories and HOME.
   path refuse every target => fixed (`ls-files` output decoded with
   `surrogateescape`; its test failed before the fix)
 - second diff review follow-ups, not changed: scope the `ls-files` in
-  `_local_changes` to the path; skip the merge preview when nothing is deleted
-  or flagged, or name the minimum git version; assert the index and `MERGE_HEAD`
-  in the success helper; copy binary files on the AI path
+  `_local_changes` to the path; copy binary files on the AI path
+- third diff review F1 [blocker] an assume-unchanged name that is not UTF-8
+  makes the plain path refuse => fixed (`_git_paths` decodes with
+  `surrogateescape`; the refusal prints such a name with `?`)
+- third diff review F2 the merge preview ran when nothing needed it => fixed
+  (skipped when no file is deleted or flagged; with such files git 2.38 or
+  newer is still needed)
+- third diff review F3 the success helper ignored the index and `MERGE_HEAD`
+  => fixed (asserts what is staged and whether a merge is pending)
