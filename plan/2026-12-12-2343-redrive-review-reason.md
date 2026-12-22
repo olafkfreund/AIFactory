@@ -140,3 +140,6 @@ Revert the merge commit. A `reviewDetail` left in a `task_control.json` is then 
 - diff-codex r1 F1 [blocker] the mounted task detail modal never shows the sentence => fixed, see Deviations
 - diff-codex r1 F2 a stalled task with no completed subtasks shows Incomplete, not Review stalled => deferred: predates this change, and exempting it removes Resume Task, which the spec did not decide
 - diff-codex r1 F3 the modal header badge is not translated => deferred: the modal shows every reason's English label
+- diff-codex r2: 2 findings (F1 confirmed fixed; verdict NOT READY)
+- diff-codex r2 F1 a stalled task with no completed subtasks shows Incomplete and no Review stalled badge (suggested: render the reason badge beside Incomplete) => deferred: same as r1 F2, round limit reached, for the owner
+- diff-codex r2 F2 the modal badge uses the English label (suggested: t(badge.labelKey)) => deferred: same as r1 F3, for the owner
