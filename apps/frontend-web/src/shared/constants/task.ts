@@ -46,6 +46,7 @@ export const REVIEW_REASON_BADGES: Record<
   pr_closed: { label: 'PR Closed', labelKey: 'reviewReason.prClosed', variant: 'warning' },
   no_work: { label: 'No Work Produced', labelKey: 'reviewReason.noWork', variant: 'destructive' },
   handback_refused: { label: 'TFactory refused', labelKey: 'reviewReason.handbackRefused', variant: 'destructive' },
+  review_stalled: { label: 'Review stalled', labelKey: 'reviewReason.reviewStalled', variant: 'warning' },
 };
 
 // The badge for a reason, or null for one this build does not know. Runtime
@@ -60,13 +61,21 @@ export function reviewReasonBadge(
 
 export function showsMergeReview(reason: ReviewReason | null | undefined): boolean {
   // handback_refused: TFactory did not accept the fix, so there is nothing to merge (#2341).
+  // review_stalled: the peer review never ran, so there is no review to act on (#2343).
   return (
     reason !== 'plan_review' &&
     reason !== 'needs_input' &&
     reason !== 'approval_rejected' &&
-    reason !== 'handback_refused'
+    reason !== 'handback_refused' &&
+    reason !== 'review_stalled'
   );
 }
+
+// Reasons whose reviewDetail sentence the task header shows.
+export const REVIEW_REASONS_WITH_DETAIL: ReadonlySet<ReviewReason> = new Set([
+  'handback_refused',
+  'review_stalled',
+]);
 
 // Reasons the merger writes once a task's PR state is known. The PR, not the
 // subtask count, is authoritative for these (Factory#2586).

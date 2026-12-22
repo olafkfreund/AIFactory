@@ -1398,6 +1398,8 @@ async def _rekey_project(s: AsyncSession, pid: str) -> tuple[int, int]:
         return 0, 0
     await s.flush()
     await _reclaim(s, project, "rekey")
+    # No primary left (every row in conflict): keep the value, as reactivation does (#2194).
+    # Only an explicit removal of the primary clears it (_remove_repository).
     primary = next((r for r in repos if r.primary_for is not None), None)
     if primary is not None:
         project.repo_identity = _identity_of(primary)
