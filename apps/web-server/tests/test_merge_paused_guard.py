@@ -488,6 +488,20 @@ def test_an_unreadable_control_file_is_refused(
     unexpected.assert_not_called()
 
 
+@pytest.mark.parametrize("damage", ["dangling-symlink", "too-deeply-nested"])
+def test_a_damaged_control_file_does_not_lift_the_pause(
+    tmp_path: Path, damage: str
+) -> None:
+    cfile = tmp_path / "task_control.json"
+    if damage == "dangling-symlink":
+        cfile.symlink_to(tmp_path / "gone.json")
+    else:
+        cfile.write_text("[" * 100_000)
+
+    with pytest.raises(HTTPException, match="the task control file cannot be read"):
+        require_unpaused(tmp_path)
+
+
 def test_a_pause_is_not_lifted_by_a_second_read_that_fails(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

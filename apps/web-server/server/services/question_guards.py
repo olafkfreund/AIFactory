@@ -25,10 +25,11 @@ def require_unpaused(spec_dir: Path) -> None:
     # read_control falls back to the legacy plan, which would lift the pause.
     cfile = control_file_path(spec_dir)
     # One read of the file: a second one could fail and take that fallback.
-    if cfile.exists():
+    # A dangling link is damage too, not an absent file.
+    if cfile.exists() or cfile.is_symlink():
         try:
             control = json.loads(cfile.read_text())
-        except (OSError, ValueError):
+        except (OSError, ValueError, RecursionError):
             control = None
         if not isinstance(control, dict):
             raise HTTPException(409, "the task control file cannot be read")

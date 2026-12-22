@@ -283,6 +283,8 @@ Revert the squash commit. No data, schema or setting changes.
   decides from that record, and `resolve-uncommitted` drops the stash only after
   a completed run, so any error keeps it (before, only a 409 did). Reason: lose
   no data. The success path, including #2374, is unchanged.
+- Fifth diff review: `require_unpaused` also refuses a `task_control.json` that
+  is a dangling link, or nested too deeply to parse. Reason: fail closed.
 
 ## Evidence
 
@@ -321,6 +323,10 @@ merged at `f04f2c7a`, and again at `11fa0d26` for the PR review fixes.
   `apps/web-server/tests` in 6 pytest processes → 2069 passed; the three root
   test files → 69 passed; ruff, format and both `cq_ratchet.py` ratchets → no
   regression
+- Fifth diff review red: the new test with the source file as before the fixes
+  → 2 failed; after them all of `apps/web-server/tests` in 6 pytest processes →
+  2071 passed, and the three root test files → 69 passed (`origin/dev` at
+  `b720d732`, already merged)
 - O1: `apps/web-server/tests/test_merge_paused_guard.py`
 - O2: `apps/web-server/tests/test_merge_paused_guard.py`
 - O3: `apps/web-server/tests/test_merge_paused_guard.py`
@@ -392,3 +398,7 @@ merged at `f04f2c7a`, and again at `11fa0d26` for the PR review fixes.
 - Fourth diff review (Codex, on 62d3a659): 2 findings
 - Fourth review F1 the control file was read twice, and a second read that failed lifted the pause => fixed (one read; test added)
 - Fourth review F2 an error other than the 409 still dropped the stash (present before this change) => fixed (drop only after a completed run; test added)
+- Fifth diff review (Codex, on 2a10ad1b): 3 findings
+- Fifth review F1 a dangling control-file link was read as no control file => fixed (refused; test added)
+- Fifth review F2 a too deeply nested control file raised past the guard => fixed (refused; test added)
+- Fifth review F3 `resolve-uncommitted` drops the stash when a file failed (present before this change) => not fixed here: #2374
