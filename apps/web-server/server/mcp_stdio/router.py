@@ -698,8 +698,9 @@ async def proxy_apply_correction(
     except ValidationError as exc:  # a bad body is a 422, not a 500
         raise RequestValidationError(exc.errors()) from exc
     result: dict[str, Any] = await apply_task_correction(task_id, body)
-    # Same rule as the REST route: a preview or a rejected triage is not an action.
-    if result.get("success") and result.get("confirm"):
+    # Same rule as the REST route: a preview, a rejected triage or a duplicate
+    # (#2342) is not an action.
+    if result.get("success") and result.get("confirm") and result.get("started"):
         await _audit_mcp_write(
             key,
             ACTION_MCP_TASK_APPLY_CORRECTION,
