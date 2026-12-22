@@ -760,6 +760,7 @@ def _local_changes(project_dir: Path, paths: list[str]) -> list[str]:
         blocked = []
         for path in paths:
             target = project_dir / path
+            parents = list(Path(path).parents[:-1])  # not "."
             status = git(
                 "status",
                 "--porcelain",
@@ -774,8 +775,12 @@ def _local_changes(project_dir: Path, paths: list[str]) -> list[str]:
                 or status.stdout
                 or path in flagged
                 or any(
-                    (project_dir / parent).is_symlink()
-                    for parent in [Path(path), *Path(path).parents[:-1]]  # not "."
+                    (project_dir / part).is_symlink() for part in [Path(path), *parents]
+                )
+                # A file where a folder is needed: status does not list it.
+                or any(
+                    (project_dir / part).exists() and not (project_dir / part).is_dir()
+                    for part in parents
                 )
                 or (target.is_file() and target.stat().st_nlink > 1)
             ):
@@ -890,10 +895,9 @@ def _resolve_git_conflicts_with_ai(
     blocked = _local_changes(project_dir, sorted(targets))
     if blocked:
         reason = (
-            "these files have local changes, or are linked or flagged so that "
-            "writing them is not safe (or a merge is already in progress):\n  "
-            + "\n  ".join(blocked)
-            + f"\n{merge_retry_hint(blocked)}"
+            "these files have local changes, or are linked, flagged or under a "
+            "file so that writing them is not safe (or a merge is already in "
+            "progress):\n  " + "\n  ".join(blocked) + f"\n{merge_retry_hint(blocked)}"
         )
         print(error(f"Error: merge refused: {reason}"))  # noqa: T201
         return {
@@ -949,6 +953,11 @@ def _resolve_git_conflicts_with_ai(
                         debug(MODULE, f"Copied new file: {file_path}")
             except Exception as e:
                 debug_warning(MODULE, f"Could not copy new file {file_path}: {e}")
+                reason = f"could not copy the new file: {e}"
+                print(error(f"    ✗ {file_path}: {reason}"))  # noqa: T201
+                remaining_conflicts.append(
+                    {"file": file_path, "reason": reason, "severity": "high"}
+                )
 
     # Categorize conflicting files for processing
     files_needing_ai_merge: list[ParallelMergeTask] = []

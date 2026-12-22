@@ -210,14 +210,13 @@ def _ensure_artifact_gitignore(worktree_path: Path) -> None:
     block = _GITIGNORE_HEADER + "\n" + "".join(f"{pattern}\n" for pattern in missing)
     try:
         gi = Path(worktree_path) / ".gitignore"
-        existing = (
-            gi.read_text(encoding="utf-8", errors="replace") if gi.exists() else ""
-        )
+        # Bytes, not text: text mode rewrites CRLF line endings.
+        existing = gi.read_bytes() if gi.exists() else b""
         if existing:
-            if not existing.endswith("\n"):
-                existing += "\n"
-            existing += "\n"
-        gi.write_text(existing + block, encoding="utf-8")
+            if not existing.endswith(b"\n"):
+                existing += b"\n"
+            existing += b"\n"
+        gi.write_bytes(existing + block.encode("utf-8"))
     except OSError as exc:
         logger.debug("could not ensure .gitignore in %s: %s", worktree_path, exc)
 
@@ -248,8 +247,20 @@ def commit_artifact_gitignore(path: Path) -> None:
             != 0
         ):
             return
-        tracked = git("cat-file", "blob", "HEAD:.gitignore")
+        # --filters: HEAD's copy as checked out, after line-ending conversion.
+        tracked = git("cat-file", "--filters", "HEAD:.gitignore")
+        if (
+            tracked.returncode != 0
+            and git("cat-file", "-e", "HEAD:.gitignore").returncode == 0
+        ):
+            return
         head = tracked.stdout if tracked.returncode == 0 else b""
+        # Committing the block must not take a mode or type change with it.
+        raw = git(
+            "diff", "--no-ext-diff", "--no-textconv", "--raw", "--", ".gitignore"
+        ).stdout.split()
+        if raw and raw[0][1:] != raw[1]:
+            return
         working = (Path(path) / ".gitignore").read_bytes()
         added = working[len(head) :].decode("utf-8", errors="replace")
         lines = added.strip("\n").split("\n")

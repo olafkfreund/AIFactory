@@ -524,6 +524,22 @@ def test_ai_path_stages_paths_literally(tmp_path, monkeypatch):
     assert sorted(staged) == ["*.txt", "app.txt"]
 
 
+def test_ai_path_refuses_a_new_file_under_a_file(tmp_path, monkeypatch):
+    repo = _repo(tmp_path)
+    _task(repo, **{"app.txt": "task\n", "assets/icon.svg": "task\n"})
+    _commit(repo, "main moves", **{"app.txt": "main\n"})
+    _stub_ai(monkeypatch)
+    _write(repo, "assets", "mine\n")
+    _refused(repo, "existing")
+
+
+def test_ai_path_reports_a_new_file_it_could_not_copy(tmp_path, monkeypatch):
+    repo = _diverged(tmp_path)
+    _stub_ai(monkeypatch)
+    (repo / "new.txt").mkdir()  # empty, so git status does not list it
+    assert _merge(repo, "existing") is False
+
+
 # --- parallel waves ----------------------------------------------------------
 
 
@@ -559,6 +575,31 @@ def test_parallel_child_merges_after_the_factory_block_is_committed(tmp_path, tr
     assert _git(build, "status", "--porcelain") == ""
 
 
+@pytest.mark.parametrize("config", [None, "core.autocrlf"])
+def test_parallel_child_merges_with_a_crlf_gitignore(tmp_path, config):
+    """CRLF in the committed blob, or only in the checkout (line-ending conversion)."""
+    repo = _repo(tmp_path)
+    if config:
+        _git(repo, "config", config, "true")
+        (repo / ".gitignore").unlink()
+        _git(repo, "checkout", "--", ".gitignore")
+    else:
+        (repo / ".gitignore").write_bytes(b"*.log\r\n.aifactory/\r\n")
+        _git(repo, "commit", "-qam", "crlf")
+    assert b"\r\n" in (repo / ".gitignore").read_bytes()
+    build = Path(
+        WorktreeManager(repo, base_branch="main").create_worktree("001-build").path
+    )
+    core_worktree.commit_artifact_gitignore(build)
+    assert _git(build, "status", "--porcelain") == ""
+    waves = WorktreeManager(build, base_branch="aifactory/001-build")
+    child = Path(waves.create_worktree("001-build-s1").path)
+    _commit(child, "child", **{"child.txt": "child\n"})
+    assert waves.merge_worktree("001-build-s1", True, False) is True
+    assert (build / "child.txt").read_text() == "child\n"
+    assert _git(build, "status", "--porcelain") == ""
+
+
 def test_factory_block_alone_is_committed(tmp_path):
     repo = _repo(tmp_path)
     build = Path(
@@ -570,7 +611,7 @@ def test_factory_block_alone_is_committed(tmp_path):
     assert _git(build, "status", "--porcelain") == "?? scratch.txt\n"
 
 
-@pytest.mark.parametrize("state", ["edit", "edited-head", "staged-elsewhere"])
+@pytest.mark.parametrize("state", ["edit", "edited-head", "staged-elsewhere", "mode"])
 def test_factory_block_is_not_committed_over_other_work(tmp_path, state):
     repo = _repo(tmp_path)
     build = Path(
@@ -581,6 +622,8 @@ def test_factory_block_is_not_committed_over_other_work(tmp_path, state):
         _write(build, ".gitignore", text + "mine/\n")
     elif state == "edited-head":
         _write(build, ".gitignore", text.replace("*.log", "*.tmp"))
+    elif state == "mode":
+        (build / ".gitignore").chmod(0o755)
     else:
         _write(build, "other.txt", "mine\n")
         _git(build, "add", "other.txt")

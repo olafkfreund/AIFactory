@@ -162,6 +162,16 @@ All take the choice that keeps the user's file; found by prototype (git 2.54.0).
   stops after the first.
 - Follow-up, not fixed: the AI path drops a rename made by the task and still
   reports success (reproduced; older than this change).
+- Diff review: the artifact `.gitignore` block is appended as bytes, so CRLF
+  stays CRLF; the commit helper compares with HEAD as checked out
+  (`cat-file --filters`), so `core.autocrlf` checkouts still commit it, and it
+  skips the commit on a mode or type change.
+- Diff review: the AI path refuses a path under a non-directory, and reports a
+  new file it could not copy as a conflict. A new file that is not text was
+  dropped silently before and is now reported; copying its bytes is a follow-up.
+- Follow-up, not fixed: the refusal check needs `git merge-tree --write-tree`
+  (git 2.38 or later). On an older git it refuses every merge; document the
+  minimum version or name it in the message.
 
 ## Evidence
 
@@ -179,7 +189,9 @@ Temporary repositories and HOME.
   (`claude_agent_sdk`).
 - Web-server tests matching merge, worktree, approve and resolve: the failures
   are the same as on `origin/dev`.
-- Not done: the diff review by a second provider listed in `reviewers:`.
+- Diff review done; its findings are under Review triage. The five tests for
+  them: four failed before the fix (the `core.autocrlf` one guards it), all
+  pass after, with the rest of the new file.
 
 ## Review triage
 
@@ -194,3 +206,7 @@ Temporary repositories and HOME.
 - codex r2 F2 [blocker] a late AI refusal leaves earlier writes => fixed (O2 now covers work present at the start; later edits are kept and reported)
 - codex r2 F3 [blocker] status hides flagged files => fixed (refused up front; loss under plain merge confirmed in a temporary repository)
 - codex r2 F4 hard-linked AI target => fixed (counts as changed)
+- diff review F1 [blocker] CRLF `.gitignore` breaks parallel child merges => fixed
+- diff review F2 new file under a file was silently missing => fixed (older than this change)
+- diff review F3 `.gitignore` mode change committed with the block => fixed
+- diff review F4 minimum git version (not reproduced) => follow-up
