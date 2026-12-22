@@ -966,6 +966,7 @@ async def resolve_worktree_conflicts(
                     )
                     resolved_content = _clean_conflict_markers(resolved_content)
 
+                _require_own_merge(spec_dir, project_path, token)
                 full_path.write_text(resolved_content)
                 logger.info(f"Wrote resolved content to {full_path}")
 
@@ -1352,15 +1353,18 @@ async def resolve_uncommitted_conflicts(
                 from ..services.conflict_service import get_conflict_service
 
                 conflict_service = get_conflict_service(project_path)
-                merge_result = await conflict_service.ai_merge_three_way(
-                    file_path=file_path,
-                    base_content=base_content,
-                    local_content=local_content,
-                    task_content=task_content,
-                    local_label="your uncommitted changes",
-                    task_label=f"task {task_id} changes",
-                )
-                require_unpaused(spec_dir)
+                try:
+                    merge_result = await conflict_service.ai_merge_three_way(
+                        file_path=file_path,
+                        base_content=base_content,
+                        local_content=local_content,
+                        task_content=task_content,
+                        local_label="your uncommitted changes",
+                        task_label=f"task {task_id} changes",
+                    )
+                finally:
+                    # Also when the call raised: a pause must keep the stash.
+                    require_unpaused(spec_dir)
 
                 if merge_result.get("success"):
                     # Write merged content to working directory

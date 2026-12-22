@@ -321,9 +321,14 @@ def test_resolve_uncommitted_reads_the_named_project(
     assert (_state(repo), _state(second)) == before
 
 
+@pytest.mark.parametrize("ai_raises", [False, True], ids=["returns", "raises"])
 @pytest.mark.parametrize("reason", REASONS)
 def test_resolve_uncommitted_refuses_a_late_pause_and_keeps_the_stash(
-    client: TestClient, repo: Path, reason: str, monkeypatch: pytest.MonkeyPatch
+    client: TestClient,
+    repo: Path,
+    reason: str,
+    ai_raises: bool,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     spec_dir = _conflict(repo)
     (repo / "f.txt").write_text("local\n")
@@ -331,6 +336,8 @@ def test_resolve_uncommitted_refuses_a_late_pause_and_keeps_the_stash(
     class Service:
         async def ai_merge_three_way(self, **_kw: str) -> dict[str, Any]:
             _pause(spec_dir, reason)
+            if ai_raises:
+                raise RuntimeError("the AI call failed")
             return {"success": True, "content": "resolved\n"}
 
     monkeypatch.setattr(
@@ -477,27 +484,42 @@ def test_resolve_conflicts_refuses_to_stage_a_replaced_merge(
     assert [_state(repo)] == seen
 
 
-def test_resolve_conflicts_rechecks_before_staging_an_ai_result(
-    client: TestClient, repo: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("when", ["before_write", "before_add"])
+def test_resolve_conflicts_rechecks_around_writing_an_ai_result(
+    client: TestClient, repo: Path, when: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _other_clash(repo)
     _conflict(repo)
-    seen: list[str] = []
+    seen: list[tuple[str, str, bytes, str]] = []
 
-    def swap(_content: str) -> str:
+    def swap() -> None:
         _replace_merge(repo, "other_branch")
-        seen.append(_git(repo, "ls-files", "--stage"))
-        return "resolved\n"
+        seen.append(_state(repo))
 
-    # Runs between the post-AI check and the ``git add``.
-    monkeypatch.setattr(worktree_merge, "_clean_conflict_markers", swap)
+    if when == "before_write":
+        # Runs between the post-AI check and the write.
+        def clean(_content: str) -> str:
+            swap()
+            return "resolved\n"
+
+        monkeypatch.setattr(worktree_merge, "_clean_conflict_markers", clean)
+    else:
+        real_write = Path.write_text
+
+        def write(path: Path, data: str, *args: Any, **kwargs: Any) -> int:
+            written = real_write(path, data, *args, **kwargs)
+            if path == repo / "f.txt" and not seen:
+                swap()
+            return written
+
+        monkeypatch.setattr(Path, "write_text", write)
     _fake_ai(monkeypatch, content="=======\n")
     calls = _record(monkeypatch)
 
     _refused(client.post(f"{URL}/resolve-conflicts"), CHANGED)
 
     assert not _committed(calls)
-    assert [_git(repo, "ls-files", "--stage")] == seen
+    assert [_state(repo)] == seen
 
 
 def test_resolve_conflicts_does_not_call_an_aborted_merge_up_to_date(

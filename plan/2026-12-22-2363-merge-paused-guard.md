@@ -249,19 +249,22 @@ Revert the squash commit. No data, schema or setting changes.
   keeps it (the 409 says so). The spec held the entry check enough because the
   route commits nothing, but it writes the merged files and then drops the
   stash. Reason: the Decisions line on checks after slow work, and the safest
-  option (diff review F1).
+  option (diff review F1). The check also runs when the AI call raises, so a
+  pause set during a failing call keeps the stash too (PR review F1).
 - Step 3: when `git merge` returns 0 and leaves no merge of ours, `Already up
   to date` is answered only if the task commit is contained in HEAD, else 409
   `the merge in progress changed` (diff review F2).
 - Step 3: ownership is checked again directly before the `git add` of an
-  AI-resolved file, and `MERGE_MSG` is read once (diff review F3, F4).
+  AI-resolved file, and `MERGE_MSG` is read once (diff review F3, F4). It is
+  also checked directly before that file is written (PR review F2). A short
+  window remains between any check and the write that follows it.
 - Tests: the test repositories set `rerere.enabled=false`, because a
   developer's own git settings otherwise resolve the conflicts.
 
 ## Evidence
 
 Line numbers in Steps matched `dev` at implementation time; `origin/dev` was
-merged at `f04f2c7a`.
+merged at `f04f2c7a`, and again at `11fa0d26` for the PR review fixes.
 
 - 1: 51bcd3b0
 - 1 red: `pytest apps/web-server/tests/test_merge_paused_guard.py` on unchanged
@@ -273,10 +276,13 @@ merged at `f04f2c7a`.
 - 3 red: same command → every resolve-route pause, replaced-merge,
   merge-in-progress, duplicate-id and nothing-to-merge test failed; the five
   tests added for the diff review failed before 72859efa
+- PR review red: `pytest apps/web-server/tests/test_merge_paused_guard.py` at
+  `11fa0d26` with the new tests → 4 failed, 59 passed; green after the fixes.
+  Removing the check before `git add` fails the `before_add` case
 - O1: `apps/web-server/tests/test_merge_paused_guard.py`
 - O2: `apps/web-server/tests/test_merge_paused_guard.py`
 - O3: `apps/web-server/tests/test_merge_paused_guard.py`
-- O4: `pytest apps/web-server/tests -q -o asyncio_mode=auto` → 2021 passed
+- O4: `pytest apps/web-server/tests -q -o asyncio_mode=auto` → 2025 passed
 - Root tests: `pytest tests/test_merge_driver_pins.py
   tests/audit/test_task_action_audit.py tests/test_mcp_stdio_task_access.py -q`
   → 69 passed
@@ -330,3 +336,6 @@ merged at `f04f2c7a`.
 - codex r11 F2 a clean merge aborted by someone else was reported as already up to date => fixed (72859efa)
 - codex r11 F3 no ownership check between writing an AI result and staging it => fixed (72859efa)
 - codex r11 F4 MERGE_MSG removed between the two reads raised instead of refusing => fixed (72859efa)
+- PR review (Codex, on c5d4a7ca): 2 findings
+- PR review F1 [material] a pause set during an AI call that then raised let resolve-uncommitted drop the stash => fixed (check on the exceptional exit too; test added)
+- PR review F2 the AI result was written before the ownership check => fixed (check directly before the write; the test now asserts the file bytes, and a second case keeps the check before `git add` covered)
