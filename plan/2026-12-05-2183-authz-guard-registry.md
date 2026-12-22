@@ -445,6 +445,11 @@ metadata change.
 - 7(d–e): The four registry/WebSocket/token/MCP suites passed all 27 tests. Both containment suites passed all 27 tests. Runs used the specified backend interpreter with PYTHONPATH unset and the cached lockfile MCP 2.2.0 first on sys.path. Both legacy-marker searches returned zero matches.
 - 7(e): Ruff check and format check passed on all 36 Python paths in the diff against origin/dev. `scripts/cq_ratchet.py --config standards/ruff.toml --base origin/dev --ruff <venv>/bin/ruff --paths 'apps/web-server/*.py'` → 25 files checked, 1 improved, 24 unchanged, 0 regressed.
 
+- 8 (2026-12-22), after merging `origin/dev` at 15f2be63 (one import conflict in `project_authz.py`, both sides kept): route-table suite 1 failed, 82 passed; the unguarded list was exactly the eight routes of step 8. With the eight declarations: 83 passed. With the eight refusal tests: 91 passed.
+- 8: each dependency removed in turn (swapped for a no-op or for the scope-only check on the two create-and-run routes), its own refusal test run, file restored: all eight tests failed, each on the sink's 418, meaning the refused caller reached the handler.
+- 8: `ruff check` and `ruff format --check` clean on the 25 changed Python files; `cq_ratchet.py --config standards/ruff.toml --base origin/dev` → 1 improved, 24 unchanged, 0 regressed. Registry/WebSocket/token/MCP suites 27 passed; containment suites 27 passed. Run in a fresh venv built from the requirements files (mcp 2.4.0, authlib 1.9.12).
+- 8: full `apps/web-server/tests`: 1958 passed, 1 failed; full `tests -m "not slow"`: 8790 passed, 2 failed, 60 skipped. `test_e2e_workflows.py::...::test_project_onboarding_workflow` and `test_worktree_cleanup.py::test_failed_removal_is_returned_and_logged` pass when run alone (on this branch and on dev). `rmux/test_wrapper.py::...::test_never_returns_slash_tmp` fails on dev too here, because the temporary HOME is under `/tmp`.
+
 ## Review triage
 
 None yet.

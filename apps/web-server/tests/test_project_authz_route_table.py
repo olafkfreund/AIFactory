@@ -6,13 +6,14 @@ import asyncio
 import sys
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from fastapi import Body, Depends, FastAPI, HTTPException, Request, WebSocket
 from fastapi.dependencies.models import Dependant
 from fastapi.routing import APIRoute, APIWebSocketRoute
 from fastapi.testclient import TestClient
+from httpx import ASGITransport, AsyncClient
 from server.database.engine import get_db
 from server.database.models import (
     Base,
@@ -24,10 +25,22 @@ from server.database.models import (
 )
 from server.main import create_app
 from server.mcp_remote import tools as mcp_remote_tools
+from server.mcp_remote.auth import AuthenticatedKey
 from server.mcp_remote.server import router as mcp_remote_router
-from server.mcp_stdio.router import investigation_router
+from server.mcp_stdio import auth as stdio_auth
+from server.mcp_stdio.router import investigation_router, router
 from server.rmux import console_router
-from server.routes import context, copilot_mcp, github, investigations, project_authz
+from server.routes import (
+    context,
+    copilot_mcp,
+    execution,
+    git,
+    github,
+    investigations,
+    project_authz,
+    project_github,
+    worktree_tools,
+)
 from server.utils.roles import ROLE_LEVELS
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
@@ -871,3 +884,141 @@ async def test_legacy_shared_token_full_access_gate(
             )
         assert denied.value.status_code == 404
         assert await project_authz.accessible_project_ids(req, db) == set()
+
+
+# The eight routes whose guard is a dependency the walker cannot credit, so they
+# are declared with guarded_by (#2183). Per route: caller, request, refusal
+# status and the handler's first step, which a refused call must never reach.
+# The GitHub routers also run project_github_token, so those requests pass it
+# (own projectId) and only the route's guard can refuse them.
+_REFUSALS = {
+    "create-and-run": (
+        "u-viewer",
+        "POST",
+        "/api/tasks/create-and-run?project_id=p1&title=t&description=d",
+        {},
+        403,
+        (execution, "load_projects", Mock),
+    ),
+    "mcp-stdio create-and-run": (
+        "u-viewer",
+        "POST",
+        "/api/mcp-stdio/tasks/create-and-run?project_id=p1&title=t&description=d",
+        {},
+        403,
+        (execution, "create_and_run_task", AsyncMock),
+    ),
+    "open-in-ide": (
+        "u-member",
+        "POST",
+        "/api/tasks/worktree/open-in-ide",
+        {"worktreePath": "{p1}", "ide": "vscode"},
+        403,
+        (worktree_tools, "reject_custom_path", Mock),
+    ),
+    "open-in-terminal": (
+        "u-member",
+        "POST",
+        "/api/tasks/worktree/open-in-terminal",
+        {"worktreePath": "{p1}", "terminal": "system"},
+        403,
+        (worktree_tools, "reject_custom_path", Mock),
+    ),
+    "git init": (
+        "u-viewer",
+        "POST",
+        "/api/git/init",
+        {"path": "{p1}"},
+        403,
+        (git, "run_git_command", Mock),
+    ),
+    "github auto-detect": (
+        "u-member",
+        "GET",
+        "/api/github/auto-detect?projectId=p1",
+        None,
+        403,
+        (github.shutil, "which", Mock),
+    ),
+    "github persist-token": (
+        "u-member",
+        "POST",
+        "/api/github/persist-token",
+        {"projectId": "p1"},
+        403,
+        (github, "_persist_cli_token_to_project", AsyncMock),
+    ),
+    "github remote": (
+        "u-member",
+        "POST",
+        "/api/github/remote",
+        {"projectId": "p1", "projectPath": "{p_team2}", "repoFullName": "o/r"},
+        404,
+        (github, "_authorize_github_destination", AsyncMock),
+    ),
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name", _REFUSALS)
+async def test_uncredited_route_refuses_caller(
+    name: str,
+    authz_db: async_sessionmaker[AsyncSession],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    user, method, url, body, status, (owner, attr, mock) = _REFUSALS[name]
+    paths = {pid: str(tmp_path / pid) for pid in ("p1", "p_team2")}
+    for path in paths.values():
+        Path(path).mkdir()
+    pid_for_path = {path: pid for pid, path in paths.items()}.get
+
+    async def db():
+        async with authz_db() as session:
+            yield session
+
+    for module in (git, github, project_github):
+        monkeypatch.setattr(module, "get_db", db)
+    for module in (git, github):
+        monkeypatch.setattr(module, "browse_roots", lambda: [tmp_path.resolve()])
+    for module in (git, worktree_tools):
+        monkeypatch.setattr(module, "project_id_for_path", pid_for_path)
+    monkeypatch.setattr("server.specpath.project_id_for_path", pid_for_path)
+    monkeypatch.setattr(project_github, "load_projects", dict)
+
+    async def authenticate(_header):
+        return AuthenticatedKey(
+            key_id="key",
+            user_id=user,
+            org_id="org-1",
+            scopes=frozenset({"task:write"}),
+        )
+
+    monkeypatch.setattr(stdio_auth.mcp_remote_auth, "authenticate", authenticate)
+    reached = mock(side_effect=HTTPException(418))
+    monkeypatch.setattr(owner, attr, reached)
+
+    app = FastAPI()
+    app.include_router(execution.router, prefix="/api/tasks")
+    app.include_router(worktree_tools.router, prefix="/api/tasks")
+    app.include_router(git.router, prefix="/api/git")
+    app.include_router(github.router, prefix="/api/github")
+    app.include_router(router)
+    app.dependency_overrides[get_db] = db
+
+    @app.middleware("http")
+    async def principal(request, call_next):
+        request.state.user = {"id": user}
+        return await call_next(request)
+
+    if body is not None:
+        body = {key: value.format(**paths) for key, value in body.items()}
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        response = await client.request(
+            method, url, json=body, headers={"Authorization": "Bearer acw_test"}
+        )
+
+    assert response.status_code == status, response.text
+    assert not reached.called

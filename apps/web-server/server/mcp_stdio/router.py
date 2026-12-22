@@ -526,6 +526,7 @@ async def proxy_add_project(
 
 
 @router.post("/tasks/create-and-run")
+@guarded_by(authorize_project_for_user)
 async def proxy_create_and_run_task(
     request: FastAPIRequest,
     project_id: str = Query(...),

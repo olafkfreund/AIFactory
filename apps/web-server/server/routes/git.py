@@ -23,6 +23,7 @@ from server.error_ref import client_error
 from server.pty.access import project_id_for_path
 from server.routes.project_authz import (
     authorize_host_path,
+    guarded_by,
     project_guard,
     project_guard_for,
     require_project_access,
@@ -180,6 +181,7 @@ class InitGitRequest(BaseModel):
 
 
 @router.post("/init", dependencies=[Depends(_git_body_path_member)])
+@guarded_by(_git_body_path_member)
 @honest_status
 async def initialize_git(request: InitGitRequest):
     """Initialize a new git repository with an initial commit (if needed)."""

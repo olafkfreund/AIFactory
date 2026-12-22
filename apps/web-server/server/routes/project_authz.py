@@ -94,7 +94,8 @@ def is_project_guard(obj: object) -> bool:
 
 
 def guarded_by(*guards: object) -> Callable[[_T], _T]:
-    """Declare the registered guard(s) a route handler calls in its body."""
+    """Declare the registered guard(s) a route handler calls in its body, or runs as
+    a dependency the route-table test cannot credit (it reads the raw Request)."""
     if not guards or not all(is_project_guard(g) for g in guards):
         raise ValueError("guarded_by needs registered project guards")
 

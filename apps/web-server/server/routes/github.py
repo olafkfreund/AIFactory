@@ -629,6 +629,7 @@ async def check_github_auth():
 
 
 @router.get("/auto-detect", dependencies=[Depends(_github_auto_detect_admin)])
+@guarded_by(_github_auto_detect_admin)
 async def auto_detect_github(projectId: str | None = Query(None)):
     """Auto-detect GitHub CLI authentication and username in one call.
 
@@ -889,6 +890,7 @@ async def get_github_token():
 
 
 @router.post("/persist-token", dependencies=[Depends(_github_persist_token_admin)])
+@guarded_by(_github_persist_token_admin)
 @honest_status
 async def persist_github_token(request: PersistTokenRequest):
     """Persist the gh CLI token to a project's settings store.
@@ -1067,6 +1069,7 @@ async def create_github_repo(request: CreateRepoRequest, http_request: Request):
 
 
 @router.post("/remote", dependencies=[Depends(_github_remote_admin)])
+@guarded_by(_github_remote_admin)
 @honest_status
 async def add_git_remote(request: AddRemoteRequest, http_request: Request):
     """Add GitHub remote to local repository."""

@@ -1331,6 +1331,7 @@ def _create_and_run_metadata(
 
 
 @router.post("/create-and-run")
+@guarded_by(ProjectAccessChecker)
 async def create_and_run_task(
     project_id: str,
     title: str,
