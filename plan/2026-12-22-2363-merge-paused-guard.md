@@ -27,6 +27,11 @@ dependencies: []
 
 - A paused task is one where `paused_reason(read_control(spec_dir))` is set
   (`needs_input`, `approval_rejected`, `plan_review`). The set is unchanged.
+- `require_unpaused` also refuses with 409 (`the task control file cannot be
+  read`) when `task_control.json` exists but does not parse to an object
+  (manager decision after the third diff review): `read_control` would fall
+  back to the legacy plan and lift the pause. `read_control` is shared and not
+  changed; its other users are #2376.
 - Refusal is `HTTPException(409, "task is paused: <reason>")`, as create-pr.
 - Guard the merge route, `resolve-conflicts` and `resolve-uncommitted`: on
   entry, and again before each write to the checkout that follows slow work.
@@ -222,6 +227,13 @@ Line numbers are from `dev` at `b05efd16`; locate by the quoted code.
   progress: `success` false with `Invalid task ID format`, HEAD and
   `MERGE_HEAD` unchanged. This passes today; its comment says a change to the
   parsing must bring the pause and merge tests with it.
+- a `task_control.json` that is truncated, not an object or not UTF-8: `merge`
+  and both resolve routes answer 409 and no `subprocess` call runs.
+- `resolve-uncommitted`, a pause written while the first `git stash push` fails:
+  409, no second stash, the local change stays in the checkout.
+- `resolve-conflicts`, the task ref removed before it is resolved to a commit:
+  the structured `Git merge failed` answer, not an unhandled error; checkout
+  unchanged.
 
 Commands, from the repo root with a temporary `HOME`, using the backend venv as
 CI does (`ci.yml`), `authlib<1.10`, at most 6 pytest workers:
@@ -294,6 +306,9 @@ merged at `f04f2c7a`, and again at `11fa0d26` for the PR review fixes.
   asyncio_mode=auto -n 6` → 2031 passed, 1 failed
   (`test_project_onboarding_workflow`, which fails the same way on a clean
   `origin/dev` checkout at `b43bba3c`); the three root test files → 69 passed
+- Third diff review red: the guard tests with the two source files as before
+  the fixes → 13 failed, 70 passed; the two touched test files → 85 passed
+  after them
 - O1: `apps/web-server/tests/test_merge_paused_guard.py`
 - O2: `apps/web-server/tests/test_merge_paused_guard.py`
 - O3: `apps/web-server/tests/test_merge_paused_guard.py`
@@ -358,3 +373,7 @@ merged at `f04f2c7a`, and again at `11fa0d26` for the PR review fixes.
 - Second review F1 `/merge` removed marker files after a pause set during the branch lookup => fixed (check before the removal; test added)
 - Second review F2 a pause set after the last AI call still let resolve-uncommitted drop the stash => fixed (check before the drop; test added)
 - Second review F3 containment was checked against the ref name, not the merged commit => fixed (one commit id for both; test added)
+- Third diff review (Codex, on 3c98a0eb): 3 findings
+- Third review F1 a task ref removed before it was resolved raised an unhandled error => fixed (structured failure; test added)
+- Third review F2 the fallback stash ran without a pause check => fixed (check before the retry; test added)
+- Third review F3 a damaged control file let the guard pass => fixed in `require_unpaused` (test added); other users of the reader: #2376

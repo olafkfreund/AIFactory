@@ -8,7 +8,7 @@ from agents.questions import QID_RE, update_question
 from core.file_utils import write_json_atomic
 from fastapi import HTTPException
 
-from .task_control import read_control, write_control
+from .task_control import control_file_path, read_control, write_control
 
 APPROVAL_PENDING = "approval question pending: answer it in the portal"
 
@@ -21,7 +21,16 @@ def paused_reason(control: dict[str, object]) -> str | None:
 
 
 def require_unpaused(spec_dir: Path) -> None:
-    """Refuse with 409 while the task is paused for a person."""
+    """Refuse with 409 while the task is paused for a person, or may be."""
+    # read_control falls back to the legacy plan, which would lift the pause.
+    cfile = control_file_path(spec_dir)
+    if cfile.exists():
+        try:
+            readable = isinstance(json.loads(cfile.read_text()), dict)
+        except (OSError, ValueError):
+            readable = False
+        if not readable:
+            raise HTTPException(409, "the task control file cannot be read")
     if reason := paused_reason(read_control(spec_dir)):
         raise HTTPException(409, f"task is paused: {reason}")
 

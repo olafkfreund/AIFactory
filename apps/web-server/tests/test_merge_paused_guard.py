@@ -412,6 +412,52 @@ def test_resolve_uncommitted_keeps_the_stash_when_paused_after_the_write(
     assert _git(repo, "show", "stash@{0}:f.txt") == "local\n"
 
 
+@pytest.mark.parametrize("reason", REASONS)
+def test_resolve_uncommitted_does_not_retry_the_stash_on_a_paused_task(
+    client: TestClient, repo: Path, reason: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    spec_dir = _conflict(repo)
+    (repo / "f.txt").write_text("local\n")
+
+    def before(argv: list[str]) -> Any:
+        if "--include-untracked" in argv:
+            _pause(spec_dir, reason)
+            return subprocess.CompletedProcess(argv, 1, "", "the first stash failed")
+        return None
+
+    _record(monkeypatch, before)
+
+    _refused(client.post(f"{URL}/resolve-uncommitted"), f"task is paused: {reason}")
+
+    assert (repo / "f.txt").read_text() == "local\n"
+    assert _git(repo, "stash", "list") == ""
+
+
+# -- an unreadable control file -----------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "content",
+    [b'{"reviewReason": "needs_', b"[]", b"\xff"],
+    ids=["truncated", "not-an-object", "not-utf8"],
+)
+@pytest.mark.parametrize("route", ["merge", "resolve-conflicts", "resolve-uncommitted"])
+def test_an_unreadable_control_file_is_refused(
+    client: TestClient,
+    repo: Path,
+    route: str,
+    content: bytes,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    (_task(repo) / "task_control.json").write_bytes(content)
+    unexpected = Mock(side_effect=AssertionError("git ran on an unknown pause state"))
+    monkeypatch.setattr(subprocess, "run", unexpected)
+
+    _refused(client.post(f"{URL}/{route}"), "the task control file cannot be read")
+
+    unexpected.assert_not_called()
+
+
 # -- resolve-conflicts, the merge it may write to ----------------------------
 
 
@@ -645,6 +691,26 @@ def test_resolve_conflicts_in_a_linked_worktree_checkout(
     _git(linked, "reset", "-q", "--hard", "HEAD~1")
     _fake_ai(monkeypatch, lambda: _replace_merge(linked, "abort_only"))
     _refused(client.post(f"{URL}/resolve-conflicts"), CHANGED)
+
+
+def test_resolve_conflicts_reports_a_task_ref_that_disappears(
+    client: TestClient, repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _task(repo)
+    before = _state(repo)
+
+    def pins(_path: Path) -> list[str]:
+        _git(repo, "update-ref", "-d", f"refs/heads/aifactory/{SPEC}")
+        return []
+
+    monkeypatch.setattr(worktree_merge, "merge_driver_pins", pins)
+
+    response = client.post(f"{URL}/resolve-conflicts")
+
+    assert response.json()["success"] is False
+    assert response.json()["error"].startswith("Git merge failed (reference ")
+    assert response.status_code != 500
+    assert _state(repo) == before
 
 
 # -- resolve-git-merge --------------------------------------------------------

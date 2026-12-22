@@ -716,7 +716,10 @@ async def resolve_worktree_conflicts(
         sanitize_log(task_id),
     )
     # One commit id, so "Already up to date" is judged on what was merged.
-    work_commit = _commit_id(project_path, work_ref)
+    try:
+        work_commit = _commit_id(project_path, work_ref)
+    except subprocess.CalledProcessError as e:
+        return {"success": False, "error": client_error(logger, "Git merge failed", e)}
     # The token marks this request's merge in MERGE_MSG until it ends.
     token = uuid.uuid4().hex
     require_unpaused(spec_dir)
@@ -1262,6 +1265,7 @@ async def resolve_uncommitted_conflicts(
             logger.info(f"Stashed changes: {result.stdout.strip()}")
         elif result.returncode != 0:
             # Fallback: try without --include-untracked (for older git or if no untracked)
+            require_unpaused(spec_dir)
             result = subprocess.run(
                 ["git", "stash", "push", "-m", stash_message],
                 cwd=project_path,
