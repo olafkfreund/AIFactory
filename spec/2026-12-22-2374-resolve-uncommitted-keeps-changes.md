@@ -17,30 +17,32 @@ hand the local content to the AI; the working file already holds it. So:
    them. List changes with `git --no-optional-locks status --porcelain=v1 -z
    --untracked-files=all --find-renames` and task files with `git diff
    --name-only -z --no-renames base...task`, both `check=True`. A failure is
-   `success: false`. A task path overlaps when it is in the change list (a
-   renamed entry counts under both names), or when something on disk at that
-   path, or in the way of it, is not tracked in `HEAD` (status does not list
-   ignored files).
+   `success: false`. A task path overlaps when any of these holds:
+   it is in the change list (a renamed entry counts under both names);
+   something is on disk there that `HEAD` does not track (status does not list
+   ignored files); a directory is there holding anything untracked, ignored
+   files included (`git ls-files --others`); or a parent on disk is not a
+   directory and is changed or untracked.
 3. Refuse, per file and without writing: unmerged or renamed/copied entries;
    missing locally; ignored or obstructing; not a regular file, or a parent
    directory that is a symlink; on the task side anything but a `100644` or
    `100755` blob in `ls-tree` (absent, symlink, directory, submodule); the same
    on the base side, except absent; a failed git read; local, task or base not
    UTF-8.
-4. `require_unpaused`, then save the exact bytes of every mergeable file in one
-   tree under `refs/aifactory/backup/<task_id>/<uuid>` (`hash-object -w
-   --no-filters`, a temporary `GIT_INDEX_FILE`, `write-tree`, `update-ref`).
-   No commit, so no git identity is needed. No ref, no write. Log the ref.
-5. For each file: AI merge with the saved bytes as the local side;
-   `require_unpaused` (also when the call raised); reject a failed or empty
-   result (empty while local and task are not). Publish without ever writing
-   over the live file: write the result to a temporary file beside it;
-   `os.rename` the live file to a second name beside it; if that file is not a
-   regular file with the saved bytes and mode, someone changed it, so put it
-   back; otherwise `os.link` the temporary file to the path, which fails if
-   anything has appeared there, and then remove the second name. Putting back
-   uses `os.link` too, so it never overwrites; if it cannot, the second name is
-   kept and reported.
+4. For each file: read its bytes and mode; AI merge with them as the local
+   side; `require_unpaused` (also when the call raised); reject a failed or
+   empty result (empty while local and task are not).
+5. Publish by moving, never by writing over or deleting the user's file. The
+   kept place is `.aifactory/replaced/<task_id>/<uuid>/<path>` (project level,
+   so deleting the task does not delete it). Write the result to a temporary
+   file beside the target; log the two paths; `os.rename` the live file to the
+   kept place; if what was moved is not a regular file with the bytes and mode
+   read in 4, someone changed it, so put it back; otherwise `os.link` the
+   temporary file to the path, which fails if anything has appeared there.
+   Putting back links the kept file to the path (renames it where links are not
+   supported), and only when the path is empty; otherwise it stays in the kept
+   place and is named. The kept file is never deleted. A writer that still holds
+   it open writes into the kept file.
 6. No stash, no drop, no index write. Staged content stays staged.
 7. Keep #2375's last `require_unpaused` after the loop.
 
@@ -48,17 +50,17 @@ hand the local content to the AI; the working file already holds it. So:
 
 | Case | Response | Checkout | Recovery |
 | --- | --- | --- | --- |
-| all merged | 200; `resolved`, `backupRef` | merged files changed | restore from the ref |
-| a file refused, failed or changed meanwhile | 409; `error` names each file, reason, merged files, ref | that file untouched | merge it by hand |
-| task paused before the first write | 409 `task is paused: ...; your uncommitted changes are untouched` | untouched | answer the question, retry |
-| paused after a write | 409 with merged files and ref | only those changed | restore from the ref if wanted |
-| status or diff fails, or no ref | 409 | untouched | fix the repository |
-| publish fails, or the file changed | 409 naming the file (and the kept second name) | theirs is kept | retry |
-| exception, cancel, server death | 500 or no answer | each file old or merged; a death between the two publish calls leaves one path empty with the file beside it | rename it back, or use the ref (in the log and `git for-each-ref refs/aifactory/backup`) |
+| all merged | 200; `resolved`, `keptIn` | merged files changed | copy from the kept place |
+| a file refused, failed or changed meanwhile | 409; `error` names each file, reason, merged files, kept place | that file as its owner left it | merge it by hand |
+| task paused before any file was moved | 409; bare `task is paused: ...` on entry, after the AI step `...; your uncommitted changes are untouched` | untouched | answer the question, retry |
+| paused after a file was published | 409 with merged files and kept place | only those changed | copy from the kept place if wanted |
+| status, diff or the kept directory fails | 409 | untouched | fix the repository |
+| publish fails | 409 naming the file | original put back, or kept and named | retry |
+| exception, cancel | 500 or no answer | each file old or merged | kept place is in the log |
+| server death | no answer | as above; a death between the move and the link leaves one path empty; maybe one temporary file | move the file back from the kept place (logged before the move) |
 
-Restore one file, byte for byte: `git cat-file blob <ref>:<path> > <path>`
-(`git restore` would run checkout conversions and smudge filters).
-Delete a copy: `git update-ref -d <ref>`.
+Recover without overwriting: `cp -p <kept>/<path> <path>.recovered`, compare,
+then replace the file yourself.
 
 ### Callers
 
@@ -94,17 +96,28 @@ tests become "the checkout is untouched" tests, and
   checkout is still emptied and success is still claimed.
 - **Refuse when anything else is uncommitted.** Safe, but makes the route
   useless in the normal case.
-- **No backup ref.** A bad or truncated AI answer would replace the only copy.
+- **No kept copy.** A bad or truncated AI answer would replace the only copy.
+- **A git ref holding the originals.** More plumbing, cannot hold a write made
+  through an open handle, and `git restore` runs smudge filters.
+- **Copy, then `os.replace`.** See choice 7.
+- **Atomic exchange (`renameat2`).** Keeps the path and the displaced file, but
+  is Linux-only and needs `ctypes`; use it if choice 7 is refused.
+- **Publish the proposal beside the file and let the user apply it.** No race at
+  all, but the route would no longer resolve anything.
 
 ## Choices for the open questions
 
 1. Never stash: nothing is taken out, so nothing has to be put back.
-2. One ref per request: about 20 lines, survives death, independent of the
-   stash list. Not deleted automatically.
+2. Move the replaced file under `.aifactory/replaced/`: it is the file itself,
+   so bytes, mode and late writes survive; no git plumbing; recovery is `cp`.
+   Never deleted automatically.
 3. Partial is `success: false`: the caller must not merge on.
 4. Refuse the single file: the others are independent.
 5. Follow-up issues (below): different code paths, each needs its own design.
 6. No hotfix branch.
+7. Accept the empty path after a death between move and link. The other order
+   (copy, then `os.replace`) keeps the path but destroys a save that lands just
+   before the replace; a misplaced file is recoverable, that save is not.
 
 ## Other places with the same loss
 
@@ -133,13 +146,14 @@ found by grep.
   an honest refusal.
 - Running the route again before committing merges the merged text again (a
   new ref keeps the previous one).
-- A program that already holds the file open can still write into the old
-  inode between the comparison and its removal (no AI call or `await` there).
-  A hostile local process swapping parent directories is out of scope.
-- Publishing gives a new inode (hard links break, extended attributes are
-  lost). A file system without hard links refuses the merge for that file.
-- Backup refs keep file content (untracked too) in the object database until
-  deleted. A plain push does not send them; `git push --mirror` would.
+- Between the move and the link the path does not exist; a program reading it
+  then sees no file. A hostile local process swapping parent directories is out
+  of scope.
+- A published file is a new inode (hard links break, extended attributes stay
+  with the kept one). Where hard links are not supported the file is put back
+  and reported.
+- Kept files accumulate, and hold file content (untracked too), until deleted.
+  `.aifactory/` must stay out of git; `git clean -x` would remove it.
 
 ## Verification
 
@@ -148,6 +162,6 @@ found by grep.
   a killed child process.
 - O2: one test per refusal case.
 - O3: partial, total failure and failing `git diff` answer 409.
-- O4: the documented `cat-file` command gives back the previous bytes, and the
-  logged ref equals the response's.
+- O4: the kept file has the previous bytes and mode; a write through a handle
+  opened before the move lands in it; the logged place equals the response's.
 - O5: the rewritten and unchanged tests in `test_merge_paused_guard.py`.

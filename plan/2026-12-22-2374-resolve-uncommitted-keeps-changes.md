@@ -37,36 +37,37 @@ Base: PR #2375; after it merges, rebase on `dev`.
   --untracked-files=all --find-renames`; task list: `git diff --no-ext-diff
   --no-textconv --name-only -z --no-renames <base>...<task>`; both `check=True`, keeping the `pins`; failure is
   `success: false`. A rename entry counts under both names.
-- A task path overlaps when it is in the change list, or when something on disk
-  at it or in the way of it (a file where a directory is needed, a directory
-  where a file is) is not tracked in `HEAD`; status omits ignored files.
+- A task path overlaps when any of these holds: it is in the change list;
+  something is on disk there that `HEAD` does not track (status omits ignored
+  files); it is a directory on disk with anything untracked under it (`git
+  ls-files --others -z -- <path>`, ignored included) or a status entry under it;
+  or a parent on disk is not a directory and is changed or untracked.
 - Refuse per file, untouched: unmerged, renamed/copied, missing locally,
   ignored or obstructing, not a regular file, symlinked parent directory; task
   side not a `100644`/`100755` blob by `ls-tree`; base side the same unless
   absent; a failed git read (never treated as absent); not UTF-8 (local, task
   or base); AI failure; AI result empty while local and task are not; bytes or
   mode changed since they were read.
-- Before the first write: one tree of the exact original bytes (executable bit
-  kept) under `refs/aifactory/backup/<task_id>/<uuid4 hex>` via `hash-object -w
-  --no-filters`, temporary `GIT_INDEX_FILE` (`update-index --add --cacheinfo`),
-  `write-tree`, `update-ref`; all with `child_env`. If it fails, write nothing.
-  Log the ref. Never delete it automatically.
+- Kept place: `.aifactory/replaced/<task_id>/<uuid4 hex>/<path>` under the
+  project, one uuid per request. If the directory cannot be made, write
+  nothing. Nothing under it is ever deleted by the route.
 - Publish (no `await` inside): write a temporary file beside the target with
-  the original mode; `os.rename(path, aside)`; if `aside` is not a regular file
-  with the saved bytes and mode, `os.link(aside, path, follow_symlinks=False)`
-  and report "changed while merging"; else `os.link(tmp, path)` (fails if the
-  path reappeared). Remove `aside` only after one of the links succeeded, or
-  when it still equals the saved bytes and someone else holds the path; in any
-  other case keep it and name it in the error. Always remove `tmp`. Never
+  the original mode; log target and kept path; `os.rename(path, kept)`; if
+  `kept` is not a regular file with the bytes and mode read before the AI call,
+  put it back and report "changed while merging"; else `os.link(tmp, path)`
+  (fails if the path reappeared). Put back: only when `path` does not exist,
+  `os.link(kept, path, follow_symlinks=False)`, else `os.rename` where links are
+  unsupported; otherwise leave it kept and name it. Always remove `tmp`. Never
   `os.replace` or `write_text` onto the live path.
 - Pause: `require_unpaused` on entry, after the branch lookup (before the ref),
-  after each AI call in a `finally`, and after the loop. Before the backup ref
-  exists the detail is the bare `task is paused: <reason>` (the existing entry
-  tests). After it, with nothing written, it ends `; your uncommitted changes
-  are untouched`; after a write, `; merged: <files>; originals in <ref>`.
+  after each AI call in a `finally`, and after the loop. Entry and
+  branch-lookup refusals keep the bare `task is paused: <reason>` (existing
+  tests). After the AI step, with nothing moved, it ends `; your uncommitted
+  changes are untouched`; after a publish, `; merged: <files>; originals in
+  <kept place>`.
 - Any refused or failed file: `success: false`, `error` names each file and
-  reason, the merged files and the ref. `data`: `resolved`, `failed`,
-  `backupRef`, `message`. All merged: `success: true` with the same `data`.
+  reason, the merged files and the kept place. `data`: `resolved`, `failed`,
+  `keptIn`, `message`. All merged: `success: true` with the same `data`.
 - No frontend change (it shows `error` on 409). No MCP or CLI caller.
 - Out of scope: the list in the spec's "Other places", #2372, #2373, and the
   merge step refusing the still-uncommitted merged files.
@@ -78,7 +79,7 @@ Base: PR #2375; after it merges, rebase on `dev`.
 | O1 files not merged, index and stash list are unchanged | steps 1 and 3 whole-checkout tests | pre-merge |
 | O2 unsafe files are left and named | step 2 tests | pre-merge |
 | O3 no success claim for anything not merged | steps 2 and 4 tests | pre-merge |
-| O4 replaced content restorable from a ref | step 3 tests | pre-merge |
+| O4 replaced files are kept and named | step 3 tests | pre-merge |
 | O5 pause guards still refuse | `test_merge_paused_guard.py` | pre-merge |
 
 ## Steps
@@ -100,7 +101,7 @@ as another user (edit or stash during the call), assert that change explicitly.
    AI failure, a raised error, `asyncio.CancelledError`, and another stash
    pushed during the AI call; and a forked child killed with SIGKILL after the
    first of two files is published, checked from the parent (both paths and the
-   ref, which step 3 adds; until then, the stash list). Then remove the stash code and read the working
+   stash list). Then remove the stash code and read the working
    file. In `test_merge_paused_guard.py`: keep both the returns and raises cases;
    add a two-file test that pauses right after the first publish (second file
    untouched, 409 names only the first); rewrite
@@ -121,28 +122,29 @@ as another user (edit or stash during the call), assert that change explicitly.
    merged); empty AI result; failing `git diff` answers 409; an ignored local
    file the task adds; a local file `dir` where the task adds `dir/file`; the
    task turning a file into a symlink; a failing base read; `status.renames`
-   set to false; an index needing a refresh stays byte identical.
+   set to false; an index needing a refresh stays byte identical; a tracked
+   `dir/` with an ignored file in it where the task makes `dir` a file, and a
+   modified tracked file where the task needs a directory.
    → verify by the new test file
    Deps: 1
    Traps: `--no-renames` on the task diff, so both sides of a rename match
    Skills: none
-3. Backup ref and publish. Tests: the logged ref equals `backupRef`; `git
-   cat-file blob <ref>:<path>` gives the old bytes (CRLF kept, also with a
-   non-idempotent smudge filter configured) and survives `git gc --prune=now`;
-   an edit during the AI call is kept and reported; a save by another writer
-   just before the `os.rename` (hook it) is kept; a file created at the path
-   just before the `os.link` is kept; a chmod during the call is refused; a
-   failing `update-ref` writes nothing; a failing `os.link` leaves the original
-   and no extra file; an executable stays executable; a `.gitattributes` clean
-   filter that writes a marker does not run.
+3. Kept place and publish. Tests: the logged place equals `keptIn`; the kept
+   file has the old bytes (CRLF kept) and mode; a write through a handle opened
+   before the move lands in the kept file; an edit during the AI call is kept
+   and reported; a save by another writer just before the `os.rename` (hook it)
+   ends at the path; a file created just before the `os.link` is kept; a chmod
+   during the call is refused; an `os.link` that always fails leaves the
+   original at the path; an unwritable kept directory writes nothing; a child
+   killed between the move and the link leaves the original in the kept place;
+   an executable stays executable.
    → verify by the new test file
    Deps: 2
-   Traps: #1761, no filter or hook may run; a fixed git argv needs the same
-   `noqa` form as its neighbours
+   Traps: check `.aifactory/replaced` is not a symlink before using it
    Skills: none
 4. Response. Tests: one merged and one failed answers 409 with both names and
-   the ref in `error`; all failed answers 409; all merged answers 200 with
-   `backupRef`; a late pause carries the suffixes above. Replace "kept in git
+   the kept place in `error`; all failed answers 409; all merged answers 200 with
+   `keptIn`; a late pause carries the suffixes above. Replace "kept in git
    stash".
    → verify by both test files
    Deps: 3
@@ -180,7 +182,7 @@ All pass. The two existing files passed (94 tests) at 41054b2a.
 
 ## Rollback
 
-Revert the commits. Backup refs stay and are harmless.
+Revert the commits. Kept files stay under `.aifactory/` and are harmless.
 
 ## Deviations
 
@@ -200,3 +202,8 @@ None yet.
 - codex r1 F5 the snapshot check cannot pass with an outside actor, and server death is untested => fixed (17bc94c2)
 - codex r1 F6 `git status` can rewrite the index => fixed (17bc94c2)
 - codex r1 F7 the pause suffix contradicts the entry tests; no midway two-file test => fixed (17bc94c2)
+- codex r2: 4 findings
+- codex r2 F1 [blocker] a write through an open handle is lost when the moved file is unlinked => fixed (R2SHA: the file is moved under `.aifactory/replaced/` and never deleted)
+- codex r2 F2 [blocker] a death after the move leaves the path empty; without hard links the original cannot be put back => rejected: the empty path is the chosen trade-off (spec choice 7, intent question 7, owner decides), the original is kept and logged; fixed part (R2SHA): put-back falls back to rename, death between move and link is tested
+- codex r2 F3 tracked obstructions with work under them are missed => fixed (R2SHA)
+- codex r2 F4 the recovery command truncates the live file; spec and plan disagree on the pause suffix => fixed (R2SHA)

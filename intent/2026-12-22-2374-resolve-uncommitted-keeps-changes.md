@@ -39,13 +39,15 @@ then fails if a merged file was already written.
 
 - **O1.** Every tracked, staged, untracked and ignored file the route did not
   merge is byte, mode and link identical before and after, and the index and
-  stash list are unchanged, whether the request succeeds, refuses or dies.
+  stash list are unchanged, whether the request succeeds, refuses or fails. If
+  the server dies while one merged file is being published, that file may be
+  missing from its path, with the original kept at a logged place.
 - **O2.** A file the route cannot merge safely is left as it was and named in
   the response with the reason.
 - **O3.** The response says `success: false` whenever an overlapping file was
   not merged, and when the overlap could not be computed.
-- **O4.** The content the route replaced can be restored from a git ref named
-  in the response and the server log.
+- **O4.** Each file the route replaced is kept, unmodified, at a place named in
+  the response and the server log.
 - **O5.** The pause guards of #2375 still refuse on entry, before the first
   write and before each later write.
 
@@ -66,8 +68,10 @@ tool calls the route.
 Each has a recommendation, detailed in the spec.
 
 1. Stash less, or not at all? Recommended: not at all.
-2. Keep a copy of replaced content? Recommended: yes, a ref per request.
+2. Keep the replaced files? Recommended: yes, moved under `.aifactory/`.
 3. Is a partly merged request a success? Recommended: no.
 4. One unmergeable file: refuse it, or the whole request? Recommended: it.
 5. Other routes with the same loss: here or follow-up? Recommended: follow-up.
 6. Hotfix for `main`? Recommended: no separate hotfix, release soon after merge.
+7. May a server death during publishing leave that one path empty, so that no
+   concurrent save is ever overwritten? Recommended: yes.
