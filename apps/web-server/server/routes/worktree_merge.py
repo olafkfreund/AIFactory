@@ -29,7 +29,9 @@ handlers ``merge_worktree`` / ``get_worktree_diff`` historically lived in
 
 import asyncio
 import logging
+import os
 import shutil
+import stat
 import subprocess
 import uuid
 from contextlib import suppress
@@ -1078,6 +1080,176 @@ async def resolve_worktree_conflicts(
     }
 
 
+# -- resolve-uncommitted (#2374) ---------------------------------------------
+
+_BLOB_MODES = ("100644", "100755")
+_UNMERGED = frozenset({"DD", "AU", "UD", "UA", "DU", "AA", "UU"})
+
+
+def _git_bytes(repo: Path, *args: str) -> bytes:
+    """Raw output of a read-only git command; a failure raises."""
+    return subprocess.run(  # noqa: S603 - fixed argv plus config pins
+        ["git", "--no-optional-locks", *args],  # noqa: S607
+        cwd=repo,
+        capture_output=True,
+        check=True,
+        env=child_env(),
+    ).stdout
+
+
+def _changed_paths(repo: Path, pins: list[str]) -> dict[str, set[str]]:
+    """Uncommitted path -> status codes. A rename counts under both names."""
+    out = _git_bytes(
+        repo,
+        *pins,
+        "status",
+        "--porcelain=v1",
+        "-z",
+        "--untracked-files=all",
+        "--find-renames",
+    )
+    fields = iter(os.fsdecode(out).split("\0"))
+    changed: dict[str, set[str]] = {}
+    for entry in fields:
+        if not entry:
+            continue
+        code, names = entry[:2], [entry[3:]]
+        if "R" in code or "C" in code:
+            names.append(next(fields))
+        for name in names:
+            changed.setdefault(name, set()).add(code)
+    return changed
+
+
+def _tree(repo: Path, commit: str) -> dict[str, tuple[str, str]]:
+    """Path -> (mode, object id) for every entry of *commit*, directories too."""
+    out = _git_bytes(repo, "ls-tree", "-r", "-t", "-z", "--full-tree", commit)
+    tree = {}
+    for entry in os.fsdecode(out).split("\0"):
+        if entry:
+            meta, path = entry.split("\t", 1)
+            mode, _kind, oid = meta.split()
+            tree[path] = (mode, oid)
+    return tree
+
+
+def _parent_in_the_way(repo: Path, path: str) -> tuple[str, int] | None:
+    """The first parent of *path* on disk that is not a real directory."""
+    for parent in reversed(Path(path).parents[:-1]):
+        try:
+            mode = os.lstat(repo / parent).st_mode
+        except (FileNotFoundError, NotADirectoryError):
+            return None
+        if not stat.S_ISDIR(mode):
+            return parent.as_posix(), mode
+    return None
+
+
+def _overlaps(
+    repo: Path,
+    path: str,
+    changed: dict[str, set[str]],
+    head: dict[str, tuple[str, str]],
+) -> bool:
+    """Does the checkout hold anything that writing *path* could lose?"""
+    if path in changed:
+        return True
+    if blocked := _parent_in_the_way(repo, path):
+        if blocked[0] in changed or blocked[0] not in head:
+            return True
+    target = repo / path
+    if not os.path.lexists(target):
+        return False
+    if path not in head:  # status does not list ignored files
+        return True
+    if not stat.S_ISDIR(os.lstat(target).st_mode):
+        return False
+    if any(name.startswith(f"{path}/") for name in changed):
+        return True
+    return bool(
+        _git_bytes(
+            repo, "--literal-pathspecs", "ls-files", "--others", "-z", "--", path
+        )
+    )
+
+
+def _refusal(
+    repo: Path,
+    path: str,
+    codes: set[str],
+    head: dict[str, tuple[str, str]],
+    task: dict[str, tuple[str, str]],
+) -> str | None:
+    """Why *path* must be left as it is, or None when it can be merged."""
+    if codes & _UNMERGED:
+        return "it has unresolved merge conflicts"
+    if any("R" in code or "C" in code for code in codes):
+        return "it is renamed or copied in the checkout"
+    if blocked := _parent_in_the_way(repo, path):
+        if stat.S_ISLNK(blocked[1]):
+            return "a parent directory is a symlink"
+        return "a parent is not a directory"
+    try:
+        mode = os.lstat(repo / path).st_mode
+    except FileNotFoundError:
+        return "it is missing in the checkout"
+    if not stat.S_ISREG(mode):
+        return "it is not a regular file"
+    if not codes:
+        return "it is ignored by git"
+    if task.get(path, ("", ""))[0] not in _BLOB_MODES:
+        return "the task branch has no regular file here"
+    if path in head and head[path][0] not in _BLOB_MODES:
+        return "the committed version is not a regular file"
+    return None
+
+
+async def _merge_uncommitted_file(
+    repo: Path,
+    spec_dir: Path,
+    task_id: str,
+    path: str,
+    head: dict[str, tuple[str, str]],
+    task: dict[str, tuple[str, str]],
+) -> str | None:
+    """AI-merge one overlapping file. Returns why it was left, if it was."""
+    target = repo / path
+    local = target.read_bytes()
+    try:
+        texts = {
+            "local_content": local.decode(),
+            "task_content": _git_bytes(repo, "cat-file", "blob", task[path][1]).decode(),
+            "base_content": _git_bytes(repo, "cat-file", "blob", head[path][1]).decode()
+            if path in head
+            else "",
+        }
+    except UnicodeDecodeError:
+        return "it is not UTF-8 text"
+
+    from ..services.conflict_service import get_conflict_service
+
+    try:
+        result = await get_conflict_service(repo).ai_merge_three_way(
+            file_path=path,
+            local_label="your uncommitted changes",
+            task_label=f"task {task_id} changes",
+            **texts,
+        )
+    finally:
+        # Also when the call raised: a pause stops the run.
+        require_unpaused(spec_dir)
+
+    if not result.get("success"):
+        return str(result.get("error", "Unknown error"))
+    content = result.get("content")
+    if not isinstance(content, str) or (
+        not content and (texts["local_content"] or texts["task_content"])
+    ):
+        return "the AI returned an empty result"
+    target.write_bytes(content.encode())
+    return None
+
+
 @router.post("/{task_id}/worktree/resolve-uncommitted")
 @honest_status
 async def resolve_uncommitted_conflicts(
@@ -1191,53 +1363,44 @@ async def resolve_uncommitted_conflicts(
         except subprocess.CalledProcessError:
             return {"success": False, "error": "Could not determine branches"}
 
-    # Get uncommitted files that conflict with task
-    uncommitted_files = []
+    # The working file is the local side: nothing is stashed. Both commits are
+    # pinned once, so every later read sees the same versions.
     try:
         pins = merge_driver_pins(project_path)
-        result = subprocess.run(  # noqa: S603 - fixed argv plus config pins
-            ["git", *pins, "status", "--porcelain"],
-            cwd=project_path,
-            capture_output=True,
-            text=True,
-            check=True,
-            env=child_env(),
+        # Status and diff name paths from the root of the checkout.
+        if _git_bytes(project_path, "rev-parse", "--show-prefix").strip():
+            return {
+                "success": False,
+                "error": "The project path is not the root of its git checkout",
+            }
+        head_commit = _commit_id(project_path, "HEAD")
+        task_commit = _commit_id(project_path, spec_branch)
+        changed = _changed_paths(project_path, pins)
+        task_diff = _git_bytes(
+            project_path,
+            *pins,
+            "diff",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--name-only",
+            "-z",
+            "--no-renames",
+            f"{head_commit}...{task_commit}",
         )
-        # splitlines(), NOT strip().split("\n") -- see the identical note in
-        # merge-preview: a whole-output strip mangles the first line's columns.
-        for line in result.stdout.splitlines():
-            if line.strip():
-                parts = line[3:].split(" -> ")
-                filename = parts[-1].strip()
-                if filename:
-                    uncommitted_files.append(filename)
-    except RuntimeError:
-        return {"success": False, "error": "Could not get uncommitted files"}
-    except subprocess.CalledProcessError:
-        return {"success": False, "error": "Could not get uncommitted files"}
-
-    # Get task branch files
-    try:
-        result = subprocess.run(
-            [
-                "git",
-                "diff",
-                "--no-ext-diff",
-                "--no-textconv",
-                "--name-only",
-                f"{base_branch}...{spec_branch}",
-            ],
-            cwd=project_path,
-            capture_output=True,
-            text=True,
-            env=child_env(),
+        head = _tree(project_path, head_commit)
+        task = _tree(project_path, task_commit)
+        conflicting_files = sorted(
+            path
+            for path in os.fsdecode(task_diff).split("\0")
+            if path and _overlaps(project_path, path, changed, head)
         )
-        task_files = set(result.stdout.strip().split("\n"))
-    except subprocess.CalledProcessError:
-        task_files = set()
-
-    # Find conflicting files
-    conflicting_files = sorted(set(uncommitted_files) & task_files)
+    except (RuntimeError, OSError, subprocess.CalledProcessError) as e:
+        return {
+            "success": False,
+            "error": client_error(
+                logger, "Could not compare your changes with the task branch", e
+            ),
+        }
 
     if not conflicting_files:
         return {
@@ -1253,106 +1416,19 @@ async def resolve_uncommitted_conflicts(
 
     for file_path in conflicting_files:
         try:
-            # Get base version (from base branch)
-            base_content = ""
-            try:
-                result = subprocess.run(
-                    ["git", "show", f"{base_branch}:{file_path}"],
-                    cwd=project_path,
-                    capture_output=True,
-                    text=True,
-                    env=child_env(),
-                )
-                if result.returncode == 0:
-                    base_content = result.stdout
-            except Exception:
-                # Falls through to an empty base_content, which the AI
-                # three-way merge below reads as "no base version" — log
-                # so a genuine git failure isn't indistinguishable from
-                # that.
-                logger.warning(
-                    "failed to read base version of %s from %s",
-                    sanitize_log(file_path),
-                    sanitize_log(base_branch),
-                    exc_info=True,
-                )
-
-            # Get local version (uncommitted changes): the working file
-            local_content = ""
-            try:
-                working_file = project_path / file_path
-                if working_file.exists():
-                    local_content = working_file.read_text()
-            except Exception:
-                logger.warning(
-                    "failed to read local version of %s",
-                    sanitize_log(file_path),
-                    exc_info=True,
-                )
-
-            # Get task branch version
-            task_content = ""
-            try:
-                result = subprocess.run(
-                    ["git", "show", f"{spec_branch}:{file_path}"],
-                    cwd=project_path,
-                    capture_output=True,
-                    text=True,
-                    env=child_env(),
-                )
-                if result.returncode == 0:
-                    task_content = result.stdout
-            except Exception:
-                logger.warning(
-                    "failed to read task version of %s from %s",
-                    sanitize_log(file_path),
-                    sanitize_log(spec_branch),
-                    exc_info=True,
-                )
-
-            # Use AI to merge the three versions
-            from ..services.conflict_service import get_conflict_service
-
-            conflict_service = get_conflict_service(project_path)
-            try:
-                merge_result = await conflict_service.ai_merge_three_way(
-                    file_path=file_path,
-                    base_content=base_content,
-                    local_content=local_content,
-                    task_content=task_content,
-                    local_label="your uncommitted changes",
-                    task_label=f"task {task_id} changes",
-                )
-            finally:
-                # Also when the call raised: a pause stops the run.
-                require_unpaused(spec_dir)
-
-            if merge_result.get("success"):
-                # Write merged content to working directory
-                full_path = project_path / file_path
-                full_path.parent.mkdir(parents=True, exist_ok=True)
-                full_path.write_text(merge_result.get("content", ""))
-                resolved_files.append(file_path)
-            else:
-                failed_files.append(
-                    {
-                        "file": file_path,
-                        "error": merge_result.get("error", "Unknown error"),
-                    }
-                )
-
+            problem = _refusal(
+                project_path, file_path, changed.get(file_path, set()), head, task
+            ) or await _merge_uncommitted_file(
+                project_path, spec_dir, task_id, file_path, head, task
+            )
         except HTTPException:
             raise
         except Exception as e:
-            logger.error(f"Failed to resolve {file_path}: {e}")
-            failed_files.append(
-                {
-                    "file": file_path,
-                    "error": client_error(
-                        logger, "resolve uncommitted conflicts failed", e
-                    ),
-                }
-            )
+            problem = client_error(logger, "resolve uncommitted conflicts failed", e)
+        if problem:
+            failed_files.append({"file": file_path, "error": problem})
+        else:
+            resolved_files.append(file_path)
 
     # A pause set since the last AI call still counts.
     require_unpaused(spec_dir)

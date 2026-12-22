@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import signal
 import stat
+import subprocess
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -217,3 +219,301 @@ def test_a_server_death_between_two_files_loses_nothing(
     killed_child(run_route)
 
     assert_only(before, repo, {"f.txt": MERGED["f.txt"]})
+
+
+# -- step 2: unsafe files are left and named ----------------------------------
+
+
+def body(result: Any) -> dict[str, Any]:
+    return result if isinstance(result, dict) else json.loads(result.body)
+
+
+def failures(result: Any) -> dict[str, str]:
+    return {item["file"]: item["error"] for item in body(result)["data"]["failed"]}
+
+
+def drop_and_commit(worktree: Path, name: str) -> None:
+    _git(worktree, "rm", "-q", name)
+    _git(worktree, "commit", "-q", "-m", f"remove {name}")
+
+
+def commit_link(worktree: Path, name: str, target: str) -> None:
+    (worktree / name).unlink()
+    (worktree / name).symlink_to(target)
+    _git(worktree, "add", name)
+    _git(worktree, "commit", "-q", "-m", f"link {name}")
+
+
+def ignore(repo: Path, pattern: str) -> None:
+    (repo / ".git/info/exclude").write_text(f"{pattern}\n")
+
+
+def deleted_locally(repo: Path) -> dict[str, str]:
+    make_task(repo, f__txt="task\n")
+    (repo / "f.txt").unlink()
+    return {"f.txt": "missing in the checkout"}
+
+
+def deleted_on_the_task_branch(repo: Path) -> dict[str, str]:
+    drop_and_commit(make_task(repo), "f.txt")
+    (repo / "f.txt").write_text("local\n")
+    return {"f.txt": "the task branch has no regular file"}
+
+
+def task_makes_a_symlink(repo: Path) -> dict[str, str]:
+    commit_link(make_task(repo), "f.txt", "elsewhere")
+    (repo / "f.txt").write_text("local\n")
+    return {"f.txt": "the task branch has no regular file"}
+
+
+def local_not_utf8(repo: Path) -> dict[str, str]:
+    make_task(repo, f__txt="task\n")
+    (repo / "f.txt").write_bytes(b"\xff\xfe local")
+    return {"f.txt": "not UTF-8"}
+
+
+def task_not_utf8(repo: Path) -> dict[str, str]:
+    worktree = make_task(repo)
+    (worktree / "f.txt").write_bytes(b"\xff\xfe task")
+    _git(worktree, "commit", "-q", "-a", "-m", "binary")
+    (repo / "f.txt").write_text("local\n")
+    return {"f.txt": "not UTF-8"}
+
+
+def symlink_at_the_path(repo: Path) -> dict[str, str]:
+    make_task(repo, f__txt="task\n")
+    (repo / "target.txt").write_text("target\n")
+    (repo / "f.txt").unlink()
+    (repo / "f.txt").symlink_to("target.txt")
+    return {"f.txt": "not a regular file"}
+
+
+def renamed_locally(repo: Path) -> dict[str, str]:
+    make_task(repo, f__txt="task\n")
+    _git(repo, "mv", "f.txt", "g.txt")
+    return {"f.txt": "renamed or copied"}
+
+
+def renamed_with_status_renames_off(repo: Path) -> dict[str, str]:
+    _git(repo, "config", "status.renames", "false")
+    return renamed_locally(repo)
+
+
+def unmerged(repo: Path) -> dict[str, str]:
+    make_task(repo, f__txt="task\n")
+    _git(repo, "checkout", "-q", "-b", "side")
+    _commit(repo, "f.txt", "side\n")
+    _git(repo, "checkout", "-q", "main")
+    _commit(repo, "f.txt", "base\n")
+    _git(repo, "merge", "side", check=False)
+    return {"f.txt": "unresolved merge conflicts"}
+
+
+def ignored_file_the_task_adds(repo: Path) -> dict[str, str]:
+    make_task(repo, secret__env="task\n")
+    ignore(repo, "secret.env")
+    (repo / "secret.env").write_text("local\n")
+    return {"secret.env": "ignored by git"}
+
+
+def file_where_the_task_adds_a_directory(repo: Path) -> dict[str, str]:
+    worktree = make_task(repo)
+    (worktree / "dir").mkdir()
+    _commit(worktree, "dir/file", "task\n")
+    (repo / "dir").write_text("local\n")
+    return {"dir/file": "a parent is not a directory"}
+
+
+def ignored_file_under_a_directory_the_task_replaces(repo: Path) -> dict[str, str]:
+    (repo / "dir").mkdir()
+    _commit(repo, "dir/a", "a\n")
+    worktree = make_task(repo)
+    drop_and_commit(worktree, "dir/a")
+    _commit(worktree, "dir", "task\n")
+    ignore(repo, "junk")
+    (repo / "dir/junk").write_text("local\n")
+    return {"dir": "not a regular file"}
+
+
+def modified_file_where_the_task_needs_a_directory(repo: Path) -> dict[str, str]:
+    _commit(repo, "x", "seed\n")
+    worktree = make_task(repo)
+    drop_and_commit(worktree, "x")
+    (worktree / "x").mkdir()
+    _commit(worktree, "x/y", "task\n")
+    (repo / "x").write_text("local\n")
+    return {
+        "x": "the task branch has no regular file",
+        "x/y": "a parent is not a directory",
+    }
+
+
+@pytest.mark.parametrize(
+    "setup",
+    [
+        deleted_locally,
+        deleted_on_the_task_branch,
+        task_makes_a_symlink,
+        local_not_utf8,
+        task_not_utf8,
+        symlink_at_the_path,
+        renamed_locally,
+        renamed_with_status_renames_off,
+        unmerged,
+        ignored_file_the_task_adds,
+        file_where_the_task_adds_a_directory,
+        ignored_file_under_a_directory_the_task_replaces,
+        modified_file_where_the_task_needs_a_directory,
+    ],
+)
+def test_an_unsafe_file_is_left_and_named(
+    repo: Path,
+    setup: Callable[[Path], dict[str, str]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    expected = setup(repo)
+    calls = stub_ai(monkeypatch)
+    before = snapshot(repo)
+
+    result = run_route()
+
+    assert result.status_code == 409
+    reasons = failures(result)
+    assert set(reasons) == set(expected)
+    for name, reason in expected.items():
+        assert reason in reasons[name]
+    assert calls == []
+    assert_only(before, repo, {})
+
+
+def test_a_symlinked_parent_is_left(
+    repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (repo / "d").mkdir()
+    _commit(repo, "d/f.txt", "seed\n")
+    make_task(repo).joinpath("d/f.txt").write_text("task\n")
+    worktree = repo / ".aifactory/worktrees/tasks" / SPEC
+    _git(worktree, "commit", "-q", "-a", "-m", "task")
+    outside = tmp_path / "outside"
+    (repo / "d").rename(outside)
+    (repo / "d").symlink_to(outside)
+    (outside / "f.txt").write_text("local\n")
+    calls = stub_ai(monkeypatch)
+    before = snapshot(repo)
+
+    result = run_route()
+
+    assert "a parent directory is a symlink" in failures(result)["d/f.txt"]
+    assert calls == []
+    assert (outside / "f.txt").read_text() == "local\n"
+    assert_only(before, repo, {})
+
+
+def test_a_name_with_a_space_and_non_ascii_is_merged(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    name = "a b é.txt"
+    _commit(repo, name, "seed\n")
+    worktree = make_task(repo)
+    _commit(worktree, name, "task\n")
+    (repo / name).write_text("local\n")
+    stub_ai(monkeypatch)
+    before = snapshot(repo)
+
+    assert run_route()["data"]["resolved"] == [name]
+
+    assert_only(before, repo, {name: f"merged {name}\n".encode()})
+
+
+@pytest.mark.parametrize("answer", [{"success": True, "content": ""}, {"success": True}])
+def test_an_empty_ai_result_is_refused(
+    repo: Path, answer: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    make_task(repo, f__txt="task\n")
+    (repo / "f.txt").write_text("local\n")
+    stub_ai(monkeypatch, lambda _path: answer)
+    before = snapshot(repo)
+
+    assert "empty result" in failures(run_route())["f.txt"]
+
+    assert_only(before, repo, {})
+
+
+def fail_git(monkeypatch: pytest.MonkeyPatch, wanted: Callable[[list[str]], bool]) -> None:
+    real = subprocess.run
+
+    def run(argv: list[str], *args: Any, **kwargs: Any) -> Any:
+        if wanted(argv):
+            raise subprocess.CalledProcessError(128, argv, b"", b"broken")
+        return real(argv, *args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", run)
+
+
+@pytest.mark.parametrize("command", ["status", "diff", "ls-tree"])
+def test_a_failing_listing_changes_nothing(
+    repo: Path, command: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    make_task(repo, f__txt="task\n")
+    (repo / "f.txt").write_text("local\n")
+    calls = stub_ai(monkeypatch)
+    before = snapshot(repo)
+    fail_git(monkeypatch, lambda argv: command in argv)
+
+    result = run_route()
+
+    assert result.status_code == 409
+    assert calls == []
+    monkeypatch.undo()
+    assert_only(before, repo, {})
+
+
+def test_a_failing_base_read_is_not_read_as_absent(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    make_task(repo, f__txt="task\n")
+    (repo / "f.txt").write_text("local\n")
+    calls = stub_ai(monkeypatch)
+    before = snapshot(repo)
+    base = _git(repo, "rev-parse", "HEAD:f.txt").strip()
+    fail_git(monkeypatch, lambda argv: "cat-file" in argv and base in argv)
+
+    result = run_route()
+
+    assert result.status_code == 409
+    assert set(failures(result)) == {"f.txt"}
+    assert calls == []
+    assert_only(before, repo, {})
+
+
+def test_an_index_that_needs_a_refresh_is_not_rewritten(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _commit(repo, "u.txt", "u\n")
+    make_task(repo, f__txt="task\n")
+    (repo / "f.txt").write_text("local\n")
+    os.utime(repo / "u.txt", (1, 1))
+    stub_ai(monkeypatch)
+    before = snapshot(repo)
+
+    assert run_route()["success"] is True
+
+    assert_only(before, repo, {"f.txt": b"merged f.txt\n"})
+
+
+def test_a_project_below_the_checkout_root_is_refused(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sub = repo / "sub"
+    (sub / ".aifactory/specs" / SPEC).mkdir(parents=True)
+    (sub / ".aifactory/worktrees/tasks" / SPEC).mkdir(parents=True)
+    _git(repo, "branch", f"aifactory/{SPEC}")
+    _projects(monkeypatch, {"p": {"path": str(sub)}})
+    calls = stub_ai(monkeypatch)
+    before = snapshot(repo)
+
+    result = run_route()
+
+    assert "not the root of its git checkout" in body(result)["error"]
+    assert calls == []
+    assert_only(before, repo, {})

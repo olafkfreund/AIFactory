@@ -390,15 +390,15 @@ def test_resolve_uncommitted_refuses_a_pause_set_after_the_write(
         "server.services.conflict_service.get_conflict_service",
         lambda _path: Service(),
     )
-    real_write = Path.write_text
+    real_write = Path.write_bytes
 
-    def write(path: Path, data: str, *args: Any, **kwargs: Any) -> int:
-        written = real_write(path, data, *args, **kwargs)
+    def write(path: Path, data: bytes) -> int:
+        written = real_write(path, data)
         if path == repo / "f.txt":
             _pause(spec_dir, reason)
         return written
 
-    monkeypatch.setattr(Path, "write_text", write)
+    monkeypatch.setattr(Path, "write_bytes", write)
 
     response = client.post(f"{URL}/resolve-uncommitted")
 
@@ -425,15 +425,15 @@ def test_resolve_uncommitted_stops_at_a_pause_between_two_files(
         "server.services.conflict_service.get_conflict_service",
         lambda _path: Service(),
     )
-    real_write = Path.write_text
+    real_write = Path.write_bytes
 
-    def write(path: Path, data: str, *args: Any, **kwargs: Any) -> int:
-        written = real_write(path, data, *args, **kwargs)
+    def write(path: Path, data: bytes) -> int:
+        written = real_write(path, data)
         if path == repo / "f.txt":
             _pause(spec_dir, reason)
         return written
 
-    monkeypatch.setattr(Path, "write_text", write)
+    monkeypatch.setattr(Path, "write_bytes", write)
 
     response = client.post(f"{URL}/resolve-uncommitted")
 
