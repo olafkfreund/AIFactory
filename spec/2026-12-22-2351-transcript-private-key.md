@@ -1,5 +1,7 @@
 ---
-status: draft
+status: approved
+approved_digest: 4bdbe037286cc3fd
+intent_digest: 7e9d76b939e3f90f
 issue: 2351
 intent: intent/2026-12-22-2351-transcript-private-key.md
 ---
