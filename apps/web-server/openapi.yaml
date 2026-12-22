@@ -14767,6 +14767,12 @@ components:
           - type: 'null'
           title: Review Reason
           description: Reason for human review (e.g., 'plan_review')
+        review_detail:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Review Detail
+          description: One sentence explaining review_reason, when there is one
         github_issue:
           anyOf:
           - type: integer
