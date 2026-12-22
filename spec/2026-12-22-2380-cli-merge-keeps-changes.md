@@ -25,6 +25,8 @@ the checkout and, unless noted, not recoverable from the saved changes.
 | Same, unresolved | kept | kept |
 | `merge.autostash=true`, overlapping edit | stashed first | exit 0 with conflict markers unless `--no-autostash` |
 | Ignored file the branch tracks | overwritten | overwritten, also with `--no-overwrite-ignore` (#2381) |
+| Overlapping edit on an assume-unchanged file | lost | refusal printed, edit still lost (skip-worktree: kept) |
+| Staged edit equal to the base branch's file, started from another branch | stashed and dropped | switch absorbs it, gone from the original branch |
 | Untracked `.aifactory-security.json` | deleted before the merge | kept or refused |
 | Staged `.aifactory/` file, `no_commit`, nothing to merge | unstaged | unstaging code runs anyway |
 | `delete_after` with a failed merge | branch and worktree kept | same |
@@ -40,6 +42,9 @@ succeeds; plain git refuses it, even though the content is identical.
 ## Design
 
 Plain refusal is enough for `merge_worktree` except for the items below.
+Also before the checkout: refuse assume-unchanged or skip-worktree paths the
+switch or task touches, and refuse any staged change when the base is not the
+current branch.
 
 1. `core/worktree.py`, `_do_merge_locked`: remove the stash, and remove the
    deletion of `.aifactory-security.json` and `.aifactory-status`.
@@ -56,7 +61,8 @@ Plain refusal is enough for `merge_worktree` except for the items below.
    every staged file came from the merge.
 6. AI conflict resolution: a helper refuses when a merge is in progress or
    `git status --porcelain --untracked-files=all --ignored` reports any of the
-   paths it may write, or a path is or lies under a symlink. It runs for all paths before anything is written (then
+   paths it may write, or a path is or lies under a symlink, is hard-linked, or
+   is marked assume-unchanged or skip-worktree. It runs for all paths before anything is written (then
    `--merge` fails with no fallback) and again for each path just before its
    write (then that file is listed as unresolved). Staging uses literal
    pathspecs.

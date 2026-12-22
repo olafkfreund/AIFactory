@@ -37,6 +37,11 @@ branch (no rebase, no force push).
   --no-textconv --no-renames --name-only -z --diff-filter=D HEAD`) is in
   `HEAD` against the base branch, or in `<base>...<task>` (same flags). A
   branch switch restores a deleted file. A failed git read refuses.
+- Same refusal, same path set, for a path marked assume-unchanged or
+  skip-worktree (`git ls-files -v`: lowercase tag or `S`): git does not see
+  its edits, and a refused `git merge` can still reset an assume-unchanged one.
+- When the base is not the current branch, refuse before checkout if anything
+  is staged (`git diff --cached --quiet`): the switch can absorb a staged edit.
 - Failure output: git's stdout and stderr (conflicts are on stdout), then "commit or move these files, then run the
   merge again". `delete_after` acts only after a merge, as now.
 - `_unstage_gitignored_files` runs only when `MERGE_HEAD` exists.
@@ -47,7 +52,10 @@ branch (no rebase, no force push).
   first write: return failure, and `merge_existing_build` returns `False`
   without falling back to `git merge`. Check each path again right before its
   write or unlink: a hit becomes a remaining conflict. A target that is a
-  symlink, or under one, counts as changed (`write_text` follows links).
+  symlink, or under one, counts as changed (`write_text` follows links); so
+  does one with `st_nlink > 1`, or marked assume-unchanged or skip-worktree.
+- A file edited while the AI runs is left as edited and reported; files the
+  run already wrote stay, as with any unresolved conflict today.
 - Every git call that takes these paths (`add`, `reset`, `status`) uses
   `--literal-pathspecs` and `--`.
 - Parallel: `commit_artifact_gitignore(path)` in `worktree.py` commits only
@@ -80,7 +88,9 @@ the paths the merge brought differ.
    dirty state of the spec table, unrelated and overlapping, commit and
    `no_commit`; conflict; failed checkout; merge in progress (resolved and
    not); a locally deleted file with another version on the base branch stays
-   absent; a conflict's output names the file; `merge.autostash=true`; `KeyboardInterrupt` at checkout and merge;
+   absent; assume-unchanged and skip-worktree edits are refused and kept; a
+   staged edit equal to the base branch's version, from another branch, is
+   refused on the original branch; a conflict's output names the file; `merge.autostash=true`; `KeyboardInterrupt` at checkout and merge;
    `delete_after`. Change `tests/test_worktree_merge_dirty.py`: the dirty
    `.gitignore` is now refused and kept.
    → verify by `pytest tests/test_cli_merge_keeps_changes.py tests/test_worktree_merge_dirty.py`
@@ -91,7 +101,8 @@ the paths the merge brought differ.
    Tests with `_run_parallel_merges` stubbed: diverged branches with an edit at
    a conflicting path, a changed path and an untracked new path; unrelated dirt
    succeeds; an edit made inside the stub survives; a symlink target and its
-   locally edited referent are unchanged; a path named `*.txt` stages no other
+   locally edited referent are unchanged; a hard-linked and an assume-unchanged
+   target keep their bytes; a path named `*.txt` stages no other
    file.
    → verify by the same new test file
    Deps: none. Traps: writes and `add` happen at several sites; cover all,
@@ -137,3 +148,8 @@ None yet.
 - codex r1 F3 [blocker] staging interpreted pathspecs => fixed (literal pathspecs)
 - codex r1 F4 conflict names are on stdout => fixed (print both streams)
 - codex r1 F5 snapshot missed `MERGE_HEAD` => fixed (added to snapshot)
+- codex r2: 4 findings
+- codex r2 F1 [blocker] a branch switch can absorb a staged edit => fixed (refuse staged changes before switching; confirmed in a temporary repository)
+- codex r2 F2 [blocker] a late AI refusal leaves earlier writes => fixed (O2 now covers work present at the start; later edits are kept and reported)
+- codex r2 F3 [blocker] status hides flagged files => fixed (refused up front; loss under plain merge confirmed in a temporary repository)
+- codex r2 F4 hard-linked AI target => fixed (counts as changed)

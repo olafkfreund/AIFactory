@@ -21,8 +21,9 @@ changes.
 - **O1.** After a command-line merge, successful or not, every uncommitted
   change it did not have to touch is as before: files, modes, staged content,
   saved changes, and a merge already in progress.
-- **O2.** When the merge would replace or undo local work, it changes no file,
-  names the files, says what to do and reports failure.
+- **O2.** When the merge would replace or undo local work present when it
+  starts, it changes no file, names the files, says what to do and reports
+  failure. A file edited while the merge runs is left as edited and reported.
 - **O3.** A run stopped with Ctrl-C or killed leaves the uncommitted work where
   the user left it.
 - **O4.** The task branch and worktree are not deleted when the merge did not
