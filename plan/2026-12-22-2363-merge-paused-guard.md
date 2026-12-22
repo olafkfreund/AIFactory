@@ -244,11 +244,49 @@ Revert the squash commit. No data, schema or setting changes.
 
 ## Deviations
 
-None yet.
+- Step 3, `resolve-uncommitted`: besides the entry check, the pause is checked
+  again before the stash and after each AI call, and a refusal after the stash
+  keeps it (the 409 says so). The spec held the entry check enough because the
+  route commits nothing, but it writes the merged files and then drops the
+  stash. Reason: the Decisions line on checks after slow work, and the safest
+  option (diff review F1).
+- Step 3: when `git merge` returns 0 and leaves no merge of ours, `Already up
+  to date` is answered only if the task commit is contained in HEAD, else 409
+  `the merge in progress changed` (diff review F2).
+- Step 3: ownership is checked again directly before the `git add` of an
+  AI-resolved file, and `MERGE_MSG` is read once (diff review F3, F4).
+- Tests: the test repositories set `rerere.enabled=false`, because a
+  developer's own git settings otherwise resolve the conflicts.
 
 ## Evidence
 
-None yet.
+Line numbers in Steps matched `dev` at implementation time; `origin/dev` was
+merged at `f04f2c7a`.
+
+- 1: 51bcd3b0
+- 1 red: `pytest apps/web-server/tests/test_merge_paused_guard.py` on unchanged
+  code → 49 failed, 5 passed (the two unpaused merges and the pinned
+  `resolve-git-merge` refusal)
+- 2: 51bcd3b0
+- 2 red: same command → every merge pause test failed
+- 3: 51bcd3b0, 72859efa
+- 3 red: same command → every resolve-route pause, replaced-merge,
+  merge-in-progress, duplicate-id and nothing-to-merge test failed; the five
+  tests added for the diff review failed before 72859efa
+- O1: `apps/web-server/tests/test_merge_paused_guard.py`
+- O2: `apps/web-server/tests/test_merge_paused_guard.py`
+- O3: `apps/web-server/tests/test_merge_paused_guard.py`
+- O4: `pytest apps/web-server/tests -q -o asyncio_mode=auto` → 2021 passed
+- Root tests: `pytest tests/test_merge_driver_pins.py
+  tests/audit/test_task_action_audit.py tests/test_mcp_stdio_task_access.py -q`
+  → 69 passed
+- Gates: `pre-commit`, `ruff format --check`, `cq_ratchet.py` (ruff and mypy)
+  → pass, no regression
+- Guards: each pause and ownership check of 51bcd3b0 was removed in turn, and
+  at least one test failed each time
+- Post-merge follow-ups filed: #2372 (linked worktree), #2373
+  (`resolve-git-merge`). Also filed #2374: `resolve-uncommitted` drops local
+  changes it did not rewrite (present before this change, not fixed here)
 
 ## Review triage
 
@@ -287,3 +325,8 @@ None yet.
 - codex r9 F2 the failing-commit fixture change was not explicit => fixed (step 3)
 - codex r10: 1 finding
 - codex r10 F1 no test reached the pause check directly before `git merge` => fixed (Tests)
+- codex r11: 4 findings
+- codex r11 F1 [blocker] a pause set during the AI call let resolve-uncommitted write and drop the stash => fixed (72859efa)
+- codex r11 F2 a clean merge aborted by someone else was reported as already up to date => fixed (72859efa)
+- codex r11 F3 no ownership check between writing an AI result and staging it => fixed (72859efa)
+- codex r11 F4 MERGE_MSG removed between the two reads raised instead of refusing => fixed (72859efa)
