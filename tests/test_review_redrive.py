@@ -214,12 +214,14 @@ class TestSecondStrikeEscalation:
         assert r2 is not None
         assert r2["action"] == "escalated"
         assert r2["status"] == "human_review"
-        assert str(cycle.cycle_id) in r2["reviewReason"]
+        assert r2["reviewReason"] == "review_stalled"
+        assert str(cycle.cycle_id) in r2["reviewDetail"]
 
         # Control plane really shows human_review with a reason.
         ctrl = task_control.read_control(main)
         assert ctrl["status"] == "human_review"
-        assert "stalled" in ctrl["reviewReason"].lower()
+        assert ctrl["reviewReason"] == "review_stalled"
+        assert "stalled" in ctrl["reviewDetail"].lower()
 
         # Two strikes now recorded; no second inbox message was sent.
         assert load_cycle(main).redrive_attempts == 2

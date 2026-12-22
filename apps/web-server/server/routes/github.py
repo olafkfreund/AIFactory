@@ -28,6 +28,9 @@ from server.project_registry import load_projects
 from server.routes.project_authz import (
     accessible_project_ids,
     authorize_host_path,
+    guarded_by,
+    project_guard,
+    project_guard_for,
     require_project_access,
     resolve_owner_org_id,
 )
@@ -130,12 +133,14 @@ def _bound_github_repo(project: dict) -> str:
     return _github_repo_identity(origin.stdout) if origin.returncode == 0 else ""
 
 
+@project_guard
 async def _github_auto_detect_admin(request: Request) -> None:
     await _authorize_github_project_id(
         request, request.query_params.get("projectId"), "admin"
     )
 
 
+@project_guard
 async def _github_persist_token_admin(request: Request) -> None:
     with contextlib.suppress(ValueError, UnicodeDecodeError):
         body = await request.json()
@@ -143,10 +148,12 @@ async def _github_persist_token_admin(request: Request) -> None:
             await _authorize_github_project_id(request, body["projectId"], "admin")
 
 
+@project_guard_for("path")
 async def _github_detect_repo_viewer(request: Request, path: str = Query(...)) -> None:
     await _authorize_github_path(request, path, "viewer")
 
 
+@project_guard
 async def _github_remote_admin(request: Request) -> None:
     with contextlib.suppress(ValueError, UnicodeDecodeError):
         body = await request.json()
@@ -154,6 +161,7 @@ async def _github_remote_admin(request: Request) -> None:
             await _authorize_github_path(request, body["projectPath"], "member")
 
 
+@project_guard_for("project_path")
 async def _github_fork_info_viewer(
     request: Request, project_path: str = Query(...)
 ) -> None:
@@ -621,6 +629,7 @@ async def check_github_auth():
 
 
 @router.get("/auto-detect", dependencies=[Depends(_github_auto_detect_admin)])
+@guarded_by(_github_auto_detect_admin)
 async def auto_detect_github(projectId: str | None = Query(None)):
     """Auto-detect GitHub CLI authentication and username in one call.
 
@@ -881,6 +890,7 @@ async def get_github_token():
 
 
 @router.post("/persist-token", dependencies=[Depends(_github_persist_token_admin)])
+@guarded_by(_github_persist_token_admin)
 @honest_status
 async def persist_github_token(request: PersistTokenRequest):
     """Persist the gh CLI token to a project's settings store.
@@ -923,6 +933,7 @@ async def _registered_github_repos() -> set[str]:
 
 
 @router.get("/repos")
+@guarded_by(accessible_project_ids)
 async def list_github_user_repos(request: Request) -> dict[str, Any]:
     """List repositories for authenticated user."""
     visible = await _visible_github_repos(request)
@@ -986,6 +997,7 @@ async def detect_github_repo(path: str = Query(...)):
 
 
 @router.get("/branches")
+@guarded_by(accessible_project_ids)
 async def get_github_branches(
     request: Request,
     repo: str = Query(...),
@@ -1010,6 +1022,7 @@ async def get_github_branches(
 
 
 @router.post("/repos")
+@guarded_by(authorize_host_path)
 @honest_status
 async def create_github_repo(request: CreateRepoRequest, http_request: Request):
     """Create a new GitHub repository."""
@@ -1056,6 +1069,7 @@ async def create_github_repo(request: CreateRepoRequest, http_request: Request):
 
 
 @router.post("/remote", dependencies=[Depends(_github_remote_admin)])
+@guarded_by(_github_remote_admin)
 @honest_status
 async def add_git_remote(request: AddRemoteRequest, http_request: Request):
     """Add GitHub remote to local repository."""

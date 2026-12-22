@@ -20,6 +20,7 @@ export type TaskStatus =
 // - 'qa_rejected': QA found issues that need fixing
 // - 'plan_review': Spec/plan created and awaiting approval before coding starts
 // - 'handback_refused': TFactory refused the pushed fix; reviewDetail says why (#2341)
+// - 'review_stalled': the peer review never started and was escalated; reviewDetail says why (#2343)
 export type ReviewReason =
   | 'completed'
   | 'errors'
@@ -31,7 +32,8 @@ export type ReviewReason =
   | 'awaiting_merge'
   | 'pr_closed'
   | 'no_work'
-  | 'handback_refused';
+  | 'handback_refused'
+  | 'review_stalled';
 
 export type SubtaskStatus = 'pending' | 'in_progress' | 'completed' | 'failed';
 

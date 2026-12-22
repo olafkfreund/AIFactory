@@ -53,6 +53,8 @@ from server.routes.plan_approval import RejectPlanRequest, reject_plan
 from server.routes.project_authz import (
     accessible_org_ids,
     accessible_project_ids,
+    authorize_project_for_user,
+    guarded_by,
     require_project_role,
     resolve_owner_org_id,
 )
@@ -176,6 +178,7 @@ def _pending_for_project(
 
 
 @investigation_router.post("/investigations")
+@guarded_by(authorize_project_for_user)
 async def proxy_create_investigation(
     request: FastAPIRequest,
     db: Annotated[AsyncSession, Depends(get_db)],
@@ -194,6 +197,7 @@ async def proxy_create_investigation(
 
 
 @investigation_router.get("/investigations/{run_id}")
+@guarded_by(authorize_project_for_user)
 async def proxy_get_investigation(
     run_id: str,
     request: FastAPIRequest,
@@ -205,6 +209,7 @@ async def proxy_get_investigation(
 
 
 @investigation_router.get("/investigations/{run_id}/logs")
+@guarded_by(authorize_project_for_user)
 async def proxy_investigation_logs(  # noqa: PLR0913 - FastAPI path and query arguments
     run_id: str,
     request: FastAPIRequest,
@@ -218,6 +223,7 @@ async def proxy_investigation_logs(  # noqa: PLR0913 - FastAPI path and query ar
 
 
 @investigation_router.post("/investigations/{run_id}/lease")
+@guarded_by(authorize_project_for_user)
 async def proxy_investigation_lease(
     run_id: str,
     request: FastAPIRequest,
@@ -233,6 +239,7 @@ async def proxy_investigation_lease(
 
 
 @investigation_router.post("/investigations/{run_id}/stop")
+@guarded_by(authorize_project_for_user)
 async def proxy_investigation_stop(
     run_id: str,
     request: FastAPIRequest,
@@ -304,6 +311,7 @@ async def _audit_mcp_write(
 
 
 @router.get("/projects")
+@guarded_by(accessible_project_ids)
 async def proxy_list_projects(
     request: FastAPIRequest,
     db: Annotated[AsyncSession, Depends(get_db)],
@@ -321,6 +329,7 @@ async def proxy_list_projects(
 
 
 @router.get("/questions/pending")
+@guarded_by(accessible_project_ids)
 async def proxy_questions_pending(
     request: FastAPIRequest,
     db: Annotated[AsyncSession, Depends(get_db)],
@@ -371,6 +380,7 @@ async def proxy_answer_question(
 
 
 @router.get("/tasks")
+@guarded_by(accessible_project_ids, require_project_role)
 async def proxy_list_tasks(
     request: FastAPIRequest,
     db: Annotated[AsyncSession, Depends(get_db)],
@@ -394,6 +404,7 @@ async def proxy_list_tasks(
 
 
 @router.get("/tasks/running")
+@guarded_by(accessible_org_ids, accessible_project_ids)
 async def proxy_get_running_tasks(
     request: FastAPIRequest,
     db: Annotated[AsyncSession, Depends(get_db)],
@@ -485,6 +496,7 @@ async def proxy_agent_console(
 
 
 @router.post("/projects", status_code=201)
+@guarded_by(authorize_project_for_user, require_project_role)
 async def proxy_add_project(
     request: FastAPIRequest,
     db: Annotated[AsyncSession, Depends(get_db)],
@@ -514,6 +526,7 @@ async def proxy_add_project(
 
 
 @router.post("/tasks/create-and-run")
+@guarded_by(authorize_project_for_user)
 async def proxy_create_and_run_task(
     request: FastAPIRequest,
     project_id: str = Query(...),
