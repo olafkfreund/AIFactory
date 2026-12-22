@@ -31,7 +31,12 @@ dependencies: []
   directly before each merge or commit that follows slow work.
 - `resolve-conflicts` and `resolve-git-merge` only touch or commit a merge in
   the project checkout whose `MERGE_HEAD` is the requested task's branch head.
-- After each AI await and before each commit, those two routes require the task
+  A merge the request did not start is also refused when a branch with another
+  name points at that commit: ownership cannot be told apart, so fail closed.
+  `abort-merge` and a new `resolve-conflicts` recover. A request that starts
+  its own merge is merging its own branch head, as the merge route would.
+- After each AI await, before each `git add` that follows no await, and before
+  each commit, those two routes require the task
   unpaused and `MERGE_HEAD` as it was when the request took the merge on.
 - A late refusal leaves a merge in progress; no automatic abort (the merge in
   the checkout may no longer be this request's). `abort-merge` clears it.
@@ -88,28 +93,38 @@ Line numbers are from `dev` at `b05efd16`; locate by the quoted code.
      `require_unpaused(spec_dir)`, then raise
      `HTTPException(409, "the merge in progress changed")` unless
      `_rev(repo, "MERGE_HEAD") == merge_sha`.
-   - A third helper, `_task_merge_sha(repo: Path, task_ref: str | None)
-     -> str | None`, project checkout only: `merge_sha = _rev(repo,
-     "MERGE_HEAD")`; when it is set and `task_ref` is `None` or
-     `_rev(repo, task_ref)` differs, raise
-     `HTTPException(409, "another merge is in progress in the project checkout")`;
-     return `merge_sha`. The value it returns is the baseline for every later
-     check: never read `MERGE_HEAD` a second time to set it. Where the request
-     resumes a merge that was present (below), a `None` result is also a 409
-     (`the merge in progress changed`).
+   - A third helper, `_task_merge_sha(repo: Path, task_ref: str | None, *,
+     resume: bool) -> str | None`, project checkout only. `resume` is true when
+     the merge was already there when the request arrived.
+     - `merge_sha = _rev(repo, "MERGE_HEAD")`, the only read;
+     - `None`: return `None`, or with `resume` raise
+       `HTTPException(409, "the merge in progress changed")`;
+     - `task_ref` is `None` or `_rev(repo, task_ref) != merge_sha`: raise
+       `HTTPException(409, "another merge is in progress in the project checkout")`;
+     - with `resume`, the commit must belong to this branch only. Run
+       `git for-each-ref --points-at <merge_sha> --format=%(refname)
+       refs/heads refs/remotes/origin` (`env=child_env()`), strip the
+       `refs/heads/` or `refs/remotes/origin/` prefix, discard `HEAD`, and
+       raise the same 409 unless the set of names equals
+       `{task_ref.removeprefix("origin/")}` (a failed command gives an empty
+       set, so it refuses);
+     - return `merge_sha`. It is the baseline for every later check: never read
+       `MERGE_HEAD` a second time to set it.
    - `resolve_worktree_conflicts`: `require_unpaused` after
      `if not spec_dir.exists()` (line 604). In the `if merge_head.exists():`
      branch (line 649) set
-     `merge_sha = _task_merge_sha(project_path, work_ref)` (resume: `None` is a
-     409). In the `else` branch call `require_unpaused` directly before
+     `merge_sha = _task_merge_sha(project_path, work_ref, resume=True)`. In
+     the `else` branch call `require_unpaused` directly before
      `merge_result = subprocess.run(` with `"merge", work_ref, "--no-commit"`
-     (line 660), and set `merge_sha = _task_merge_sha(project_path, work_ref)`
-     right after that run, before the `returncode == 0` branch (`None` is
-     allowed: already up to date). Call
+     (line 660), and set `merge_sha =
+     _task_merge_sha(project_path, work_ref, resume=False)` right after that
+     run, before the `returncode == 0` branch (`None` is allowed: already up
+     to date). Call
      `_require_unchanged(spec_dir, project_path, merge_sha)`: directly before
      the commit run after a clean merge (line 675); right after
      `await conflict_service.resolve_conflict_markers(` (line 873), before the
-     result is used; directly before the `"commit", "--no-edit"` run
+     result is used; directly before the `git add` of a file without conflict
+     markers (line 862); directly before the `"commit", "--no-edit"` run
      (line 795); and directly before the commit run under
      `# All conflicts resolved - commit the merge` (line 945).
    - `resolve_uncommitted_conflicts`: `require_unpaused` after the project
@@ -121,14 +136,15 @@ Line numbers are from `dev` at `b05efd16`; locate by the quoted code.
        `resolve_work_ref` as `resolve_worktree_conflicts` does (second item of
        its result; `spec_id=task_id`, `worktree_path=worktree_path`, base from
        `git rev-parse --abbrev-ref HEAD`, `develop` on failure), then
-       `merge_sha = _task_merge_sha(project_path, task_ref)` (resume: `None`
-       is a 409);
+       `merge_sha = _task_merge_sha(project_path, task_ref, resume=True)`;
      - project checkout with no merge (the marker scan): `merge_sha = None`;
      - task checkout: `merge_sha = _rev(work_path, "MERGE_HEAD")`, no
        ownership rule.
      Call `_require_unchanged(spec_dir, work_path, merge_sha)` right after
-     `await conflict_service.resolve_conflict_markers(` (line 1525) and directly
-     before the commit run (line 1616, after the `git name-rev` lookup).
+     `await conflict_service.resolve_conflict_markers(` (line 1525), directly
+     before the `git add` of a file without conflict markers (line 1514), and
+     directly before the commit run (line 1616, after the `git name-rev`
+     lookup).
    - Add `except HTTPException: raise` above the `except Exception` of all four
      handlers that now contain a check: the two per-file loops (lines 917 and
      1573) and the two commit blocks (lines 964 and 1629).
@@ -166,6 +182,12 @@ None. It ships with the next release; no migration or setting.
   service during AI resolution.
 - `resolve-git-merge`, the fake conflict service writes the pause: 409, HEAD
   unchanged, `MERGE_HEAD` still there.
+- two tasks whose branches have different names at the same commit, task A
+  paused with its merge in progress: both resolve routes for unpaused task B
+  answer 409; HEAD and `MERGE_HEAD` unchanged.
+- the merge replaced right after the ownership read by one whose unmerged
+  file has no conflict markers left in the working copy, for both routes:
+  409, and `git ls-files --stage` is as the swap left it (nothing staged).
 - two tasks, task A paused with its merge in progress: `resolve-conflicts` and
   `resolve-git-merge` for unpaused task B answer 409; HEAD and `MERGE_HEAD`
   unchanged.
@@ -219,4 +241,7 @@ None yet.
 - codex r2 F2 [blocker] a merge that disappears during the AI call passed the check => fixed (MERGE_HEAD must be unchanged, step 3)
 - codex r2 F3 [blocker] the commit in the task checkout had no defined late check => fixed (same unchanged and pause check there, step 3)
 - codex r3: 1 finding
-- codex r3 F1 [blocker] the baseline merge was read a second time after the ownership check => fixed (single read, step 3; no review round left, so this fix is not reviewed)
+- codex r3 F1 [blocker] the baseline merge was read a second time after the ownership check => fixed (single read, step 3; reviewed in r4)
+- codex r4: 2 findings
+- codex r4 F1 [blocker] two task branches at the same commit made the ownership check pass for the wrong task => fixed (resume refuses when another branch name points at the commit, step 3)
+- codex r4 F2 the `git add` of a marker-free file ran with no check since the ownership read => fixed (check before both calls, step 3)
