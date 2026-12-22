@@ -317,6 +317,10 @@ merged at `f04f2c7a`, and again at `11fa0d26` for the PR review fixes.
   the fixes → 2 failed; after them `test_merge_paused_guard.py`,
   `test_question_guards.py` and `test_resolve_conflicts_reads_the_commit.py` →
   131 passed
+- After the fourth fixes (`origin/dev` at `b720d732` merged): all of
+  `apps/web-server/tests` in 6 pytest processes → 2069 passed; the three root
+  test files → 69 passed; ruff, format and both `cq_ratchet.py` ratchets → no
+  regression
 - O1: `apps/web-server/tests/test_merge_paused_guard.py`
 - O2: `apps/web-server/tests/test_merge_paused_guard.py`
 - O3: `apps/web-server/tests/test_merge_paused_guard.py`
