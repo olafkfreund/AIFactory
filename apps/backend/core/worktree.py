@@ -21,8 +21,9 @@ import os
 import re
 import shutil
 import subprocess
+import tempfile
 import time
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -209,16 +210,85 @@ def _ensure_artifact_gitignore(worktree_path: Path) -> None:
     block = _GITIGNORE_HEADER + "\n" + "".join(f"{pattern}\n" for pattern in missing)
     try:
         gi = Path(worktree_path) / ".gitignore"
-        existing = (
-            gi.read_text(encoding="utf-8", errors="replace") if gi.exists() else ""
-        )
+        # Bytes, not text: text mode rewrites CRLF line endings.
+        existing = gi.read_bytes() if gi.exists() else b""
         if existing:
-            if not existing.endswith("\n"):
-                existing += "\n"
-            existing += "\n"
-        gi.write_text(existing + block, encoding="utf-8")
+            if not existing.endswith(b"\n"):
+                existing += b"\n"
+            existing += b"\n"
+        gi.write_bytes(existing + block.encode("utf-8"))
     except OSError as exc:
         logger.debug("could not ensure .gitignore in %s: %s", worktree_path, exc)
+
+
+def commit_artifact_gitignore(path: Path) -> None:
+    """Commit the factory's own ``.gitignore`` block in a build tree (#2380).
+
+    Parallel child branches commit the same block, and git will not merge over
+    the uncommitted copy. Only when nothing else is staged and the file is
+    HEAD's content plus that block. Best-effort/no-raise.
+    """
+
+    def git(*args: str) -> subprocess.CompletedProcess[bytes]:
+        return subprocess.run(  # noqa: S603 - fixed argv, no shell
+            ["git", *pins, *args],  # noqa: S607
+            cwd=path,
+            capture_output=True,
+            env=_git_env(),
+            check=False,
+        )
+
+    try:
+        pins = merge_driver_pins(path, env=_git_env())
+        if (
+            git(
+                "diff", "--cached", "--no-ext-diff", "--no-textconv", "--quiet"
+            ).returncode
+            != 0
+        ):
+            return
+        # --filters: HEAD's copy as checked out, after line-ending conversion.
+        tracked = git("cat-file", "--filters", "HEAD:.gitignore")
+        if (
+            tracked.returncode != 0
+            and git("cat-file", "-e", "HEAD:.gitignore").returncode == 0
+        ):
+            return
+        head = tracked.stdout if tracked.returncode == 0 else b""
+        # Committing the block must not take a mode or type change with it.
+        raw = git(
+            "diff", "--no-ext-diff", "--no-textconv", "--raw", "--", ".gitignore"
+        ).stdout.split()
+        if raw and raw[0][1:] != raw[1]:
+            return
+        working = (Path(path) / ".gitignore").read_bytes()
+        added = working[len(head) :].decode("utf-8", errors="replace")
+        lines = added.strip("\n").split("\n")
+        if not (
+            working.startswith(head)
+            and (not head or added.startswith("\n"))
+            and lines[0] == _GITIGNORE_HEADER
+            and len(lines) > 1
+            and set(lines[1:]) <= {pattern for pattern, _ in _ARTIFACT_RULES}
+        ):
+            return
+        message = "aifactory: ignore build and test artifacts"
+        if (
+            git("add", "--", ".gitignore").returncode != 0
+            or git("commit", "-m", message, "--", ".gitignore").returncode != 0
+        ):
+            git("reset", "-q", "--", ".gitignore")
+            logger.warning("could not commit the artifact .gitignore block")
+    except (OSError, RuntimeError) as exc:
+        logger.warning("could not commit the artifact .gitignore block: %s", exc)
+
+
+def merge_retry_hint(files: Iterable[str]) -> str:
+    """What to do about a merge refused or failed over ``files``."""
+    hint = "Commit or move these files, then run the merge again."
+    if ".gitignore" in files:
+        hint += "\nFor .gitignore, committing it is enough to continue."
+    return hint
 
 
 class WorktreeError(Exception):
@@ -585,6 +655,7 @@ class WorktreeManager:
         cwd: Path | None = None,
         timeout: float | None = None,
         env: dict[str, str] | None = None,
+        errors: str = "replace",
     ) -> subprocess.CompletedProcess[str]:
         """Run a git command and return the result.
 
@@ -603,7 +674,7 @@ class WorktreeManager:
             capture_output=True,
             text=True,
             encoding="utf-8",
-            errors="replace",
+            errors=errors,
             env=env if env is not None else _git_env(),
             timeout=timeout,
         )
@@ -675,7 +746,113 @@ class WorktreeManager:
             )
             # Unstage each file
             for file in files_to_unstage:
-                self._run_git(["reset", "HEAD", "--", file])
+                self._run_git(["--literal-pathspecs", "reset", "HEAD", "--", file])
+
+    def _git_paths(
+        self, args: list[str], env: dict[str, str] | None = None
+    ) -> set[str]:
+        """The NUL-separated output of a git command; raises when it fails."""
+        # -z prints raw bytes; a name that is not UTF-8 is passed back to git.
+        result = self._run_git(args, env=env, errors="surrogateescape")
+        if result.returncode != 0:
+            raise WorktreeError(result.stderr.strip() or f"git failed: {args}")
+        return set(filter(None, result.stdout.split("\0")))
+
+    def _edited_behind_git(self, assumed: list[str], pins: list[str]) -> set[str]:
+        """Those assume-unchanged files that differ from the index.
+
+        When a merge fails git restores what it saved, which leaves these edits
+        out, so one anywhere in the checkout can be lost.
+        """
+        if not assumed:
+            return set()
+        index = self._run_git(["rev-parse", "--git-path", "index"]).stdout.strip()
+        with tempfile.TemporaryDirectory() as tmp:
+            # A copy of the index with the flags cleared, so that git looks.
+            copy = str(Path(tmp) / "index")
+            shutil.copy2(self.project_dir / index, copy)
+            env = {**_git_env(), "GIT_INDEX_FILE": copy}
+            git = ["-c", "core.ignorestat=false", *pins]
+            for start in range(0, len(assumed), 500):
+                flags = ["update-index", "--no-assume-unchanged", "--"]
+                self._git_paths([*git, *flags, *assumed[start : start + 500]], env)
+            self._git_paths([*git, "update-index", "-q", "--refresh"], env)
+            changed = self._git_paths(
+                [
+                    *git,
+                    "diff-files",
+                    "--no-ext-diff",
+                    "--no-textconv",
+                    "--name-only",
+                    "-z",
+                ],
+                env,
+            )
+        return changed & set(assumed)
+
+    def _merge_refusal(self, branch: str, pins: list[str]) -> str | None:
+        """Why the checkout must not be switched or merged, or None.
+
+        git refuses most overlaps with local work itself. It restores a locally
+        deleted file without a word, does not see edits to assume-unchanged or
+        skip-worktree files, and a branch switch can absorb a staged edit.
+        """
+        if self._run_git(["rev-parse", "-q", "--verify", "MERGE_HEAD"]).returncode != 1:
+            return (
+                "a merge is already in progress. Commit or abort it, then run the "
+                "merge again."
+            )
+        diff = [*pins, "diff", "--no-ext-diff", "--no-textconv", "--no-renames"]
+        diff += ["--name-only", "-z"]
+        current = self._run_git(["symbolic-ref", "-q", "--short", "HEAD"])
+        if current.stdout.strip() != self.base_branch:
+            staged = sorted(self._git_paths([*diff, "--cached", "--"]))
+            if staged:
+                return (
+                    "switching branches could absorb these staged changes:\n  "
+                    + "\n  ".join(staged)
+                    + f"\n{merge_retry_hint(staged)}"
+                )
+
+        deleted = self._git_paths([*diff, "--diff-filter=D", "HEAD", "--"])
+        listed = self._git_paths(["ls-files", "-v", "-z"])
+        assumed = [entry[2:] for entry in listed if entry[0].islower()]
+        flagged = set(assumed) | {entry[2:] for entry in listed if entry[0] in "Ss"}
+        if not deleted and not flagged:
+            return None  # git itself refuses every other overlap
+
+        merged = self._run_git(
+            [
+                *pins,
+                "merge-tree",
+                "--write-tree",
+                "--no-messages",
+                self.base_branch,
+                branch,
+            ]
+        )
+        if merged.returncode not in (0, 1):  # 1: conflicts, the tree still exists
+            raise WorktreeError(merged.stderr.strip())
+        tree = merged.stdout.split("\n", 1)[0]
+        touched = (
+            self._git_paths([*diff, "HEAD", self.base_branch, "--"])
+            | self._git_paths([*diff, f"{self.base_branch}...{branch}", "--"])
+            # What the merge really writes, so renames on the base side count.
+            | self._git_paths([*diff, self.base_branch, tree, "--"])
+        )
+        at_risk = touched & (deleted | flagged)
+        at_risk |= self._edited_behind_git(assumed, pins)
+        if not at_risk:
+            return None
+        files = sorted(at_risk)
+        reason = "local changes in these files could be lost:\n  "
+        reason += "\n  ".join(files)
+        if at_risk & flagged:
+            reason += (
+                "\nFor a file marked assume-unchanged or skip-worktree, first unmark "
+                "it (git update-index --no-assume-unchanged or --no-skip-worktree)."
+            )
+        return f"{reason}\n{merge_retry_hint(files)}"
 
     def setup(self) -> None:
         """Create worktrees directory if needed."""
@@ -1213,7 +1390,7 @@ class WorktreeManager:
 
         return True
 
-    def _do_merge_locked(  # noqa: PLR0915 - one linear merge sequence
+    def _do_merge_locked(
         self, spec_name: str, info: WorktreeInfo, no_commit: bool
     ) -> bool:
         """Perform the base-repo mutating merge. Caller MUST hold the git lock."""
@@ -1225,107 +1402,68 @@ class WorktreeManager:
             logger.error("Merge refused for '%s': cannot read merge drivers", spec_name)
             return False
 
-        # Read before the stash below: --include-untracked would hide an unignored
-        # .aifactory/. Canonical spec dir in the main checkout, never the worktree copy.
+        # Canonical spec dir in the main checkout, never the worktree copy.
         block = trailer_block(self.project_dir / ".aifactory" / "specs" / spec_name)
 
-        # Clean up internal auto-generated files that can block merge/checkout.
-        # These are untracked files created by agents that would collide with
-        # the same untracked files coming from the worktree branch.
-        _INTERNAL_MERGE_BLOCKERS = [
-            ".aifactory-security.json",
-            ".aifactory-status",
-        ]
-        for fname in _INTERNAL_MERGE_BLOCKERS:
-            blocker = self.project_dir / fname
-            if blocker.exists():
-                try:
-                    blocker.unlink()
-                    logger.info(f"Removed merge-blocking file: {fname}")
-                except OSError as exc:
-                    logger.warning(
-                        f"Could not remove merge-blocking file {fname}: {exc}"
-                    )
+        # #2380: never stash or delete what is in the checkout. Refuse instead.
+        try:
+            refusal = self._merge_refusal(info.branch, pins)
+        except (WorktreeError, OSError) as exc:
+            refusal = f"cannot read the checkout: {exc}"
+        if refusal:
+            # A name that is not UTF-8 must not make the message itself fail.
+            refusal = refusal.encode("utf-8", "replace").decode()
+            print(f"Error: merge refused: {refusal}")  # noqa: T201
+            logger.error("Merge refused for '%s'", spec_name)
+            return False
 
-        # The smart-merge step (or an agent) can leave the base working tree
-        # dirty on TRACKED files — notably it rewrites .gitignore — which makes
-        # the checkout/merge below abort with "Your local changes to <file>
-        # would be overwritten by merge" → a bogus "Merge conflict" (#485). The
-        # worktree branch is the source of truth, so stash any uncommitted
-        # changes (incl. untracked) first; drop the stash after a successful
-        # merge (the merge brings the branch's version of those files), or
-        # restore it if the merge fails.
-        stashed = False
-        status = self._run_git([*pins, "status", "--porcelain"])
-        if status.returncode == 0 and status.stdout.strip():
-            stash = self._run_git(
-                [
-                    "stash",
-                    "push",
-                    "--include-untracked",
-                    "-m",
-                    f"aifactory pre-merge {spec_name}",
-                ]
+        def failed(step: str, result: subprocess.CompletedProcess[str]) -> bool:
+            # git lists conflicts on stdout and refusals on stderr.
+            output = f"{result.stdout}{result.stderr}".strip()
+            print(f"Error: {step}:\n{output}")  # noqa: T201
+            print(merge_retry_hint([line.strip() for line in output.splitlines()]))  # noqa: T201
+            logger.error(
+                f"{step} for spec '{spec_name}'",
+                extra={"branch": info.branch, "error": output},
             )
-            stashed = stash.returncode == 0 and "No local changes" not in (
-                stash.stdout or ""
-            )
-            if stashed:
-                logger.info(f"Stashed pre-merge working-tree changes for '{spec_name}'")
+            return False
 
         # Switch to base branch in main project
         result = self._run_git(["checkout", self.base_branch])
         if result.returncode != 0:
-            print(f"Error: Could not checkout base branch: {result.stderr}")
-            logger.error(
-                f"Could not checkout base branch '{self.base_branch}' for merge",
-                extra={
-                    "spec_name": spec_name,
-                    "error": result.stderr,
-                },
-            )
-            if stashed:
-                self._run_git(["stash", "pop"])
-            return False
+            return failed("Could not checkout base branch", result)
 
-        # Merge the spec branch
-        merge_args = [*pins, "merge", "--no-ff", info.branch]
+        # Merge the spec branch. The explicit flags override merge.autostash
+        # and a branch.<name>.mergeoptions that would leave it uncommitted.
+        merge_args = [*pins, "merge", "--no-autostash", "--no-ff", info.branch]
         if no_commit:
             # --no-commit stages the merge but doesn't create the commit
             merge_args.append("--no-commit")
         else:
-            merge_args.extend(["-m", f"aifactory: Merge {info.branch}"])
+            merge_args.extend(["--commit", "-m", f"aifactory: Merge {info.branch}"])
             if block:
                 merge_args.extend(["-m", block])
 
         result = self._run_git(merge_args)
 
         if result.returncode != 0:
-            print("Merge conflict! Aborting merge...")
-            logger.error(
-                f"Merge conflict detected for spec '{spec_name}', aborting",
-                extra={
-                    "branch": info.branch,
-                    "base_branch": self.base_branch,
-                    "error": result.stderr,
-                },
-            )
-            self._run_git(["merge", "--abort"])
-            if stashed:
-                # Restore the caller's working-tree changes after the aborted merge.
-                self._run_git(["stash", "pop"])
-            return False
-
-        # Merge succeeded: the worktree branch's content (incl. .gitignore) is
-        # now in the tree, so the stashed pre-merge edits are superseded — drop
-        # them rather than pop (a pop would re-conflict on the same files).
-        if stashed:
-            self._run_git(["stash", "drop"])
+            # Only our own merge: none was pending before (_merge_refusal).
+            if (
+                self._run_git(["rev-parse", "-q", "--verify", "MERGE_HEAD"]).returncode
+                == 0
+            ):
+                self._run_git(["merge", "--abort"])
+            return failed("Merge failed", result)
 
         if no_commit:
             # Unstage any files that are gitignored in the main branch
             # These get staged during merge because they exist in the worktree branch
-            self._unstage_gitignored_files()
+            # Only what a pending merge staged: without one, it is the user's.
+            if (
+                self._run_git(["rev-parse", "-q", "--verify", "MERGE_HEAD"]).returncode
+                == 0
+            ):
+                self._unstage_gitignored_files()
             print(
                 f"Changes from {info.branch} are now staged in your working directory."
             )
