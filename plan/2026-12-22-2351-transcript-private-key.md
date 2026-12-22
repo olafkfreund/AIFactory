@@ -87,11 +87,19 @@ Revert the pull request: files and pins return together, and so does the weaker 
   run time, and `.gitleaksignore` (not in `files:`) names that one finding in the earlier commit, as the
   repository did for #2151. History was not rewritten.
 
-- Diff review round (2026-12-22): in the `describe_tool_input` JSON fallback, a key with no footer also
-  redacted the sibling fields after it. `_mask` now scrubs each string value before serializing; the final
-  scrub stays. New test `test_a_cut_key_in_the_json_fallback_keeps_the_other_fields` failed before the
-  change (1 failed, 19 passed in `apps/backend/task_logger`) and passes after it (20 passed). The same
-  round's rule-order note on `redact()` stays with olafkfreund/Factory#4039, as the shared plan records.
+- Review triage, diff review round 1 (2026-12-22; recorded here because this section is outside the approval
+  digest): in the `describe_tool_input` JSON fallback, a key with no footer also redacted the sibling fields
+  after it, so `138c918c` made `_mask` scrub each string value before serializing. The same round's rule-order
+  note on `redact()` stays with olafkfreund/Factory#4039, as the shared plan records.
+- Review triage, diff review round 2 (2026-12-22): B1 confirmed. That per-value scrub removed a key's header
+  before the final scrub saw the serialized JSON, so a body held in later array elements or fields stayed, which
+  is weaker than `dev` (breaks O4). Fixed by reverting the per-string branch. C2 (`.gitleaksignore` is not in
+  `files:`) is accepted, not blocking; see above.
+- Accepted over-redaction: in the JSON fallback a key with no footer hides the fields after it in this short
+  log description. Chosen as the fail-closed option.
+- `test_a_cut_key_in_the_json_fallback_keeps_the_other_fields` is replaced by
+  `test_a_key_split_across_json_fields_leaves_no_body` (array elements, two fields, no footer). It failed before
+  the revert (1 failed, 19 passed in `apps/backend/task_logger`) and passes after it (20 passed).
 
 ## Evidence
 

@@ -110,7 +110,12 @@ def test_a_token_next_to_a_key_cannot_unmask_it():
     assert "fakebody" not in describe_tool_input({"command": text})
 
 
-def test_a_cut_key_in_the_json_fallback_keeps_the_other_fields():
-    cut = "-----BEGIN " + "RSA PRIVATE KEY-----\nfakebody"
-    out = describe_tool_input({"content": cut, "status": "ok", "n": 1})
-    assert out == '{"content":"***REDACTED***","status":"ok","n":1}'
+def test_a_key_split_across_json_fields_leaves_no_body():
+    begin = "-----BEGIN " + "RSA PRIVATE KEY-----"
+    end = "-----END " + "RSA PRIVATE KEY-----"
+    for inp in (
+        {"lines": [begin, "fakebody1", "fakebody2", end]},
+        {"a": f"{begin}\nfakebody1", "b": f"fakebody2\n{end}"},
+        {"a": begin, "b": "fakebody1"},  # no footer: the later fields go too
+    ):
+        assert "fakebody" not in describe_tool_input(inp)
