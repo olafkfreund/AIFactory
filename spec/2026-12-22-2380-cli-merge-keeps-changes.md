@@ -46,8 +46,9 @@ Plain refusal is enough for `merge_worktree` except for the items below.
 2. Refuse before anything when `MERGE_HEAD` exists. After a failed merge run
    `git merge --abort` only if `MERGE_HEAD` now exists, so only our own merge
    is undone. Merge with `--no-autostash`.
-3. After the checkout, refuse when a locally deleted path is one the task
-   changes. Git handles every other overlap itself.
+3. Before the checkout, refuse when a locally deleted path is one the branch
+   switch or the task changes: git restores it silently. Git handles every
+   other overlap itself.
 4. On failure print git's own message, which lists the files, plus "commit or
    move these files, then run the merge again".
 5. Unstage ignored and `.aifactory` files only when a merge is pending
@@ -55,9 +56,10 @@ Plain refusal is enough for `merge_worktree` except for the items below.
    every staged file came from the merge.
 6. AI conflict resolution: a helper refuses when a merge is in progress or
    `git status --porcelain --untracked-files=all --ignored` reports any of the
-   paths it may write. It runs for all paths before anything is written (then
+   paths it may write, or a path is or lies under a symlink. It runs for all paths before anything is written (then
    `--merge` fails with no fallback) and again for each path just before its
-   write (then that file is listed as unresolved).
+   write (then that file is listed as unresolved). Staging uses literal
+   pathspecs.
 7. Parallel waves: before a wave, commit `.gitignore` in the build tree when
    its only difference from `HEAD` is the factory's own appended block.
 
@@ -101,7 +103,7 @@ a different base branch, the checkout stays on that branch, as today.
 ## Verification
 
 Each test compares the whole checkout before and after: files, modes, index
-entries, stash ids, branch.
+entries, stash ids, branch, pending merge.
 
 - O1: the matrix above through `merge_worktree` and `merge_existing_build`.
 - O2: overlap, staged, deleted and merge-in-progress cases return failure and

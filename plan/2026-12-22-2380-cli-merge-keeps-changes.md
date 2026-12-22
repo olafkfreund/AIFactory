@@ -33,10 +33,11 @@ branch (no rebase, no force push).
 - Never stash. Never delete `.aifactory-security.json` or `.aifactory-status`.
 - `merge_worktree`: refuse when `MERGE_HEAD` exists; `git merge
   --no-autostash`; `merge --abort` only when `MERGE_HEAD` exists afterwards.
-- After checkout refuse when `git diff --no-ext-diff --no-textconv
-  --no-renames --name-only -z --diff-filter=D HEAD` and the same diff (no
-  filter) of `HEAD...<task>` share a path. A failed git read refuses.
-- Failure output: git's stderr, then "commit or move these files, then run the
+- Before checkout refuse when a locally deleted path (`git diff --no-ext-diff
+  --no-textconv --no-renames --name-only -z --diff-filter=D HEAD`) is in
+  `HEAD` against the base branch, or in `<base>...<task>` (same flags). A
+  branch switch restores a deleted file. A failed git read refuses.
+- Failure output: git's stdout and stderr (conflicts are on stdout), then "commit or move these files, then run the
   merge again". `delete_after` acts only after a merge, as now.
 - `_unstage_gitignored_files` runs only when `MERGE_HEAD` exists.
 - AI path: helper `_local_changes(project_dir, paths)` in `merge.py`: a pending
@@ -45,7 +46,10 @@ branch (no rebase, no force push).
   Check all target paths (mapped changed and conflicting files) before the
   first write: return failure, and `merge_existing_build` returns `False`
   without falling back to `git merge`. Check each path again right before its
-  write or unlink: a hit becomes a remaining conflict.
+  write or unlink: a hit becomes a remaining conflict. A target that is a
+  symlink, or under one, counts as changed (`write_text` follows links).
+- Every git call that takes these paths (`add`, `reset`, `status`) uses
+  `--literal-pathspecs` and `--`.
 - Parallel: `commit_artifact_gitignore(path)` in `worktree.py` commits only
   `.gitignore`, only when the index is clean and the working content equals
   `HEAD`'s plus the block starting `_GITIGNORE_HEADER`. Called once before the
@@ -68,14 +72,15 @@ branch (no rebase, no force push).
 Write each step's tests first in `tests/test_cli_merge_keeps_changes.py`, run
 them, record the failure, then change code. One `snapshot(repo)`: every file
 outside `.git`, `.aifactory` and `.worktrees` (ignored too) with bytes and
-mode, `git ls-files -s`, stash ids, current branch. Each test asserts that only
+mode, `git ls-files -s`, stash ids, current branch, `MERGE_HEAD`. Each test asserts that only
 the paths the merge brought differ.
 
 1. `core/worktree.py` `_do_merge_locked` (1219-1323) and
    `_unstage_gitignored_files` (611): the merge decisions above. Tests: each
    dirty state of the spec table, unrelated and overlapping, commit and
    `no_commit`; conflict; failed checkout; merge in progress (resolved and
-   not); `merge.autostash=true`; `KeyboardInterrupt` at checkout and merge;
+   not); a locally deleted file with another version on the base branch stays
+   absent; a conflict's output names the file; `merge.autostash=true`; `KeyboardInterrupt` at checkout and merge;
    `delete_after`. Change `tests/test_worktree_merge_dirty.py`: the dirty
    `.gitignore` is now refused and kept.
    → verify by `pytest tests/test_cli_merge_keeps_changes.py tests/test_worktree_merge_dirty.py`
@@ -85,7 +90,9 @@ the paths the merge brought differ.
    `merge_existing_build` (276-299): helper, up-front and per-write checks.
    Tests with `_run_parallel_merges` stubbed: diverged branches with an edit at
    a conflicting path, a changed path and an untracked new path; unrelated dirt
-   succeeds; an edit made inside the stub survives.
+   succeeds; an edit made inside the stub survives; a symlink target and its
+   locally edited referent are unchanged; a path named `*.txt` stages no other
+   file.
    → verify by the same new test file
    Deps: none. Traps: writes and `add` happen at several sites; cover all,
    deletions too. Skills: none
@@ -124,4 +131,9 @@ None yet.
 
 ## Review triage
 
-Pending.
+- codex r1: 5 findings
+- codex r1 F1 [blocker] deletion check ran after checkout => fixed (check moved before checkout; confirmed in a temporary repository)
+- codex r1 F2 [blocker] AI write follows symlinks => fixed (symlinked targets count as changed)
+- codex r1 F3 [blocker] staging interpreted pathspecs => fixed (literal pathspecs)
+- codex r1 F4 conflict names are on stdout => fixed (print both streams)
+- codex r1 F5 snapshot missed `MERGE_HEAD` => fixed (added to snapshot)
