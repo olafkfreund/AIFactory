@@ -387,3 +387,27 @@ def test_agent_sync_still_mirrors_allowlisted_build_files(tmp_path, name):
     _run_sync(project_path, spec_id)
 
     assert (main_spec / name).read_text() == '{"from": "build"}'
+
+
+def test_review_detail_is_stored_with_the_reason_and_dropped_with_it(tmp_path):
+    from server.services import task_control
+
+    d = tmp_path / "spec"
+    task_control.write_control(
+        d, status="human_review", review_reason="review_stalled", review_detail="why"
+    )
+    assert task_control.read_control(d)["reviewDetail"] == "why"
+
+    # A status-only write keeps both.
+    task_control.write_control(d, status="in_progress")
+    kept = task_control.read_control(d)
+    assert (kept["reviewReason"], kept["reviewDetail"]) == ("review_stalled", "why")
+
+    # Another reason, or a clear (even with a detail), removes the old detail.
+    task_control.write_control(d, review_reason="completed")
+    assert "reviewDetail" not in task_control.read_control(d)
+    task_control.write_control(d, review_reason="review_stalled", review_detail="why")
+    task_control.write_control(d, clear_review_reason=True, review_detail="ignored")
+    state = task_control.read_control(d)
+    assert "reviewReason" not in state
+    assert "reviewDetail" not in state

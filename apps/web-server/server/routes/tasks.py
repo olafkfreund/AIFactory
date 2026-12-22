@@ -53,6 +53,7 @@ from .pr import CreatePRFromTaskOptions, create_pr_from_task  # noqa: F401
 from .pr import router as pr_router
 from .project_authz import (
     accessible_project_ids,
+    guarded_by,
     require_project_role,
     require_task_access,
 )
@@ -126,6 +127,7 @@ from .task_service import (  # noqa: F401
 
 
 @router.get("", response_model=TaskList)
+@guarded_by(accessible_project_ids, require_project_role)
 async def list_tasks(
     project_id: str | None = Query(None, description="Filter by project ID"),
     status: TaskStatus | None = Query(None, description="Filter by status"),
@@ -247,6 +249,7 @@ _DB_DEP = Depends(get_db)
 
 
 @router.post("", response_model=Task, status_code=status.HTTP_201_CREATED)
+@guarded_by(require_project_role)
 async def create_task(
     task: TaskCreate,
     request: Request = None,  # noqa: RUF013 — FastAPI injects; None lets direct callers omit
