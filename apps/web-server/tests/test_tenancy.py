@@ -168,8 +168,8 @@ def _list_projects(data, headers):
     with (
         patch.object(projects_mod, "aload_projects", new=AsyncMock(return_value=data)),
         patch(
-            "server.routes.projects.accessible_project_ids",
-            new=AsyncMock(return_value=set(data)),
+            "server.routes.projects.visible_project_roles",
+            new=AsyncMock(return_value=dict.fromkeys(data, "owner")),
         ),
     ):
         return asyncio.run(projects_mod.list_projects(request=_Req(headers), db=None))
