@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 2380
 spec: spec/2026-12-22-2380-cli-merge-keeps-changes.md
 tiers:
