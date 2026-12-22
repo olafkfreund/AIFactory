@@ -128,7 +128,7 @@ def get_default_project_location() -> dict[str, str | None]:
 # Registered before the ``/{projectId}/...`` sub-routers so a project whose slug
 # equals one of their path segments (``github``, ``files``) cannot be shadowed.
 @router.get("/by-slug/{slug}")
-@guarded_by(accessible_project_ids, authorize_project_for_user)
+@guarded_by(visible_project_roles, authorize_project_for_user)
 async def get_project_by_slug(
     slug: str,
     request: Request,

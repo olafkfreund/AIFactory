@@ -336,7 +336,7 @@ Baseline on `dev` (34e19b4b), run by the designer on 2026-12-05 with the main cl
    Traps: do not weaken a dev guard to make the walker pass; declare it instead.
 
 7. Diff review round 3, folded in:
-   - (a) A guard registry entry names the path parameters its guard authorizes: project guards name `project_id` (and `slug` where used); task guards name `task_id` and `spec_id`. The walker credits a dependency guard on a route only when the route's path has one of the parameters that guard authorizes. Otherwise the route needs `@guarded_by` or an allowlist entry. Add negative tests: a project guard as a dependency on a route whose only path parameter is `task_id` is not credited, and a task guard on a `project_id` route is not credited.
+   - (a) A guard registry entry names the path parameters its guard authorizes: project guards name `project_id` (and `slug` where used); task guards name `task_id` and `spec_id`. The walker credits a dependency guard on a route only when the route's path has one of the parameters that guard authorizes. Otherwise the route needs `@guarded_by` or an allowlist entry. Add negative tests: a project guard as a dependency on a route whose only path parameter is `task_id` is not credited, and a task guard on a `project_id` route is not credited. Diff review round 4 (F1) tightens this: when the path has `project_id`, `projectId` or `task_id`, the guard must authorize one of those; a guard for another parameter of the same path (the `run_id` run token) is not credited. Negative test on a mixed-parameter route.
    - (b) Each public allowlist entry for an OAuth or email callback route states, in its reason, how the request is bound to the caller (the state parameter and the function that checks it). A test asserts that every callback allowlist reason names that function.
    - (c) Record red and green runs for (a) and (b) under `## Evidence`, plus the walker's intermediate route-gate counts before and after.
    - (d) Query and body parameters (amendment 2026-12-12, after step 7 left 14 routes unguarded).
@@ -433,6 +433,8 @@ pull request conflicted and so could not run CI. AIFactory#2339 added
 `visible_project_roles`, which `list_projects` now reads in place of
 `accessible_project_ids`. It is registered with `@project_guard` and
 `list_projects` declares it: one guard more than the list in steps 1 and 3.
+`get_project_by_slug` reaches it too, through `_visible_projects`, so it declares
+`visible_project_roles` in place of the `accessible_project_ids` in step 4's table.
 
 ## Evidence
 
@@ -457,7 +459,13 @@ pull request conflicted and so could not run CI. AIFactory#2339 added
 - 8: full `apps/web-server/tests`: 1958 passed, 1 failed; full `tests -m "not slow"`: 8790 passed, 2 failed, 60 skipped. `test_e2e_workflows.py::...::test_project_onboarding_workflow` and `test_worktree_cleanup.py::test_failed_removal_is_returned_and_logged` pass when run alone (on this branch and on dev). `rmux/test_wrapper.py::...::test_never_returns_slash_tmp` fails on dev too here, because the temporary HOME is under `/tmp`.
 - 8, after the second dev merge (two files conflicted: `project_authz.py` and the route-table test): route-table suite 91 passed; the eight guard removals repeated, all eight tests failed; ruff, format and the ruff ratchet clean; five root suites for MCP stdio and project containment 95 passed; full `apps/web-server/tests` 1961 passed, 1 failed (the same onboarding test, which passes alone).
 - 8, CI on 6d8ac70c: the mypy ratchet failed on the route-table test (1 → 4 errors, in test code from earlier steps: one return type, three decorators from the `server` package that mypy sees as untyped). The return is narrowed and the decorators applied as calls; `cq_ratchet.py --tool mypy --config standards/mypy.ini` then reports 0 regressed, route-table suite 91 passed. `refresh-and-validate` (not a required check) also failed: `docs/dependencies.md` is stale for the authlib pin already on `dev` (AIFactory#2360), not from this change.
+- Round 4 fixes, after `origin/dev` was merged once more (86cb60a0, no conflict). F1 red: the new mixed-parameter case of `test_dependency_must_authorize_route_parameter` failed before the walker change (1 failed, 3 passed); after it the route-table suite is 92 passed. Ruff check and format clean on 25 changed Python files; ruff and mypy ratchets as CI runs them: 1 improved, 24 unchanged, 0 regressed. Full `apps/web-server/tests`: 1981 passed, 1 failed; the failure (`test_project_onboarding_workflow`, unbound database session) also happens on clean `origin/dev` at 86cb60a0 when run alone.
 
 ## Review triage
 
-None yet.
+Diff review, Codex round 1 plus a manager-side check (2026-12-22): NOT READY.
+
+- F1 (codex, P2) confirmed: a dependency guard for any path parameter satisfied a project or task route. Fixed (step 7(a)); no current route was affected.
+- F2 (codex, P3) confirmed: three memory routes with fixed replies were allowlisted as deployment settings. Moved to the "not implemented" group.
+- F3 (manager-side check, P3) confirmed: `get_project_by_slug` declared a guard it no longer reaches. It now names `visible_project_roles`.
+- Seen while fixing F2, not changed (outside the three routes named): these entries of the deployment-settings group also answer with a fixed or request-echoing body: `GET /api/memory/databases`, `GET /api/memory/infrastructure`, `POST /api/settings/claude-profiles/{profile_id}/complete-oauth`, `GET /api/settings/source-env`, `GET /api/settings/source-token-check`, `POST /api/ollama/install`, `POST /api/mcp/test-connection`. They name no project either way; only the stated reason is imprecise.

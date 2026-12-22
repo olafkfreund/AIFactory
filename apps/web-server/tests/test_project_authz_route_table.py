@@ -145,6 +145,9 @@ _NON_PROJECT_GROUPS: dict[str, tuple[tuple[str, str], ...]] = {
         ("GET", "/api/logs/{log_type}/raw"),
     ),
     "not implemented: returns a fixed body and reads nothing": (
+        ("POST", "/api/memory/test-connection"),
+        ("POST", "/api/memory/test-graphiti"),
+        ("POST", "/api/memory/validate-api-key"),
         ("GET", "/api/terminals/session-dates"),
         ("GET", "/api/terminals/sessions/{date}"),
         ("POST", "/api/terminals/restore"),
@@ -184,9 +187,6 @@ _NON_PROJECT_GROUPS: dict[str, tuple[tuple[str, str], ...]] = {
         ("PATCH", "/api/settings/source-env"),
         ("POST", "/api/mcp/health"),
         ("POST", "/api/mcp/test-connection"),
-        ("POST", "/api/memory/test-connection"),
-        ("POST", "/api/memory/test-graphiti"),
-        ("POST", "/api/memory/validate-api-key"),
         ("POST", "/api/ollama/install"),
         ("POST", "/api/ollama/pull"),
         ("POST", "/api/settings/api-key"),
@@ -258,12 +258,15 @@ _PROJECT_PARAMS = ("{project_id}", "{projectId}", "{task_id}")
 
 def _dependency_guard(route: APIRoute | APIWebSocketRoute) -> bool:
     path_params = route.param_convertors.keys()
+    # A route that names a project or task needs a guard for one of those;
+    # a guard for any other parameter (a run token, say) does not count.
+    required = path_params & {"project_id", "projectId", "task_id"} or path_params
 
     def walk(dependant: Dependant) -> bool:
         for dep in dependant.dependencies:
             authorized = project_authz.dependency_guard_params(dep.call)
             if path_params:
-                if authorized & path_params:
+                if authorized & required:
                     return True
             elif any(
                 field.alias in authorized
@@ -379,6 +382,8 @@ def test_declared_and_dependency_guards_are_guarded() -> None:
         ("/tasks/{task_id}", project_authz.require_project_access()),
         ("/projects/{project_id}", project_authz.require_task_access()),
         ("/unscoped", project_authz.require_project_access()),
+        # A guard for another parameter does not check the project (run token).
+        ("/projects/{project_id}/x/{run_id}", investigations._pod_auth),
     ],
 )
 def test_dependency_must_authorize_route_parameter(path, guard) -> None:
