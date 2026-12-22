@@ -87,3 +87,4 @@ Revert the commit.
 - codex-diff r1: 2 findings
 - codex-diff r1 F1 [blocker] parse5 8 breaks rehype-raw on raw HTML across blank lines => fixed (docs/package.json)
 - codex-diff r1 F2 engines allows Node versions without require(esm) => fixed (docs/package.json)
+- codex-diff r2: 0 findings
