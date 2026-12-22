@@ -404,7 +404,7 @@ async def proxy_list_tasks(
 
 
 @router.get("/tasks/running")
-@guarded_by(accessible_org_ids)
+@guarded_by(accessible_org_ids, accessible_project_ids)
 async def proxy_get_running_tasks(
     request: FastAPIRequest,
     db: Annotated[AsyncSession, Depends(get_db)],

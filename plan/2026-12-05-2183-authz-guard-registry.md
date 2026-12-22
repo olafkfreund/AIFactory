@@ -189,7 +189,7 @@ Baseline on `dev` (34e19b4b), run by the designer on 2026-12-05 with the main cl
    | `GET /api/mcp-stdio/projects` | `proxy_list_projects` L305 | `accessible_project_ids` |
    | `GET /api/mcp-stdio/questions/pending` | `proxy_questions_pending` L322 | `accessible_project_ids` |
    | `GET /api/mcp-stdio/tasks` | `proxy_list_tasks` L372 | `accessible_project_ids`, `require_project_role` |
-   | `GET /api/mcp-stdio/tasks/running` | `proxy_get_running_tasks` L395 | `accessible_org_ids` |
+   | `GET /api/mcp-stdio/tasks/running` | `proxy_get_running_tasks` L395 | `accessible_org_ids`, `accessible_project_ids` |
    | `POST /api/mcp-stdio/projects` | `proxy_add_project` L477 | none by name: follow the helper the body calls |
 
    `server/rmux/bridge.py`
@@ -460,6 +460,7 @@ pull request conflicted and so could not run CI. AIFactory#2339 added
 - 8, after the second dev merge (two files conflicted: `project_authz.py` and the route-table test): route-table suite 91 passed; the eight guard removals repeated, all eight tests failed; ruff, format and the ruff ratchet clean; five root suites for MCP stdio and project containment 95 passed; full `apps/web-server/tests` 1961 passed, 1 failed (the same onboarding test, which passes alone).
 - 8, CI on 6d8ac70c: the mypy ratchet failed on the route-table test (1 → 4 errors, in test code from earlier steps: one return type, three decorators from the `server` package that mypy sees as untyped). The return is narrowed and the decorators applied as calls; `cq_ratchet.py --tool mypy --config standards/mypy.ini` then reports 0 regressed, route-table suite 91 passed. `refresh-and-validate` (not a required check) also failed: `docs/dependencies.md` is stale for the authlib pin already on `dev` (AIFactory#2360), not from this change.
 - Round 4 fixes, after `origin/dev` was merged once more (86cb60a0, no conflict). F1 red: the new mixed-parameter case of `test_dependency_must_authorize_route_parameter` failed before the walker change (1 failed, 3 passed); after it the route-table suite is 92 passed. Ruff check and format clean on 25 changed Python files; ruff and mypy ratchets as CI runs them: 1 improved, 24 unchanged, 0 regressed. Full `apps/web-server/tests`: 1981 passed, 1 failed; the failure (`test_project_onboarding_workflow`, unbound database session) also happens on clean `origin/dev` at 86cb60a0 when run alone.
+- Round 5 fix (review F1), after `origin/dev` was merged once more (23c3603c, no conflict): the running-tasks proxy declares both guards it can call. Web-server suite (`-n 8 -o asyncio_mode=auto`, temporary HOME): 1980 passed, 2 failed. `test_project_onboarding_workflow` fails alone too (the known one above); `test_project_settings_store.py::test_reappearing_file_is_ignored_and_logs_keys_only` passes when run alone. Ruff check and format clean on 25 changed Python files; ruff and mypy ratchets: 1 improved, 24 unchanged, 0 regressed. Root `tests -m "not slow"` in eight parallel processes: 8806 passed, 12 failed; 11 of the 12 pass when run on their own, and `rmux/test_wrapper.py::test_never_returns_slash_tmp` fails because the temporary HOME is under `/tmp`.
 
 ## Review triage
 
@@ -469,3 +470,9 @@ Diff review, Codex round 1 plus a manager-side check (2026-12-22): NOT READY.
 - F2 (codex, P3) confirmed: three memory routes with fixed replies were allowlisted as deployment settings. Moved to the "not implemented" group.
 - F3 (manager-side check, P3) confirmed: `get_project_by_slug` declared a guard it no longer reaches. It now names `visible_project_roles`.
 - Seen while fixing F2, not changed (outside the three routes named): these entries of the deployment-settings group also answer with a fixed or request-echoing body: `GET /api/memory/databases`, `GET /api/memory/infrastructure`, `POST /api/settings/claude-profiles/{profile_id}/complete-oauth`, `GET /api/settings/source-env`, `GET /api/settings/source-token-check`, `POST /api/ollama/install`, `POST /api/mcp/test-connection`. They name no project either way; only the stated reason is imprecise.
+
+Diff review, Codex round 2 (2026-12-22): NOT READY, 3 findings. F1 confirmed, to fix. F2 and F3 true but not exposed, deferred.
+
+- F1 (P3 after reading the code; Codex said P2) confirmed and fixed: `proxy_get_running_tasks` declared one of the two guards its branches call (step 4). The filtering itself was correct.
+- F2 (codex, P2) deferred hardening: a future subclass of a registered checker that overrides the check without registering would still be credited. The one unregistered subclass today calls the parent check, and crediting subclasses is by design.
+- F3 (codex, P2) deferred hardening: a route with both a project and a task parameter would be satisfied by a guard for either one. The built app has no such route; step 7(a) asks for one matching guard.
