@@ -210,3 +210,10 @@ Temporary repositories and HOME.
 - diff review F2 new file under a file was silently missing => fixed (older than this change)
 - diff review F3 `.gitignore` mode change committed with the block => fixed
 - diff review F4 minimum git version (not reproduced) => follow-up
+- second diff review F1 [blocker] a tracked name that is not UTF-8 makes the AI
+  path refuse every target => fixed (`ls-files` output decoded with
+  `surrogateescape`; its test failed before the fix)
+- second diff review follow-ups, not changed: scope the `ls-files` in
+  `_local_changes` to the path; skip the merge preview when nothing is deleted
+  or flagged, or name the minimum git version; assert the index and `MERGE_HEAD`
+  in the success helper; copy binary files on the AI path

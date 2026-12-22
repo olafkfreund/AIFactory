@@ -742,6 +742,8 @@ def _local_changes(project_dir: Path, paths: list[str]) -> list[str]:
             cwd=project_dir,
             capture_output=True,
             text=True,
+            # -z prints raw bytes; a name that is not UTF-8 must not raise.
+            errors="surrogateescape",
             env=child_env(),
             check=False,
         )

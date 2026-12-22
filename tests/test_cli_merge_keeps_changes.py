@@ -465,6 +465,15 @@ def test_ai_path_keeps_unrelated_work(tmp_path, monkeypatch):
     assert "scratch.txt" not in _git(repo, "diff", "--cached", "--name-only")
 
 
+def test_ai_path_merges_beside_a_name_that_is_not_utf8(tmp_path, monkeypatch):
+    """git -z prints raw bytes; one such name must not block every other path."""
+    repo = _diverged(tmp_path, **{os.fsdecode(b"caf\xe9.txt"): "latin-1\n"})
+    _stub_ai(monkeypatch)
+    assert _merge(repo, "existing") is True
+    assert (repo / "new.txt").read_text() == "new\n"
+    assert (repo / "app.txt").read_text() == "merged\n"
+
+
 @pytest.mark.parametrize("name", ["app.txt", "other.txt"])
 def test_ai_path_keeps_an_edit_made_while_it_runs(tmp_path, monkeypatch, capsys, name):
     repo = _diverged(tmp_path)
