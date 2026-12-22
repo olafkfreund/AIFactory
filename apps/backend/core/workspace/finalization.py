@@ -203,9 +203,8 @@ def handle_workspace_choice(
             print_status("Your feature has been added to your project.", "success")
         else:
             print()
-            print_status("There was a conflict merging the changes.", "error")
+            print_status("The build was not merged. See the message above.", "error")
             print(muted("Your build is still saved in the separate workspace."))
-            print(muted("You may need to merge manually or ask for help."))
 
     elif choice == WorkspaceChoice.REVIEW:
         show_changed_files(manager, spec_name)

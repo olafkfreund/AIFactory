@@ -134,11 +134,42 @@ Revert the merge commit. No data or schema change.
 
 ## Deviations
 
-None yet.
+All take the choice that keeps the user's file; found by prototype (git 2.54.0).
+
+- Refusal path set also holds what the merge writes (`git merge-tree
+  --write-tree`, diffed against the base). With a rename on the base side,
+  `<base>...<task>` names only the old path: a local deletion of the new one
+  was restored, and an assume-unchanged edit lost.
+- An assume-unchanged file that differs from the index is refused wherever it
+  is, not only on touched paths: when a merge fails, git restores what it
+  saved and resets such an edit. Unchanged flagged files still do not block.
+- `git merge --commit` for a committed merge: with
+  `branch.<name>.mergeoptions=--no-commit` the merge stayed uncommitted while
+  `delete_after` removed the task branch.
+- Manager addition: a refusal that names `.gitignore` says committing it is
+  enough to continue. If both sides added lines at the same place, the next run
+  reports an ordinary conflict.
+- Manager addition: the smart path's no-conflict branch did report success
+  without merging when evolution data existed for a changed file (reproduced
+  with seeded baselines; no production caller of `capture_baselines` was found).
+  The preview now says it wrote nothing (`preview_only`), so git merges.
+- The CLI crashed (`TypeError`) printing the AI path's unresolved entries, which
+  the new late refusal uses; `merge.py` now prints them itself. The same crash
+  in the semantic-conflict branch is left: it merges nothing and is older.
+- The staged-change check lists names instead of using `--quiet`; unstaging uses
+  literal pathspecs.
+- Follow-up, not fixed: the AI path drops a rename made by the task and still
+  reports success (reproduced; older than this change).
 
 ## Evidence
 
-None yet.
+Temporary repositories and HOME.
+
+- `tests/test_cli_merge_keeps_changes.py` before the change: most cases failed,
+  including every overlap, merge-in-progress, AI and parallel case.
+- After the change: the new file and the plan's listed suites, plus the
+  merge-driver, diff-flag and module-shadowing gates, pass.
+- ruff format, the ruff and mypy ratchets: pass.
 
 ## Review triage
 
