@@ -203,7 +203,7 @@ None yet.
 - codex r1 F6 `git status` can rewrite the index => fixed (17bc94c2)
 - codex r1 F7 the pause suffix contradicts the entry tests; no midway two-file test => fixed (17bc94c2)
 - codex r2: 4 findings
-- codex r2 F1 [blocker] a write through an open handle is lost when the moved file is unlinked => fixed (R2SHA: the file is moved under `.aifactory/replaced/` and never deleted)
-- codex r2 F2 [blocker] a death after the move leaves the path empty; without hard links the original cannot be put back => rejected: the empty path is the chosen trade-off (spec choice 7, intent question 7, owner decides), the original is kept and logged; fixed part (R2SHA): put-back falls back to rename, death between move and link is tested
-- codex r2 F3 tracked obstructions with work under them are missed => fixed (R2SHA)
-- codex r2 F4 the recovery command truncates the live file; spec and plan disagree on the pause suffix => fixed (R2SHA)
+- codex r2 F1 [blocker] a write through an open handle is lost when the moved file is unlinked => fixed (061bd677: the file is moved under `.aifactory/replaced/` and never deleted)
+- codex r2 F2 [blocker] a death after the move leaves the path empty; without hard links the original cannot be put back => rejected: the empty path is the chosen trade-off (spec choice 7, intent question 7, owner decides), the original is kept and logged; fixed part (061bd677): put-back falls back to rename, death between move and link is tested
+- codex r2 F3 tracked obstructions with work under them are missed => fixed (061bd677)
+- codex r2 F4 the recovery command truncates the live file; spec and plan disagree on the pause suffix => fixed (061bd677)
