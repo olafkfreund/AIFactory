@@ -1,0 +1,171 @@
+---
+status: draft
+issue: 2374
+spec: spec/2026-12-22-2374-resolve-uncommitted-keeps-changes.md
+tiers:
+  1: "heavy — data-loss fix on the project checkout"
+  2: "heavy — decides which user files may be overwritten"
+  3: "heavy — race with concurrent edits and the only recovery copy"
+  4: "standard — response shape, with a regression check"
+  5: "light — docstring and the generated API file"
+reviewers:
+  - codex  # plan review: second provider on a data-loss design
+  - codex  # diff review; use another provider if Codex implements
+files:
+  - intent/2026-12-22-2374-resolve-uncommitted-keeps-changes.md
+  - spec/2026-12-22-2374-resolve-uncommitted-keeps-changes.md
+  - plan/2026-12-22-2374-resolve-uncommitted-keeps-changes.md
+  - apps/web-server/server/routes/worktree_merge.py
+  - apps/web-server/tests/test_resolve_uncommitted_keeps_changes.py
+  - apps/web-server/tests/test_merge_paused_guard.py
+  - apps/web-server/openapi.yaml
+dependencies: []
+---
+
+# Plan: resolve-uncommitted keeps the work it did not merge (#2374)
+
+## Decisions
+
+Route: `resolve_uncommitted_conflicts` in
+`apps/web-server/server/routes/worktree_merge.py` (line 1081 at 41054b2a).
+Base: PR #2375; after it merges, rebase on `dev`.
+
+- Never stash, drop, or write the index. The working file is the local side.
+- Change list: `git status --porcelain=v1 -z --untracked-files=all`; task list:
+  `git diff --no-ext-diff --no-textconv --name-only -z --no-renames
+  base...branch`; both `check=True`, keeping the `pins`; failure is
+  `success: false`. A rename entry counts under both names.
+- Refuse per file, untouched: unmerged, renamed/copied, missing locally, not a
+  regular file, symlinked parent directory, absent on the task branch, not
+  UTF-8 (local, task or base), AI failure, AI result empty while local and
+  task are not, bytes changed since they were read.
+- Before the first write: one tree of the exact original bytes (executable bit
+  kept) under `refs/aifactory/backup/<task_id>/<uuid4 hex>` via `hash-object -w
+  --no-filters`, temporary `GIT_INDEX_FILE` (`update-index --add --cacheinfo`),
+  `write-tree`, `update-ref`; all with `child_env`. If it fails, write nothing.
+  Log the ref. Never delete it automatically.
+- Write with a temporary file in the same directory, the original mode, and
+  `os.replace`; remove the temporary file on failure. No `await` between the
+  byte comparison and the replace.
+- Pause: `require_unpaused` on entry, after the branch lookup (before the ref),
+  after each AI call in a `finally`, and after the loop. A refusal before any
+  write ends `; your uncommitted changes are untouched`; after a write it ends
+  `; merged: <files>; originals in <ref>`.
+- Any refused or failed file: `success: false`, `error` names each file and
+  reason, the merged files and the ref. `data`: `resolved`, `failed`,
+  `backupRef`, `message`. All merged: `success: true` with the same `data`.
+- No frontend change (it shows `error` on 409). No MCP or CLI caller.
+- Out of scope: the list in the spec's "Other places", #2372, #2373, and the
+  merge step refusing the still-uncommitted merged files.
+
+## Done when
+
+| Outcome | Proven by | When |
+|---|---|---|
+| O1 files not merged, index and stash list are unchanged | steps 1 and 3 whole-checkout tests | pre-merge |
+| O2 unsafe files are left and named | step 2 tests | pre-merge |
+| O3 no success claim for anything not merged | steps 2 and 4 tests | pre-merge |
+| O4 replaced content restorable from a ref | step 3 tests | pre-merge |
+| O5 pause guards still refuse | `test_merge_paused_guard.py` | pre-merge |
+
+## Steps
+
+In every step write the tests first, run them, record the failure, then change
+code. New tests go in `tests/test_resolve_uncommitted_keeps_changes.py` under
+`apps/web-server`, with the temporary-repository helpers of
+`test_merge_paused_guard.py` and a stub for `get_conflict_service`. It has one
+`snapshot(repo)`: every file outside `.git` and `.aifactory` (ignored ones
+too) with bytes, mode and link target, plus `git ls-files -s` and `git stash
+list`. Every test asserts the snapshot is equal except for the paths in
+`resolved`.
+
+1. Never stash (`worktree_merge.py` 1248-1438). Tests: a checkout with an
+   unrelated edit, untracked file, staged addition, rename, deletion, chmod,
+   symlink, ignored file and an older stash, plus a staged-and-unstaged overlap
+   and an untracked overlap (the AI must receive its content); run for success,
+   AI failure, a raised error, `asyncio.CancelledError`, and another stash
+   pushed during the AI call. Then remove the stash code and read the working
+   file. In `test_merge_paused_guard.py`: rewrite
+   `..._late_pause_and_keeps_the_stash`,
+   `..._keeps_the_stash_when_paused_after_the_write` (hook `os.replace` or
+   `write_text`, whichever the step uses) and
+   `..._keeps_the_stash_on_an_unexpected_error` to assert the untouched or
+   merged file and an empty stash list; delete
+   `..._does_not_retry_the_stash_on_a_paused_task`, whose code is gone.
+   → verify by both test files
+   Deps: none
+   Traps: child git calls pass `env=child_env()`
+   Skills: none
+2. Per-file refusals and `-z` listing (same file, 1194-1246 and the loop).
+   Tests: deleted locally; deleted on the task branch; non-UTF-8 local; symlink
+   at the path (link and target unchanged); symlinked parent; `git mv` of the
+   overlap; unmerged entry; path with a space and a non-ASCII name (must be
+   merged); empty AI result; failing `git diff` answers 409.
+   → verify by the new test file
+   Deps: 1
+   Traps: `--no-renames` on the task diff, so both sides of a rename match
+   Skills: none
+3. Backup ref, compare before write, atomic replace. Tests: `git show
+   <ref>:<path>` equals the old bytes (CRLF kept) and survives `git gc
+   --prune=now`; an edit made during the AI call is kept and reported; a
+   failing `update-ref` writes nothing; a failing `os.replace` leaves the file
+   and no temporary file; an executable stays executable; a `.gitattributes`
+   clean filter that writes a marker does not run.
+   → verify by the new test file
+   Deps: 2
+   Traps: #1761, no filter or hook may run; a fixed git argv needs the same
+   `noqa` form as its neighbours
+   Skills: none
+4. Response. Tests: one merged and one failed answers 409 with both names and
+   the ref in `error`; all failed answers 409; all merged answers 200 with
+   `backupRef`; a late pause carries the suffixes above. Replace "kept in git
+   stash".
+   → verify by both test files
+   Deps: 3
+   Traps: `honest_status` turns `success: false` into 409
+   Skills: none
+5. Rewrite the docstrings of the route and of the sentence in
+   `resolve_git_merge_conflicts` that says this route uses a stash; regenerate
+   `apps/web-server/openapi.yaml` with `python scripts/generate-openapi-spec.py`
+   in the environment `techdocs.yml` uses.
+   → verify by `git diff --stat` showing only those descriptions
+   Deps: 4
+   Traps: do not commit other drift the generator produces
+   Skills: none
+
+## Tests
+
+From the repo root with a temporary `HOME`:
+
+```
+GRAPHITI_ENABLED=false APP_DISABLE_AUTH=true apps/backend/.venv/bin/pytest \
+  apps/web-server/tests/test_resolve_uncommitted_keeps_changes.py \
+  apps/web-server/tests/test_merge_paused_guard.py \
+  apps/web-server/tests/test_worktree_branch_as_truth.py -q -o asyncio_mode=auto
+GRAPHITI_ENABLED=false APP_DISABLE_AUTH=true apps/backend/.venv/bin/pytest \
+  apps/web-server/tests -q -n 6 -o asyncio_mode=auto
+pre-commit run --files <changed files>
+python scripts/cq_ratchet.py   # as cq-ratchet.yml runs it
+```
+
+All pass. The two existing files passed (94 tests) at 41054b2a.
+
+## Post-merge
+
+1. Open follow-up issues for the spec's "Other places" rows.
+
+## Rollback
+
+Revert the commits. Backup refs stay and are harmless.
+
+## Deviations
+
+None yet.
+
+## Evidence
+
+None yet.
+
+## Review triage
+
+None yet.
