@@ -40,7 +40,7 @@ dependencies:
 
 The shared plan is `olafkfreund/Factory` `plan/2026-12-22-4023-revendor-redact-gh-repo.md`. Read it with
 `git -C /mnt/code/Source-home/GitHub/Factory show origin/docs/revendor-4023-4029:plan/2026-12-22-4023-revendor-redact-gh-repo.md`
-(from `origin/main` once merged). It holds the decisions, the copy script, the exact tests and the traps. This file adds no second copy of them.
+(from `origin/main` once merged). Use only a copy whose frontmatter says `status: approved`. It holds the decisions, the copy script, the exact tests and the traps. This file adds no second copy of them.
 
 ## Done when
 
