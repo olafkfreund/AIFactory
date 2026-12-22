@@ -37,7 +37,10 @@ Resolve routes, same module:
   one that was there on arrival, because nothing records which task began it
   and branch names can move. `abort-merge` and a new call recover. The portal
   calls this route only when no merge is in progress;
-- it identifies its merge by `MERGE_HEAD`'s content, inode and mtime. After
+- it identifies its merge by `MERGE_HEAD`'s content, inode and mtime, at the
+  path `git rev-parse --git-path` gives (the checkout may be a linked
+  worktree). With no `MERGE_HEAD` after `git merge` it returns without
+  committing; today it would commit whatever else is staged. After
   every AI await, before the result is written, before each `git add` that
   follows no await, and before every `git commit`, the task must still be
   unpaused and that identity unchanged. A stale answer is neither written nor
@@ -91,11 +94,15 @@ Resolve routes, same module:
 ## Risks
 
 - A short window remains between the last check and the write made by `gh` or
-  `git`. Closing it needs a lock shared by every control writer; not done here.
+  `git` (including `gh` environment preparation, which mints a token only if
+  the cached one crosses its refresh floor just then), and between `git merge`
+  returning and the first stamp (only an outside process can act there). Closing it needs a lock shared by every control writer; not done here.
 - `read_control` treats an unreadable control file as not paused. Unchanged;
   create-pr behaves the same.
 - A merge left in progress (failed files, as today, or a late refusal) blocks
   other local merges into the checkout until `abort-merge`.
+- `abort-merge` and the merge preview read `.git/MERGE_HEAD` literally and miss
+  a merge in a linked-worktree project checkout; follow-up issue.
 - A caller that re-ran `resolve-conflicts` to resume a leftover merge now gets
   409 and has to `abort-merge` first; partial resolutions are redone.
 - A `git commit` made in the project checkout by something other than these
