@@ -54,7 +54,7 @@ from ..database import Organization, OrgMember, User
 from ..database.engine import get_db
 from ..utils.slug import slugify
 from .auth_routes import get_current_user
-from .project_authz import _team_grant
+from .project_authz import _team_grants
 
 logger = logging.getLogger(__name__)
 
@@ -1176,17 +1176,21 @@ async def read_grants(
     if membership is not None:
         user_id, org_role = membership
         org_admin = org_role in ("admin", "owner")
-        for project in await project_store.aregistry(org_id, include_archived=False):
-            if not tenant_matches(project["tenant_id"], key.tenant_id):
-                continue
-            role, _ = await _team_grant(
-                {"id": user_id, "org_id": org_id},
-                {"org_id": org_id, "team_id": project["team_id"]},
-                db,
-            )
-            if role is not None and _role_level(role) >= ROLE_LEVELS["viewer"]:
-                projects.append({"id": project["id"], "role": role})
-        projects.sort(key=lambda project: project["id"])
+        listed: dict[str, dict[str, object]] = {
+            project["id"]: {"org_id": org_id, "team_id": project["team_id"]}
+            for project in await project_store.aregistry(org_id, include_archived=False)
+            if tenant_matches(project["tenant_id"], key.tenant_id)
+        }
+        # One batched read for every project, not one per project (#2337).
+        grants = await _team_grants({"id": user_id, "org_id": org_id}, listed, db)
+        projects = sorted(
+            (
+                {"id": project_id, "role": role}
+                for project_id, (role, _) in grants.items()
+                if role is not None and _role_level(role) >= ROLE_LEVELS["viewer"]
+            ),
+            key=lambda project: project["id"],
+        )
 
     now = datetime.now(UTC).replace(tzinfo=None)
     await db.execute(
