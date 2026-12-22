@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from server.services.gh import run_gh_command
+from server.services.question_guards import require_unpaused
 from server.services.task_status import write_status
 from server.specpath import spec_dir_for
 
@@ -130,7 +131,7 @@ def _open_pr(project_path: Path, branch: str) -> tuple[int, str] | None:
 
 
 def merge_pull_request(
-    project_path: Path, branch: str, spec_dir: Path | None = None
+    project_path: Path, branch: str, spec_dir: Path
 ) -> tuple[bool, str]:
     """Merge the open PR for *branch*. Returns ``(merged, detail)``.
 
@@ -141,11 +142,15 @@ def merge_pull_request(
     ``(False, "")``     -- no PR for this branch; the caller may fall back.
 
     ``spec_dir`` is the canonical spec dir; its agent trailers become the squash body.
+    Raises 409 when a PR exists and the task is paused.
     """
     found = _open_pr(project_path, branch)
     if found is None:
         return False, ""
     number, state = found
+    body = trailer_block(spec_dir)
+    # After the lookup and the trailer read, so a pause written meanwhile counts.
+    require_unpaused(spec_dir)
 
     if state == "MERGED":
         return True, f"pull request #{number} was already merged"
@@ -153,7 +158,7 @@ def merge_pull_request(
         return False, f"pull request #{number} is closed; reopen it to merge"
 
     argv = ["pr", "merge", str(number), "--squash"]
-    if body := trailer_block(spec_dir):
+    if body:
         argv += ["--body", body]
     merged = run_gh_command(argv, cwd=str(project_path))
     if merged.get("success"):

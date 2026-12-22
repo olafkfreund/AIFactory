@@ -20,6 +20,12 @@ def paused_reason(control: dict[str, object]) -> str | None:
     return None
 
 
+def require_unpaused(spec_dir: Path) -> None:
+    """Refuse with 409 while the task is paused for a person."""
+    if reason := paused_reason(read_control(spec_dir)):
+        raise HTTPException(409, f"task is paused: {reason}")
+
+
 def _rejected_questions(spec_dir: Path, *, allow_rejected: bool) -> list[str]:
     directory = spec_dir / "questions"
     if directory.is_symlink():
