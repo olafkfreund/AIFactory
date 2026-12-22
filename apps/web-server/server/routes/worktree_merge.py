@@ -1419,25 +1419,23 @@ async def resolve_uncommitted_conflicts(
     except HTTPException as e:
         if not stash_created:
             raise
-        # Dropping the stash now would lose the user's changes.
-        stash_created = False
         raise HTTPException(
             409, f"{e.detail}; your uncommitted changes are kept in git stash"
         ) from e
-    finally:
-        # Drop the stash only if we created one
-        if stash_created:
-            try:
-                subprocess.run(
-                    ["git", "stash", "drop"],
-                    cwd=project_path,
-                    capture_output=True,
-                    text=True,
-                    env=child_env(),
-                )
-                logger.info("Dropped stash after merge")
-            except Exception:
-                logger.warning("Failed to drop stash - may need manual cleanup")
+
+    # Only a completed run reaches this: any error above keeps the stash.
+    if stash_created:
+        try:
+            subprocess.run(
+                ["git", "stash", "drop"],
+                cwd=project_path,
+                capture_output=True,
+                text=True,
+                env=child_env(),
+            )
+            logger.info("Dropped stash after merge")
+        except Exception:
+            logger.warning("Failed to drop stash - may need manual cleanup")
 
     if failed_files:
         return {

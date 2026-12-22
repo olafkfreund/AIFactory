@@ -279,6 +279,10 @@ Revert the squash commit. No data, schema or setting changes.
   markers are labelled with the id, not the branch name.
 - Tests: the test repositories set `rerere.enabled=false`, because a
   developer's own git settings otherwise resolve the conflicts.
+- Fourth diff review: `require_unpaused` reads an existing control file once and
+  decides from that record, and `resolve-uncommitted` drops the stash only after
+  a completed run, so any error keeps it (before, only a 409 did). Reason: lose
+  no data. The success path, including #2374, is unchanged.
 
 ## Evidence
 
@@ -309,6 +313,10 @@ merged at `f04f2c7a`, and again at `11fa0d26` for the PR review fixes.
 - Third diff review red: the guard tests with the two source files as before
   the fixes → 13 failed, 70 passed; the two touched test files → 85 passed
   after them
+- Fourth diff review red: the two new tests with the two source files as before
+  the fixes → 2 failed; after them `test_merge_paused_guard.py`,
+  `test_question_guards.py` and `test_resolve_conflicts_reads_the_commit.py` →
+  131 passed
 - O1: `apps/web-server/tests/test_merge_paused_guard.py`
 - O2: `apps/web-server/tests/test_merge_paused_guard.py`
 - O3: `apps/web-server/tests/test_merge_paused_guard.py`
@@ -377,3 +385,6 @@ merged at `f04f2c7a`, and again at `11fa0d26` for the PR review fixes.
 - Third review F1 a task ref removed before it was resolved raised an unhandled error => fixed (structured failure; test added)
 - Third review F2 the fallback stash ran without a pause check => fixed (check before the retry; test added)
 - Third review F3 a damaged control file let the guard pass => fixed in `require_unpaused` (test added); other users of the reader: #2376
+- Fourth diff review (Codex, on 62d3a659): 2 findings
+- Fourth review F1 the control file was read twice, and a second read that failed lifted the pause => fixed (one read; test added)
+- Fourth review F2 an error other than the 409 still dropped the stash (present before this change) => fixed (drop only after a completed run; test added)

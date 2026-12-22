@@ -24,14 +24,17 @@ def require_unpaused(spec_dir: Path) -> None:
     """Refuse with 409 while the task is paused for a person, or may be."""
     # read_control falls back to the legacy plan, which would lift the pause.
     cfile = control_file_path(spec_dir)
+    # One read of the file: a second one could fail and take that fallback.
     if cfile.exists():
         try:
-            readable = isinstance(json.loads(cfile.read_text()), dict)
+            control = json.loads(cfile.read_text())
         except (OSError, ValueError):
-            readable = False
-        if not readable:
+            control = None
+        if not isinstance(control, dict):
             raise HTTPException(409, "the task control file cannot be read")
-    if reason := paused_reason(read_control(spec_dir)):
+    else:
+        control = read_control(spec_dir)
+    if reason := paused_reason(control):
         raise HTTPException(409, f"task is paused: {reason}")
 
 

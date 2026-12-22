@@ -9,11 +9,12 @@ from typing import Any
 from unittest.mock import Mock
 
 import pytest
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
 from server.routes import worktree_merge
 from server.services import approval
+from server.services.question_guards import require_unpaused
 from server.services.task_control import read_control, write_control
 
 REAL_RUN = subprocess.run
@@ -433,6 +434,35 @@ def test_resolve_uncommitted_does_not_retry_the_stash_on_a_paused_task(
     assert _git(repo, "stash", "list") == ""
 
 
+def test_resolve_uncommitted_keeps_the_stash_on_an_unexpected_error(
+    client: TestClient, repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _conflict(repo)
+    (repo / "f.txt").write_text("local\n")
+    failed = False
+
+    def guard(_spec_dir: Path) -> None:
+        if failed:
+            raise RecursionError("the pause state cannot be parsed")
+
+    class Service:
+        async def ai_merge_three_way(self, **_kw: str) -> dict[str, Any]:
+            nonlocal failed
+            failed = True
+            return {"success": True, "content": "resolved\n"}
+
+    monkeypatch.setattr("server.routes.worktree_merge.require_unpaused", guard)
+    monkeypatch.setattr(
+        "server.services.conflict_service.get_conflict_service",
+        lambda _path: Service(),
+    )
+
+    with pytest.raises(RecursionError):
+        client.post(f"{URL}/resolve-uncommitted")
+
+    assert _git(repo, "show", "stash@{0}:f.txt") == "local\n"
+
+
 # -- an unreadable control file -----------------------------------------------
 
 
@@ -456,6 +486,17 @@ def test_an_unreadable_control_file_is_refused(
     _refused(client.post(f"{URL}/{route}"), "the task control file cannot be read")
 
     unexpected.assert_not_called()
+
+
+def test_a_pause_is_not_lifted_by_a_second_read_that_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "task_control.json").write_text("{}")
+    reads = iter(['{"reviewReason": "needs_input"}', '{"reviewReason": "needs_'])
+    monkeypatch.setattr(Path, "read_text", lambda *_a, **_kw: next(reads))
+
+    with pytest.raises(HTTPException, match="task is paused: needs_input"):
+        require_unpaused(tmp_path)
 
 
 # -- resolve-conflicts, the merge it may write to ----------------------------
