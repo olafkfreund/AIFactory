@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 2368
 tiers:
   1: "standard — bump of a transitive package on the raw HTML path, with a regression test and the sanitiser tests"
