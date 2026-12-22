@@ -34,12 +34,19 @@ Resolve routes, same module:
 - all three refuse a paused task on entry;
 - `resolve-conflicts` and `resolve-git-merge` can resume a merge they did not
   start: today they take any `MERGE_HEAD` in the project checkout, whichever
-  task it came from. One helper refuses (409) unless that `MERGE_HEAD` is the
-  requested task's branch head. It runs before a merge in progress is touched
-  and again, with the pause check, directly before every `git commit`;
+  task it came from. They now refuse (409) unless it is the requested task's
+  branch head;
+- both remember the `MERGE_HEAD` they are working on (or that there was none).
+  After every AI await, before the result is written, and directly before every
+  `git commit`, the task must still be unpaused and `MERGE_HEAD` unchanged. This
+  covers a pause, and a merge aborted or replaced while the AI was working, so a
+  stale answer is neither written nor committed;
+- `resolve-git-merge` may commit in the task's own checkout instead of the
+  project checkout. The same pause and unchanged checks apply there; the
+  ownership check does not;
 - `resolve-conflicts` also checks the pause directly before it starts
   `git merge`;
-- a refusal changes nothing: a merge left in progress stays, no other task's
+- a refusal undoes nothing: a merge left in progress stays, no other task's
   request can commit it through these routes, and the existing `abort-merge`
   route clears it;
 - `resolve-uncommitted` commits nothing, so the entry check is enough; the
