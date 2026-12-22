@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 2363
 intent: intent/2026-12-22-2363-merge-paused-guard.md
 ---
