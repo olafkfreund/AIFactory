@@ -68,3 +68,10 @@ Revert the commit.
 None yet.
 
 ## Evidence
+
+- 1: `npm ci && npm run build` in docs/, compared with dev → 381 files each, identical after normalising asset hashes and feed dates
+- 2: same comparison with css-what and uuid added → identical; 66 selector, parser, svgo and sockjs cases give the same results as on dev
+- O1: `npm ls parse5 http-cache-semantics css-what uuid` → 8.1.1, 4.3.0, 8.1.0, 11.1.1; `npm audit` → only semver (PR #2359)
+- O2: `npm ci && npm run build` → success before and after, same content
+- O3: css-what and uuid kept, see step 2
+
