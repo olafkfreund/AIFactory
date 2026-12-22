@@ -11,7 +11,7 @@ The design is shared with the fleet re-vendor and lives in one place: `olafkfreu
 ## Design, in short
 
 - Re-vendor both `factory_common` copies from hub commit `a1a7707a3ea397d5602a682bb7bbe7822e5ff583`.
-- Remove the local private-key patterns in `apps/backend/task_logger/`. `transcript.py` and `tool_input.py` run the hub's `private-key-block` rule before anything else masks text, so a key header cannot be damaged first. The hub rule is the only one.
+- Remove the local private-key patterns in `apps/backend/task_logger/`; the hub's `private-key-block` rule is the only one. `tool_input.py` runs it before `redact()`. `transcript.py` matches it, the token pattern and the secret environment values against the original string and masks the union, so none of them can damage what another has to match.
 
 ## Alternatives rejected
 
@@ -29,4 +29,4 @@ None. The owner chose option A (see the intent); the rest is olafkfreund/Factory
 
 - O1, O2: new tests for a key with no footer and for PGP armor, in transcripts and tool descriptions, fail before and pass after.
 - O3: no private-key pattern remains in `apps/backend/task_logger/`.
-- O4: the existing tests, a per-label test and the two rule-order tests pass; the exceptions are the shared spec's D7.
+- O4: the existing tests, a per-label test, the two rule-order tests and the environment-value test pass; the exceptions are the shared spec's D7.

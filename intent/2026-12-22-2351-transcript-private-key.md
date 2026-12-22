@@ -23,7 +23,8 @@ calling the helper alone does not close the gap today.
 - **O1.** A private key with no footer is redacted in transcripts and in tool
   descriptions, when its header is one the hub rule covers (plain, RSA, EC,
   OPENSSH, DSA, PGP, PGP armor). An encrypted-key header is not covered.
-- **O2.** PGP armored private keys are redacted in the same two places.
+- **O2.** PGP armored private keys are redacted in the same two places, unless
+  a comment line in the armor itself contains a private-key END line.
 - **O3.** AIFactory's task logger keeps no private-key pattern of its own; the
   vendored hub helper is the only one.
 - **O4.** Everything redacted today is still redacted, except malformed text

@@ -47,9 +47,9 @@ The shared plan is `olafkfreund/Factory` `plan/2026-12-22-4023-revendor-redact-g
 | Outcome | Proven by | When |
 |---|---|---|
 | O1 a key with no footer and a header the hub rule covers is redacted in transcripts and tool descriptions | `test_cut_and_armored_private_keys_are_redacted` and `..._are_scrubbed` | pre-merge |
-| O2 PGP armored keys are redacted in the same two places | the same two tests | pre-merge |
+| O2 PGP armored keys are redacted in the same two places, comment lines holding an END line aside | the same two tests | pre-merge |
 | O3 the task logger keeps no private-key pattern | `grep -nE "PRIVATE KEY" apps/backend/task_logger/transcript.py apps/backend/task_logger/tool_input.py` finds nothing | pre-merge |
-| O4 everything redacted today is still redacted, except the malformed shapes in the shared spec's D7 | existing `task_logger` tests, `test_every_label_the_old_pattern_matched_is_still_scrubbed` and `test_value_masking_cannot_unmask_a_private_key` and `test_a_token_next_to_a_key_cannot_unmask_it` | pre-merge |
+| O4 everything redacted today is still redacted, except the malformed shapes in the shared spec's D7 | existing `task_logger` tests, `test_every_label_the_old_pattern_matched_is_still_scrubbed` and `test_value_masking_cannot_unmask_a_private_key`, `test_a_masked_value_holding_an_armored_key_is_masked_whole` and `test_a_token_next_to_a_key_cannot_unmask_it` | pre-merge |
 
 ## Steps
 
