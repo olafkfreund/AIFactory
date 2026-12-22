@@ -1363,12 +1363,12 @@ async def resolve_uncommitted_conflicts(
     """
     Resolve conflicts between uncommitted local changes and task branch changes using AI.
 
-    This endpoint:
-    1. Stashes uncommitted changes in the main project
-    2. For each conflicting file, gets the stash, task branch, and base versions
-    3. Uses AI to intelligently merge the three versions
-    4. Writes merged content to working directory
-    5. Drops the stash after successful merge
+    Nothing is stashed and the index is not written. For each uncommitted file
+    that the task branch also changes, the AI merges the working file with the
+    task and base versions. The replaced file is moved to
+    ``.aifactory/replaced/<task_id>/<run id>/`` and never deleted by this
+    route. A file that cannot be merged safely, or that changes meanwhile, is
+    left in place and named, and the answer is 409.
     """
 
     logger = logging.getLogger(__name__)
@@ -1596,8 +1596,9 @@ async def resolve_git_merge_conflicts(  # noqa: PLR0911 - #1832 pins guard
     This endpoint handles the case where a git merge is in progress and files
     contain conflict markers (<<<<<<< HEAD, =======, >>>>>>> branch).
 
-    Unlike resolve_uncommitted_conflicts (which uses stash), this works directly
-    with files that already have conflict markers from an in-progress merge.
+    Unlike resolve_uncommitted_conflicts (which merges uncommitted work), this
+    works directly with files that already have conflict markers from an
+    in-progress merge.
 
     Process:
     1. Check if merge is in progress (.git/MERGE_HEAD exists)

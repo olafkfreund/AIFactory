@@ -4846,17 +4846,17 @@ paths:
         AI.
 
 
-        This endpoint:
+        Nothing is stashed and the index is not written. For each uncommitted file
 
-        1. Stashes uncommitted changes in the main project
+        that the task branch also changes, the AI merges the working file with the
 
-        2. For each conflicting file, gets the stash, task branch, and base versions
+        task and base versions. The replaced file is moved to
 
-        3. Uses AI to intelligently merge the three versions
+        ``.aifactory/replaced/<task_id>/<run id>/`` and never deleted by this
 
-        4. Writes merged content to working directory
+        route. A file that cannot be merged safely, or that changes meanwhile, is
 
-        5. Drops the stash after successful merge'
+        left in place and named, and the answer is 409.'
       operationId: resolve_uncommitted_conflicts_api_tasks__task_id__worktree_resolve_uncommitted_post
       parameters:
       - name: task_id
@@ -4890,9 +4890,11 @@ paths:
         contain conflict markers (<<<<<<< HEAD, =======, >>>>>>> branch).
 
 
-        Unlike resolve_uncommitted_conflicts (which uses stash), this works directly
+        Unlike resolve_uncommitted_conflicts (which merges uncommitted work), this
 
-        with files that already have conflict markers from an in-progress merge.
+        works directly with files that already have conflict markers from an
+
+        in-progress merge.
 
 
         Process:
