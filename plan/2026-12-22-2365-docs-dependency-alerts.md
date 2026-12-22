@@ -65,7 +65,12 @@ Revert the commit.
 
 ## Deviations
 
-None yet.
+- Codex diff review r1: parse5 8.1.1 under hast-util-raw 9.1.0 throws on
+  Markdown such as `<div>Hello world` / blank / `More text.` / blank / `</div>`.
+  Added override hast-util-raw `^9.2.2`, which depends on parse5 `^8.1.0`.
+  Regression check: that input through remark-parse, remark-rehype, rehype-raw.
+- `engines.node` narrowed to `^20.19.0 || >=22.12.0`: the ESM-only packages
+  need `require(esm)`.
 
 ## Evidence
 
@@ -74,4 +79,11 @@ None yet.
 - O1: `npm ls parse5 http-cache-semantics css-what uuid` → 8.1.1, 4.3.0, 8.1.0, 11.1.1; `npm audit` → only semver (PR #2359)
 - O2: `npm ci && npm run build` → success before and after, same content
 - O3: css-what and uuid kept, see step 2
+- 1 red: `remark-parse -> remark-rehype -> rehype-raw` on the input above, hast-util-raw 9.1.0 + parse5 8.1.1 → TypeError reading 'chars'
+- 1: same command with hast-util-raw 9.2.2 → parses; `npm run build` → same content as dev
 
+## Review triage
+
+- codex-diff r1: 2 findings
+- codex-diff r1 F1 [blocker] parse5 8 breaks rehype-raw on raw HTML across blank lines => fixed (docs/package.json)
+- codex-diff r1 F2 engines allows Node versions without require(esm) => fixed (docs/package.json)
