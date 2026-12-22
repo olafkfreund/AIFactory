@@ -16,7 +16,7 @@ hand the local content to the AI; the working file already holds it. So:
 2. Resolve `HEAD` and the task ref to commit ids once; every later read uses
    them. List changes with `git --no-optional-locks status --porcelain=v1 -z
    --untracked-files=all --find-renames` and task files with `git diff
-   --name-only -z --no-renames base task`, both `check=True`. A failure is
+   --name-only -z --no-renames base...task`, both `check=True`. A failure is
    `success: false`. A task path overlaps when it is in the change list (a
    renamed entry counts under both names), or when something on disk at that
    path, or in the way of it, is not tracked in `HEAD` (status does not list

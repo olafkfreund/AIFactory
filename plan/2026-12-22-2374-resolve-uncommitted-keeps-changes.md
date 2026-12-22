@@ -35,8 +35,7 @@ Base: PR #2375; after it merges, rebase on `dev`.
   `ls-tree` and content reads use them.
 - Change list: `git --no-optional-locks status --porcelain=v1 -z
   --untracked-files=all --find-renames`; task list: `git diff --no-ext-diff
-  --no-textconv --name-only -z --no-renames <base> <task>` from their merge base
-  (`base...task`, as now); both `check=True`, keeping the `pins`; failure is
+  --no-textconv --name-only -z --no-renames <base>...<task>`; both `check=True`, keeping the `pins`; failure is
   `success: false`. A rename entry counts under both names.
 - A task path overlaps when it is in the change list, or when something on disk
   at it or in the way of it (a file where a directory is needed, a directory
@@ -193,4 +192,11 @@ None yet.
 
 ## Review triage
 
-None yet.
+- codex r1: 7 findings
+- codex r1 F1 [blocker] a save between the byte comparison and `os.replace` is lost, chmod and parent swap too => fixed (17bc94c2: rename aside and exclusive link; parent swap by a hostile local process rejected as out of scope; open-handle writes stated as a limit)
+- codex r1 F2 ignored files, file/directory obstructions and rename config are missed => fixed (17bc94c2; rejected part: an untracked file at a task rename destination is an ordinary both-added merge with a saved copy)
+- codex r1 F3 a task-side symlink or tree is read as text, a failed base read as absent => fixed (17bc94c2)
+- codex r1 F4 `git restore` can change the recovered bytes => fixed (17bc94c2)
+- codex r1 F5 the snapshot check cannot pass with an outside actor, and server death is untested => fixed (17bc94c2)
+- codex r1 F6 `git status` can rewrite the index => fixed (17bc94c2)
+- codex r1 F7 the pause suffix contradicts the entry tests; no midway two-file test => fixed (17bc94c2)
