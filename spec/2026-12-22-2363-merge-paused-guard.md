@@ -32,14 +32,16 @@ Merge route (`routes/worktree_merge.py`, `merge_worktree`):
 Resolve routes, same module:
 
 - `resolve-conflicts` and `resolve-uncommitted` refuse a paused task on entry;
-- `resolve-conflicts` only writes to, or commits, a merge whose `MERGE_HEAD` is
-  the requested task's branch head and no other branch's head (two tasks
-  cannot be told apart there, so it fails closed; the merge route is not
-  affected). It remembers the value it checked (or that there was none);
-- after every AI await, before the result is written, before each `git add`
-  that follows no await, and before every `git commit`, the task must still be
-  unpaused, the same ownership test must hold and `MERGE_HEAD` must be
-  unchanged. A stale answer is neither written nor committed;
+- `resolve-conflicts` only writes to, or commits, a merge it started itself.
+  Today it takes any `MERGE_HEAD` in the project checkout; it now refuses (409)
+  one that was there on arrival, because nothing records which task began it
+  and branch names can move. `abort-merge` and a new call recover. The portal
+  calls this route only when no merge is in progress;
+- it identifies its merge by `MERGE_HEAD`'s content, inode and mtime. After
+  every AI await, before the result is written, before each `git add` that
+  follows no await, and before every `git commit`, the task must still be
+  unpaused and that identity unchanged. A stale answer is neither written nor
+  committed;
 - `resolve-conflicts` also checks the pause directly before it starts
   `git merge`;
 - a refusal undoes nothing: a merge left in progress stays, and the existing
@@ -67,6 +69,11 @@ Resolve routes, same module:
 
 ## Alternatives rejected
 
+- Resume a merge after inferring its task from branch heads: two branches can
+  share a commit and a branch can move, so the inference can name the wrong
+  task.
+- Record the starting task in a marker file and resume on it: new state for
+  every merge path to keep true, for a resume the portal does not use.
 - Guard only the merge route: `resolve-conflicts` would still merge and commit
   a paused task's branch.
 - Fix `resolve-git-merge`'s id parsing and guard it: it would switch on a commit
@@ -89,9 +96,8 @@ Resolve routes, same module:
   create-pr behaves the same.
 - A merge left in progress (failed files, as today, or a late refusal) blocks
   other local merges into the checkout until `abort-merge`.
-- A task branch that moves after its merge started, or a commit that two
-  branch names share, is refused by `resolve-conflicts`. `abort-merge` clears
-  the merge; the merge route still merges such a branch.
+- A caller that re-ran `resolve-conflicts` to resume a leftover merge now gets
+  409 and has to `abort-merge` first; partial resolutions are redone.
 - A `git commit` made in the project checkout by something other than these
   routes would still conclude a merge in progress.
 - Merge paths outside `routes/worktree_merge.py` are not part of this task.
@@ -103,7 +109,7 @@ Resolve routes, same module:
   on the local path: 409, base HEAD unchanged, `gh pr merge` not called.
 - O3: entry tests for `resolve-conflicts` and `resolve-uncommitted`, including
   two projects sharing a spec id; late-pause tests before each commit (409,
-  HEAD unchanged, merge left); two-task tests where task B's request does not
-  commit task A's merge; the pinned refusal of `resolve-git-merge`.
+  HEAD unchanged, merge left); a test that a merge already in progress is
+  refused and left as it was; the pinned refusal of `resolve-git-merge`.
 - O4: unpaused local and PR merges succeed; the existing correction and
   question-guard tests pass unchanged.
