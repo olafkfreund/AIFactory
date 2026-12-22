@@ -143,7 +143,7 @@ GRAPHITI_ENABLED=false APP_DISABLE_AUTH=true apps/backend/.venv/bin/pytest \
   apps/web-server/tests/test_merge_paused_guard.py \
   apps/web-server/tests/test_worktree_branch_as_truth.py -q -o asyncio_mode=auto
 GRAPHITI_ENABLED=false APP_DISABLE_AUTH=true apps/backend/.venv/bin/pytest \
-  apps/web-server/tests -q -n 6 -o asyncio_mode=auto
+  apps/web-server/tests -q -o asyncio_mode=auto
 pre-commit run --files <changed files>
 python scripts/cq_ratchet.py   # as cq-ratchet.yml runs it
 ```
