@@ -563,6 +563,19 @@ def _is_own_merge(repo: Path, token: str) -> bool:
     return token in message
 
 
+def _commit_id(repo: Path, ref: str) -> str:
+    """The commit *ref* points at."""
+    result = subprocess.run(  # noqa: S603 - fixed argv
+        ["git", "rev-parse", "--verify", f"{ref}^{{commit}}"],  # noqa: S607
+        cwd=repo,
+        capture_output=True,
+        text=True,
+        check=True,
+        env=child_env(),
+    )
+    return result.stdout.strip()
+
+
 def _is_merged(repo: Path, ref: str) -> bool:
     """Is *ref* already contained in HEAD?"""
     result = subprocess.run(  # noqa: S603 - fixed argv
@@ -703,14 +716,7 @@ async def resolve_worktree_conflicts(
         sanitize_log(task_id),
     )
     # One commit id, so "Already up to date" is judged on what was merged.
-    work_commit = subprocess.run(  # noqa: S603 - fixed argv
-        ["git", "rev-parse", "--verify", f"{work_ref}^{{commit}}"],  # noqa: S607
-        cwd=project_path,
-        capture_output=True,
-        text=True,
-        check=True,
-        env=child_env(),
-    ).stdout.strip()
+    work_commit = _commit_id(project_path, work_ref)
     # The token marks this request's merge in MERGE_MSG until it ends.
     token = uuid.uuid4().hex
     require_unpaused(spec_dir)
