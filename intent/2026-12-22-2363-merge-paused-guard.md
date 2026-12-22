@@ -22,7 +22,8 @@ reading the code; not reproduced against a running service.
 - **O2.** A task that pauses after the request arrived, but before the merge
   write, is refused as well.
 - **O3.** The three `resolve-*` routes refuse a paused task, and none of them
-  commits a merge for a task that paused while conflicts were being resolved.
+  commits the merge of a paused task, whether it paused during the request or
+  another task's request finds its merge in progress.
 - **O4.** An unpaused task still merges, and `apply-correction` behaves as
   before.
 

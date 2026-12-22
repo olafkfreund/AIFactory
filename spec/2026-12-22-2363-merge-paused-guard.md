@@ -31,14 +31,17 @@ Merge route (`routes/worktree_merge.py`, `merge_worktree`):
 
 Resolve routes, same module:
 
-- all three refuse on entry;
-- `resolve-conflicts` checks again before it starts `git merge`, and again
-  after the AI step, before the commit. If that last check refuses a merge this
-  same request started, the merge is aborted so nothing of the task stays in
-  the project checkout; only AI output that can be produced again is lost. A
-  merge that was already in progress on entry is left alone;
-- `resolve-git-merge` checks again after the AI step, before the commit, and
-  leaves the merge it found (it did not start it);
+- all three refuse a paused task on entry;
+- `resolve-conflicts` and `resolve-git-merge` can resume a merge they did not
+  start: today they take any `MERGE_HEAD` in the project checkout, whichever
+  task it came from. One helper refuses (409) unless that `MERGE_HEAD` is the
+  requested task's branch head. It runs before a merge in progress is touched
+  and again, with the pause check, directly before every `git commit`;
+- `resolve-conflicts` also checks the pause directly before it starts
+  `git merge`;
+- a refusal changes nothing: a merge left in progress stays, no other task's
+  request can commit it through these routes, and the existing `abort-merge`
+  route clears it;
 - `resolve-uncommitted` commits nothing, so the entry check is enough; the
   merge route checks again.
 
@@ -59,8 +62,11 @@ Resolve routes, same module:
 
 - Guard only the merge route: `resolve-conflicts` would still merge and commit
   a paused task's branch.
-- One check on entry only: the PR lookup and AI resolution take long enough for
-  a task to pause in between.
+- One check on entry only: the PR lookup, the branch fetch and AI resolution
+  take long enough for a task to pause in between.
+- Abort the merge when the late check refuses: while the AI step is awaited the
+  merge in the checkout can be aborted and replaced, so the abort could destroy
+  someone else's. Leaving it loses nothing.
 - Return `success: false` instead of raising: the body would differ from
   create-pr, and in `resolve-git-merge` the surrounding `except Exception`
   would report success.
@@ -72,7 +78,12 @@ Resolve routes, same module:
   `git`. Closing it needs a lock shared by every control writer; not done here.
 - `read_control` treats an unreadable control file as not paused. Unchanged;
   create-pr behaves the same.
-- A merge that stops with failed files stays in progress, as today.
+- A merge left in progress (failed files, as today, or a late refusal) blocks
+  other local merges into the checkout until `abort-merge`.
+- A task branch that moves after its merge started is refused by the ownership
+  check; `abort-merge` and a new attempt clear it.
+- A `git commit` made in the project checkout by something other than these
+  routes would still conclude a merge in progress.
 - Merge paths outside `routes/worktree_merge.py` are not part of this task.
 
 ## Verification
@@ -80,8 +91,8 @@ Resolve routes, same module:
 - O1: route tests, three reasons: 409, no git, GitHub or branch lookup call.
 - O2: tests that pause the task between entry and the write, on the PR path and
   on the local path: 409, base HEAD unchanged, `gh pr merge` not called.
-- O3: entry tests for the three routes; late-pause tests for
-  `resolve-conflicts` (HEAD unchanged, no `MERGE_HEAD`) and
-  `resolve-git-merge` (HEAD unchanged, merge left).
+- O3: entry tests for the three routes; late-pause tests before each commit
+  (409, HEAD unchanged, merge left); a two-task test where task B's request
+  does not commit task A's merge.
 - O4: unpaused local and PR merges succeed; the existing correction and
   question-guard tests pass unchanged.

@@ -27,8 +27,12 @@ dependencies: []
 - A paused task is one where `paused_reason(read_control(spec_dir))` is set
   (`needs_input`, `approval_rejected`, `plan_review`). The set is unchanged.
 - Refusal is `HTTPException(409, "task is paused: <reason>")`, as create-pr.
-- Guard the merge route and the three `resolve-*` routes, on entry and again
-  before a write that follows slow work.
+- Guard the merge route and the three `resolve-*` routes: on entry, and again
+  directly before each merge or commit that follows slow work.
+- `resolve-conflicts` and `resolve-git-merge` only touch or commit a merge in
+  the project checkout whose `MERGE_HEAD` is the requested task's branch head.
+- A late refusal leaves a merge in progress; no automatic abort (the merge in
+  the checkout may no longer be this request's). `abort-merge` clears it.
 - `apply-correction` is not changed: it merges nothing, already holds on
   `require_approval_clear` (`routes/execution.py`, `apply_task_correction`),
   is the awaited action for `approval_rejected` (#2178), and lifts no other
@@ -73,27 +77,44 @@ Line numbers are from `dev` at `b05efd16`; locate by the quoted code.
    do not add a catch. `merge_pull_request` runs in `asyncio.to_thread`; the
    exception propagates. Keep the `isort: split` in `approval.py`.
    Skills: none
-3. Resolve routes in `routes/worktree_merge.py`, all using `require_unpaused`.
-   - `resolve_worktree_conflicts`: after `if not spec_dir.exists()` (line 604);
-     again directly before `merge_result = subprocess.run(` with
-     `"merge", work_ref, "--no-commit"` (line 660), and set
-     `started_merge = True` there (`False` before the `if merge_head.exists()`);
-     again directly before the `try:` under
-     `# All conflicts resolved - commit the merge` (line 942). That last one:
-     catch `HTTPException`, run `git <pins> merge --abort` in `project_path`
-     with `env=child_env()` only when `started_merge`, log a warning if the
-     abort fails, and re-raise.
-   - `resolve_uncommitted_conflicts`: after the project loop's
-     `Task ... not found` return (line 1036).
-   - `resolve_git_merge_conflicts`: after its loop's `Task ... not found`
-     return (line 1389), and directly before the `try:` under
-     `# All conflicts resolved successfully` (line 1595). No abort.
+3. Resolve routes in `routes/worktree_merge.py`.
+   - Add a module helper
+     `_require_mergeable(spec_dir: Path, repo: Path, task_ref: str | None)`:
+     `require_unpaused(spec_dir)`; then read
+     `git rev-parse -q --verify <ref>^{commit}` in `repo` (`env=child_env()`)
+     for `MERGE_HEAD`, and when it resolves and differs from the same read of
+     `task_ref` (or `task_ref` is missing or does not resolve), raise
+     `HTTPException(409, "another merge is in progress in the project checkout")`.
+     No `MERGE_HEAD` passes.
+   - `resolve_worktree_conflicts`: `require_unpaused` after
+     `if not spec_dir.exists()` (line 604). Call
+     `_require_mergeable(spec_dir, project_path, work_ref)`: before
+     `if merge_head.exists():` (line 649, so it covers resuming a merge);
+     directly before the `"commit"` run after a clean merge (line 675); directly
+     before the `["git", *pins, "commit", "--no-edit"]` run (line 795); and
+     inside the `try:` under `# All conflicts resolved - commit the merge`,
+     directly before its commit run (line 945). Also `require_unpaused`
+     directly before `merge_result = subprocess.run(` with
+     `"merge", work_ref, "--no-commit"` (line 660).
+   - `resolve_uncommitted_conflicts`: `require_unpaused` after the project
+     loop's `Task ... not found` return (line 1036).
+   - `resolve_git_merge_conflicts`: `require_unpaused` after its loop's
+     `Task ... not found` return (line 1389). When `work_path == project_path`,
+     resolve the task branch with `resolve_task_branch_fetching` as
+     `resolve_worktree_conflicts` does (`spec_id=task_id`, base from
+     `git rev-parse --abbrev-ref HEAD`, `develop` on failure; `task_ref` is
+     `None` when it cannot be resolved) and call `_require_mergeable` before the
+     conflicted files are read. Call it again directly before the commit run
+     (line 1616, after the `git name-rev` lookup).
+   - In both `try:` blocks that wrap a guarded commit, add
+     `except HTTPException: raise` above the `except Exception`.
    → verify: all tests from step 1 pass.
    Deps: 2
-   Traps: never put a check inside the two commit `try:` blocks; their
-   `except Exception` swallows the 409 and `resolve-git-merge` would then
-   answer success. The commits at lines 675 and 795 have no `await` since the
-   previous check; leave them. `abort-merge` and `discard` stay unguarded.
+   Traps: without the `except HTTPException: raise`, the broad catch swallows
+   the 409 and `resolve-git-merge` answers success. `abort-merge` and `discard`
+   stay unguarded. `tests/test_resolve_conflicts_reads_the_commit.py` and
+   `test_worktree_branch_as_truth.py` stub git; run them and keep them passing
+   without weakening them.
    Skills: none
 
 ## Post-merge
@@ -115,11 +136,17 @@ None. It ships with the next release; no migration or setting.
 - merge, unpaused: the local merge lands and the task is `done`; the PR path
   calls `gh pr merge` once.
 - each resolve route, paused on entry: 409, no git call.
-- `resolve-conflicts`, a real conflict, the fake conflict service writes the
-  pause: 409, HEAD unchanged, no `MERGE_HEAD`. With a merge already in
-  progress on entry: 409 at commit, `MERGE_HEAD` still there.
-- `resolve-git-merge`, same fake service: 409, HEAD unchanged, `MERGE_HEAD`
-  still there.
+- `resolve-conflicts`, a real repo, 409 with HEAD unchanged and `MERGE_HEAD`
+  still there, for a pause written: after a clean `git merge --no-commit`;
+  while an already-staged merge is being inspected; and by the fake conflict
+  service during AI resolution.
+- `resolve-git-merge`, the fake conflict service writes the pause: 409, HEAD
+  unchanged, `MERGE_HEAD` still there.
+- two tasks, task A paused with its merge in progress: `resolve-conflicts` and
+  `resolve-git-merge` for unpaused task B answer 409; HEAD and `MERGE_HEAD`
+  unchanged.
+- the same merge replaced during the fake AI call (abort, then another branch):
+  409, the replacement `MERGE_HEAD` survives.
 
 Commands, from the repo root with a temporary `HOME`, using the backend venv as
 CI does (`ci.yml`), `authlib<1.10`, at most 6 pytest workers:
@@ -150,4 +177,7 @@ None yet.
 
 ## Review triage
 
-None yet.
+- codex r1: 3 findings
+- codex r1 F1 [blocker] resolve routes commit any merge in progress, so another task's request could commit a paused task's merge => fixed (ownership check, step 3)
+- codex r1 F2 [blocker] the two early commits and the commit after the name lookup lacked a check => fixed (step 3, check directly before every commit)
+- codex r1 F3 [blocker] the automatic abort could destroy a merge this request did not start => fixed (abort removed, step 3)
