@@ -200,7 +200,7 @@ def test_overlapping_work_is_refused(tmp_path, capsys, state, no_commit, entry):
     _refused(repo, entry, no_commit=no_commit)
     out = capsys.readouterr().out
     assert overlapping in out
-    assert "then run the merge again" in out
+    assert out.count("then run the merge again") == 1, "refused once, not retried"
 
 
 @pytest.mark.parametrize("entry", ENTRIES)

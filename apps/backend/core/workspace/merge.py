@@ -276,6 +276,11 @@ def merge_existing_build(
                             no_commit, stats, spec_name=spec_name, keep_worktree=True
                         )
                         return True
+                    # Running the same merge again below cannot change the answer.
+                    print_status(
+                        "The build was not merged. See the message above.", "error"
+                    )
+                    return False
             elif smart_result.get("refused"):
                 return False
             elif smart_result.get("git_conflicts"):
