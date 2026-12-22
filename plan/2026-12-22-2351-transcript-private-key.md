@@ -71,7 +71,18 @@ Revert the pull request: files and pins return together, and so does the weaker 
 
 ## Deviations
 
-None yet.
+- Evidence is recorded here, not under `## Evidence`: this section is outside the plan's approval digest.
+- Evidence, step 1 (2026-12-22, hub `a1a7707a`):
+  - Before the copy: 3 failed, 16 passed in `apps/backend/task_logger`; the web-server URL test failed. After: 19 passed; the URL test passed.
+  - Compare failed before Copy and passed after the commit. The `PRIVATE KEY` grep over the two task logger files finds nothing.
+  - `apps/backend` 497 passed. `tests/ -m "not slow"` (split over 6 processes): 9 failures, explained below; the rest passed.
+  - `apps/web-server/tests` (split over 6 processes, without the 3 files that do not import locally): 1 failed, 18 errors, explained below; the rest passed.
+  - ruff and mypy ratchets against `origin/dev`: no regression. `ruff format --check` and `ruff check` clean. Security lint passed.
+- Local failures that are the same on a clean `origin/dev` worktree: 3 web-server files fail to import and
+  `test_service_keys_registry.py` errors (stale local `mcp` package); `test_e2e_workflows.py` onboarding test;
+  8 `tests/rmux` tests (the temporary directory path is too long for a socket).
+- One `tests/helm` test failed once in the split run and passed when its file was run alone (20 passed).
+- The pre-commit hook needed the repository's pinned ruff 0.14.10 first on `PATH`; no hook was skipped.
 
 ## Evidence
 
