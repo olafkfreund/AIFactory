@@ -31,26 +31,40 @@ Route: `resolve_uncommitted_conflicts` in
 Base: PR #2375; after it merges, rebase on `dev`.
 
 - Never stash, drop, or write the index. The working file is the local side.
-- Change list: `git status --porcelain=v1 -z --untracked-files=all`; task list:
-  `git diff --no-ext-diff --no-textconv --name-only -z --no-renames
-  base...branch`; both `check=True`, keeping the `pins`; failure is
+- Resolve `HEAD` and the task ref to commit ids once (`_commit_id`); the diff,
+  `ls-tree` and content reads use them.
+- Change list: `git --no-optional-locks status --porcelain=v1 -z
+  --untracked-files=all --find-renames`; task list: `git diff --no-ext-diff
+  --no-textconv --name-only -z --no-renames <base> <task>` from their merge base
+  (`base...task`, as now); both `check=True`, keeping the `pins`; failure is
   `success: false`. A rename entry counts under both names.
-- Refuse per file, untouched: unmerged, renamed/copied, missing locally, not a
-  regular file, symlinked parent directory, absent on the task branch, not
-  UTF-8 (local, task or base), AI failure, AI result empty while local and
-  task are not, bytes changed since they were read.
+- A task path overlaps when it is in the change list, or when something on disk
+  at it or in the way of it (a file where a directory is needed, a directory
+  where a file is) is not tracked in `HEAD`; status omits ignored files.
+- Refuse per file, untouched: unmerged, renamed/copied, missing locally,
+  ignored or obstructing, not a regular file, symlinked parent directory; task
+  side not a `100644`/`100755` blob by `ls-tree`; base side the same unless
+  absent; a failed git read (never treated as absent); not UTF-8 (local, task
+  or base); AI failure; AI result empty while local and task are not; bytes or
+  mode changed since they were read.
 - Before the first write: one tree of the exact original bytes (executable bit
   kept) under `refs/aifactory/backup/<task_id>/<uuid4 hex>` via `hash-object -w
   --no-filters`, temporary `GIT_INDEX_FILE` (`update-index --add --cacheinfo`),
   `write-tree`, `update-ref`; all with `child_env`. If it fails, write nothing.
   Log the ref. Never delete it automatically.
-- Write with a temporary file in the same directory, the original mode, and
-  `os.replace`; remove the temporary file on failure. No `await` between the
-  byte comparison and the replace.
+- Publish (no `await` inside): write a temporary file beside the target with
+  the original mode; `os.rename(path, aside)`; if `aside` is not a regular file
+  with the saved bytes and mode, `os.link(aside, path, follow_symlinks=False)`
+  and report "changed while merging"; else `os.link(tmp, path)` (fails if the
+  path reappeared). Remove `aside` only after one of the links succeeded, or
+  when it still equals the saved bytes and someone else holds the path; in any
+  other case keep it and name it in the error. Always remove `tmp`. Never
+  `os.replace` or `write_text` onto the live path.
 - Pause: `require_unpaused` on entry, after the branch lookup (before the ref),
-  after each AI call in a `finally`, and after the loop. A refusal before any
-  write ends `; your uncommitted changes are untouched`; after a write it ends
-  `; merged: <files>; originals in <ref>`.
+  after each AI call in a `finally`, and after the loop. Before the backup ref
+  exists the detail is the bare `task is paused: <reason>` (the existing entry
+  tests). After it, with nothing written, it ends `; your uncommitted changes
+  are untouched`; after a write, `; merged: <files>; originals in <ref>`.
 - Any refused or failed file: `success: false`, `error` names each file and
   reason, the merged files and the ref. `data`: `resolved`, `failed`,
   `backupRef`, `message`. All merged: `success: true` with the same `data`.
@@ -75,20 +89,25 @@ code. New tests go in `tests/test_resolve_uncommitted_keeps_changes.py` under
 `apps/web-server`, with the temporary-repository helpers of
 `test_merge_paused_guard.py` and a stub for `get_conflict_service`. It has one
 `snapshot(repo)`: every file outside `.git` and `.aifactory` (ignored ones
-too) with bytes, mode and link target, plus `git ls-files -s` and `git stash
-list`. Every test asserts the snapshot is equal except for the paths in
-`resolved`.
+too) with bytes, mode and link target, the bytes of `.git/index`, and the stash
+commit ids. Every test asserts that only the paths it expects to be merged
+differ, and checks their bytes and mode separately. Where the test itself acts
+as another user (edit or stash during the call), assert that change explicitly.
 
 1. Never stash (`worktree_merge.py` 1248-1438). Tests: a checkout with an
    unrelated edit, untracked file, staged addition, rename, deletion, chmod,
    symlink, ignored file and an older stash, plus a staged-and-unstaged overlap
    and an untracked overlap (the AI must receive its content); run for success,
    AI failure, a raised error, `asyncio.CancelledError`, and another stash
-   pushed during the AI call. Then remove the stash code and read the working
-   file. In `test_merge_paused_guard.py`: rewrite
+   pushed during the AI call; and a forked child killed with SIGKILL after the
+   first of two files is published, checked from the parent (both paths and the
+   ref, which step 3 adds; until then, the stash list). Then remove the stash code and read the working
+   file. In `test_merge_paused_guard.py`: keep both the returns and raises cases;
+   add a two-file test that pauses right after the first publish (second file
+   untouched, 409 names only the first); rewrite
    `..._late_pause_and_keeps_the_stash`,
-   `..._keeps_the_stash_when_paused_after_the_write` (hook `os.replace` or
-   `write_text`, whichever the step uses) and
+   `..._keeps_the_stash_when_paused_after_the_write` (hook the
+   function the step uses to write) and
    `..._keeps_the_stash_on_an_unexpected_error` to assert the untouched or
    merged file and an empty stash list; delete
    `..._does_not_retry_the_stash_on_a_paused_task`, whose code is gone.
@@ -100,17 +119,23 @@ list`. Every test asserts the snapshot is equal except for the paths in
    Tests: deleted locally; deleted on the task branch; non-UTF-8 local; symlink
    at the path (link and target unchanged); symlinked parent; `git mv` of the
    overlap; unmerged entry; path with a space and a non-ASCII name (must be
-   merged); empty AI result; failing `git diff` answers 409.
+   merged); empty AI result; failing `git diff` answers 409; an ignored local
+   file the task adds; a local file `dir` where the task adds `dir/file`; the
+   task turning a file into a symlink; a failing base read; `status.renames`
+   set to false; an index needing a refresh stays byte identical.
    → verify by the new test file
    Deps: 1
    Traps: `--no-renames` on the task diff, so both sides of a rename match
    Skills: none
-3. Backup ref, compare before write, atomic replace. Tests: `git show
-   <ref>:<path>` equals the old bytes (CRLF kept) and survives `git gc
-   --prune=now`; an edit made during the AI call is kept and reported; a
-   failing `update-ref` writes nothing; a failing `os.replace` leaves the file
-   and no temporary file; an executable stays executable; a `.gitattributes`
-   clean filter that writes a marker does not run.
+3. Backup ref and publish. Tests: the logged ref equals `backupRef`; `git
+   cat-file blob <ref>:<path>` gives the old bytes (CRLF kept, also with a
+   non-idempotent smudge filter configured) and survives `git gc --prune=now`;
+   an edit during the AI call is kept and reported; a save by another writer
+   just before the `os.rename` (hook it) is kept; a file created at the path
+   just before the `os.link` is kept; a chmod during the call is refused; a
+   failing `update-ref` writes nothing; a failing `os.link` leaves the original
+   and no extra file; an executable stays executable; a `.gitattributes` clean
+   filter that writes a marker does not run.
    → verify by the new test file
    Deps: 2
    Traps: #1761, no filter or hook may run; a fixed git argv needs the same

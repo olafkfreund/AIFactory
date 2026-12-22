@@ -13,22 +13,34 @@ All in `resolve_uncommitted_conflicts`
 hand the local content to the AI; the working file already holds it. So:
 
 1. Entry checks and branch lookup stay.
-2. List changes with `git status --porcelain=v1 -z --untracked-files=all` and
-   task files with `git diff --name-only -z --no-renames base...branch`, both
-   `check=True`. A failure is `success: false`. Overlap is the intersection; a
-   renamed entry counts under both names.
+2. Resolve `HEAD` and the task ref to commit ids once; every later read uses
+   them. List changes with `git --no-optional-locks status --porcelain=v1 -z
+   --untracked-files=all --find-renames` and task files with `git diff
+   --name-only -z --no-renames base task`, both `check=True`. A failure is
+   `success: false`. A task path overlaps when it is in the change list (a
+   renamed entry counts under both names), or when something on disk at that
+   path, or in the way of it, is not tracked in `HEAD` (status does not list
+   ignored files).
 3. Refuse, per file and without writing: unmerged or renamed/copied entries;
-   missing locally; not a regular file, or a parent directory that is a
-   symlink; absent on the task branch; local, task or base not UTF-8.
+   missing locally; ignored or obstructing; not a regular file, or a parent
+   directory that is a symlink; on the task side anything but a `100644` or
+   `100755` blob in `ls-tree` (absent, symlink, directory, submodule); the same
+   on the base side, except absent; a failed git read; local, task or base not
+   UTF-8.
 4. `require_unpaused`, then save the exact bytes of every mergeable file in one
    tree under `refs/aifactory/backup/<task_id>/<uuid>` (`hash-object -w
    --no-filters`, a temporary `GIT_INDEX_FILE`, `write-tree`, `update-ref`).
    No commit, so no git identity is needed. No ref, no write. Log the ref.
 5. For each file: AI merge with the saved bytes as the local side;
    `require_unpaused` (also when the call raised); reject a failed or empty
-   result (empty while local and task are not); reject a file whose bytes no
-   longer equal the saved ones; write to a temporary file beside it, copy the
-   mode, `os.replace`.
+   result (empty while local and task are not). Publish without ever writing
+   over the live file: write the result to a temporary file beside it;
+   `os.rename` the live file to a second name beside it; if that file is not a
+   regular file with the saved bytes and mode, someone changed it, so put it
+   back; otherwise `os.link` the temporary file to the path, which fails if
+   anything has appeared there, and then remove the second name. Putting back
+   uses `os.link` too, so it never overwrites; if it cannot, the second name is
+   kept and reported.
 6. No stash, no drop, no index write. Staged content stays staged.
 7. Keep #2375's last `require_unpaused` after the loop.
 
@@ -41,10 +53,11 @@ hand the local content to the AI; the working file already holds it. So:
 | task paused before the first write | 409 `task is paused: ...; your uncommitted changes are untouched` | untouched | answer the question, retry |
 | paused after a write | 409 with merged files and ref | only those changed | restore from the ref if wanted |
 | status or diff fails, or no ref | 409 | untouched | fix the repository |
-| write fails | 409 naming the file | untouched (atomic replace) | retry |
-| exception, cancel, server death | 500 or no answer | each file old or fully merged; maybe one temporary file | ref is in the log and `git for-each-ref refs/aifactory/backup` |
+| publish fails, or the file changed | 409 naming the file (and the kept second name) | theirs is kept | retry |
+| exception, cancel, server death | 500 or no answer | each file old or merged; a death between the two publish calls leaves one path empty with the file beside it | rename it back, or use the ref (in the log and `git for-each-ref refs/aifactory/backup`) |
 
-Restore one file: `git restore --source=<ref> --worktree -- <path>`.
+Restore one file, byte for byte: `git cat-file blob <ref>:<path> > <path>`
+(`git restore` would run checkout conversions and smudge filters).
 Delete a copy: `git update-ref -d <ref>`.
 
 ### Callers
@@ -120,17 +133,21 @@ found by grep.
   an honest refusal.
 - Running the route again before committing merges the merged text again (a
   new ref keeps the previous one).
-- An editor writing between the byte comparison and `os.replace` still loses;
-  the window has no AI call or `await` in it.
-- `os.replace` breaks hard links and drops extended attributes.
+- A program that already holds the file open can still write into the old
+  inode between the comparison and its removal (no AI call or `await` there).
+  A hostile local process swapping parent directories is out of scope.
+- Publishing gives a new inode (hard links break, extended attributes are
+  lost). A file system without hard links refuses the merge for that file.
 - Backup refs keep file content (untracked too) in the object database until
   deleted. A plain push does not send them; `git push --mirror` would.
 
 ## Verification
 
-- O1: whole-checkout comparison (every file, mode, link, `git ls-files -s`,
-  `git stash list`) across success, AI failure, refusal, exception and cancel.
+- O1: whole-checkout comparison (every file, mode, link, index file bytes,
+  stash commit ids) across success, AI failure, refusal, exception, cancel and
+  a killed child process.
 - O2: one test per refusal case.
 - O3: partial, total failure and failing `git diff` answer 409.
-- O4: `git show <ref>:<path>` equals the previous bytes.
+- O4: the documented `cat-file` command gives back the previous bytes, and the
+  logged ref equals the response's.
 - O5: the rewritten and unchanged tests in `test_merge_paused_guard.py`.
