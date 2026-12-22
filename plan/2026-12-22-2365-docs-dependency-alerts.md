@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 2365
 tiers:
   1: "standard — major version override of parse5, checked by a before/after site build"
