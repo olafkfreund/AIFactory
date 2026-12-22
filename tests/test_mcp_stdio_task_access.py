@@ -27,6 +27,21 @@ tasks_route = importlib.import_module("server.routes.tasks")
 execution_route = importlib.import_module("server.routes.execution")
 
 
+@pytest.fixture(autouse=True)
+def _grants_one_by_one(monkeypatch):
+    """The fake sessions here answer _team_grant's single-row queries only, so
+    lists resolve grants through it; the batched read has its own tests on a
+    real database (test_project_list_role.py)."""
+
+    async def team_grants(principal, projects, db):
+        return {
+            project_id: await project_authz._team_grant(principal, project, db)
+            for project_id, project in projects.items()
+        }
+
+    monkeypatch.setattr(project_authz, "_team_grants", team_grants)
+
+
 def test_acw_principal_honors_scoped_service_token_flag(monkeypatch):
     monkeypatch.setattr(config.get_settings(), "SCOPED_SERVICE_TOKENS_ENABLED", True)
     key = AuthenticatedKey(
