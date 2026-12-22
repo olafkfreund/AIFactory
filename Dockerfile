@@ -149,8 +149,8 @@ USER root
 COPY --from=node-runtime /usr/local/bin/node /usr/local/bin/node
 # Keep the original npm and its vulnerable bundled dependencies out of lower layers.
 # The compatibility helper verifies the original tar callers before migrating them.
-# The bundled brace-expansion and undici versions also fail the Trivy gate
-# (Factory#1710, #1634). Drop each override once npm bundles its fixed version.
+# The bundled brace-expansion, undici and http-cache-semantics (CVE-2026-93750)
+# versions also fail the Trivy gate (Factory#1710, #1634, #2361). Drop each override once npm bundles its fixed version.
 RUN --mount=type=bind,from=node-runtime,source=/usr/local/lib/node_modules/npm,target=/tmp/npm-original \
     --mount=type=bind,source=docker/npm-tar-compat.cjs,target=/tmp/npm-tar-compat.cjs \
     set -eu; \
@@ -162,7 +162,7 @@ RUN --mount=type=bind,from=node-runtime,source=/usr/local/lib/node_modules/npm,t
     ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm; \
     ln -s ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx; \
     npm install -g npm@11.19.1; \
-    for p in brace-expansion@5.0.12 undici@6.29.1; do \
+    for p in brace-expansion@5.0.12 undici@6.29.1 http-cache-semantics@4.3.0; do \
         dest="$root/node_modules/${p%@*}"; \
         npm pack "$p" --ignore-scripts --pack-destination "$work" >/dev/null; \
         rm -rf "$dest"; \
@@ -176,7 +176,7 @@ RUN --mount=type=bind,from=node-runtime,source=/usr/local/lib/node_modules/npm,t
     rm -rf "$root/node_modules/tar"; \
     mkdir "$root/node_modules/tar"; \
     tar xzf "$work/tar-8.0.2.tgz" -C "$root/node_modules/tar" --strip-components=1; \
-    for p in brace-expansion@5.0.12 undici@6.29.1 tar@8.0.2; do \
+    for p in brace-expansion@5.0.12 undici@6.29.1 http-cache-semantics@4.3.0 tar@8.0.2; do \
         node -e "require('node:assert/strict').equal(require(process.argv[1]).version, process.argv[2])" \
             "$root/node_modules/${p%@*}/package.json" "${p#*@}"; \
     done; \

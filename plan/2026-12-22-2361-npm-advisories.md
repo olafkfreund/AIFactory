@@ -93,6 +93,13 @@ None yet.
 
 ## Evidence
 
+- 1: `pytest tests/test_oidc_id_token_hardening.py` with authlib 1.9.12 → 9 passed
+- 1 red: `backend (ruff + pytest)` in the dev CI run of 2026-12-22 with authlib 1.10.0 → 9 failed
+- 2: `npm ci, typecheck, build, vitest` in the pinned Node 24 image → all exit 0, 434 passed; the lockfile changed only parse5 and entities versions
+- 2: `vitest run MarkdownBody.test.tsx` on the old lockfile → 2 passed, so the rendering is the same before and after
+- 2 red: `test_frontend_lockfile_no_high_critical` in the CI run of d0d7cf7c → CVE-2026-133245
+- 3 red: `test_trivy_no_high_critical` in the same run → CVE-2026-93750
+
 ## Review triage
 
 No separate plan review: this is the plan reviewed by Codex for TFactory#1822 and PFactory#1221, with its confirmed findings already folded in. The owner approved it on 2026-12-22 on the same terms, as a one-time exception to the heavy path.
