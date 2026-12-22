@@ -31,31 +31,26 @@ Merge route (`routes/worktree_merge.py`, `merge_worktree`):
 
 Resolve routes, same module:
 
-- all three refuse a paused task on entry;
-- `resolve-conflicts` and `resolve-git-merge` can resume a merge they did not
-  start: today they take any `MERGE_HEAD` in the project checkout, whichever
-  task it came from. They now refuse (409) unless it is the requested task's
-  branch head, and also when a branch with another name points at that commit
-  (two tasks cannot be told apart there, so fail closed; `abort-merge` and a
-  new `resolve-conflicts` recover). A request that starts its own merge is
-  merging its own branch head, as the merge route would;
-- both read `MERGE_HEAD` once, check ownership on that value and remember that
-  same value (or that there was none). It is never read again as the baseline,
-  so a merge swapped in after the check cannot become it.
-  After every AI await, before the result is written, before each `git add`
-  that follows no await, and directly before every `git commit`, the task must still be unpaused and `MERGE_HEAD` unchanged. This
-  covers a pause, and a merge aborted or replaced while the AI was working, so a
-  stale answer is neither written nor committed;
-- `resolve-git-merge` may commit in the task's own checkout instead of the
-  project checkout. The same pause and unchanged checks apply there; the
-  ownership check does not;
+- `resolve-conflicts` and `resolve-uncommitted` refuse a paused task on entry;
+- `resolve-conflicts` only writes to, or commits, a merge whose `MERGE_HEAD` is
+  the requested task's branch head and no other branch's head (two tasks
+  cannot be told apart there, so it fails closed; the merge route is not
+  affected). It remembers the value it checked (or that there was none);
+- after every AI await, before the result is written, before each `git add`
+  that follows no await, and before every `git commit`, the task must still be
+  unpaused, the same ownership test must hold and `MERGE_HEAD` must be
+  unchanged. A stale answer is neither written nor committed;
 - `resolve-conflicts` also checks the pause directly before it starts
   `git merge`;
-- a refusal undoes nothing: a merge left in progress stays, no other task's
-  request can commit it through these routes, and the existing `abort-merge`
-  route clears it;
+- a refusal undoes nothing: a merge left in progress stays, and the existing
+  `abort-merge` route clears it;
 - `resolve-uncommitted` commits nothing, so the entry check is enough; the
-  merge route checks again.
+  merge route checks again. It now takes its project from the qualified task
+  id: with the same spec id in two projects it used the first one, and would
+  have read the wrong control file;
+- `resolve-git-merge` is not changed: it refuses every HTTP request today,
+  because its id barrier rejects the qualified id that the access check
+  requires. A test pins that; fixing it, with these checks, is a follow-up.
 
 `apply-correction` gets no new guard:
 
@@ -74,6 +69,8 @@ Resolve routes, same module:
 
 - Guard only the merge route: `resolve-conflicts` would still merge and commit
   a paused task's branch.
+- Fix `resolve-git-merge`'s id parsing and guard it: it would switch on a commit
+  path that does not work today, which the issue does not ask for.
 - One check on entry only: the PR lookup, the branch fetch and AI resolution
   take long enough for a task to pause in between.
 - Abort the merge when the late check refuses: while the AI step is awaited the
@@ -92,8 +89,9 @@ Resolve routes, same module:
   create-pr behaves the same.
 - A merge left in progress (failed files, as today, or a late refusal) blocks
   other local merges into the checkout until `abort-merge`.
-- A task branch that moves after its merge started is refused by the ownership
-  check; `abort-merge` and a new attempt clear it.
+- A task branch that moves after its merge started, or a commit that two
+  branch names share, is refused by `resolve-conflicts`. `abort-merge` clears
+  the merge; the merge route still merges such a branch.
 - A `git commit` made in the project checkout by something other than these
   routes would still conclude a merge in progress.
 - Merge paths outside `routes/worktree_merge.py` are not part of this task.
@@ -103,8 +101,9 @@ Resolve routes, same module:
 - O1: route tests, three reasons: 409, no git, GitHub or branch lookup call.
 - O2: tests that pause the task between entry and the write, on the PR path and
   on the local path: 409, base HEAD unchanged, `gh pr merge` not called.
-- O3: entry tests for the three routes; late-pause tests before each commit
-  (409, HEAD unchanged, merge left); a two-task test where task B's request
-  does not commit task A's merge.
+- O3: entry tests for `resolve-conflicts` and `resolve-uncommitted`, including
+  two projects sharing a spec id; late-pause tests before each commit (409,
+  HEAD unchanged, merge left); two-task tests where task B's request does not
+  commit task A's merge; the pinned refusal of `resolve-git-merge`.
 - O4: unpaused local and PR merges succeed; the existing correction and
   question-guard tests pass unchanged.

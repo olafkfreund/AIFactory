@@ -12,7 +12,9 @@ A task paused for a person (`needs_input`, `approval_rejected`,
 `plan_review`) is refused by `POST .../worktree/create-pr`, but
 `POST .../worktree/merge` has no such check. The same module also has three
 `resolve-*` routes that write the task's work into the project checkout, and
-two of them commit a merge there; they have no such check either. Found by
+two of them commit a merge there; they have no such check either. One of those
+two, `resolve-git-merge`, currently refuses every HTTP request because it
+cannot parse the task id; making it work is not part of this task. Found by
 reading the code; not reproduced against a running service.
 
 ## Proposed outcome
