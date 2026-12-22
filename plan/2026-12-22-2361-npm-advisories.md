@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 2361
 tiers:
   1: "light - one-line version cap, covered by the existing OIDC tests"
@@ -95,4 +95,4 @@ None yet.
 
 ## Review triage
 
-No separate plan review: this is the plan reviewed by Codex for TFactory#1822 and PFactory#1221, with its confirmed findings already folded in. The owner decides whether that is enough.
+No separate plan review: this is the plan reviewed by Codex for TFactory#1822 and PFactory#1221, with its confirmed findings already folded in. The owner approved it on 2026-12-22 on the same terms, as a one-time exception to the heavy path.
