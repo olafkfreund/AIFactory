@@ -52,6 +52,7 @@
   "overrides": {
     "postcss": "^8.5.26",
     "dompurify": "^3.5.0",
-    "parse5": "8.1.1"
+    "parse5": "8.1.1",
+    "hast-util-raw": "^9.2.2"
   }
 }
