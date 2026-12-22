@@ -127,6 +127,7 @@ Revert the merge commit. A `reviewDetail` left in a `task_control.json` is then 
 - Ratchet base for the checks is `origin/fix/2341-refused-handback`, not `origin/dev`.
 - A write with `clear_review_reason=True` and a `review_detail` drops the detail (the clear wins); covered in `test_review_detail_is_stored_with_the_reason_and_dropped_with_it`.
 - Wider server run: `test_question_checker`, `test_question_guards`, `test_questions_mcp`, `test_project_tenant_check` fail at collection on the stale `mcp` in the shared venv (`Server.__init__() ... on_list_tools`), unrelated to this change.
+- 2026-12-22 retarget: #2346 was squash-merged into `dev` (`86cb60a0`) and the PR's base is now `dev`. `origin/dev` was merged in (not rebased), with `08f52c38` as the merge base for resolution; the diff against `dev` matches the earlier diff against `08f52c38` (same 18 files, same hunks). The ratchet base is `origin/dev` again.
 
 ## Evidence
 
