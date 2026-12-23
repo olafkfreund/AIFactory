@@ -8,7 +8,12 @@ from agents.questions import QID_RE, update_question
 from core.file_utils import write_json_atomic
 from fastapi import HTTPException
 
-from .task_control import control_file_path, read_control, write_control
+from .task_control import (
+    control_file_path,
+    control_present,
+    read_control,
+    write_control,
+)
 
 APPROVAL_PENDING = "approval question pending: answer it in the portal"
 
@@ -22,20 +27,7 @@ def paused_reason(control: dict[str, object]) -> str | None:
 
 def require_unpaused(spec_dir: Path) -> None:
     """Refuse with 409 while the task is paused for a person, or may be."""
-    # read_control falls back to the legacy plan, which would lift the pause.
-    cfile = control_file_path(spec_dir)
-    # One read of the file: a second one could fail and take that fallback.
-    # A dangling link is damage too, not an absent file.
-    if cfile.exists() or cfile.is_symlink():
-        try:
-            control = json.loads(cfile.read_text())
-        except (OSError, ValueError, RecursionError):
-            control = None
-        if not isinstance(control, dict):
-            raise HTTPException(409, "the task control file cannot be read")
-    else:
-        control = read_control(spec_dir)
-    if reason := paused_reason(control):
+    if reason := paused_reason(read_control(spec_dir)):
         raise HTTPException(409, f"task is paused: {reason}")
 
 
@@ -93,6 +85,19 @@ def approval_blocked(spec_dir: Path, *, retry_rejected: bool = False) -> bool:
 def require_approval_clear(spec_dir: Path, *, retry_rejected: bool = False) -> None:
     if approval_blocked(spec_dir, retry_rejected=retry_rejected):
         raise HTTPException(status_code=409, detail=APPROVAL_PENDING)
+
+
+def require_recover_clear(spec_dir: Path) -> None:
+    """Recover rebuilds a broken plan, so that damage alone does not stop it."""
+    cfile = control_file_path(spec_dir)
+    if control_present(cfile, "the task control file cannot be read"):
+        require_approval_clear(spec_dir)
+        return
+    # Without a control file only the approval questions can block.
+    try:
+        _rejected_questions(spec_dir, allow_rejected=False)
+    except (OSError, ValueError, RecursionError) as exc:
+        raise HTTPException(status_code=409, detail=APPROVAL_PENDING) from exc
 
 
 def _clear_review_marker(spec_dir: Path) -> None:

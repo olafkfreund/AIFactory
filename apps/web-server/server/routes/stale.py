@@ -50,6 +50,7 @@ from server.services.stale_tasks import (
     find_stale,
     summarise,
 )
+from server.services.task_control import ControlUnreadableError
 from server.services.task_status import write_status
 
 # No route-level access dependency. `require_task_access` is task-scoped -- it
@@ -163,7 +164,7 @@ def sweep(
         logger.warning("reaping orphaned task %s: %s", item.task_id, item.reason())
         try:
             _mark_cancelled(spec_dir, item.reason())
-        except OSError as exc:
+        except (OSError, ControlUnreadableError) as exc:
             # Report the failure rather than counting it as reaped. A reaper
             # that says it acted and did not is the exact defect it exists to
             # find.

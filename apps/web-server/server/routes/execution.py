@@ -49,6 +49,7 @@ from server.services.question_guards import (
     approval_rejected,
     close_approval_rejection,
     require_approval_clear,
+    require_recover_clear,
 )
 from server.services.task_branch import record_branch
 from server.services.trusted_contract import handoff_contract, resolve_contract
@@ -911,7 +912,7 @@ async def start_task(
                 issue_number=int(issue_number),
                 provider=provider,
             )
-        except BuildBackendUnavailableError:
+        except (BuildBackendUnavailableError, HTTPException):
             raise
         except Exception as e:
             logger.exception(
@@ -951,7 +952,7 @@ async def start_task(
             parallel=effective_parallel,
             workers=effective_workers,
         )
-    except BuildBackendUnavailableError:
+    except (BuildBackendUnavailableError, HTTPException):
         raise
     except Exception as e:
         raise HTTPException(
@@ -1131,6 +1132,23 @@ async def _refuse_recovery_while_running(
     )
 
 
+def _plan_or_empty(plan_file: Path, task_id: str) -> dict[str, Any]:
+    """The plan Recover rebuilds from: ``{}`` when it is absent or unreadable."""
+    if not plan_file.exists():
+        return {}
+    try:
+        plan = json.loads(plan_file.read_text())
+    except (OSError, ValueError, RecursionError) as e:
+        logger.warning(
+            "[RecoverTask] Failed to read implementation_plan.json for %s, "
+            "starting from empty: %s",
+            sanitize_log(task_id),
+            sanitize_log(e),
+        )
+        return {}
+    return plan if isinstance(plan, dict) else {}
+
+
 @router.post("/{task_id}/recover")
 async def recover_task(
     task_id: str,
@@ -1178,7 +1196,7 @@ async def recover_task(
             detail="Task/spec not found",
         )
 
-    require_approval_clear(spec_dir)
+    require_recover_clear(spec_dir)
 
     # Clean up from running_tasks if present
     agent_service = get_agent_service()
@@ -1206,21 +1224,11 @@ async def recover_task(
             del agent_service.running_tasks[task_id]
 
     # Sync from worktree to main spec first to preserve progress
-    sync_worktree_to_main_spec(project_path, spec_id)
+    sync_worktree_to_main_spec(project_path, spec_id, replace_damaged=True)
 
     # Reset status in implementation_plan.json
     plan_file = spec_dir / "implementation_plan.json"
-    plan = {}
-    if plan_file.exists():
-        try:
-            plan = json.loads(plan_file.read_text())
-        except json.JSONDecodeError as e:
-            logger.warning(
-                "[RecoverTask] Failed to read implementation_plan.json for %s, "
-                "starting from empty: %s",
-                sanitize_log(task_id),
-                sanitize_log(e),
-            )
+    plan = _plan_or_empty(plan_file, task_id)
 
     # Reset status from request body or default to backlog
     reset_status = request.targetStatus or "backlog"
@@ -1266,6 +1274,8 @@ async def recover_task(
                 clear_review_reason=True,
                 updated_by="web_server",
             )
+        except task_control.ControlUnreadableError:
+            raise
         except Exception as e:
             # If auto-restart fails, still return success for recovery
 
@@ -1861,7 +1871,7 @@ async def create_from_trusted_plan(  # noqa: PLR0912, PLR0913 - ordered trust ga
             workers=eff_workers,
         )
         await emit_task_status(task_id, "in_progress")
-    except BuildBackendUnavailableError:
+    except (BuildBackendUnavailableError, HTTPException):
         raise
     except Exception as e:
         raise HTTPException(

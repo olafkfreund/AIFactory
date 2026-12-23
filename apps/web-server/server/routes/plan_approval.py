@@ -218,6 +218,8 @@ async def approve_plan(
                 force=True,  # Bypass approval check since plan was manually approved
             )
             auto_restarted = True
+        except task_control.ControlUnreadableError:
+            raise
         except Exception as e:
             # If auto-restart fails, still return success for approval
             logging.getLogger(__name__).warning(
@@ -285,6 +287,7 @@ async def reject_plan(
 
     from review.state import ReviewState
 
+    task_control.read_control(spec_dir)  # refuse before anything is written
     review_state = ReviewState.load(spec_dir)
     review_state.reject(spec_dir)
     task_control.clear_plan_approval(spec_dir)

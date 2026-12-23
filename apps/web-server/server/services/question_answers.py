@@ -238,6 +238,7 @@ def record_answer(
             auth=identity.auth,
             answered_at=datetime.now(UTC).strftime(ASKED_AT_FORMAT),
         )
+        task_control.read_control(spec_dir)  # refuse before the answer is saved
         if rejected:
             task_control.write_control(
                 spec_dir,
@@ -517,6 +518,8 @@ async def _admit_delivery(
         _save(directory, claim)
     try:
         result = await _start(task_id, claim["answered_by"], raw_request, access)
+    except task_control.ControlUnreadableError:
+        raise
     except Exception:  # noqa: BLE001 - durable answers survive every start failure
         logger.warning("Question resume failed for %s", sanitize_log(task_id))
         result = {}
@@ -564,6 +567,8 @@ async def advance_delivery(
                 batch = _prepare_delivery(spec_dir, qid)
                 if batch:
                     await _admit_delivery(spec_dir, task_id, batch, raw_request, access)
+    except task_control.ControlUnreadableError:
+        raise
     except Exception:  # noqa: BLE001 - leave the last durable state for retry
         logger.warning("Question delivery deferred for %s", sanitize_log(qid))
     return read_record(spec_dir, qid)

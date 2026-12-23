@@ -75,6 +75,7 @@ export function showsMergeReview(reason: ReviewReason | null | undefined): boole
 export const REVIEW_REASONS_WITH_DETAIL: ReadonlySet<ReviewReason> = new Set([
   'handback_refused',
   'review_stalled',
+  'errors', // a damaged task control file (#2376)
 ]);
 
 // Reasons the merger writes once a task's PR state is known. The PR, not the

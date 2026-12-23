@@ -22,7 +22,11 @@ if str(_WS) not in sys.path:
 import pytest  # noqa: E402
 from server.services import merger as mg  # noqa: E402
 from server.services.pr_endgame import CmdResult  # noqa: E402
-from server.services.task_control import read_control, write_control  # noqa: E402
+from server.services.task_control import (  # noqa: E402
+    ControlUnreadableError,
+    read_control,
+    write_control,
+)
 
 
 class FakeRunner:
@@ -982,17 +986,18 @@ def test_process_one_skips_paused_branch_with_work(
     assert (control.read_bytes(), control.stat().st_mtime_ns) == before
 
 
-def test_corrupt_control_still_honors_migrated_pause(tmp_path: Path) -> None:
+def test_corrupt_control_stops_the_merger(tmp_path: Path) -> None:
     spec_dir = _spec(tmp_path, "001-x")
     (spec_dir / "task_control.json").write_text("{")
     (spec_dir / "implementation_plan.json").write_text(
         json.dumps({"status": "human_review", "reviewReason": "needs_input"})
     )
     runner = FakeRunner(_routes())
-    result = mg._process_spec("proj", tmp_path, spec_dir, dry_run=False, runner=runner)
-    assert result["reason"] == "paused:needs_input"
+    with pytest.raises(ControlUnreadableError):
+        mg._process_spec("proj", tmp_path, spec_dir, dry_run=False, runner=runner)
     assert not runner.calls
     assert mg._sync_status(spec_dir, {"action": "opened"}) is False
+    assert (spec_dir / "task_control.json").read_text() == "{"
 
 
 def _sweep_env(tmp_path, monkeypatch, pr_list: CmdResult):

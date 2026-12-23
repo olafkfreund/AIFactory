@@ -184,10 +184,14 @@ def get_worktree_spec_dir(project_path: Path, spec_id: str) -> Path | None:
     return None
 
 
-def sync_worktree_to_main_spec(project_path: Path, spec_id: str) -> bool:
+def sync_worktree_to_main_spec(
+    project_path: Path, spec_id: str, *, replace_damaged: bool = False
+) -> bool:
     """Sync implementation_plan.json from worktree to main spec if worktree has newer data.
 
-    Returns True if sync was performed, False otherwise.
+    Returns True if sync was performed, False otherwise. A damaged main plan is
+    left as it is unless ``replace_damaged`` (Recover) asks for a good worktree
+    plan to take its place.
     """
     try:
         spec_id = safe_spec_component(spec_id)
@@ -207,9 +211,18 @@ def sync_worktree_to_main_spec(project_path: Path, spec_id: str) -> bool:
 
     try:
         worktree_plan = json.loads(worktree_plan_file.read_text())
-        main_plan = {}
+        main_plan: dict[str, Any] = {}
         if main_plan_file.exists():
-            main_plan = json.loads(main_plan_file.read_text())
+            # For Recover a damaged main plan counts as no progress; otherwise
+            # the parse error leaves it untouched.
+            damage = (OSError, ValueError, RecursionError) if replace_damaged else ()
+            with contextlib.suppress(*damage):
+                main_plan = json.loads(main_plan_file.read_text())
+            if replace_damaged and not isinstance(main_plan, dict):
+                main_plan = {}
+        # count_completed needs objects; anything else is left for read_plan.
+        if not (isinstance(worktree_plan, dict) and isinstance(main_plan, dict)):
+            worktree_plan, main_plan = {}, {}  # nothing to compare, so no sync
 
         # Count completed subtasks in each plan
         def count_completed(plan: dict) -> int:
@@ -240,7 +253,7 @@ def sync_worktree_to_main_spec(project_path: Path, spec_id: str) -> bool:
             return True
 
         return False
-    except (json.JSONDecodeError, OSError) as e:
+    except (OSError, ValueError, RecursionError) as e:
         logging.getLogger(__name__).warning(
             f"[WorktreeSync] Failed to sync {sanitize_log(spec_id)}: {sanitize_log(e)}"
         )
@@ -934,7 +947,19 @@ def load_spec_metadata(spec_dir: Path) -> dict:
     # When the store is absent it falls back (read-time) to any status/
     # reviewReason still living in implementation_plan.json, so pre-#259 specs
     # behave exactly as before.
-    control = task_control.read_control(spec_dir)
+    try:
+        control = task_control.read_control(spec_dir)
+    except task_control.ControlUnreadableError as exc:
+        # Stay listed, and return before the handback override replaces this.
+        # A plan already listed as ``plan_unreadable`` (#1069) keeps that status.
+        if not (metadata["status"] == PLAN_UNREADABLE and "plan file" in exc.detail):
+            metadata["status"] = "human_review"
+            metadata["reviewReason"] = "errors"
+        metadata["reviewDetail"] = (
+            f"{exc.detail[0].upper()}{exc.detail[1:]}. See "
+            "guides/operations/damaged-task-control.md."
+        )
+        return metadata
     if control.get("status"):
         metadata["status"] = control["status"]
         # reviewReason is owned alongside status: take the store's value
@@ -1355,20 +1380,17 @@ def task_to_dict(task: Task) -> dict:
                 # Load archive metadata from plan file
                 plan_file = spec_dir / "implementation_plan.json"
                 if plan_file.exists():
-                    # ponytail: display-only enrichment -- a malformed plan file
-                    # just leaves the archive metadata fields unset
-                    with contextlib.suppress(json.JSONDecodeError):
-                        plan = json.loads(plan_file.read_text())
-                        if "archivedAt" in plan:
-                            archive_metadata["archivedAt"] = plan["archivedAt"]
-                        if "archivedInVersion" in plan:
-                            archive_metadata["archivedInVersion"] = plan[
-                                "archivedInVersion"
-                            ]
-                        if isinstance(plan, dict) and isinstance(
-                            plan.get("contractHold"), str
-                        ):
-                            hold_note = plan["contractHold"]
+                    # ponytail: display-only enrichment -- a damaged plan file
+                    # reads as {} and leaves the archive metadata fields unset
+                    plan, _ = read_plan(plan_file)
+                    if "archivedAt" in plan:
+                        archive_metadata["archivedAt"] = plan["archivedAt"]
+                    if "archivedInVersion" in plan:
+                        archive_metadata["archivedInVersion"] = plan[
+                            "archivedInVersion"
+                        ]
+                    if isinstance(plan.get("contractHold"), str):
+                        hold_note = plan["contractHold"]
 
     result = {
         "id": task.id,

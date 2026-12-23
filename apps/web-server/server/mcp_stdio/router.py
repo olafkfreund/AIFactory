@@ -146,8 +146,13 @@ def _pending_for_project(
         if (
             spec_dir.resolve() != spec_dir
             or task_control.control_file_path(spec_dir).is_symlink()
-            or not question_answers.review_reason(spec_dir)
         ):
+            continue
+        try:
+            reason = question_answers.review_reason(spec_dir)
+        except task_control.ControlUnreadableError:
+            continue  # read_control logged it; other tasks still list
+        if not reason:
             continue
         try:
             spec_id = safe_spec_component(spec_dir.name)
