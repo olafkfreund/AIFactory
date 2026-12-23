@@ -672,3 +672,88 @@ def test_factory_block_is_not_committed_over_other_work(tmp_path, state):
     before = (snapshot(build)["files"], _git(build, "rev-parse", "HEAD"))
     core_worktree.commit_artifact_gitignore(build)
     assert (snapshot(build)["files"], _git(build, "rev-parse", "HEAD")) == before
+
+
+# --- files git does not track are in the way (#2381) ------------------------
+
+
+def _ignored_file(repo):
+    _write(repo, "new.log", "mine\n")
+    return "new.log"
+
+
+def _untracked_file(repo):
+    _write(repo, "new.txt", "mine\n")
+    return "new.txt"
+
+
+def _directory_for_a_file(repo):
+    _write(repo, "place/mine.log", "mine\n")
+    return "place/mine.log"
+
+
+def _file_for_a_directory(repo):
+    _write(repo, "deep.log", "mine\n")
+    return "deep.log"
+
+
+def _link_for_a_directory(repo):
+    (repo / "deep.log").symlink_to("elsewhere")
+    return "deep.log"
+
+
+BLOCKERS = [
+    _ignored_file,
+    _untracked_file,
+    _directory_for_a_file,
+    _file_for_a_directory,
+    _link_for_a_directory,
+]
+
+
+def _adds_ignored(tmp_path: Path, diverged: bool) -> Path:
+    repo = _repo(tmp_path)
+    added = ["new.txt", "new.log", "place", "deep.log/file.txt"]
+    _task(repo, **dict.fromkeys(added, "task\n"))
+    if diverged:
+        _commit(repo, "main moves", **{"main.txt": "main\n"})
+    return repo
+
+
+@pytest.mark.parametrize("entry", ENTRIES)
+@pytest.mark.parametrize("diverged", [False, True])
+@pytest.mark.parametrize("block", BLOCKERS)
+def test_a_file_in_the_way_is_kept(tmp_path, capsys, block, diverged, entry):
+    repo = _adds_ignored(tmp_path, diverged)
+    name = block(repo)
+    _refused(repo, entry)
+    assert name in capsys.readouterr().out
+
+
+def test_tracked_files_and_unrelated_ignored_files_do_not_block(tmp_path):
+    repo = _repo(tmp_path, **{"dir/a.txt": "a\n"})
+    _task(repo, delete=["dir/a.txt"], **{"dir/b.log": "task\n", "new.txt": "new\n"})
+    _write(repo, "debug.log", "mine\n")
+    _write(repo, "dir/c.log", "mine\n")
+    assert _merge(repo, "worktree")
+    assert (repo / "debug.log").read_text() == "mine\n"
+    assert (repo / "dir/c.log").read_text() == "mine\n"
+
+
+def test_a_branch_switch_keeps_an_ignored_file(tmp_path):
+    repo = _standard(tmp_path)
+    _git(repo, "branch", "elsewhere")
+    _write(repo, "only-main.log", "main\n")
+    _git(repo, "add", "-f", "only-main.log")
+    _git(repo, "commit", "-qm", "main adds a log")
+    _git(repo, "switch", "-q", "elsewhere")
+    _write(repo, "only-main.log", "mine\n")
+    _refused(repo, "worktree")
+
+
+def test_a_carriage_return_in_a_name_is_not_read_as_a_newline(tmp_path):
+    repo = _repo(tmp_path)
+    name = "a\rb.log"
+    _task(repo, **{name: "task\n"})
+    _write(repo, name, "mine\n")
+    _refused(repo, "worktree")

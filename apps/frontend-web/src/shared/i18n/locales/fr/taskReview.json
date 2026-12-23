@@ -3,5 +3,8 @@
     "openTerminal": "Ouvrir le terminal",
     "openInbuilt": "Ouvrir dans le terminal intégré",
     "openExternal": "Ouvrir dans le terminal externe"
+  },
+  "merge": {
+    "commitResolved": "Vos modifications et celles de la tâche sont fusionnées dans ces fichiers, mais pas validées : {{files}}. Validez-les (commit), puis relancez la fusion."
   }
 }

@@ -1,4 +1,5 @@
 import { useState, useRef, useEffect, useCallback, useMemo } from 'react';
+import { useTranslation } from 'react-i18next';
 import { useProjectStore } from '../../../stores/project-store';
 import { checkTaskRunning, isIncompleteHumanReview, getTaskProgress } from '../../../stores/task-store';
 import { showsMergeReview } from '../../../shared/constants';
@@ -9,6 +10,7 @@ export interface UseTaskDetailOptions {
 }
 
 export function useTaskDetail({ task }: UseTaskDetailOptions) {
+  const { t } = useTranslation('taskReview');
   // Debug: Log when task prop changes (reactivity verification)
   // This helps verify that store updates propagate to TaskDetailModal correctly
   useEffect(() => {
@@ -157,7 +159,6 @@ export function useTaskDetail({ task }: UseTaskDetailOptions) {
   // Load worktree status - extracted as callback for manual refresh after conflict resolution
   const loadWorktreeStatus = useCallback(async () => {
     setIsLoadingWorktree(true);
-    setWorkspaceError(null);
     try {
       const [statusResult, diffResult] = await Promise.all([
         window.API.getWorktreeStatus(task.id),
@@ -178,6 +179,8 @@ export function useTaskDetail({ task }: UseTaskDetailOptions) {
 
   // Load worktree status when task is in human_review (including plan_review — worktrees exist for all phases)
   useEffect(() => {
+    // Here, not in loadWorktreeStatus: the refresh after a failed merge must keep its reason.
+    setWorkspaceError(null);
     if (needsReview) {
       loadWorktreeStatus();
     } else {
@@ -440,6 +443,7 @@ export function useTaskDetail({ task }: UseTaskDetailOptions) {
   // Abort a stuck merge
   const abortMerge = useCallback(async () => {
     setIsAbortingMerge(true);
+    setWorkspaceError(null);
     try {
       const result = await window.API.abortWorktreeMerge(task.id);
       if (result.success && result.data) {
@@ -475,6 +479,13 @@ export function useTaskDetail({ task }: UseTaskDetailOptions) {
         const result = await window.API.resolveUncommittedConflicts(task.id);
         if (!result.success || !result.data) {
           setWorkspaceError(result.error || 'Failed to resolve uncommitted conflicts');
+          return { success: false };
+        }
+        // The merged files are not committed, so a merge would refuse them.
+        if (result.data.resolved?.length) {
+          setWorkspaceError(
+            t('merge.commitResolved', { files: result.data.resolved.join(', ') })
+          );
           return { success: false };
         }
         // Refresh merge preview to get updated state
@@ -514,14 +525,7 @@ export function useTaskDetail({ task }: UseTaskDetailOptions) {
         return { success: true, data: mergeResult.data, stageOnly: stageOnlyParam };
       } else {
         const errorMsg = mergeResult.data?.message || mergeResult.error || 'Failed to merge changes';
-        if (errorMsg.includes('local changes') && errorMsg.includes('would be overwritten')) {
-          setWorkspaceError(
-            'Your main project has uncommitted changes that conflict with this build. ' +
-            'Please commit or stash your local changes before merging.'
-          );
-        } else {
-          setWorkspaceError(errorMsg);
-        }
+        setWorkspaceError(errorMsg);
         return { success: false };
       }
     } catch (err) {
@@ -539,7 +543,7 @@ export function useTaskDetail({ task }: UseTaskDetailOptions) {
         ]).catch(() => { /* worktree may already be gone */ });
       }
     }
-  }, [task.id, mergePreview?.uncommittedChanges?.hasConflicts, loadMergePreview, loadWorktreeStatus]);
+  }, [task.id, mergePreview?.uncommittedChanges?.hasConflicts, loadMergePreview, loadWorktreeStatus, t]);
 
   // Auto-load merge preview when worktree is ready (eliminates need to click "Check Conflicts")
   // NOTE: This must be placed AFTER loadMergePreview definition since it depends on that callback

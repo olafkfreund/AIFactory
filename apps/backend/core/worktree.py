@@ -297,6 +297,154 @@ class WorktreeError(Exception):
     pass
 
 
+def _git(
+    cwd: Path,
+    args: list[str],
+    env: dict[str, str] | None = None,
+    errors: str = "replace",
+    timeout: float | None = None,
+) -> subprocess.CompletedProcess[str]:
+    """Run git in ``cwd``; see ``WorktreeManager._run_git``."""
+    return subprocess.run(
+        ["git", "-c", "core.bare=false"] + args,
+        cwd=cwd,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors=errors,
+        env=env if env is not None else _git_env(),
+        timeout=timeout,
+    )
+
+
+def _git_paths(
+    root: Path, args: list[str], env: dict[str, str] | None = None
+) -> set[str]:
+    """The NUL-separated output of a git command; raises when it fails."""
+    # Bytes, not text=True: that turns a carriage return in a name into a newline.
+    result = subprocess.run(  # noqa: S603 - fixed argv
+        ["git", "-c", "core.bare=false", *args],  # noqa: S607
+        cwd=root,
+        capture_output=True,
+        check=False,
+        env=env if env is not None else _git_env(),
+    )
+    if result.returncode != 0:
+        error = result.stderr.decode("utf-8", "replace").strip()
+        raise WorktreeError(error or f"git failed: {args}")
+    # A name that is not UTF-8 is passed back to git as it is.
+    names = result.stdout.decode("utf-8", "surrogateescape").split("\0")
+    return set(filter(None, names))
+
+
+def _edited_behind_git(root: Path, assumed: list[str], pins: list[str]) -> set[str]:
+    """Those assume-unchanged files that differ from the index.
+
+    When a merge fails git restores what it saved, which leaves these edits
+    out, so one anywhere in the checkout can be lost.
+    """
+    if not assumed:
+        return set()
+    index = _git(root, ["rev-parse", "--git-path", "index"]).stdout.strip()
+    with tempfile.TemporaryDirectory() as tmp:
+        # A copy of the index with the flags cleared, so that git looks.
+        copy = str(Path(tmp) / "index")
+        shutil.copy2(root / index, copy)
+        env = {**_git_env(), "GIT_INDEX_FILE": copy}
+        git = ["-c", "core.ignorestat=false", *pins]
+        for start in range(0, len(assumed), 500):
+            flags = ["update-index", "--no-assume-unchanged", "--"]
+            _git_paths(root, [*git, *flags, *assumed[start : start + 500]], env)
+        _git_paths(root, [*git, "update-index", "-q", "--refresh"], env)
+        diff = ["diff-files", "--no-ext-diff", "--no-textconv", "--name-only", "-z"]
+        changed = _git_paths(root, [*git, *diff], env)
+    return changed & set(assumed)
+
+
+def _in_the_way(root: Path, added: set[str]) -> set[str]:
+    """Untracked files, ignored ones too, where a merge would create ``added``.
+
+    git replaces an ignored file without a word; ``--no-overwrite-ignore``
+    changes that for a fast-forward only.
+    """
+    blockers = set()
+    for name in added:
+        parts = name.split("/")
+        for end in range(1, len(parts) + 1):
+            path = "/".join(parts[:end])
+            full = root / path
+            if not os.path.lexists(full):
+                break
+            if end == len(parts) or full.is_symlink() or not full.is_dir():
+                blockers.add(path)
+                break
+    found: set[str] = set()
+    ordered = sorted(blockers)
+    for start in range(0, len(ordered), 500):
+        others = ["--literal-pathspecs", "ls-files", "--others", "-z", "--"]
+        found |= _git_paths(root, [*others, *ordered[start : start + 500]])
+    return found
+
+
+def merge_refusal(
+    project_dir: Path, base: str, branch: str, pins: list[str]
+) -> str | None:
+    """Why ``branch`` must not be merged into ``base`` in this checkout, or None.
+
+    git refuses most overlaps with local work itself. It restores a locally
+    deleted file without a word, replaces ignored files, and does not see edits
+    to assume-unchanged or skip-worktree files.
+    """
+    top = _git(project_dir, ["rev-parse", "--show-toplevel"], errors="surrogateescape")
+    if top.returncode != 0:
+        raise WorktreeError(top.stderr.strip())
+    root = Path(top.stdout.removesuffix("\n"))  # diff names paths from here
+    if _git(root, ["rev-parse", "-q", "--verify", "MERGE_HEAD"]).returncode != 1:
+        return (
+            "a merge is already in progress. Commit or abort it, then run the "
+            "merge again."
+        )
+    diff = [*pins, "diff", "--no-ext-diff", "--no-textconv", "--no-renames"]
+    diff += ["--name-only", "-z"]
+    deleted = _git_paths(root, [*diff, "--diff-filter=D", "HEAD", "--"])
+    listed = _git_paths(root, ["ls-files", "-v", "-z"])
+    assumed = [entry[2:] for entry in listed if entry[0].islower()]
+    flagged = set(assumed) | {entry[2:] for entry in listed if entry[0] in "Ss"}
+
+    merged = _git(
+        root,
+        [*pins, "merge-tree", "--write-tree", "--no-messages", base, branch],
+    )
+    if merged.returncode not in (0, 1):  # 1: conflicts, the tree still exists
+        raise WorktreeError(merged.stderr.strip())
+    tree = merged.stdout.split("\n", 1)[0]
+    at_risk = _in_the_way(
+        root, _git_paths(root, [*diff, "--diff-filter=A", "HEAD", tree, "--"])
+    )
+    if deleted or flagged:
+        touched = (
+            _git_paths(root, [*diff, "HEAD", base, "--"])
+            | _git_paths(root, [*diff, f"{base}...{branch}", "--"])
+            # What the merge really writes, so renames on the base side count.
+            | _git_paths(root, [*diff, base, tree, "--"])
+        )
+        at_risk |= touched & (deleted | flagged)
+        at_risk |= _edited_behind_git(root, assumed, pins)
+    if not at_risk:
+        return None
+    files = sorted(at_risk)
+    reason = "local changes in these files could be lost:\n  "
+    reason += "\n  ".join(files)
+    if at_risk & flagged:
+        reason += (
+            "\nFor a file marked assume-unchanged or skip-worktree, first unmark "
+            "it (git update-index --no-assume-unchanged or --no-skip-worktree)."
+        )
+    # A name that is not UTF-8 must not make the message itself fail.
+    message = f"{reason}\n{merge_retry_hint(files)}"
+    return message.encode("utf-8", "replace").decode()
+
+
 class _BaseRepoGitLock:
     """Exclusive cross-process flock on the shared base repo's .git.
 
@@ -668,16 +816,7 @@ class WorktreeManager:
         environment points at (see _AMBIENT_GIT_VARS). An explicit ``env``
         replaces ``_git_env()`` (the base fetch passes the ``github_env`` one).
         """
-        return subprocess.run(
-            ["git", "-c", "core.bare=false"] + args,
-            cwd=cwd or self.project_dir,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors=errors,
-            env=env if env is not None else _git_env(),
-            timeout=timeout,
-        )
+        return _git(cwd or self.project_dir, args, env, errors, timeout)
 
     def _unstage_gitignored_files(self) -> None:
         """
@@ -748,111 +887,22 @@ class WorktreeManager:
             for file in files_to_unstage:
                 self._run_git(["--literal-pathspecs", "reset", "HEAD", "--", file])
 
-    def _git_paths(
-        self, args: list[str], env: dict[str, str] | None = None
-    ) -> set[str]:
-        """The NUL-separated output of a git command; raises when it fails."""
-        # -z prints raw bytes; a name that is not UTF-8 is passed back to git.
-        result = self._run_git(args, env=env, errors="surrogateescape")
-        if result.returncode != 0:
-            raise WorktreeError(result.stderr.strip() or f"git failed: {args}")
-        return set(filter(None, result.stdout.split("\0")))
-
-    def _edited_behind_git(self, assumed: list[str], pins: list[str]) -> set[str]:
-        """Those assume-unchanged files that differ from the index.
-
-        When a merge fails git restores what it saved, which leaves these edits
-        out, so one anywhere in the checkout can be lost.
-        """
-        if not assumed:
-            return set()
-        index = self._run_git(["rev-parse", "--git-path", "index"]).stdout.strip()
-        with tempfile.TemporaryDirectory() as tmp:
-            # A copy of the index with the flags cleared, so that git looks.
-            copy = str(Path(tmp) / "index")
-            shutil.copy2(self.project_dir / index, copy)
-            env = {**_git_env(), "GIT_INDEX_FILE": copy}
-            git = ["-c", "core.ignorestat=false", *pins]
-            for start in range(0, len(assumed), 500):
-                flags = ["update-index", "--no-assume-unchanged", "--"]
-                self._git_paths([*git, *flags, *assumed[start : start + 500]], env)
-            self._git_paths([*git, "update-index", "-q", "--refresh"], env)
-            changed = self._git_paths(
-                [
-                    *git,
-                    "diff-files",
-                    "--no-ext-diff",
-                    "--no-textconv",
-                    "--name-only",
-                    "-z",
-                ],
-                env,
-            )
-        return changed & set(assumed)
-
-    def _merge_refusal(self, branch: str, pins: list[str]) -> str | None:
-        """Why the checkout must not be switched or merged, or None.
-
-        git refuses most overlaps with local work itself. It restores a locally
-        deleted file without a word, does not see edits to assume-unchanged or
-        skip-worktree files, and a branch switch can absorb a staged edit.
-        """
-        if self._run_git(["rev-parse", "-q", "--verify", "MERGE_HEAD"]).returncode != 1:
-            return (
-                "a merge is already in progress. Commit or abort it, then run the "
-                "merge again."
-            )
-        diff = [*pins, "diff", "--no-ext-diff", "--no-textconv", "--no-renames"]
-        diff += ["--name-only", "-z"]
+    def _switch_refusal(self, pins: list[str]) -> str | None:
+        """Why the checkout must not be switched to the base branch, or None."""
         current = self._run_git(["symbolic-ref", "-q", "--short", "HEAD"])
-        if current.stdout.strip() != self.base_branch:
-            staged = sorted(self._git_paths([*diff, "--cached", "--"]))
-            if staged:
-                return (
-                    "switching branches could absorb these staged changes:\n  "
-                    + "\n  ".join(staged)
-                    + f"\n{merge_retry_hint(staged)}"
-                )
-
-        deleted = self._git_paths([*diff, "--diff-filter=D", "HEAD", "--"])
-        listed = self._git_paths(["ls-files", "-v", "-z"])
-        assumed = [entry[2:] for entry in listed if entry[0].islower()]
-        flagged = set(assumed) | {entry[2:] for entry in listed if entry[0] in "Ss"}
-        if not deleted and not flagged:
-            return None  # git itself refuses every other overlap
-
-        merged = self._run_git(
-            [
-                *pins,
-                "merge-tree",
-                "--write-tree",
-                "--no-messages",
-                self.base_branch,
-                branch,
-            ]
-        )
-        if merged.returncode not in (0, 1):  # 1: conflicts, the tree still exists
-            raise WorktreeError(merged.stderr.strip())
-        tree = merged.stdout.split("\n", 1)[0]
-        touched = (
-            self._git_paths([*diff, "HEAD", self.base_branch, "--"])
-            | self._git_paths([*diff, f"{self.base_branch}...{branch}", "--"])
-            # What the merge really writes, so renames on the base side count.
-            | self._git_paths([*diff, self.base_branch, tree, "--"])
-        )
-        at_risk = touched & (deleted | flagged)
-        at_risk |= self._edited_behind_git(assumed, pins)
-        if not at_risk:
+        if current.stdout.strip() == self.base_branch:
             return None
-        files = sorted(at_risk)
-        reason = "local changes in these files could be lost:\n  "
-        reason += "\n  ".join(files)
-        if at_risk & flagged:
-            reason += (
-                "\nFor a file marked assume-unchanged or skip-worktree, first unmark "
-                "it (git update-index --no-assume-unchanged or --no-skip-worktree)."
-            )
-        return f"{reason}\n{merge_retry_hint(files)}"
+        diff = [*pins, "diff", "--no-ext-diff", "--no-textconv", "--no-renames"]
+        staged = sorted(
+            _git_paths(self.project_dir, [*diff, "--cached", "--name-only", "-z", "--"])
+        )
+        if not staged:
+            return None
+        return (
+            "switching branches could absorb these staged changes:\n  "
+            + "\n  ".join(staged)
+            + f"\n{merge_retry_hint(staged)}"
+        )
 
     def setup(self) -> None:
         """Create worktrees directory if needed."""
@@ -1407,7 +1457,9 @@ class WorktreeManager:
 
         # #2380: never stash or delete what is in the checkout. Refuse instead.
         try:
-            refusal = self._merge_refusal(info.branch, pins)
+            refusal = self._switch_refusal(pins) or merge_refusal(
+                self.project_dir, self.base_branch, info.branch, pins
+            )
         except (WorktreeError, OSError) as exc:
             refusal = f"cannot read the checkout: {exc}"
         if refusal:
@@ -1429,7 +1481,7 @@ class WorktreeManager:
             return False
 
         # Switch to base branch in main project
-        result = self._run_git(["checkout", self.base_branch])
+        result = self._run_git(["checkout", "--no-overwrite-ignore", self.base_branch])
         if result.returncode != 0:
             return failed("Could not checkout base branch", result)
 
@@ -1447,7 +1499,7 @@ class WorktreeManager:
         result = self._run_git(merge_args)
 
         if result.returncode != 0:
-            # Only our own merge: none was pending before (_merge_refusal).
+            # Only our own merge: none was pending before (merge_refusal).
             if (
                 self._run_git(["rev-parse", "-q", "--verify", "MERGE_HEAD"]).returncode
                 == 0

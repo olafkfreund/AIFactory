@@ -236,7 +236,7 @@ async def test_clone_or_update_fresh_clones_when_no_dir(tmp_path):
 
 @pytest.mark.asyncio
 async def test_clone_or_update_updates_when_dir_exists(tmp_path):
-    """When .git dir already exists → fetch+(checkout?)+pull, no fresh clone."""
+    """When .git dir already exists → fetch+(checkout?)+fast-forward, no fresh clone."""
     from server.services import project_workspace_service as svc
 
     # Pre-create the workspace + a fake .git
@@ -261,7 +261,7 @@ async def test_clone_or_update_updates_when_dir_exists(tmp_path):
     assert "clone" not in cmd_names, "should not re-clone an existing workspace"
     assert "fetch" in cmd_names
     assert "checkout" in cmd_names
-    assert "pull" in cmd_names
+    assert "merge" in cmd_names
 
 
 @pytest.mark.asyncio
@@ -286,7 +286,7 @@ async def test_clone_or_update_no_branch_skips_checkout(tmp_path):
 
     cmd_names = [c[1] for c in captured]
     assert "fetch" in cmd_names
-    assert "pull" in cmd_names
+    assert "merge" in cmd_names
     assert "checkout" not in cmd_names
 
 
@@ -381,7 +381,7 @@ async def test_clone_or_update_fails_closed_when_credential_strip_fails_after_pu
     (ws / ".git").mkdir(parents=True)
 
     async def fake_create_subprocess_exec(*args, **kw):
-        # The credentialed `set-url` (pre-fetch), `fetch`, and `pull` all
+        # The credentialed `set-url` (pre-fetch), `fetch`, and `merge` all
         # succeed; only the post-pull sanitizing `set-url` fails.
         cmd = list(args)
         if cmd[1:4] == ["remote", "set-url", "origin"] and any(
