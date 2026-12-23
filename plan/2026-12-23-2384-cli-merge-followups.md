@@ -163,21 +163,19 @@ None yet.
 
 ## Evidence
 
-On a fresh `git archive origin/dev` (6f245017) with the trial patch,
-2026-12-23:
-
-- Tests command: 630 passed, 2 skipped; web-server files 123 passed (run before the
-  emptied-file change, which no web-server code reaches).
-- New tests on old code: 17 failed, 10 passed.
-- Without the pins in the checkout argv the 2 filter tests fail.
-- State after steps 1, 2 and 3 alone: 6, 8 and 15 selected tests pass.
-- `ruff check`, `ruff format --check`, ratchet counts and mypy as above pass.
-
-## Not covered
-
-- CRLF becomes LF in AI output and in a copy to a base-renamed name.
-- Lock files in conflict keep the base content and do not fail the merge.
-- The portal's merge preview runs its own `merge-tree`; not changed.
+- 1 red: `pytest tests/test_cli_merge_followups.py --asyncio-mode=auto` on the old code → 17 failed, 10 passed
+- 1: `pytest tests/test_cli_merge_followups.py --asyncio-mode=auto` → 27 passed
+- 2 red: `pytest tests/test_cli_merge_followups.py --asyncio-mode=auto -k too_old`, in the run on the old code above → failed
+- 2: `pytest tests/test_cli_merge_followups.py --asyncio-mode=auto -k too_old` → passed
+- 3 red: the exact-copy tests, in the run on the old code above → failed
+- 3: `pytest` on the merge, worktree and workspace test files → 601 passed, 2 skipped
+- 4 red: the tests of files that were not applied, in the run on the old code above → failed
+- 4: `pytest tests/test_keep_local_work.py tests/test_merge_paused_guard.py` in apps/web-server → 123 passed
+- O1: `pytest tests/test_cli_merge_followups.py --asyncio-mode=auto -k local_changes` → passed
+- O2: `pytest tests/test_cli_merge_followups.py --asyncio-mode=auto` → 27 passed
+- O3: `pytest tests/test_cli_merge_followups.py --asyncio-mode=auto -k flagged` → passed; these guard what #2386 fixed
+- O4: `pytest tests/test_cli_merge_followups.py --asyncio-mode=auto -k too_old` → passed
+- O5: `pytest tests/test_cli_merge_followups.py --asyncio-mode=auto -k ai_path` → passed
 
 ## Review triage
 
@@ -186,3 +184,5 @@ On a fresh `git archive origin/dev` (6f245017) with the trial patch,
 - agy-plan r1 F2 [blocker] a base rename to a quoted name is applied wrongly => fixed (0157a1b19e)
 - agy-plan r1 F3 an emptied or unread mapped file is dropped => fixed (0157a1b19e)
 - agy-plan r1 F4 step order and tiers do not fit the checks => fixed (0157a1b19e)
+- agy-plan r2: 1 finding
+- agy-plan r2 F1 a submodule changed on both sides is skipped => deferred: #2407

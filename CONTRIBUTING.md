@@ -20,7 +20,7 @@ This project follows the [Contributor Covenant](CODE_OF_CONDUCT.md). By particip
 
 ## Development setup
 
-Prereqs: **Python 3.12+**, **Node.js 24+**, **git**, **uv** (`pip install uv`).
+Prereqs: **Python 3.12+**, **Node.js 24+**, **git 2.38+**, **uv** (`pip install uv`).
 
 ```bash
 git clone https://github.com/olafkfreund/AIFactory.git
