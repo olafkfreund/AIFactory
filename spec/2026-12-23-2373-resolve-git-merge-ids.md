@@ -68,17 +68,18 @@ present) and the refusal of bare ids.
   The `-merge` attribute case is not tested.
 - A person who kept our version by editing, without `git add`, is also refused
   and has to `git add` it.
-- When other files resolve and one is refused, nothing is committed but the
-  answer says success with a `failed` list (existing). The web app then calls
-  `/merge`. Read from the code: git refuses it while files are unmerged. Not run.
+- Behaviour change in both routes: when a file is left over or the final commit
+  fails, the answer is now 409 with the reason. Before, it was a success although
+  nothing was committed, and the web app then called `/merge`.
+- A merge opened from the local tip is accepted although origin has newer work.
+  `/merge` opens merges from the local tip, so refusing it would block them.
 - A refused request can still run `git fetch`, through `resolve_work_ref`. That
   updates remote-tracking refs only.
-- Inherited: if the final commit fails (for example a hook), the answer is
-  still success with "commit failed" in the message. The files are then staged,
-  so a retry answers "no unmerged files" and the person commits.
+- After a failed final commit the files are staged, so a retry answers "no unmerged files" and the person commits.
 - If the task branch moved since the merge was opened, the route refuses it and
   the person has to abort.
-- A person changing the checkout in a terminal between the checks and the write
+- `MERGE_HEAD` is read after the branch lookup, which can fetch for seconds. A
+  person changing the checkout in a terminal between that read and the write
   of `MERGE_MSG` is not locked out. The next guard reads the message again.
 - Behaviour change: bare ids are refused.
 - A repository with no conflicts left but a merge open now shows a 409 message
@@ -97,8 +98,11 @@ present) and the refusal of bare ids.
 - O4: `test_another_branch_is_refused`, `test_an_old_tip_of_the_branch_is_refused`,
   `test_a_clean_uncommitted_merge_is_refused`,
   `test_a_merge_resolved_by_hand_is_refused`,
-  `test_a_merge_replaced_during_the_ai_step_is_left_alone`.
+  `test_a_merge_replaced_during_the_ai_step_is_left_alone`,
+  `test_a_merge_replaced_during_the_branch_lookup_is_refused`.
 - O5: `test_no_merge_writes_nothing`.
+- O7: `test_a_partly_resolved_merge_is_not_a_success`,
+  `test_a_failed_commit_is_not_a_success`.
 
 - Markerless and non-ASCII cases:
   `test_a_conflict_without_markers_is_left_to_the_person`,

@@ -37,6 +37,7 @@ The code behind that check is not safe to switch on as it is:
 - **O5.** With no merge open, the route answers 409 and changes no file, index or commit.
 - **O6.** A conflicted file with no markers is never committed with one side's
   change dropped, and a non-ASCII file name resolves.
+- **O7.** The answer is a success only if the merge is committed.
 
 ## Affected users and systems
 

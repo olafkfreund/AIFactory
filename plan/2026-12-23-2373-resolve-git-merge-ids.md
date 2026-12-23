@@ -37,10 +37,13 @@ Also: reuse the guards of `resolve-conflicts` (#2363). No new state, setting or
 lock. Do not discard a person's edits or their merge. No frontend change. No
 changelog line: entries are written at release.
 
-Accepted limits, not fixed here: a failed final commit still answers success
-with "commit failed" (existing); a partly failed run answers success with a
-`failed` list and commits nothing (existing); a refused request can still run
-`git fetch`; a moved task branch means the person aborts; a person's own
+Also in the shared loop: when a file is left over or the final commit fails,
+the answer is 409 with the reason, not success. The web app goes on to `/merge`
+on a success.
+
+Accepted limits, not fixed here: a refused request can still run
+`git fetch`; a merge of the local tip is accepted although origin has newer
+work; a moved task branch means the person aborts; a person's own
 conflicted merge of this branch is finished, with what they staged in it.
 
 ## Done when
@@ -50,9 +53,10 @@ conflicted merge of this branch is finished, with what they staged in it.
 | O1 A qualified task id is accepted and the named project is used | `test_a_qualified_id_resolves_and_commits`, `test_the_named_project_is_used`, `test_a_bare_id_is_refused` | pre-merge |
 | O2 A conflicted merge of this task's branch is resolved and committed | `test_a_qualified_id_resolves_and_commits`, `test_a_linked_project_checkout_resolves`, `test_the_pushed_tip_is_accepted_too`, `test_an_earlier_token_is_replaced` | pre-merge |
 | O3 A paused task answers 409 and no file, index or commit is changed, also when the pause lands during the AI step | `test_a_paused_task_is_refused_on_entry`, `test_a_pause_during_the_ai_step_stops_the_writes`, `test_an_unreadable_control_file_is_refused` | pre-merge |
-| O4 Another merge, or one with no unmerged files, is refused and a replaced merge is not written to | `test_another_branch_is_refused`, `test_an_old_tip_of_the_branch_is_refused`, `test_a_clean_uncommitted_merge_is_refused`, `test_a_merge_resolved_by_hand_is_refused`, `test_a_merge_replaced_during_the_ai_step_is_left_alone` | pre-merge |
+| O4 Another merge, or one with no unmerged files, is refused and a replaced merge is not written to | `test_another_branch_is_refused`, `test_an_old_tip_of_the_branch_is_refused`, `test_a_clean_uncommitted_merge_is_refused`, `test_a_merge_resolved_by_hand_is_refused`, `test_a_merge_replaced_during_the_ai_step_is_left_alone`, `test_a_merge_replaced_during_the_branch_lookup_is_refused` | pre-merge |
 | O5 With no merge open the route answers 409 and changes no file, index or commit | `test_no_merge_writes_nothing` | pre-merge |
 | O6 A conflict without markers never drops one side; a non-ASCII name resolves | `test_a_conflict_without_markers_is_left_to_the_person`, `test_a_hand_edit_without_markers_is_staged`, `test_a_non_ascii_name_resolves` | pre-merge |
+| O7 The answer is a success only if the merge is committed | `test_a_partly_resolved_merge_is_not_a_success`, `test_a_failed_commit_is_not_a_success` | pre-merge |
 
 ## Steps
 
@@ -80,13 +84,14 @@ the preview (`MERGE_HEAD` near line 338) or `abort-merge` (from line 2007):
    - `paths = _task_paths(task_id)`; return it if it is a dict. No spec folder:
      `{"success": False, "error": "Task <id> not found"}`.
    - `require_unpaused(spec_dir)`.
-   - `_git_path(project_path, "MERGE_HEAD").read_text().split()`;
-     `FileNotFoundError` is 409 `no merge is in progress in the project
-     checkout`.
    - `pins = merge_driver_pins(project_path)`; `RuntimeError` returns `Could not
      read merge drivers (#1761)`.
    - `resolve_work_ref(..., spec_id=spec_dir.name,
      base_branch=current_branch(project_path))`; no branch is 409.
+   - Only now, because the lookup can fetch and the merge can change meanwhile:
+     `_git_path(project_path, "MERGE_HEAD").read_text().split()`;
+     `FileNotFoundError` is 409 `no merge is in progress in the project
+     checkout`.
    - `tips`: `[_commit_id(project_path, ref)]` for `refs/heads/<branch>` and
      `refs/remotes/origin/<branch>`, skipping `CalledProcessError`. If
      `MERGE_HEAD` (as a list) is not in `tips`: 409 `the merge in progress is
@@ -109,8 +114,12 @@ the preview (`MERGE_HEAD` near line 338) or `abort-merge` (from line 2007):
    Then, in `_finish_own_merge` (changes `resolve-conflicts` too):
    - list the conflicted files with `--name-only -z`, split on NUL,
      `errors="replace"`, so a non-ASCII name is not quoted;
+   - `git --literal-pathspecs add -- <file>` in both places, so a name with a
+     glob or a leading dash stages only itself;
+   - files left over, a commit that exits non-zero, and an exception from it:
+     `"success": False` with an `error` that says the merge is NOT committed;
    - in the no-marker branch, before `git add`, report the file as failed
-     ("resolve it by hand") if `ls-files -u` lacks stage 2 or 3, or
+     ("resolve this conflict by hand and run git add") if `ls-files -u` lacks stage 2 or 3, or
      `hash-object` of the working file equals the stage 2 blob
      (`_untouched_conflict`). Another hand edit is still staged.
    Tests, written first:
