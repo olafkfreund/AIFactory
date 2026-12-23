@@ -28,6 +28,7 @@ from pathlib import Path
 from typing import Any
 
 from factory_common.logsafe import sanitize_log
+from fastapi import HTTPException
 
 from server.background import spawn
 from server.services.review_redrive_service import (
@@ -514,20 +515,25 @@ async def run_terminal_completion(
                                                 "completed": True,
                                             }
 
-                                        _aio.run(
-                                            apply_correction(
-                                                spec_dir,
-                                                md,
-                                                confirm=True,
-                                                fixer_fn=_fixer_to_completion,
-                                                correlation_key=f"pr-{prn}",
+                                        # A commit a pause held back is only pushed.
+                                        if not _pr_box.pop("unpushed", False):
+                                            _aio.run(
+                                                apply_correction(
+                                                    spec_dir,
+                                                    md,
+                                                    confirm=True,
+                                                    fixer_fn=_fixer_to_completion,
+                                                    correlation_key=f"pr-{prn}",
+                                                )
                                             )
-                                        )
+                                        _pr_box["unpushed"] = True
                                         push = pr_endgame.push_with_lfs(
                                             ["git", "push", "origin", "HEAD"],
                                             "HEAD",
                                             str(_wt),
+                                            pr_endgame.pause_checked(spec_dir),
                                         )
+                                        del _pr_box["unpushed"]
                                         if not push.ok:
                                             logger.warning(
                                                 "[pr-endgame] fix push failed: %s",
@@ -568,6 +574,8 @@ async def run_terminal_completion(
                                                 if _now and _now != _before:
                                                     break
                                         return True
+                                    except HTTPException:
+                                        raise  # paused: the watcher waits
                                     except Exception:  # noqa: BLE001
                                         logger.debug(
                                             "PR endgame fix_fn failed", exc_info=True
@@ -672,6 +680,8 @@ async def run_terminal_completion(
                                 project_id=_proj_id or None,
                                 adopted_pr=ctx.get("adopted_pr"),
                             )
+                            if endgame.get("reason") == "paused":
+                                _endgame_marker.unlink(missing_ok=True)
                             logger.info(
                                 f"[AgentService] PR endgame for {sanitize_log(spec_id)} "
                                 f"(reviewer={sanitize_log(_reviewer)}): {sanitize_log(endgame)}"

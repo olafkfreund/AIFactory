@@ -27,8 +27,9 @@ import subprocess
 import time
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 from factory_common.logsafe import sanitize_log
 
@@ -45,6 +46,10 @@ from server.utils.subprocess_env import (
 # subprocess_env above puts apps/backend on sys.path.
 # isort: split
 from core.commit_trailers import trailer_block, trailers_enabled
+from fastapi import HTTPException
+
+from server.error_ref import client_error
+from server.services.question_guards import require_unpaused
 
 logger = logging.getLogger(__name__)
 
@@ -77,9 +82,14 @@ Runner = Callable[[list[str], "str | None"], CmdResult]
 
 
 def _default_runner(
-    argv: list[str], cwd: str | None = None, timeout: int = 120
+    argv: list[str],
+    cwd: str | None = None,
+    timeout: int = 120,
+    before_run: Callable[[], None] | None = None,
 ) -> CmdResult:
     with project_github_env(cwd, child_env()) as env:
+        if before_run is not None:
+            before_run()
         p = subprocess.run(
             argv,
             cwd=cwd,
@@ -89,6 +99,29 @@ def _default_runner(
             env=env,
         )
     return CmdResult(p.returncode, p.stdout.strip(), p.stderr.strip())
+
+
+def pause_checked(spec_dir: Path, runner: Runner = _default_runner) -> Runner:
+    """A runner that refuses (409) to run while the task is paused (#2385)."""
+    check = partial(require_unpaused, spec_dir)
+    if runner is _default_runner:
+        return partial(_default_runner, before_run=check)
+
+    def run(argv: list[str], cwd: str | None = None) -> CmdResult:
+        check()
+        return runner(argv, cwd)
+
+    return run
+
+
+def _paused(spec_dir: Path | None) -> bool:
+    if spec_dir is None:
+        return False
+    try:
+        require_unpaused(spec_dir)
+    except HTTPException:
+        return True
+    return False
 
 
 def push_with_lfs(
@@ -103,8 +136,8 @@ def push_with_lfs(
 
     def run(argv: list[str], timeout: int) -> tuple[int, str, str]:
         r = (
-            _default_runner(argv, cwd, timeout)
-            if runner is _default_runner
+            cast(Callable[..., CmdResult], runner)(argv, cwd, timeout)
+            if getattr(runner, "func", runner) is _default_runner
             else runner(argv, cwd)
         )
         return r.rc, r.out, r.err
@@ -1733,6 +1766,9 @@ async def watch_and_finish(  # noqa: PLR0911, PLR0915 - merge-gate human-stop (#
     fix_cycles = 0
     conflict_cycles = 0
     gate_held = False
+    paused = False
+    held: ReviewState | None = None  # its fix is committed but not pushed yet
+    publish = runner if spec_dir is None else pause_checked(spec_dir, runner)
     polls = max(1, (max_minutes * 60) // max(1, poll_interval))
     # #1766: a slow gate or GitHub must not stretch the stop past max_minutes.
     deadline = time.monotonic() + max_minutes * 60
@@ -1740,7 +1776,14 @@ async def watch_and_finish(  # noqa: PLR0911, PLR0915 - merge-gate human-stop (#
         if time.monotonic() >= deadline:
             break
         await asyncio.sleep(poll_interval)
-        if review_fn is not None:
+        if _paused(spec_dir):  # no verdict, fixer, push or merge while paused
+            logger.info("[pr-endgame] pr=%d task is paused; waiting", pr)
+            paused = True
+            continue
+        paused = False
+        if held is not None:
+            rs = held  # push first: a newer verdict does not cover that fix
+        elif review_fn is not None:
             rs = await asyncio.to_thread(review_fn)
         else:
             rs = await asyncio.to_thread(
@@ -1761,7 +1804,14 @@ async def watch_and_finish(  # noqa: PLR0911, PLR0915 - merge-gate human-stop (#
                     fix_cycles,
                     max_fix_cycles,
                 )
-                ok = await asyncio.to_thread(fix_fn, rs.findings)
+                try:
+                    ok = await asyncio.to_thread(fix_fn, rs.findings)
+                except HTTPException:
+                    fix_cycles -= 1  # a pause does not use up a cycle
+                    held = rs
+                    paused = True
+                    continue
+                held = None
                 if not ok:
                     return {
                         "pr": pr,
@@ -1832,15 +1882,19 @@ async def watch_and_finish(  # noqa: PLR0911, PLR0915 - merge-gate human-stop (#
                 if match_head is None:
                     gate_held = True
                     continue
-            merged = await asyncio.to_thread(
-                merge_pr,
-                owner,
-                repo,
-                pr,
-                runner=runner,
-                match_head=match_head,
-                body=merge_body,
-            )
+            try:
+                merged = await asyncio.to_thread(
+                    merge_pr,
+                    owner,
+                    repo,
+                    pr,
+                    runner=publish,
+                    match_head=match_head,
+                    body=merge_body,
+                )
+            except HTTPException:
+                paused = True
+                continue
             # #543: an approved PR that won't merge is usually behind a true
             # line-level conflict. When a conflict_fixer is wired, rebase onto
             # base + resolve the conflicts, push, and RE-REVIEW (loop continues →
@@ -1868,13 +1922,17 @@ async def watch_and_finish(  # noqa: PLR0911, PLR0915 - merge-gate human-stop (#
                     runner=runner,
                 )
                 if cr.resolved:
-                    push = await asyncio.to_thread(
-                        push_with_lfs,
-                        ["git", "push", "--force-with-lease", "origin", "HEAD"],
-                        "HEAD",
-                        worktree,
-                        runner,
-                    )
+                    try:
+                        push = await asyncio.to_thread(
+                            push_with_lfs,
+                            ["git", "push", "--force-with-lease", "origin", "HEAD"],
+                            "HEAD",
+                            worktree,
+                            publish,
+                        )
+                    except HTTPException:
+                        paused = True
+                        continue
                     if push.ok:
                         continue  # re-review the rebased+resolved branch next poll
                     logger.warning(
@@ -1914,7 +1972,9 @@ async def watch_and_finish(  # noqa: PLR0911, PLR0915 - merge-gate human-stop (#
         "pr": pr,
         "verdict": "pending",
         "merged": False,
-        "reason": "merge_gate_timeout"
+        "reason": "paused_timeout"
+        if paused
+        else "merge_gate_timeout"
         if gate_held
         else "review_timeout (no Copilot approval)"
         if require_copilot
@@ -2337,9 +2397,18 @@ async def _finish_adopted_pr(  # noqa: PLR0913 - one bounded watcher
             # shortcut: GitHub cannot flip on an expected head, so a head change is only
             # detected after the flip (the PR is briefly ready); use a conditional API
             # when one exists.
-            ready = await asyncio.to_thread(
-                mark_pr_ready, owner, repo, pr, runner=runner
-            )
+            try:
+                ready = await asyncio.to_thread(
+                    mark_pr_ready,
+                    owner,
+                    repo,
+                    pr,
+                    runner=pause_checked(spec_dir, runner),
+                )
+            except HTTPException as exc:
+                logger.info("[pr-endgame] pr=%d not marked ready: %s", pr, exc.detail)
+                await asyncio.sleep(_POLL_INTERVAL_SECONDS)
+                continue
             if not ready:
                 break
             if head == await asyncio.to_thread(_pr_head, owner, repo, pr, runner):
@@ -2566,12 +2635,15 @@ async def run_pr_endgame(  # noqa: PLR0911, PLR0912, PLR0915 - existing state ma
                 title=title,
                 body=body,
                 expected_head=expected_head,
-                runner=runner,
+                runner=pause_checked(spec_dir, runner),
             )
         )
+    except HTTPException as exc:
+        logger.info("[pr-endgame] %s: no PR, %s", sanitize_log(spec_id), exc.detail)
+        return {"ok": False, "reason": "paused"}
     except Exception as exc:  # noqa: BLE001 — endgame must never break completion
-        logger.warning("[pr-endgame] create_pr error: %s", exc)
-        return {"ok": False, "reason": "create_pr_error", "error": str(exc)[:300]}
+        error = client_error(logger, "[pr-endgame] create_pr error", exc)
+        return {"ok": False, "reason": "create_pr_error", "error": error}
     if pr is None:
         return {"ok": False, "reason": "pr_not_created"}
 

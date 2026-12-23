@@ -1,5 +1,17 @@
 ## [Unreleased]
 
+## 3.25.2 - 2026-12-23
+
+Merged to `dev` since 3.25.1.
+
+### Fixed
+
+- A paused task is never merged, pushed or given a pull request, whichever route asks for it. A request for a paused task answers 409, and the automatic merge waits until the pause is lifted. (#2395, #2385)
+
+### Changed
+
+- The test suite uses a temporary home folder, so a local run no longer writes to `~/.aifactory`. (#2393, #2388)
+
 ## 3.25.1 - 2026-12-23
 
 Merged to `dev` since 3.25.0.
