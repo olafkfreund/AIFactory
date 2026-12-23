@@ -39,6 +39,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from fastapi import HTTPException
+
 import server.services.project_settings_store as pss
 import server.services.qa_gate as gate
 from server.project_registry import load_projects, resolve_project_path
@@ -47,7 +49,11 @@ from server.services import pr_endgame as pe
 from server.services.github_app import project_github_token
 from server.services.pr_endgame import Runner
 from server.services.question_guards import paused_reason
-from server.services.task_control import read_control, write_control
+from server.services.task_control import (
+    ControlUnreadableError,
+    read_control,
+    write_control,
+)
 from server.tenancy import UNREADABLE_TENANT, spec_tenant
 
 logger = logging.getLogger(__name__)
@@ -434,8 +440,10 @@ def _decide(  # noqa: PLR0912 - each branch returns a distinct sweep outcome
             title=title,
             body=body,
             expected_head=head_sha,
-            runner=runner,
+            runner=pe.pause_checked(spec_dir, runner),
         )
+    except HTTPException as exc:
+        raise _SkipTask(f"paused:{exc.detail}") from exc
     except Exception as exc:
         logger.warning("[merger] create_pr error for %s: %s", spec_id, exc)
         raise _SkipTask(f"create_pr_error:{exc}") from exc
@@ -454,7 +462,12 @@ def _process_spec(
 ) -> dict[str, Any]:
     spec_id = spec_dir.name
     task = f"{project_id}:{spec_id}"
-    if reason := paused_reason(read_control(spec_dir)):
+    try:
+        control = read_control(spec_dir)
+    except ControlUnreadableError as exc:
+        logger.warning("[merger] %s skipped: %s", spec_id, exc.detail)
+        return _skip(task, "paused:unreadable")
+    if reason := paused_reason(control):
         return _skip(task, f"paused:{reason}")
     try:
         outcome = _decide(
