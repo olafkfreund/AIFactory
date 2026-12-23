@@ -129,6 +129,14 @@ Revert the PR. Display only: no data, API or setting changes.
 
 ## Evidence
 
+- 1 red: `npx vitest run TaskDetailModal TaskCard.review-stalled review-reason` with both components from dev → 4 failed, 17 passed
+- 1: `npx vitest run` → 54 files, 462 passed, 6 skipped
+- 2: `npx vitest run` → 54 files, 462 passed, 6 skipped
+- 2: `npx tsc --noEmit -p .` → exit 0
+- 2: `npx eslint` on the four changed .tsx files → 0 errors, 28 warnings, as before
+- O1: `npx vitest run TaskDetailModal TaskCard.review-stalled` → passed
+- O2: `npx vitest run TaskDetailModal review-reason` → passed
+
 ## Review triage
 
 - agy-plan r1: 2 findings
