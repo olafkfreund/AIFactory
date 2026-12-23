@@ -18,9 +18,19 @@ intent: intent/2026-12-23-2384-cli-merge-followups.md
   writes the old file back if git removed or changed it, then raises. It replaces the text copy for new
   files and for modified files that keep their path. `kept()` still runs
   first. Both copy loops and the rename categorising loop turn an error into
-  a remaining conflict, so the result is not a success. A name that git quotes
-  is listed as a remaining conflict and skipped by all three loops.
-- O4: `merge_refusal` raises "git 2.38 or newer is needed" on exit 129.
+  a remaining conflict, so the result is not a success.
+- O4: new `merge_tree` in `core/worktree.py` runs the check for both
+  `merge_refusal` and `_check_git_conflicts` and raises "git 2.38 or newer is
+  needed" on exit 129. `_check_git_conflicts` lets that error through, and the
+  smart merge returns it as a refusal.
+- O5: these are listed as remaining conflicts and skipped by all loops: a name
+  git quotes, on either side of a base rename, and a file the base renamed
+  twice. A mapped file is sent to the AI only when both sides have content.
+  Otherwise it is copied: unread content is an error. A file the task emptied
+  is written empty only when the base content equals the merge-base content;
+  else it is a remaining conflict and nothing is written.
+  When the base emptied a file the task edited, or there is no rename, git
+  already lists it as a conflict and it goes to the conflict merge.
 - O3: tests only.
 
 ## Alternatives rejected
@@ -36,7 +46,10 @@ intent: intent/2026-12-23-2384-cli-merge-followups.md
 ## Risks
 
 - A merge that reported success before can now report failure (rename,
-  quoted name, checkout error). Those runs did not apply the file.
+  quoted name, second base rename, checkout error). Those runs did not apply
+  the file, or applied it under the wrong name.
+- Text written to a new name by a base rename, and AI output, is written as
+  text, so CRLF line ends become LF. Not changed here.
 - A folder where a file goes is refused, even an empty one, as before. A
   task that turns a folder into a file is reported: the file is not written,
   and the task's own removals under the folder are still applied.
@@ -54,4 +67,7 @@ intent: intent/2026-12-23-2384-cli-merge-followups.md
 - O2: byte, mode, symlink and no-hook test; rename and renamed-binary tests;
   required filter, no filter run, quoted names and filled folder tests.
 - O3: plain merge tests with a flagged name, edited and not edited.
-- O4: test with `merge-tree` exiting 129.
+- O4: both entry points with a `git` on PATH that exits 129 for
+  `--write-tree`; the checkout is unchanged.
+- O5: one test per case above, and one that shows the emptied cases without a
+  false success already reach the conflict merge.
