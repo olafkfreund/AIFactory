@@ -994,3 +994,51 @@ def test_board_move_with_a_non_object_plan(
     assert response.status_code == code, response.text
     if code == 409:
         assert plan.read_text() == main
+
+
+# -- diff review round 3 -------------------------------------------------------
+@pytest.mark.parametrize("queued_before", [False, True])
+def test_auto_fix_rollback_keeps_a_newer_queue_update(
+    monkeypatch: pytest.MonkeyPatch, queued_before: bool
+) -> None:
+    old = {"issueNumber": 1, "repo": "", "status": "failed"}
+    newer = {"issueNumber": 1, "repo": "", "status": "delegated"}
+    queue = [old] if queued_before else []
+    monkeypatch.setattr(auto_fix_service, "get_queue", lambda _p: list(queue))
+    monkeypatch.setattr(
+        auto_fix_service,
+        "_set_queue",
+        lambda _p, items: queue.__setitem__(slice(None), items),
+    )
+    ours = {"issueNumber": 1, "repo": "", "status": "building"}
+
+    with (
+        pytest.raises(task_control.ControlUnreadableError),
+        auto_fix_service._queued("p", ours),
+    ):
+        queue[:] = [newer]  # another writer, while we await admission
+        raise task_control.ControlUnreadableError(CONTROL_DETAIL)
+
+    assert queue == [newer]
+
+
+@pytest.mark.parametrize("seen", [1, 2, 3])
+def test_plan_removed_midway_gets_no_terminal_fallback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, seen: int
+) -> None:
+    plan = _spec(tmp_path) / "implementation_plan.json"
+    answers = [True] * seen  # there for the first ``seen`` looks, then gone
+    real = Path.exists
+
+    def exists(path: Path, **kwargs: Any) -> bool:
+        if path == plan:
+            return answers.pop() if answers else False
+        return real(path, **kwargs)
+
+    monkeypatch.setattr(Path, "exists", exists)
+
+    asyncio.run(
+        _service()._update_plan_status(tmp_path / "repo", SPEC, "human_review", TASK)
+    )
+
+    assert not plan.is_file()

@@ -539,16 +539,8 @@ class AgentService(
         # write and no announcement, plan or no plan.
         spec_dir = plan_file.parent
         control = _control_or_none(spec_dir)
-        if control is None or (
-            status not in _TERMINAL_PLAN_STATUSES and not plan_file.exists()
-        ):
-            if control is not None:
-                logger.warning(
-                    "[AgentService._update_plan_status] plan_file does not exist, "
-                    "returning early (status=%s is not terminal)",
-                    sanitize_log(status),
-                )
-            return control is not None
+        if control is None:
+            return False
 
         if not plan_file.exists():
             # A TERMINAL status must not depend on an artifact the failure
@@ -567,6 +559,13 @@ class AgentService(
             # never a licence to replace it" -- is about a plan that exists and
             # would be lost. There is nothing to lose when none was ever
             # written, and the alternative is a task that is permanently a lie.
+            if status not in _TERMINAL_PLAN_STATUSES:
+                logger.warning(
+                    "[AgentService._update_plan_status] plan_file does not exist, "
+                    "returning early (status=%s is not terminal)",
+                    sanitize_log(status),
+                )
+                return True
             logger.warning(
                 "[AgentService._update_plan_status] plan_file does not exist; "
                 "recording terminal status=%s so the task does not stay running",
@@ -605,6 +604,7 @@ class AgentService(
         }
         phase_enum = phase_enum_map.get(status)
 
+        recorded = True  # False: refused, so the caller must not announce it
         try:
             plan = json.loads(plan_file.read_text())
 
@@ -788,7 +788,7 @@ class AgentService(
                 await self._safe_emit_task_update(task_id, update_payload)
         except task_control.ControlUnreadableError as e:
             logger.error("[AgentService] Plan status not updated: %s", e.detail)
-            return False
+            recorded = False
         except Exception as e:
             logger.error(f"[AgentService] Failed to update plan status: {e}")
             # Still emit status event so frontend updates even if plan file write failed
@@ -808,7 +808,7 @@ class AgentService(
                         "[AgentService] Failed to emit fallback task:status for %s",
                         sanitize_log(task_id),
                     )
-        return True
+        return recorded
 
     def _read_parallel_opts(
         self, project_path: Path, spec_id: str

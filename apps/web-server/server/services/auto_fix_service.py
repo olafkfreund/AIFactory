@@ -157,6 +157,8 @@ def _queued(project_id: str, item: dict[str, Any]) -> Iterator[None]:
     try:
         yield
     except task_control.ControlUnreadableError:
+        if next((q for q in get_queue(project_id) if same(q)), None) != item:
+            raise  # another writer has moved it on since
         if previous is None:
             _set_queue(project_id, [q for q in get_queue(project_id) if not same(q)])
         else:
