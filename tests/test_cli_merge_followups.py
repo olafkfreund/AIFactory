@@ -13,7 +13,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).parent))
 
-from test_cli_merge_keeps_changes import (  # noqa: F401 - fixture
+from test_cli_merge_keeps_changes import (
     BRANCH,
     _commit,
     _diverged,
@@ -27,6 +27,9 @@ from test_cli_merge_keeps_changes import (  # noqa: F401 - fixture
     _write,
     ws_merge,
 )
+
+# The autouse fixture is used by pytest, by name.
+__all__ = ["_isolated_git"]
 
 BLOB = b"\x89PNG\r\n\x1a\n\x00\xff"
 
