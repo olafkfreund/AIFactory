@@ -4,19 +4,13 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import test_merge_paused_guard as paused
 from fastapi.testclient import TestClient
-from test_merge_paused_guard import (
-    SPEC,
-    URL,
-    _commit,
-    _git,
-    _init,
-    _merge_head,
-    _task,
-    client as _client,
-)
 
-client = _client  # the fixture, under the name the tests ask for
+SPEC, URL = paused.SPEC, paused.URL
+_commit, _git, _init = paused._commit, paused._git, paused._init
+_merge_head, _task = paused._merge_head, paused._task
+client = paused.client  # the fixture
 
 
 def _linked_project(tmp_path: Path) -> Path:
