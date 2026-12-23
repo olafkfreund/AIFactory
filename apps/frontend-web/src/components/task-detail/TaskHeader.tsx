@@ -3,7 +3,7 @@ import { Button } from '../ui/button';
 import { Badge } from '../ui/badge';
 import { Tooltip, TooltipContent, TooltipTrigger } from '../ui/tooltip';
 import { cn, extractTaskNumber, formatTaskTitleWithNumber } from '../../lib/utils';
-import { reviewReasonBadge, TASK_STATUS_LABELS } from '../../shared/constants';
+import { reviewReasonBadge, REVIEW_REASONS_WITH_DETAIL, TASK_STATUS_LABELS } from '../../shared/constants';
 import type { Task } from '../../shared/types';
 
 interface TaskHeaderProps {
@@ -92,6 +92,9 @@ export function TaskHeader({
             </Tooltip>
           )}
         </div>
+        {task.status === 'human_review' && task.reviewReason !== undefined && REVIEW_REASONS_WITH_DETAIL.has(task.reviewReason) && task.reviewDetail && (
+          <p className="mt-2 text-xs text-destructive break-words">{task.reviewDetail}</p>
+        )}
       </div>
       <div className="flex items-center gap-1 shrink-0 -mr-1 -mt-1">
         <Tooltip>

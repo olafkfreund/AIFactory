@@ -146,6 +146,9 @@ class Task(TaskBase):
     review_reason: str | None = Field(
         None, description="Reason for human review (e.g., 'plan_review')"
     )
+    review_detail: str | None = Field(
+        None, description="One sentence explaining review_reason, when there is one"
+    )
     github_issue: int | None = Field(
         None,
         description="Upstream GitHub issue number (RFC-0001 correlation key) from "

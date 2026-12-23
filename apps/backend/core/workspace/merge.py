@@ -37,7 +37,7 @@ from ui import (
     success,
     warning,
 )
-from worktree import WorktreeManager
+from worktree import WorktreeManager, merge_retry_hint
 
 # Import debug utilities
 try:
@@ -248,7 +248,10 @@ def merge_existing_build(
                 # Check if smart merge resolved git conflicts or path-mapped files
                 stats = smart_result.get("stats", {})
                 had_conflicts = stats.get("conflicts_resolved", 0) > 0
-                files_merged = stats.get("files_merged", 0) > 0
+                # #2380: a preview counts the files but writes none of them.
+                files_merged = stats.get(
+                    "files_merged", 0
+                ) > 0 and not smart_result.get("preview_only")
                 ai_assisted = stats.get("ai_assisted", 0) > 0
 
                 if had_conflicts or files_merged or ai_assisted:
@@ -273,6 +276,13 @@ def merge_existing_build(
                             no_commit, stats, spec_name=spec_name, keep_worktree=True
                         )
                         return True
+                    # Running the same merge again below cannot change the answer.
+                    print_status(
+                        "The build was not merged. See the message above.", "error"
+                    )
+                    return False
+            elif smart_result.get("refused"):
+                return False
             elif smart_result.get("git_conflicts"):
                 # Had git conflicts that AI couldn't fully resolve
                 resolved = smart_result.get("resolved", [])
@@ -288,7 +298,9 @@ def merge_existing_build(
                         f"{len(remaining)} conflict(s) require manual resolution:",
                         "warning",
                     )
-                    _print_conflict_info(smart_result)
+                    # Dicts, which _print_conflict_info cannot print (#2380).
+                    for conflict in remaining:
+                        print(f"    {conflict['file']}: {conflict['reason']}")  # noqa: T201
 
                     # Changes for resolved files are staged, remaining need manual work
                     print()
@@ -327,8 +339,7 @@ def merge_existing_build(
         return True
     else:
         print()
-        print_status("There was a conflict merging the changes.", "error")
-        print(muted("You may need to merge manually."))
+        print_status("The build was not merged. See the message above.", "error")
         return False
 
 
@@ -502,6 +513,7 @@ def _try_smart_merge_inner(
                     "conflicts": resolution_result.get("remaining_conflicts", []),
                     "resolved": resolution_result.get("resolved_files", []),
                     "git_conflicts": True,
+                    "refused": resolution_result.get("refused"),
                     "error": resolution_result.get("error"),
                 }
 
@@ -533,6 +545,7 @@ def _try_smart_merge_inner(
         print(muted("  All changes compatible, proceeding with merge..."))
         return {
             "success": True,
+            "preview_only": True,
             "stats": {
                 "files_merged": files_to_merge,
                 "auto_resolved": auto_mergeable,
@@ -715,6 +728,70 @@ def _check_git_conflicts(project_dir: Path, spec_name: str) -> dict:
     return result
 
 
+def _local_changes(project_dir: Path, paths: list[str]) -> list[str]:
+    """Those of ``paths`` the AI merge must not write or delete (#2380).
+
+    Local work of any kind, a symlink on the way (writing follows it), a hard
+    link, or a flag that hides edits from git. A pending merge, or a failed git
+    read, counts for all of them.
+    """
+
+    def git(*args: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(  # noqa: S603 - fixed argv, no shell
+            ["git", *pins, "--literal-pathspecs", *args],  # noqa: S607
+            cwd=project_dir,
+            capture_output=True,
+            text=True,
+            # -z prints raw bytes; a name that is not UTF-8 must not raise.
+            errors="surrogateescape",
+            env=child_env(),
+            check=False,
+        )
+
+    try:
+        pins = merge_driver_pins(project_dir)
+        pending = git("rev-parse", "-q", "--verify", "MERGE_HEAD")
+        listed = git("ls-files", "-v", "-z")
+        if pending.returncode != 1 or listed.returncode != 0:
+            return list(paths)
+        flagged = {
+            entry[2:]
+            for entry in listed.stdout.split("\0")
+            if entry and (entry[0].islower() or entry[0] == "S")
+        }
+        blocked = []
+        for path in paths:
+            target = project_dir / path
+            parents = list(Path(path).parents[:-1])  # not "."
+            status = git(
+                "status",
+                "--porcelain",
+                "-z",
+                "--untracked-files=all",
+                "--ignored",
+                "--",
+                path,
+            )
+            if (
+                status.returncode != 0
+                or status.stdout
+                or path in flagged
+                or any(
+                    (project_dir / part).is_symlink() for part in [Path(path), *parents]
+                )
+                # A file where a folder is needed: status does not list it.
+                or any(
+                    (project_dir / part).exists() and not (project_dir / part).is_dir()
+                    for part in parents
+                )
+                or (target.is_file() and target.stat().st_nlink > 1)
+            ):
+                blocked.append(path)
+        return blocked
+    except (OSError, RuntimeError, ValueError):
+        return list(paths)
+
+
 def _resolve_git_conflicts_with_ai(
     project_dir: Path,
     spec_name: str,
@@ -813,6 +890,34 @@ def _resolve_git_conflicts_with_ai(
         (f, s) for f, s in changed_files if s == "A" and f not in conflicting_files
     ]
 
+    targets = {
+        _apply_path_mapping(f, path_mappings)
+        for f in [*(f for f, _ in changed_files), *conflicting_files]
+    }
+    blocked = _local_changes(project_dir, sorted(targets))
+    if blocked:
+        reason = (
+            "these files have local changes, or are linked, flagged or under a "
+            "file so that writing them is not safe (or a merge is already in "
+            "progress):\n  " + "\n  ".join(blocked) + f"\n{merge_retry_hint(blocked)}"
+        )
+        print(error(f"Error: merge refused: {reason}"))  # noqa: T201
+        return {
+            "success": False,
+            "refused": True,
+            "resolved_files": [],
+            "error": reason,
+        }
+
+    def kept(path: str) -> bool:
+        """True, and listed as unresolved, when ``path`` changed under the run."""
+        if not _local_changes(project_dir, [path]):
+            return False
+        reason = "changed locally while merging, left as it is"
+        print(error(f"    ✗ {path}: {reason}"))  # noqa: T201
+        remaining_conflicts.append({"file": path, "reason": reason, "severity": "high"})
+        return True
+
     if new_files:
         print(muted(f"  Copying {len(new_files)} new file(s) first (dependencies)..."))
         for file_path, status in new_files:
@@ -823,11 +928,20 @@ def _resolve_git_conflicts_with_ai(
                 if content is not None:
                     # Apply path mapping - write to new location if file was renamed
                     target_file_path = _apply_path_mapping(file_path, path_mappings)
+                    if kept(target_file_path):
+                        continue
                     target_path = project_dir / target_file_path
                     target_path.parent.mkdir(parents=True, exist_ok=True)
                     target_path.write_text(content, encoding="utf-8")
                     subprocess.run(
-                        ["git", *pins, "add", target_file_path],
+                        [
+                            "git",
+                            *pins,
+                            "--literal-pathspecs",
+                            "add",
+                            "--",
+                            target_file_path,
+                        ],
                         cwd=project_dir,
                         capture_output=True,
                     )
@@ -841,6 +955,11 @@ def _resolve_git_conflicts_with_ai(
                         debug(MODULE, f"Copied new file: {file_path}")
             except Exception as e:
                 debug_warning(MODULE, f"Could not copy new file {file_path}: {e}")
+                reason = f"could not copy the new file: {e}"
+                print(error(f"    ✗ {file_path}: {reason}"))  # noqa: T201
+                remaining_conflicts.append(
+                    {"file": file_path, "reason": reason, "severity": "high"}
+                )
 
     # Categorize conflicting files for processing
     files_needing_ai_merge: list[ParallelMergeTask] = []
@@ -943,12 +1062,14 @@ def _resolve_git_conflicts_with_ai(
         print(muted(f"  Processing {len(simple_merges)} simple file(s)..."))
         for file_path, merged_content in simple_merges:
             try:
+                if kept(file_path):
+                    continue
                 if merged_content is not None:
                     target_path = project_dir / file_path
                     target_path.parent.mkdir(parents=True, exist_ok=True)
                     target_path.write_text(merged_content, encoding="utf-8")
                     subprocess.run(
-                        ["git", *pins, "add", file_path],
+                        ["git", *pins, "--literal-pathspecs", "add", "--", file_path],
                         cwd=project_dir,
                         capture_output=True,
                     )
@@ -960,7 +1081,14 @@ def _resolve_git_conflicts_with_ai(
                     if target_path.exists():
                         target_path.unlink()
                         subprocess.run(
-                            ["git", *pins, "add", file_path],
+                            [
+                                "git",
+                                *pins,
+                                "--literal-pathspecs",
+                                "add",
+                                "--",
+                                file_path,
+                            ],
                             cwd=project_dir,
                             capture_output=True,
                         )
@@ -1007,11 +1135,20 @@ def _resolve_git_conflicts_with_ai(
             # content used to reach write_text(None) and raise. Report it as the
             # unresolved conflict it is.
             if merge_result.success and merge_result.merged_content is not None:
+                if kept(merge_result.file_path):
+                    continue
                 target_path = project_dir / merge_result.file_path
                 target_path.parent.mkdir(parents=True, exist_ok=True)
                 target_path.write_text(merge_result.merged_content, encoding="utf-8")
                 subprocess.run(
-                    ["git", *pins, "add", merge_result.file_path],
+                    [
+                        "git",
+                        *pins,
+                        "--literal-pathspecs",
+                        "add",
+                        "--",
+                        merge_result.file_path,
+                    ],
                     cwd=project_dir,
                     capture_output=True,
                 )
@@ -1127,11 +1264,20 @@ def _resolve_git_conflicts_with_ai(
 
         for merge_result in path_mapped_results:
             if merge_result.success and merge_result.merged_content is not None:
+                if kept(merge_result.file_path):
+                    continue
                 target_path = project_dir / merge_result.file_path
                 target_path.parent.mkdir(parents=True, exist_ok=True)
                 target_path.write_text(merge_result.merged_content, encoding="utf-8")
                 subprocess.run(
-                    ["git", *pins, "add", merge_result.file_path],
+                    [
+                        "git",
+                        *pins,
+                        "--literal-pathspecs",
+                        "add",
+                        "--",
+                        merge_result.file_path,
+                    ],
                     cwd=project_dir,
                     capture_output=True,
                 )
@@ -1159,13 +1305,22 @@ def _resolve_git_conflicts_with_ai(
     # Process simple copy/delete files
     for file_path, target_file_path, status in simple_copy_files:
         try:
+            if kept(target_file_path):
+                continue
             if status == "D":
                 # Deleted in worktree - delete from target path
                 target_path = project_dir / target_file_path
                 if target_path.exists():
                     target_path.unlink()
                     subprocess.run(
-                        ["git", *pins, "add", target_file_path],
+                        [
+                            "git",
+                            *pins,
+                            "--literal-pathspecs",
+                            "add",
+                            "--",
+                            target_file_path,
+                        ],
                         cwd=project_dir,
                         capture_output=True,
                     )
@@ -1179,7 +1334,14 @@ def _resolve_git_conflicts_with_ai(
                     target_path.parent.mkdir(parents=True, exist_ok=True)
                     target_path.write_text(content, encoding="utf-8")
                     subprocess.run(
-                        ["git", *pins, "add", target_file_path],
+                        [
+                            "git",
+                            *pins,
+                            "--literal-pathspecs",
+                            "add",
+                            "--",
+                            target_file_path,
+                        ],
                         cwd=project_dir,
                         capture_output=True,
                     )

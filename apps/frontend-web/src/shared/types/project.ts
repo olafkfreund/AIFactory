@@ -2,12 +2,16 @@
  * Project-related types
  */
 
+export type ProjectRole = 'owner' | 'admin' | 'member' | 'viewer';
+
 export interface Project {
   id: string;
   name: string;
   /** Shared project slug (backend phase 1); absent on older backends */
   slug?: string;
   path: string;
+  /** Caller's effective role; only the project list sends it */
+  role?: ProjectRole | null;
   autoBuildPath: string;
   settings: ProjectSettings;
   createdAt: Date;

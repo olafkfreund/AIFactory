@@ -36,7 +36,7 @@ import { cn } from '../../lib/utils';
 import { calculateProgress } from '../../lib/utils';
 import { startTask, stopTask, submitReview, recoverStuckTask, deleteTask, persistTaskStatus } from '../../stores/task-store';
 import { useProjectStore } from '../../stores/project-store';
-import { reviewReasonBadge, showsMergeReview, TASK_STATUS_LABELS } from '../../shared/constants';
+import { reviewReasonBadge, REVIEW_REASONS_WITH_DETAIL, showsMergeReview, TASK_STATUS_LABELS } from '../../shared/constants';
 import { TaskEditDialog } from '../TaskEditDialog';
 import { useTaskDetail } from './hooks/useTaskDetail';
 import { TaskMetadata } from './TaskMetadata';
@@ -470,6 +470,9 @@ function TaskDetailModalContent({ open, task, onOpenChange, onSwitchToTerminals,
                       )}
                     </div>
                   </DialogPrimitive.Description>
+                  {task.status === 'human_review' && task.reviewReason !== undefined && REVIEW_REASONS_WITH_DETAIL.has(task.reviewReason) && task.reviewDetail && (
+                    <p className="mt-2 text-xs text-destructive break-words">{task.reviewDetail}</p>
+                  )}
                 </div>
                 <div className="flex items-center gap-1 shrink-0 electron-no-drag">
                   {onExpandMissionControl && (

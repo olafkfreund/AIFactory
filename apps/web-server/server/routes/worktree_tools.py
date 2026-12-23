@@ -27,7 +27,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from server.database.engine import get_db
 from server.error_ref import client_error
 from server.pty.access import project_id_for_path
-from server.routes.project_authz import require_project_role
+from server.routes.project_authz import (
+    guarded_by,
+    project_guard,
+    require_project_role,
+)
 from server.services.argv_safety import assert_not_option
 from server.services.http_verdict import honest_status
 from server.specpath import contained_path, registered_project_roots
@@ -41,6 +45,7 @@ router = APIRouter()
 _DB_DEP = Depends(get_db)
 
 
+@project_guard
 async def _worktree_path_member(request: Request, db: AsyncSession = _DB_DEP) -> None:
     """Enforce ``member`` role on the owning project of ``worktreePath``."""
     with contextlib.suppress(ValueError, UnicodeDecodeError):
@@ -276,6 +281,7 @@ def get_terminal_command(terminal: str, path: str) -> list[str]:
 
 
 @router.post("/worktree/open-in-ide", dependencies=[Depends(_worktree_path_member)])
+@guarded_by(_worktree_path_member)
 @honest_status
 async def open_worktree_in_ide(request: OpenInIDERequest):
     """
@@ -318,6 +324,7 @@ async def open_worktree_in_ide(request: OpenInIDERequest):
 @router.post(
     "/worktree/open-in-terminal", dependencies=[Depends(_worktree_path_member)]
 )
+@guarded_by(_worktree_path_member)
 @honest_status
 async def open_worktree_in_terminal(request: OpenInTerminalRequest):
     """

@@ -63,11 +63,15 @@ REVIEWER_RECIPIENT = "agent"
 # of 1, strike #1 nudges and strike #2 escalates.
 DEFAULT_ESCALATE_AFTER_STRIKES = 1
 
+# Fixed review reason for an escalation; the portal keys its badge on it. The
+# sentence that explains it goes in reviewDetail (#2343).
+REVIEW_STALLED = "review_stalled"
+
 
 # Injected writer signatures (documented for callers):
 #   EnqueueFn(spec_dir, text, recipient, sender, summary) -> dict
 #       e.g. inbox_service.enqueue
-#   WriteControlFn(spec_dir, *, status, review_reason, ...) -> dict
+#   WriteControlFn(spec_dir, *, status, review_reason, review_detail, ...) -> dict
 #       e.g. task_control.write_control
 EnqueueFn = Callable[..., dict[str, Any]]
 WriteControlFn = Callable[..., dict[str, Any]]
@@ -176,7 +180,8 @@ def process_untouched_review(
     write_control(
         main_spec_dir,
         status="human_review",
-        review_reason=reason,
+        review_reason=REVIEW_STALLED,
+        review_detail=reason,
         updated_by="review_redrive",
     )
     updated = record_redrive(main_spec_dir, cycle_id=cycle.cycle_id, at=now)
@@ -184,7 +189,8 @@ def process_untouched_review(
         "action": "escalated",
         "cycle_id": cycle.cycle_id,
         "status": "human_review",
-        "reviewReason": reason,
+        "reviewReason": REVIEW_STALLED,
+        "reviewDetail": reason,
         "redrive_attempts": updated.redrive_attempts,
     }
 
@@ -192,5 +198,6 @@ def process_untouched_review(
 __all__ = [
     "DEFAULT_ESCALATE_AFTER_STRIKES",
     "REVIEWER_RECIPIENT",
+    "REVIEW_STALLED",
     "process_untouched_review",
 ]

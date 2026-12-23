@@ -58,6 +58,7 @@ export function isTaskFailed(task: Task): boolean {
     task.reviewReason === 'qa_rejected' ||
     task.reviewReason === 'no_work' ||
     task.reviewReason === 'pr_closed' ||
+    task.reviewReason === 'handback_refused' || // #2341: TFactory refused the fix
     task.executionProgress?.phase === 'failed'
   );
 }

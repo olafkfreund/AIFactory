@@ -31,6 +31,7 @@ from typing import Any
 
 from factory_common.logsafe import sanitize_log
 
+from server.services import task_control
 from server.specpath import spec_dir_for
 
 logger = logging.getLogger(__name__)
@@ -72,6 +73,7 @@ async def run_delegation(
     # ------------------------------------------------------------------
     # 1. Spawn the planner-only subprocess and AWAIT it (gap #3).
     # ------------------------------------------------------------------
+    task_control.read_control(spec_dir)  # refuse before announcing planning
     await emit_task_status(task_id, "planning")
     agent_service = get_agent_service()
     try:
