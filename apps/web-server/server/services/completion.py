@@ -257,6 +257,29 @@ def read_issue_repo(spec_dir: Path) -> str | None:
     return None
 
 
+def _reported_repo(project_id: str | None, issue_repo: str | None) -> str | None:
+    """``correlation.repo``, by the same rule as the task row (#2364).
+
+    The key keeps the raw issue repo; this field needs a repository record.
+    """
+    if not project_id:
+        return None
+    try:
+        # Lazy: an agent subprocess loads this file without the web server, so
+        # its worker events carry no repo; the terminal event does.
+        from .. import project_registry  # noqa: PLC0415
+
+        project = project_registry.load_projects().get(project_id)
+        if not project:
+            return None
+        return project_registry.project_repo(project, issue_repo)
+    except ImportError:
+        return None
+    except Exception:  # noqa: BLE001 - an event must still go out without it
+        logger.warning("project repo lookup failed", exc_info=True)
+        return None
+
+
 _MAX_KEY_LEN = 128  # CFactory's correlation_key column width
 
 
@@ -671,7 +694,7 @@ def build_completion_event(
         "phase": phase,
         "correlation": {
             "issue_number": issue_number,
-            "repo": repo,
+            "repo": _reported_repo(project_id, repo),
             "spec_id": spec_id,
             "project_id": project_id,
         },
@@ -779,7 +802,7 @@ def build_worker_event(
         "phase": _WORKER_PHASE,
         "correlation": {
             "issue_number": issue_number,
-            "repo": repo,
+            "repo": _reported_repo(project_id, repo),
             "spec_id": spec_id,
             "project_id": project_id,
         },
@@ -856,7 +879,7 @@ def build_worker_progress_event(
         "phase": _WORKER_PROGRESS_PHASE,
         "correlation": {
             "issue_number": issue_number,
-            "repo": repo,
+            "repo": _reported_repo(project_id, repo),
             "spec_id": spec_id,
             "project_id": project_id,
         },
