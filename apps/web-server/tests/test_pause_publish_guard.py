@@ -13,18 +13,17 @@ from unittest.mock import AsyncMock, patch
 
 import httpx
 import pytest
+import server.routes.pr as pr_route
+import server.services.completion_orchestration as orch
+import server.services.gh as gh_service
+import server.services.pr_endgame as pe
 from fastapi import FastAPI
 from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
 from runners.github.providers.azure_devops_provider import AzureDevOpsProvider
 from runners.github.providers.gitlab_provider import GitLabProvider
-from server.routes import github, pr as pr_route
-from server.services import (
-    completion_orchestration as orch,
-    gh as gh_service,
-    merger,
-    pr_endgame as pe,
-)
+from server.routes import github
+from server.services import merger
 from test_merge_paused_guard import SPEC, TASK_ID, _git, _init, _pause, _task
 from test_qa_gate import _BACKEND, _LOG, _write_gate_files
 

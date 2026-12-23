@@ -181,12 +181,27 @@ None yet.
 
 ## Evidence
 
-Planning trial at `3dc23df4`, throwaway copies, temporary HOME; not evidence for
-the implementation. New tests: 66 passed, 1 skipped (GitLab reads a merge
-request once). The same tests on unchanged code: 51 failed, 15 passed. On the
-trial of the previous plan draft: 19 failed (the review's cases). Web-server
-files (20): 720 passed. `tests/` files (17): 431 passed. Not run: ratchets,
-live GitHub, GitLab or Azure, two replicas, the full suite.
+Temporary HOME, `--asyncio-mode=auto`. Red runs: the new test file on
+`origin/dev` with a 20 s limit per test (two cases otherwise wait out the real
+merge deadline): 52 failed, 15 passed or skipped.
+
+- 1: `pytest apps/web-server/tests/test_pause_publish_guard.py` → 66 passed, 1 skipped
+- 1: `pytest test_pr_endgame*.py test_task_branch.py test_qa_gate.py` → 262 passed
+- 1: `pytest test_merger.py test_unreadable_control.py test_merge_paused_guard.py test_pr_paused_guard.py` → 291 passed
+- 1 red: `pytest apps/web-server/tests/test_pause_publish_guard.py -k "endgame or adopted or fix_push or merger or paused_end"` → 21 failed
+- 2: `pytest tests/test_pr_endpoints.py tests/test_lfs_push.py tests/test_pr_endgame_conflict_loop.py tests/test_completion_lands_via_merger.py tests/test_terminal_completion_characterization.py` → 145 passed
+- 2 red: `pytest apps/web-server/tests/test_pause_publish_guard.py -k "create_pr or merge_by_number"` → 31 failed, 15 passed, 1 skipped
+- 3: `pytest` on the other test files that import `routes.github` or `completion_orchestration` → 46 passed
+- 3 red: the step 2 red run covers `merge_by_number`
+- 3: `cq_ratchet.py --base origin/dev` (ruff and mypy) → no regression
+- O1: `pytest apps/web-server/tests/test_pause_publish_guard.py -k endgame` → passed
+- O2: `pytest apps/web-server/tests/test_pause_publish_guard.py` → 66 passed, 1 skipped
+- O3: `pytest apps/web-server/tests/test_pause_publish_guard.py -k merge_by_number` → passed
+- O4: `pytest apps/web-server/tests/test_pause_publish_guard.py -k create_pr` → passed
+- O5: the `unreadable` cases of the same run → passed
+- O6: `test_merge_by_number_invalid_method` and the files above → passed
+
+Not run: live GitHub, GitLab or Azure DevOps, two replicas, the full suite (CI).
 
 ## Review triage
 
