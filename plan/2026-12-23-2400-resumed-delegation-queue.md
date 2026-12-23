@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 2400
 tiers:         # every implementation step
   1: "standard - local logic in two files with a regression test"
@@ -253,3 +253,7 @@ None yet.
 ## Evidence
 
 ## Review triage
+
+- agy-plan r1: 2 findings
+- agy-plan r1 F1 the import needs no lint exception when it is absolute => fixed (e515f69c34)
+- agy-plan r1 F2 the risk note names projects.json, but the project store is written => fixed (e515f69c34)
