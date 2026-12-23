@@ -162,6 +162,9 @@ qualified id again.
 ## Deviations
 
 - Step 1: `_finish_own_merge` has no `task_id` argument; nothing used it.
+- Step 2: a missing `MERGE_MSG` is refused with 409, not read as empty: it means
+  the merge was aborted or committed since the checks. Test:
+  `test_a_merge_aborted_before_it_is_adopted_writes_nothing`.
 
 ## Evidence
 
@@ -197,3 +200,6 @@ Two read-only reviewers in the planning workflow, not the agy review:
 - agy-plan r1 F4 pathspec edge cases and the wording of the refusal => fixed (a6e552e0)
 - agy-plan r1 F5 a stale local branch is accepted => rejected: /merge opens merges from the local tip, so refusing it would block them; now a listed limit
 - agy-plan r1 F6 a line number slip => rejected: line numbers are at a fixed commit and the block is named
+- agy-diff r1: 2 findings
+- agy-diff r1 F1 a merge aborted just before it is adopted gets a new MERGE_MSG => fixed (apps/web-server/tests/test_resolve_git_merge.py)
+- agy-diff r1 F2 the spec lists the MERGE_HEAD read before the lookup => rejected: the approved plan and the spec's risks have the right order, and the spec is locked

@@ -352,3 +352,25 @@ def test_a_failed_commit_is_not_a_success(client, repo, monkeypatch, raises) -> 
     assert response.status_code == 409, response.text
     assert "NOT committed" in response.json()["error"]
     assert _merge_head(repo)
+
+
+def test_a_merge_aborted_before_it_is_adopted_writes_nothing(
+    client, repo, monkeypatch
+) -> None:
+    _conflict(repo)
+    _open(repo)
+    listed = worktree_merge._git_bytes
+
+    def aborted(cwd: Path, *args: str) -> bytes:
+        found = listed(cwd, *args)
+        if "--unmerged" in args:
+            _git(repo, "merge", "--abort")
+        return found
+
+    monkeypatch.setattr(worktree_merge, "_git_bytes", aborted)
+    _fake_ai(monkeypatch)
+    head = _git(repo, "rev-parse", "HEAD")
+
+    _refused(client.post(ROUTE), CHANGED)
+    assert not (repo / ".git/MERGE_MSG").exists()
+    assert _git(repo, "rev-parse", "HEAD") == head

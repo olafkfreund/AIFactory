@@ -1775,8 +1775,8 @@ async def resolve_git_merge_conflicts(
     message_file = _git_path(project_path, "MERGE_MSG")
     try:
         message = message_file.read_text(errors="surrogateescape")
-    except FileNotFoundError:
-        message = ""
+    except FileNotFoundError:  # aborted or committed since the checks above
+        raise HTTPException(409, "the merge in progress changed") from None
     subject, _, rest = message.partition("\n")
     subject = re.sub(r" ?\[resolve [0-9a-f]{32}\]", "", subject)
     require_unpaused(spec_dir)
