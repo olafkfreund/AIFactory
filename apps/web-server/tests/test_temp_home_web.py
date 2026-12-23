@@ -4,6 +4,9 @@ import sys
 from pathlib import Path
 
 import pytest
+from server import paths
+from server.config import Settings
+from server.database import engine
 
 
 def test_this_tree_uses_the_temporary_home():
@@ -15,9 +18,6 @@ def test_this_tree_uses_the_temporary_home():
 
 
 def test_server_paths_are_under_the_temporary_home():
-    from server import paths
-    from server.database import engine
-
     assert paths.AI_FACTORY_DIR.is_relative_to(Path.home())
     # The CI Postgres jobs set their own.
     if not engine.DATABASE_URL.startswith("postgres"):
@@ -25,8 +25,6 @@ def test_server_paths_are_under_the_temporary_home():
 
 
 def test_a_dotenv_file_does_not_lead_back(tmp_path, monkeypatch: pytest.MonkeyPatch):
-    from server.config import Settings
-
     (tmp_path / ".env").write_text(
         "APP_PROJECTS_DATA_DIR=/real/data\n"
         "APP_DATABASE_URL=sqlite+aiosqlite:////real/data.db\n"

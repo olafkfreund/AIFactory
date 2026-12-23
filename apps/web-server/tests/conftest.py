@@ -23,7 +23,7 @@ import sys
 from pathlib import Path
 
 sys.path.append(str(Path(__file__).resolve().parents[3] / "scripts"))
-import temp_home  # noqa: E402, F401 - before any ``server`` module (#2388)
+import temp_home  # noqa: F401 - before any ``server`` module (#2388)
 
 WEB_SERVER = Path(__file__).resolve().parents[1]
 
