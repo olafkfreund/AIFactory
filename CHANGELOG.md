@@ -1,5 +1,34 @@
 ## [Unreleased]
 
+## 3.25.0 - 2026-12-23
+
+Merged to `dev` since 3.24.0.
+
+### Fixed
+
+- Local work is kept: a failed pull of a project cloned from a URL, a local merge and a direct build no longer discard uncommitted or unpushed changes. (#2386, #2381)
+- The command-line merge and `resolve-uncommitted` keep the work they did not merge. (#2383, #2380, #2382, #2374)
+- A paused task is not merged, also when the pause arrives while GitHub credentials are prepared, and a pause state that cannot be read counts as paused. (#2375, #2363, #2387, #2376, #2378)
+- A stalled review shows a badge and a reason, and no longer starts a merge review. (#2352, #2343)
+- A fix that TFactory refuses is logged and shown, and is reported and audited as not applied. (#2346, #2341, #2328, #2326, #2344, #2342)
+- Every URL form of a repository counts as one identity. (#2338, #2332, #2353, #2340)
+- Raw HTML in Markdown no longer crashes the page, and a refused terminal is reported once. (#2369, #2368, #2329, #2230)
+
+### Added
+
+- An organisation context pack in the agent prompt, off unless `AIFACTORY_ORG_CONTEXT` is set. (#2334, #2331)
+- The project list carries the caller's role. (#2335, Factory#3905)
+
+### Changed
+
+- The project list and organisation reads load team grants once. (#2339, #2336, #2345, #2337)
+- Baked agent CLI pins (claude-code 2.1.353, gemini-cli 0.74.1, codex 0.179.0), pinned GHCR base images, vite 7.3.8. (#2348, #2310, #2358, #2350)
+
+### Security
+
+- Redaction and repository targeting re-vendored from the hub, with one private-key rule for task logs. (#2371, #2351, #2379)
+- Dependency alerts cleared in authlib, parse5, http-cache-semantics, semver, es-toolkit and the docs site. (#2360, #2359, #2367, #2377)
+
 ## 3.24.0 - 2026-12-11
 
 Merged to `dev` since 3.23.2.
