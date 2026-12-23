@@ -152,3 +152,6 @@ Revert the commit. No data or settings change.
 - agy-plan r1 F1 wrong end line of the block to delete => fixed (630bfaed5f)
 - agy-plan r1 F2 copying DiscardDialog would leave the dialog open => fixed (630bfaed5f)
 - agy-plan r1 F3 the running-merge test needs a workspace error to fail => fixed (630bfaed5f)
+- agy-diff r1: 2 findings
+- agy-diff r1 F1 the running-merge test does not fail when the old button is left in place => fixed (8343aca40d)
+- agy-diff r1 F2 the running-merge test renders the component twice in one test => fixed (8343aca40d)
