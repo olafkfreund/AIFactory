@@ -186,3 +186,5 @@ None yet.
 - agy-plan r1 F4 step order and tiers do not fit the checks => fixed (0157a1b19e)
 - agy-plan r2: 1 finding
 - agy-plan r2 F1 a submodule changed on both sides is skipped => deferred: #2407
+- agy-diff r1: 1 finding
+- agy-diff r1 F1 the renamed-binary test passes without the fix => fixed (43f789c538)
