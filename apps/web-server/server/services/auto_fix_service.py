@@ -39,6 +39,7 @@ from factory_common.logsafe import sanitize_log
 from server.error_ref import InputRejectedError
 from server.services import task_control
 from server.services.git_base_url import safe_git_base_url  # #1360
+from server.services.question_guards import require_unpaused
 from server.specpath import spec_dir_for
 
 logger = logging.getLogger(__name__)
@@ -538,7 +539,10 @@ async def start_auto_fix(project_id: str, issue_number: int) -> dict[str, Any]:
     )
     initial_status = "planning" if delegate else "building"
     # Refuse (409) before the queue records an admission that cannot happen.
-    task_control.read_control(spec_dir)
+    if delegate:
+        require_unpaused(spec_dir)
+    else:
+        task_control.read_control(spec_dir)
 
     queue_item = {
         "issueNumber": issue_number,

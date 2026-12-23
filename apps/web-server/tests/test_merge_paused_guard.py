@@ -495,7 +495,9 @@ def test_resolve_uncommitted_changes_nothing_on_an_unexpected_error(
     [b'{"reviewReason": "needs_', b"[]", b"\xff"],
     ids=["truncated", "not-an-object", "not-utf8"],
 )
-@pytest.mark.parametrize("route", ["merge", "resolve-conflicts", "resolve-uncommitted"])
+@pytest.mark.parametrize(
+    "route", ["merge", "resolve-conflicts", "resolve-git-merge", "resolve-uncommitted"]
+)
 def test_an_unreadable_control_file_is_refused(
     client: TestClient,
     repo: Path,
@@ -789,27 +791,4 @@ def test_resolve_conflicts_reports_a_task_ref_that_disappears(
     assert response.json()["success"] is False
     assert response.json()["error"].startswith("Git merge failed (reference ")
     assert response.status_code != 500
-    assert _state(repo) == before
-
-
-# -- resolve-git-merge --------------------------------------------------------
-
-
-@pytest.mark.parametrize("reason", REASONS)
-def test_resolve_git_merge_still_refuses_qualified_ids(
-    client: TestClient, repo: Path, reason: str
-) -> None:
-    """This route refuses every HTTP request: its id barrier rejects the colon.
-
-    A change to that parsing must bring the pause check and the own-merge rule
-    of ``resolve-conflicts``, with their tests, along with it (#2363).
-    """
-    _pause(_conflict(repo), reason)
-    _git(repo, "merge", "--no-commit", f"aifactory/{SPEC}", check=False)
-    before = _state(repo)
-
-    response = client.post(f"{URL}/resolve-git-merge")
-
-    assert response.status_code == 409
-    assert response.json() == {"success": False, "error": "Invalid task ID format"}
     assert _state(repo) == before

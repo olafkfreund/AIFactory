@@ -30,8 +30,10 @@ from pathlib import Path
 from typing import Any
 
 from factory_common.logsafe import sanitize_log
+from fastapi import HTTPException
 
-from server.services import task_control
+from server.services import question_answers, question_pause, task_control
+from server.services.question_guards import paused_reason
 from server.specpath import spec_dir_for
 
 logger = logging.getLogger(__name__)
@@ -46,6 +48,24 @@ ENRICHMENT_MARKER = "## ✨ AIFactory enrichment"
 # 5 min covers the 95p planner runtime; longer is rare enough that we
 # accept a degraded comment over an indefinite hang.
 PLANNER_TIMEOUT_SECONDS = 300
+
+
+def _require_not_paused(
+    spec_dir: Path, error: type[HTTPException] = HTTPException
+) -> None:
+    """Refuse with 409 while the task waits for a person (#2394)."""
+    reason = paused_reason(task_control.read_control(spec_dir))
+    # An answer restarts the task before it clears needs_input.
+    if reason and not (
+        reason == "needs_input" and question_answers.answers_resuming(spec_dir)
+    ):
+        raise error(409, f"task is paused: {reason}")
+    # The planner writes its question before it exits; the monitor records the
+    # pause later, so the control state alone is too early here.
+    if question_pause.local_pause_claimed(spec_dir) and (
+        question_pause.confirm_local(spec_dir) is not None
+    ):
+        raise error(409, "task is paused: needs_input")
 
 
 async def run_delegation(
@@ -73,7 +93,7 @@ async def run_delegation(
     # ------------------------------------------------------------------
     # 1. Spawn the planner-only subprocess and AWAIT it (gap #3).
     # ------------------------------------------------------------------
-    task_control.read_control(spec_dir)  # refuse before announcing planning
+    _require_not_paused(spec_dir)  # before announcing planning
     await emit_task_status(task_id, "planning")
     agent_service = get_agent_service()
     try:
@@ -119,6 +139,8 @@ async def run_delegation(
     # ------------------------------------------------------------------
     # 3. Dedupe — skip if a previous run already posted the marker.
     # ------------------------------------------------------------------
+    # The planner may have stopped to ask.
+    _require_not_paused(spec_dir, question_answers.PausedAfterPlanningError)
     posted = False
     skipped_dup = False
     try:
@@ -146,6 +168,8 @@ async def run_delegation(
     # 4. Assign Copilot.
     # ------------------------------------------------------------------
     assigned = False
+    # The comment calls above are slow.
+    _require_not_paused(spec_dir, question_answers.PausedAfterPlanningError)
     try:
         await provider.assign_to_user(issue_number, ["Copilot"])
         assigned = True
