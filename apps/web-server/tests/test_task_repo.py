@@ -8,10 +8,10 @@ import json
 import sys
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 from server import project_registry
-from server.routes import projects as projects_routes
-from server.routes import tasks as tasks_routes
+from server.routes import projects as projects_routes, tasks as tasks_routes
 from server.services.completion import (
     build_worker_event,
     build_worker_progress_event,
@@ -20,7 +20,7 @@ from server.services.completion import (
 from sqlalchemy.ext.asyncio import AsyncSession
 
 
-def _project(tmp_path: Path, pid: str, **extra) -> Path:
+def _project(tmp_path: Path, pid: str, **extra: str) -> Path:
     """Register a project with one task; return the spec dir."""
     root = tmp_path / pid
     spec_dir = root / ".aifactory" / "specs" / "001-a"
@@ -40,21 +40,23 @@ def _row_repos(pid: str) -> list[str | None]:
         every = await tasks_routes.list_tasks(pid, None, request, AsyncSession())
         return [t["repo"] for t in one] + [t.repo for t in every.tasks]
 
-    return asyncio.run(go())
+    repos: list[str | None] = asyncio.run(go())
+    return repos
 
 
-def _event(pid: str, spec_dir: Path) -> dict:
-    return emit_terminal_completion(
+def _event(pid: str, spec_dir: Path) -> dict[str, Any]:
+    event: dict[str, Any] = emit_terminal_completion(
         spec_dir,
         task_id=f"{pid}:001-a",
         project_id=pid,
         spec_id="001-a",
         status="done",
     )
+    return event
 
 
 def test_cloned_project_reports_its_recorded_repo(tmp_path, monkeypatch):
-    async def allow(*a, **k):
+    async def allow(*_a, **_k):
         return None
 
     monkeypatch.setattr(tasks_routes, "require_project_role", allow)
@@ -75,7 +77,7 @@ def test_cloned_project_reports_its_recorded_repo(tmp_path, monkeypatch):
 
 
 def test_unrecorded_issue_repo_is_not_reported(tmp_path, monkeypatch):
-    async def allow(*a, **k):
+    async def allow(*_a, **_k):
         return None
 
     monkeypatch.setattr(tasks_routes, "require_project_role", allow)
@@ -120,6 +122,7 @@ def test_worker_event_without_the_web_server_has_no_repo(monkeypatch, caplog):
     spec = importlib.util.spec_from_file_location(
         "completion_standalone", path, submodule_search_locations=[str(path.parent)]
     )
+    assert spec and spec.loader
     module = importlib.util.module_from_spec(spec)
     monkeypatch.setitem(sys.modules, spec.name, module)
     spec.loader.exec_module(module)

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import sys
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -16,7 +17,13 @@ from server.routes.task_service import project_repo  # noqa: E402
 _HOSTS = {"github": "github.com", "gitlab": "gitlab.com"}
 
 
-def _record(namespace, primary=True, status="ok", provider="github", instance=None):
+def _record(
+    namespace: str | None,
+    primary: bool = True,
+    status: str = "ok",
+    provider: str = "github",
+    instance: str | None = None,
+) -> dict[str, Any]:
     return {
         "namespace": namespace,
         "primary": primary,

@@ -267,7 +267,7 @@ def _reported_repo(project_id: str | None, issue_repo: str | None) -> str | None
     try:
         # Lazy: an agent subprocess loads this file without the web server, so
         # its worker events carry no repo; the terminal event does.
-        from .. import project_registry  # noqa: PLC0415
+        from .. import project_registry  # noqa: PLC0415, TID252
 
         project = project_registry.load_projects().get(project_id)
         if not project:
