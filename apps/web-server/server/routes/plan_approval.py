@@ -161,16 +161,6 @@ async def approve_plan(
             logger.info(
                 "[ApprovePlan] Updated plan file - status: in_progress, planStatus: in_progress"
             )
-
-            # Issue #259: approving the plan moves the task out of human_review;
-            # record that in the agent-immutable control store and clear the
-            # plan_review reason.
-            task_control.write_control(
-                spec_dir,
-                status="in_progress",
-                clear_review_reason=True,
-                updated_by="web_user",
-            )
         except (json.JSONDecodeError, OSError) as e:
             logging.getLogger(__name__).error(
                 f"[ApprovePlan] Failed to update plan file: {e}"
@@ -179,6 +169,16 @@ async def approve_plan(
         logging.getLogger(__name__).warning(
             f"[ApprovePlan] Plan file does not exist: {sanitize_log(plan_file)}"
         )
+
+    # Issue #259: approving moves the task out of human_review, in the
+    # agent-immutable store. With or without a plan file (#2394): a kept
+    # plan_review would read as still paused.
+    task_control.write_control(
+        spec_dir,
+        status="in_progress",
+        clear_review_reason=True,
+        updated_by="web_user",
+    )
 
     # Emit status change via WebSocket
     from ..websockets.events import emit_task_status

@@ -184,6 +184,17 @@ None yet.
 
 ## Evidence
 
+- 1 red: `pytest apps/web-server/tests/test_pause_copilot_guard.py` on the old server code → 15 failed, 4 passed
+- 1: `pytest apps/web-server/tests/test_pause_copilot_guard.py apps/web-server/tests/test_unreadable_control.py` → 140 passed
+- 2: `pytest -k test_an_approved_task_is_delegated` → passed
+- 3: `pytest` over the question, delegation, plan approval, Auto-Fix and Copilot test files → 177 passed
+- O1: `pytest apps/web-server/tests/test_pause_copilot_guard.py -k test_route_refuses_a_paused_task` → passed
+- O2: `pytest apps/web-server/tests/test_pause_copilot_guard.py -k "does_not_plan_a_paused_task or records_no_admission"` → passed
+- O3: `pytest apps/web-server/tests/test_pause_copilot_guard.py -k test_delegation_stops` → passed
+- O4: `pytest apps/web-server/tests/test_pause_copilot_guard.py -k test_an_approved_task_is_delegated` → passed
+- O5: `pytest apps/web-server/tests/test_pause_copilot_guard.py -k "unpaused_task or stale_claim"` → passed
+- O6: `pytest apps/web-server/tests/test_pause_copilot_guard.py -k "answer_resumes or unreadable_question"` → passed
+
 ## Review triage
 
 - agy-plan r1: 2 findings
