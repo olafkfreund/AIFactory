@@ -11,6 +11,10 @@ P0.1 is pending (Dockerfile.chainguard doesn't exist yet).
 
 from __future__ import annotations
 
+import os
+import sys
+from collections.abc import Generator
+
 import pytest
 
 from tests.docker.helpers import (
@@ -21,6 +25,16 @@ from tests.docker.helpers import (
 )
 
 IMAGE_TAG = "aifactory:p0-test"
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _real_docker_config() -> Generator[None]:
+    """The registry login and Docker context live in the real home (#2388)."""
+    real_home = sys.modules["temp_home"].REAL_HOME
+    with pytest.MonkeyPatch.context() as patch:
+        if "DOCKER_CONFIG" not in os.environ:
+            patch.setenv("DOCKER_CONFIG", f"{real_home}/.docker")
+        yield
 
 
 @pytest.fixture(scope="session")
