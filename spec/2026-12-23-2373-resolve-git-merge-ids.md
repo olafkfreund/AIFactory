@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 2373
 intent: intent/2026-12-23-2373-resolve-git-merge-ids.md
 ---
