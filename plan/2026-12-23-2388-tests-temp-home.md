@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 2388
 tiers:
   1: "light — one assertion setup in one test, existing check"
