@@ -147,8 +147,14 @@ function TaskDetailModalContent({ open, task, onOpenChange, onSwitchToTerminals,
   const { reviewBadgeVariant, reviewLabel } = useMemo(() => {
     const badge = reviewReasonBadge(task.reviewReason);
     if (!badge) return { reviewBadgeVariant: null, reviewLabel: null };
-    return { reviewBadgeVariant: badge.variant, reviewLabel: badge.label };
-  }, [task.reviewReason]);
+    return { reviewBadgeVariant: badge.variant, reviewLabel: t(badge.labelKey) };
+  }, [task.reviewReason, t]);
+
+  const reviewBadge = task.status === 'human_review' && reviewBadgeVariant && reviewLabel && (
+    <Badge variant={reviewBadgeVariant} className="text-xs">
+      {reviewLabel}
+    </Badge>
+  );
 
   // Memoize showTaskReview to ensure TaskReview section appears when:
   // 1. Task is in human_review status (needsReview)
@@ -433,6 +439,8 @@ function TaskDetailModalContent({ open, task, onOpenChange, onSwitchToTerminals,
                             <AlertTriangle className="h-3 w-3" />
                             Incomplete
                           </Badge>
+                          {/* #2370: a stalled review keeps its badge next to Incomplete */}
+                          {task.reviewReason === 'review_stalled' && reviewBadge}
                         </>
                       ) : (
                         <>
@@ -442,14 +450,7 @@ function TaskDetailModalContent({ open, task, onOpenChange, onSwitchToTerminals,
                           >
                             {statusLabel}
                           </Badge>
-                          {task.status === 'human_review' && reviewBadgeVariant && reviewLabel && (
-                            <Badge
-                              variant={reviewBadgeVariant}
-                              className="text-xs"
-                            >
-                              {reviewLabel}
-                            </Badge>
-                          )}
+                          {reviewBadge}
                         </>
                       )}
                       {/* Quick mode badge */}
