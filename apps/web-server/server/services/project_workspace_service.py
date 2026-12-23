@@ -284,8 +284,9 @@ async def _fast_forward(
             "@{upstream}",
         )
     except GitOperationError as exc:
-        # A refusal leaves everything alone; a timeout or a full disk may not.
-        if await state() != before:
+        # A refusal leaves everything alone; a full disk may not, and a killed
+        # git can leave its index lock, which the status does not show.
+        if isinstance(exc.__cause__, TimeoutError) or await state() != before:
             raise
         logger.warning(
             "[workspace] %s was not updated and keeps its local state: %s",

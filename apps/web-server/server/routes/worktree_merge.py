@@ -2279,6 +2279,16 @@ async def merge_worktree(
             env=child_env(),
         )
 
+        # Newer work on the branch would lose its worktree and count as approved.
+        if _commit_id(project_path, worktree_branch) != commit:
+            return {
+                "success": False,
+                "error": (
+                    f"{worktree_branch} got new commits during the merge. What was "
+                    "there before is merged; merge again to add the rest."
+                ),
+            }
+
         # Clean up worktree after successful merge
         worktree_deleted = False
         branch_deleted = False

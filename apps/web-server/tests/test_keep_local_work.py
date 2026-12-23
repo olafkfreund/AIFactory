@@ -11,7 +11,6 @@ import pytest
 from fastapi import FastAPI
 from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
-from server.routes import git as git_routes
 from server.routes import worktree_merge
 from server.services.task_control import write_control
 
@@ -21,8 +20,12 @@ MERGES = ["merge", "resolve-conflicts"]
 
 
 def _git(cwd: Path, *args: str, check: bool = True) -> str:
-    return subprocess.run(
-        ["git", *args], cwd=cwd, check=check, capture_output=True, text=True
+    return subprocess.run(  # noqa: S603 - fixed argv
+        ["git", *args],  # noqa: S607
+        cwd=cwd,
+        check=check,
+        capture_output=True,
+        text=True,
     ).stdout
 
 
@@ -187,7 +190,7 @@ def test_a_branch_that_moves_after_the_check_is_not_merged_further(
     check = core.merge_refusal
 
     def then_moves(*args: Any) -> str | None:
-        reason = check(*args)
+        reason: str | None = check(*args)
         worktree = repo / ".aifactory/worktrees/tasks" / SPEC
         _commit(worktree, **{"local.env": "task\n"})
         return reason
@@ -196,7 +199,11 @@ def test_a_branch_that_moves_after_the_check_is_not_merged_further(
 
     response = client.post(f"{URL}/merge")
 
-    assert response.status_code == 200, response.text
+    # The new commit keeps its worktree, and the task is not reported as merged.
+    assert response.status_code == 409, response.text
+    assert "new commits" in response.json()["error"]
+    worktree = repo / ".aifactory/worktrees/tasks" / SPEC
+    assert (worktree / "local.env").read_text() == "task\n"
     assert (repo / "new.txt").read_text() == "task\n"
     assert (repo / "local.env").read_text() == "mine\n"
     subject = _git(repo, "log", "-1", "--format=%s").strip()
@@ -280,6 +287,7 @@ async def test_a_failed_squash_restores_everything(
         _commit(repo, **{"f.txt": f"{number}\n", f"n{number}.txt": "n\n"})
     (repo / "local.env").write_text("mine\n")
     before = _state(repo)
+    git_routes = import_module("server.routes.git")
     real = git_routes.run_git_command
     commits = []
 
@@ -287,7 +295,8 @@ async def test_a_failed_squash_restores_everything(
         if "commit" in args:
             commits.append(args)
             return {"success": False, "error": "refused by a hook"}
-        return real(args, *rest, **kw)
+        result: dict[str, Any] = real(args, *rest, **kw)
+        return result
 
     monkeypatch.setattr(git_routes, "run_git_command", run)
     monkeypatch.setattr(

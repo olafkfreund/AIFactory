@@ -892,9 +892,9 @@ class WorktreeManager:
         current = self._run_git(["symbolic-ref", "-q", "--short", "HEAD"])
         if current.stdout.strip() == self.base_branch:
             return None
-        flags = ["--no-ext-diff", "--no-textconv", "--no-renames", "--name-only", "-z"]
+        diff = [*pins, "diff", "--no-ext-diff", "--no-textconv", "--no-renames"]
         staged = sorted(
-            _git_paths(self.project_dir, [*pins, "diff", *flags, "--cached", "--"])
+            _git_paths(self.project_dir, [*diff, "--cached", "--name-only", "-z", "--"])
         )
         if not staged:
             return None

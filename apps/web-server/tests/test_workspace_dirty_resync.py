@@ -15,8 +15,12 @@ URL = "https://example.test/repo.git"
 
 
 def _git(cwd: Path, *args: str) -> str:
-    return subprocess.run(
-        ["git", *args], cwd=cwd, check=True, capture_output=True, text=True
+    return subprocess.run(  # noqa: S603 - fixed argv
+        ["git", *args],  # noqa: S607
+        cwd=cwd,
+        check=True,
+        capture_output=True,
+        text=True,
     ).stdout
 
 
@@ -40,7 +44,7 @@ def origin(tmp_path, monkeypatch) -> Path:
         return real(extra={**(extra or {}), "GIT_ALLOW_PROTOCOL": "file"}, **kw)
 
     monkeypatch.setattr(pws, "child_env", child_env)
-    path = tmp_path / "origin"
+    path: Path = tmp_path / "origin"
     path.mkdir()
     _git(path, "init", "-q", "-b", "main")
     _identity(path)
@@ -54,7 +58,7 @@ def origin(tmp_path, monkeypatch) -> Path:
 @pytest.fixture
 def clone(origin, tmp_path) -> Path:
     """A clone that is one commit behind on both branches."""
-    path = tmp_path / "ws"
+    path: Path = tmp_path / "ws"
     _git(tmp_path, "clone", "-q", "--branch", "main", str(origin), str(path))
     _identity(path)
     _commit(origin, "a.txt", "newer\n")
@@ -63,7 +67,7 @@ def clone(origin, tmp_path) -> Path:
     return path
 
 
-def _state(repo: Path) -> dict:
+def _state(repo: Path) -> dict[str, object]:
     return {
         "head": _git(repo, "rev-parse", "HEAD"),
         "branch": _git(repo, "rev-parse", "--abbrev-ref", "HEAD"),
@@ -77,7 +81,8 @@ def _state(repo: Path) -> dict:
 
 
 async def _update(clone: Path, branch: str | None = "main") -> Path:
-    return await pws.clone_or_update(URL, branch, clone.name, root=clone.parent)
+    path: Path = await pws.clone_or_update(URL, branch, clone.name, root=clone.parent)
+    return path
 
 
 @pytest.mark.asyncio
@@ -89,30 +94,30 @@ async def test_a_clean_clone_moves_to_the_newest_commit(origin, clone, branch):
     assert (clone / "notes.txt").read_text() == "untracked\n"
 
 
-def _edited(clone):
+def _edited(clone: Path) -> None:
     (clone / "a.txt").write_text("mine\n")
 
 
-def _staged(clone):
+def _staged(clone: Path) -> None:
     _edited(clone)
     _git(clone, "add", "a.txt")
 
 
-def _deleted(clone):
+def _deleted(clone: Path) -> None:
     (clone / "a.txt").unlink()
 
 
-def _untracked_in_the_way(clone):
+def _untracked_in_the_way(clone: Path) -> None:
     (clone / ".gitignore").write_text("")
     _git(clone, "commit", "-qam", "track env files")
     (clone / "local.env").write_text("mine\n")
 
 
-def _ignored_in_the_way(clone):
+def _ignored_in_the_way(clone: Path) -> None:
     (clone / "local.env").write_text("mine\n")
 
 
-def _local_commit(clone):
+def _local_commit(clone: Path) -> None:
     _commit(clone, "merged.txt", "a task merge nobody pushed\n")
 
 
@@ -176,8 +181,13 @@ async def test_a_failed_fetch_changes_nothing(origin, clone):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("touched", [True, False])
-async def test_an_update_that_dies_midway_is_an_error(clone, monkeypatch, touched):
+@pytest.mark.parametrize(
+    ("touched", "cause", "fails"),
+    [(True, None, True), (False, TimeoutError(), True), (False, None, False)],
+)
+async def test_an_update_that_dies_midway_is_an_error(
+    clone, monkeypatch, touched, cause, fails
+):
     real = pws._run_git
 
     async def run(args, **kw):
@@ -185,11 +195,11 @@ async def test_an_update_that_dies_midway_is_an_error(clone, monkeypatch, touche
             return await real(args, **kw)
         if touched:
             (clone / "a.txt").write_text("half\n")
-        raise pws.GitOperationError("git merge timed out after 1s")
+        raise pws.GitOperationError("git merge failed") from cause
 
     monkeypatch.setattr(pws, "_run_git", run)
-    if touched:
-        with pytest.raises(pws.GitOperationError, match="timed out"):
+    if fails:
+        with pytest.raises(pws.GitOperationError, match="git merge failed"):
             await _update(clone)
     else:
         assert await _update(clone) == clone
