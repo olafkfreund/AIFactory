@@ -315,9 +315,8 @@ def test_a_file_changed_during_the_ai_step_is_kept(
         "server.services.conflict_service.get_conflict_service", lambda _p: Service()
     )
     url = f"{URL}/{route}"
-    if route == "resolve-git-merge":  # takes a bare id, and a merge under way
+    if route == "resolve-git-merge":  # needs a merge under way
         _git(repo, "merge", f"aifactory/{SPEC}", check=False)
-        url = f"/api/tasks/{SPEC}/worktree/{route}"
 
     body = client.post(url).json()
 
