@@ -3,5 +3,8 @@
     "openTerminal": "Abrir terminal",
     "openInbuilt": "Abrir no Terminal Integrado",
     "openExternal": "Abrir no Terminal Externo"
+  },
+  "merge": {
+    "commitResolved": "Suas alterações e as da tarefa foram mescladas nestes arquivos, mas sem commit: {{files}}. Faça o commit e depois mescle novamente."
   }
 }

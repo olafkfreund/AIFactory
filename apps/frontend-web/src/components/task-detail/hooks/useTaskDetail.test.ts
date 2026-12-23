@@ -1,5 +1,6 @@
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
+import i18n from '../../../shared/i18n';
 import type { Task } from '../../../shared/types';
 import { useTaskDetail } from './useTaskDetail';
 
@@ -61,10 +62,15 @@ async function merge() {
 }
 
 test('stops after merging uncommitted files and says which to commit', async () => {
-  const message = 'not committed: a.txt. Commit them, then merge again.';
-  api.resolveUncommittedConflicts.mockReturnValue(ok({ resolved: ['a.txt'], message }));
+  api.resolveUncommittedConflicts.mockReturnValue(ok({ resolved: ['a.txt'], message: 'x' }));
 
-  expect(await merge()).toEqual({ outcome: { success: false }, error: message });
+  await i18n.changeLanguage('fr');
+  const { outcome, error } = await merge();
+  await i18n.changeLanguage('en');
+
+  expect(outcome).toEqual({ success: false });
+  expect(error).toContain('a.txt');
+  expect(error).toContain('Validez-les');
   expect(api.mergeWorktree).not.toHaveBeenCalled();
 });
 

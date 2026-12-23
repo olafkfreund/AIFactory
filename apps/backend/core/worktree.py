@@ -321,11 +321,20 @@ def _git_paths(
     root: Path, args: list[str], env: dict[str, str] | None = None
 ) -> set[str]:
     """The NUL-separated output of a git command; raises when it fails."""
-    # -z prints raw bytes; a name that is not UTF-8 is passed back to git.
-    result = _git(root, args, env=env, errors="surrogateescape")
+    # Bytes, not text=True: that turns a carriage return in a name into a newline.
+    result = subprocess.run(  # noqa: S603 - fixed argv
+        ["git", "-c", "core.bare=false", *args],  # noqa: S607
+        cwd=root,
+        capture_output=True,
+        check=False,
+        env=env if env is not None else _git_env(),
+    )
     if result.returncode != 0:
-        raise WorktreeError(result.stderr.strip() or f"git failed: {args}")
-    return set(filter(None, result.stdout.split("\0")))
+        error = result.stderr.decode("utf-8", "replace").strip()
+        raise WorktreeError(error or f"git failed: {args}")
+    # A name that is not UTF-8 is passed back to git as it is.
+    names = result.stdout.decode("utf-8", "surrogateescape").split("\0")
+    return set(filter(None, names))
 
 
 def _edited_behind_git(root: Path, assumed: list[str], pins: list[str]) -> set[str]:

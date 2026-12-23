@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import subprocess
+from importlib import import_module
 from pathlib import Path
 from typing import Any
 
@@ -152,7 +153,7 @@ def test_a_pause_set_during_the_check_stops_the_merge(
     def pausing(*_args: Any) -> None:
         write_control(spec_dir, status="human_review", review_reason="needs_input")
 
-    monkeypatch.setattr("core.worktree.merge_refusal", pausing)
+    monkeypatch.setattr(import_module("core.worktree"), "merge_refusal", pausing)
 
     response = client.post(f"{URL}/{route}")
 
@@ -171,10 +172,35 @@ def test_a_check_that_fails_refuses(
     def broken(*_args: Any) -> None:
         raise OSError("no git")
 
-    monkeypatch.setattr("core.worktree.merge_refusal", broken)
+    monkeypatch.setattr(import_module("core.worktree"), "merge_refusal", broken)
 
     assert client.post(f"{URL}/{route}").status_code == 409
     assert _state(repo) == before
+
+
+def test_a_branch_that_moves_after_the_check_is_not_merged_further(
+    client: TestClient, repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _task(repo, **{"new.txt": "task\n"})
+    (repo / "local.env").write_text("mine\n")
+    core = import_module("core.worktree")
+    check = core.merge_refusal
+
+    def then_moves(*args: Any) -> str | None:
+        reason = check(*args)
+        worktree = repo / ".aifactory/worktrees/tasks" / SPEC
+        _commit(worktree, **{"local.env": "task\n"})
+        return reason
+
+    monkeypatch.setattr(core, "merge_refusal", then_moves)
+
+    response = client.post(f"{URL}/merge")
+
+    assert response.status_code == 200, response.text
+    assert (repo / "new.txt").read_text() == "task\n"
+    assert (repo / "local.env").read_text() == "mine\n"
+    subject = _git(repo, "log", "-1", "--format=%s").strip()
+    assert subject == f"Merge branch 'aifactory/{SPEC}'"
 
 
 def test_a_merge_git_refuses_names_the_file(client: TestClient, repo: Path) -> None:

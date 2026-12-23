@@ -2258,11 +2258,14 @@ async def merge_worktree(
                 "success": False,
                 "error": "Merge refused: cannot read merge drivers (#1761)",
             }
-        merge_cmd = ["git", *pins, "merge", worktree_branch]
+        # Pinned: the branch can move between the check below and the merge.
+        commit = _commit_id(project_path, worktree_branch)
+        message = f"Merge branch '{worktree_branch}'"
+        merge_cmd = ["git", *pins, "merge", "-m", message, commit]
         if options.noCommit:
             merge_cmd.append("--no-commit")
 
-        if refusal := await _merge_refusal(project_path, worktree_branch, pins):
+        if refusal := await _merge_refusal(project_path, commit, pins):
             return {"success": False, "error": refusal}
 
         # The lookups above were slow; a pause written meanwhile counts.

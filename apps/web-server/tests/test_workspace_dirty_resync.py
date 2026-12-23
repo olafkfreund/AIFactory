@@ -173,3 +173,23 @@ async def test_a_failed_fetch_changes_nothing(origin, clone):
     with pytest.raises(pws.GitOperationError):
         await _update(clone)
     assert _state(clone) == before
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("touched", [True, False])
+async def test_an_update_that_dies_midway_is_an_error(clone, monkeypatch, touched):
+    real = pws._run_git
+
+    async def run(args, **kw):
+        if args[0] != "merge":
+            return await real(args, **kw)
+        if touched:
+            (clone / "a.txt").write_text("half\n")
+        raise pws.GitOperationError("git merge timed out after 1s")
+
+    monkeypatch.setattr(pws, "_run_git", run)
+    if touched:
+        with pytest.raises(pws.GitOperationError, match="timed out"):
+            await _update(clone)
+    else:
+        assert await _update(clone) == clone

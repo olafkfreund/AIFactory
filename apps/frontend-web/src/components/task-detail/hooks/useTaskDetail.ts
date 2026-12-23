@@ -1,4 +1,5 @@
 import { useState, useRef, useEffect, useCallback, useMemo } from 'react';
+import { useTranslation } from 'react-i18next';
 import { useProjectStore } from '../../../stores/project-store';
 import { checkTaskRunning, isIncompleteHumanReview, getTaskProgress } from '../../../stores/task-store';
 import { showsMergeReview } from '../../../shared/constants';
@@ -9,6 +10,7 @@ export interface UseTaskDetailOptions {
 }
 
 export function useTaskDetail({ task }: UseTaskDetailOptions) {
+  const { t } = useTranslation('taskReview');
   // Debug: Log when task prop changes (reactivity verification)
   // This helps verify that store updates propagate to TaskDetailModal correctly
   useEffect(() => {
@@ -481,7 +483,9 @@ export function useTaskDetail({ task }: UseTaskDetailOptions) {
         }
         // The merged files are not committed, so a merge would refuse them.
         if (result.data.resolved?.length) {
-          setWorkspaceError(result.data.message);
+          setWorkspaceError(
+            t('merge.commitResolved', { files: result.data.resolved.join(', ') })
+          );
           return { success: false };
         }
         // Refresh merge preview to get updated state
@@ -539,7 +543,7 @@ export function useTaskDetail({ task }: UseTaskDetailOptions) {
         ]).catch(() => { /* worktree may already be gone */ });
       }
     }
-  }, [task.id, mergePreview?.uncommittedChanges?.hasConflicts, loadMergePreview, loadWorktreeStatus]);
+  }, [task.id, mergePreview?.uncommittedChanges?.hasConflicts, loadMergePreview, loadWorktreeStatus, t]);
 
   // Auto-load merge preview when worktree is ready (eliminates need to click "Check Conflicts")
   // NOTE: This must be placed AFTER loadMergePreview definition since it depends on that callback

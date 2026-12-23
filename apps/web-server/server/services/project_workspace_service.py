@@ -268,6 +268,11 @@ async def _fast_forward(
                 "the clone has uncommitted changes and is on another branch"
             )
         await git("checkout", "--no-overwrite-ignore", branch)
+
+    async def state() -> str:
+        return await git("status", "--porcelain=v2", "--branch")
+
+    before = await state()
     try:
         if changed.strip():
             raise GitOperationError("the clone has uncommitted changes")
@@ -279,6 +284,9 @@ async def _fast_forward(
             "@{upstream}",
         )
     except GitOperationError as exc:
+        # A refusal leaves everything alone; a timeout or a full disk may not.
+        if await state() != before:
+            raise
         logger.warning(
             "[workspace] %s was not updated and keeps its local state: %s",
             sanitize_log(workspace),

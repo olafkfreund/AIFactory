@@ -749,3 +749,11 @@ def test_a_branch_switch_keeps_an_ignored_file(tmp_path):
     _git(repo, "switch", "-q", "elsewhere")
     _write(repo, "only-main.log", "mine\n")
     _refused(repo, "worktree")
+
+
+def test_a_carriage_return_in_a_name_is_not_read_as_a_newline(tmp_path):
+    repo = _repo(tmp_path)
+    name = "a\rb.log"
+    _task(repo, **{name: "task\n"})
+    _write(repo, name, "mine\n")
+    _refused(repo, "worktree")
