@@ -18,6 +18,7 @@ files:
   - spec/2026-12-23-2381-keep-local-work.md
   - plan/2026-12-23-2381-keep-local-work.md
   - apps/backend/core/worktree.py
+  - apps/backend/core/merge_refusal.py
   - apps/backend/agents/self_heal_integration.py
   - apps/backend/agents/coder.py
   - apps/web-server/server/routes/worktree_merge.py
@@ -26,7 +27,7 @@ files:
   - apps/frontend-web/src/components/task-detail/hooks/**
   - tests/test_cli_merge_keeps_changes.py
   - tests/test_worktree_merge_dirty.py
-  - tests/test_self_heal_integration.py
+  - tests/test_self_heal*.py
   - tests/test_project_workspace_cloning.py
   - apps/web-server/tests/test_keep_local_work.py
   - apps/web-server/tests/test_workspace_dirty_resync.py
@@ -41,7 +42,10 @@ dependencies: []
 
 Base `dev`. No stash, no backup, no new setting.
 
-- `WorktreeManager._merge_refusal(branch, pins)` becomes `merge_refusal` and
+- The merge part of `WorktreeManager._merge_refusal` moves to
+  `merge_refusal(project_dir, base, branch, pins)` in the new
+  `core/merge_refusal.py` (building a manager can rewrite `core.bare` and
+  replaces the base); the staged/branch-switch check stays in the manager. It
   also refuses when a path the merge adds (tree from `git merge-tree` against
   `HEAD`, `--diff-filter=A --no-renames`) is blocked by something untracked:
   at the path itself, inside a directory at that path, or at a parent that is
@@ -50,19 +54,24 @@ Base `dev`. No stash, no backup, no new setting.
   checkout without deleted or flagged files goes.
 - `git merge --no-overwrite-ignore` is not used for real merges: git 2.54
   ignores it there. It works for `checkout` and `merge --ff-only`.
-- Both web routes that run `git merge` call `merge_refusal` with the checkout's
-  current branch as base, after the last pause check and before the merge.
-- A merge git refuses returns git's text, which names the files.
+- Both web routes that run `git merge` call it with base `HEAD`, then do the
+  last pause check, then merge. The resolve route passes its pinned commit.
+- `merge_worktree` no longer deletes `.aifactory-security.json` and
+  `.aifactory-status`.
+- A merge git refuses returns git's text, which names the files, and the web
+  page shows that text.
 - `resolve-uncommitted` says which files are merged and not committed; the web
   page's combined merge stops there when files were merged.
 - `clone_or_update`: `merge --ff-only --no-autostash --no-overwrite-ignore
   @{upstream}` instead of `pull --ff-only`; on failure warn and return the
-  clone unchanged. No `reset --hard`, no `clean`. Registration of a dirty
+  clone unchanged. A clone with changes to tracked files is not updated; if it
+  is also on another branch than asked, the call fails. Switch only when the
+  branch differs, with `--no-overwrite-ignore`. No `reset --hard`, no `clean`. Registration of a dirty
   clone still succeeds (#738).
 - `self_heal_subtask(isolated=False)`: rollback only when true; `coder.py`
   passes `source_spec_dir is not None`.
-- Both conflict loops compare the file with what the AI was given just before
-  writing; a changed file is reported as failed, not written, not staged.
+- Both conflict loops check just before writing that the path is still a
+  regular file with the bytes the AI was given; a changed file is reported as failed, not written, not staged.
 - Squash: no code change.
 
 ## Done when
@@ -78,20 +87,21 @@ Base `dev`. No stash, no backup, no new setting.
 
 ## Steps
 
-1. `apps/backend/core/worktree.py:793-855,1410,1432`: extend and rename the
-   refusal; `--no-overwrite-ignore` on the branch switch → verify by
+1. `apps/backend/core/worktree.py:751-855,1410,1432` and the new
+   `core/merge_refusal.py`: move and extend the refusal; `--no-overwrite-ignore` on the branch switch → verify by
    `pytest tests/test_cli_merge_keeps_changes.py tests/test_worktree_merge_dirty.py`
    Deps: none
    Traps: names may not be UTF-8 (`_git_paths`); a directory at the path that
    holds only tracked files is not a blocker; list only the paths concerned,
    never the whole ignored set (`node_modules`).
    Skills: none
-2. `apps/web-server/server/routes/worktree_merge.py:728,2247`: call the check
-   in both merge routes; return git's text on a refusal (`:2306`) → verify by
+2. `apps/web-server/server/routes/worktree_merge.py:728,2187-2204,2247`: call
+   the check in both merge routes; drop the unlink of the two files; return git's text on a refusal (`:2306`) → verify by
    `pytest apps/web-server/tests/test_keep_local_work.py apps/web-server/tests/test_merge_paused_guard.py`
    Deps: 1
-   Traps: keep every `require_unpaused` call and its order; run the check in a
-   worker thread; a check that raises refuses.
+   Traps: keep every `require_unpaused` call; the last one stays directly
+   before the merge, after the check; run the check in a worker thread; a check
+   that raises refuses; test a detached `HEAD`.
    Skills: none
 3. `worktree_merge.py:991` and the write in `resolve_git_merge_conflicts`:
    compare before writing → verify by `pytest apps/web-server/tests/test_keep_local_work.py`
@@ -101,7 +111,9 @@ Base `dev`. No stash, no backup, no new setting.
 4. `worktree_merge.py:1579-1597` message; `useTaskDetail.ts:473-483` early stop
    → verify by the route test and the frontend hook test
    Deps: none
-   Traps: a resolve that merged nothing must still continue to the merge.
+   Traps: a resolve that merged nothing must still continue to the merge;
+   `:516-524` replaces git's text; the modal closes on `success` with `data`,
+   so the early stop returns `success: false`.
    Skills: none
 5. `apps/web-server/server/services/project_workspace_service.py:321-357,431`:
    fast-forward or leave alone → verify by
@@ -144,4 +156,10 @@ None yet.
 
 ## Review triage
 
-None yet.
+- codex r1: 6 findings
+- codex r1 F1 [blocker] merge route deletes two local files before any check => fixed (spec/2026-12-23-2381-keep-local-work.md)
+- codex r1 F2 [blocker] clone update can switch branches and restore deleted files => fixed (spec/2026-12-23-2381-keep-local-work.md)
+- codex r1 F3 WorktreeManager is the wrong way to share the check => fixed (spec/2026-12-23-2381-keep-local-work.md)
+- codex r1 F4 the check would run after the last pause check => fixed (plan/2026-12-23-2381-keep-local-work.md)
+- codex r1 F5 text comparison misses line endings and links => fixed (spec/2026-12-23-2381-keep-local-work.md)
+- codex r1 F6 the web page hides the file names => fixed (plan/2026-12-23-2381-keep-local-work.md)
