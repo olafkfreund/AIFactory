@@ -165,6 +165,19 @@ None yet.
 
 ## Evidence
 
+- 1: `pytest` test_merge_paused_guard.py and test_keep_local_work.py → passed
+- 2 red: `pytest apps/web-server/tests/test_resolve_git_merge.py` with the two changed guard files on the old route → 30 failed, 120 passed
+- 2 red: `pytest apps/web-server/tests/test_resolve_git_merge.py -k "branch_lookup or partly or failed_commit"` on the version before the agy review → 3 failed
+- 2: `pytest` over the 21 files named under Tests → 402 passed
+- 3: apps/web-server/openapi.yaml
+- O1: `pytest apps/web-server/tests/test_resolve_git_merge.py -k "qualified_id or named_project or bare_id"` → passed
+- O2: `pytest apps/web-server/tests/test_resolve_git_merge.py -k "linked_project or pushed_tip or earlier_token"` → passed
+- O3: `pytest apps/web-server/tests/test_resolve_git_merge.py -k "paused or pause_during"` → passed
+- O4: `pytest apps/web-server/tests/test_resolve_git_merge.py -k "another_branch or old_tip or clean_uncommitted or by_hand or replaced"` → passed
+- O5: `pytest apps/web-server/tests/test_resolve_git_merge.py -k test_no_merge_writes_nothing` → passed
+- O6: `pytest apps/web-server/tests/test_resolve_git_merge.py -k "without_markers or non_ascii"` → passed
+- O7: `pytest apps/web-server/tests/test_resolve_git_merge.py -k "partly_resolved or failed_commit"` → passed
+
 ## Review triage
 
 Two read-only reviewers in the planning workflow, not the agy review:

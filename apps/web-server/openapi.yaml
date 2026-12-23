@@ -4882,32 +4882,14 @@ paths:
       tags:
       - Tasks
       summary: Resolve Git Merge Conflicts
-      description: 'Resolve files with git merge conflict markers using AI.
+      description: 'Finish a conflicted merge of this task''s branch in the project checkout.
 
 
-        This endpoint handles the case where a git merge is in progress and files
+        Acts only when a merge is open there, MERGE_HEAD is the current tip of the
 
-        contain conflict markers (<<<<<<< HEAD, =======, >>>>>>> branch).
+        task''s branch and files are still unmerged. It resolves them with AI and
 
-
-        Unlike resolve_uncommitted_conflicts (which merges uncommitted work), this
-
-        works directly with files that already have conflict markers from an
-
-        in-progress merge.
-
-
-        Process:
-
-        1. Check if merge is in progress (.git/MERGE_HEAD exists)
-
-        2. Get list of unresolved conflicted files
-
-        3. For each file, use AI to resolve the conflict markers
-
-        4. Write resolved content and stage the file
-
-        5. Return success (user can then commit the merge)'
+        commits. Anything else answers 409 and changes no file, index or commit.'
       operationId: resolve_git_merge_conflicts_api_tasks__task_id__worktree_resolve_git_merge_post
       parameters:
       - name: task_id
