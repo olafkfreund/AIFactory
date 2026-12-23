@@ -163,7 +163,7 @@ None yet.
 
 ## Evidence
 
-- 1 red: `pytest tests/test_cli_merge_followups.py --asyncio-mode=auto` on the old code → 17 failed, 10 passed
+- 1 red: `pytest tests/test_cli_merge_followups.py --asyncio-mode=auto` on the old code → 18 failed, 9 passed
 - 1: `pytest tests/test_cli_merge_followups.py --asyncio-mode=auto` → 27 passed
 - 2 red: `pytest tests/test_cli_merge_followups.py --asyncio-mode=auto -k too_old`, in the run on the old code above → failed
 - 2: `pytest tests/test_cli_merge_followups.py --asyncio-mode=auto -k too_old` → passed

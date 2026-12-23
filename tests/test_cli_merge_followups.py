@@ -79,7 +79,9 @@ def test_ai_path_reports_a_rename_it_cannot_apply(
 
 
 def test_ai_path_reports_a_binary_it_cannot_move(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     lines = "".join(f"line {i}\n" for i in range(20))
     repo = _diverged(tmp_path, **{"data.bin": lines})
@@ -92,6 +94,8 @@ def test_ai_path_reports_a_binary_it_cannot_move(
 
     assert _merge(repo, "existing") is False
     assert (repo / "moved.bin").read_text() == lines
+    out = capsys.readouterr().out
+    assert "require manual resolution" in out and "data.bin" in out
 
 
 def test_local_changes_reads_only_the_asked_path(
