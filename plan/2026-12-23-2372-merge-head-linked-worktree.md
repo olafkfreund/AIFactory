@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 2372
 tiers:
   1: "standard - three path lookups moved to an existing helper, with regression tests"
@@ -135,3 +135,7 @@ None yet.
 ## Evidence
 
 ## Review triage
+
+- agy-plan r1: 2 findings
+- agy-plan r1 F1 a project inside a larger checkout now reaches that checkout's merge, and the plan does not say so => fixed (5722482f)
+- agy-plan r1 F2 the preview line range is one line short => fixed (5722482f)
