@@ -346,7 +346,7 @@ Read in `apps/web-server/server/services/intake_poller.py`,
 | Variable | Default | Required | Purpose |
 |----------|---------|----------|---------|
 | `AIFACTORY_INTAKE_POLLER` | off | no | Enable the background issue-intake poller. |
-| `AIFACTORY_INTAKE_REPOS` | `""` | conditional | Comma-separated repos the poller watches. |
+| `AIFACTORY_INTAKE_REPOS` | `""` | conditional | JSON list of the repos the poller watches: `[{"provider": "github", "repo": "owner/name", "project_id": "<AIFactory project id>"}]`. `base_branch` and `change_mode` are optional per entry. |
 | `AIFACTORY_INTAKE_INTERVAL_S` | `30` | no | Poll interval (min 5s). |
 | `AIFACTORY_INTAKE_REQUEUE_AFTER_S` | `600` | no | Requeue a stuck in-flight issue after N seconds (min 60). |
 | `AIFACTORY_INTAKE_DB` | (data dir) | no | Override the processed-issue store path (`intake/processed_store.py`). |
@@ -355,6 +355,11 @@ Read in `apps/web-server/server/services/intake_poller.py`,
 | `AIFACTORY_URL` | `""` | conditional | AIFactory base URL for poller callbacks. |
 | `PFACTORY_TOKEN` | (none) | no | PFactory token for ingest (falls back to `APP_API_TOKEN`). |
 | `PFACTORY_INGEST_URL` | `""` | no | PFactory ingest endpoint the poller posts to. |
+
+`GET /api/health` reports the poller as `intake`: `enabled`, `watched` (repos in
+the list) and `missing_projects` (watched repos whose project no longer exists).
+Issues in those repos are not picked up. The server log names them once, when it
+first notices.
 
 ## PR endgame, deploy & Copilot
 

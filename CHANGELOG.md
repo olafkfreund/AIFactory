@@ -1,5 +1,13 @@
 ## [Unreleased]
 
+## 3.25.1 - 2026-12-23
+
+Merged to `dev` since 3.25.0.
+
+### Fixed
+
+- The issue intake reports a watched repository whose project is missing once, in the log and in the health response, instead of failing on it every 30 seconds. (#2391, #2390)
+
 ## 3.25.0 - 2026-12-23
 
 Merged to `dev` since 3.24.0.
