@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import logging
 import shutil
 import subprocess
@@ -48,12 +47,6 @@ def cleanup_orphaned_worktrees(
             if spec in active_job_ids or f"{project_id}:{spec}" in active_job_ids:
                 continue
             if spec_dir.exists():
-                control = task_control.control_file_path(spec_dir)
-                # A corrupt control file must never fall back to stale legacy state.
-                if control.exists() and not isinstance(
-                    json.loads(control.read_text()), dict
-                ):
-                    raise ValueError("invalid task control object")
                 status = task_control.read_control(spec_dir).get("status")
                 if (
                     not isinstance(status, str)
@@ -74,7 +67,13 @@ def cleanup_orphaned_worktrees(
                 continue
             shutil.rmtree(admin)
             removed.add(candidate)
-        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
+        except (
+            OSError,
+            ValueError,
+            RuntimeError,
+            subprocess.SubprocessError,
+            task_control.ControlUnreadableError,
+        ) as exc:
             logger.error(
                 "Skipped unsafe or failed cleanup %s: %s",
                 sanitize_log(candidate),

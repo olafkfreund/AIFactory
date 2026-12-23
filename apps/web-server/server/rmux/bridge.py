@@ -51,16 +51,17 @@ from fastapi import (
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from server.routes.project_authz import (
+    _auth_disabled,
+    authorize_project_for_user,
+    guarded_by,
+    is_service_principal,
+)
 from server.tenancy import current_request_tenant, tenant_matches
 
 from ..auth import WebSocketAuthError, authenticate_websocket
 from ..database import engine as _db_engine
 from ..database.engine import get_db
-from ..routes.project_authz import (
-    _auth_disabled,
-    authorize_project_for_user,
-    is_service_principal,
-)
 from ..services.audit_service import log_audit_event_bg
 from .session import SessionState, get_registry
 from .wrapper import RmuxError
@@ -235,6 +236,7 @@ class AttachRequest(BaseModel):
 
 
 @router.post("/{spec_id}/agent-console/attach")
+@guarded_by(authorize_project_for_user)
 async def attach(
     spec_id: str,
     body: AttachRequest,
@@ -302,6 +304,7 @@ async def attach(
 
 
 @router.post("/{spec_id}/agent-console/detach")
+@guarded_by(authorize_project_for_user)
 async def detach(
     spec_id: str,
     body: AttachRequest,
@@ -353,6 +356,7 @@ async def detach(
 
 
 @router.websocket("/{spec_id}/agent-console/ws")
+@guarded_by(authorize_project_for_user)
 async def agent_console_ws(websocket: WebSocket, spec_id: str):
     """Stream pane bytes FIFO→browser; accept browser keys when attached.
 

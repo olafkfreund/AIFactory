@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { Badge } from '../components/ui/badge';
 import { Button } from '../components/ui/button';
 import {
   Dialog,
@@ -42,7 +43,10 @@ export function ProjectsPage({
           {projects.map((project) => (
             <div key={project.id} className="flex items-center gap-4 p-4">
               <div className="min-w-0 flex-1">
-                <div className="font-medium">{project.name}</div>
+                <div className="font-medium">
+                  {project.name}
+                  {project.role && <Badge variant="outline" className="ml-2">{t(`projectsPage.role.${project.role}`)}</Badge>}
+                </div>
                 <div className="truncate text-sm text-muted-foreground" title={project.path}>
                   {project.path}
                 </div>

@@ -90,6 +90,12 @@ def test_a_failing_commit_is_not_reported_as_success(tmp_path: Path) -> None:
     """A commit that is refused must not produce `success: true`."""
     task_id, project_path = _stage(tmp_path)
 
+    # Something to merge, so there is a commit for git to refuse.
+    worktree = project_path / ".aifactory" / "worktrees" / "tasks" / "041-feat"
+    (worktree / "work.txt").write_text("x\n")
+    _git(["add", "work.txt"], worktree)
+    _git(["commit", "-m", "work"], worktree)
+
     # A hook that always refuses is the cleanest stand-in for the real causes
     # (hook rejection, index.lock, unwritable objects): it makes `git commit`
     # exit non-zero WITHOUT the "nothing to commit" wording, which is exactly
@@ -98,9 +104,6 @@ def test_a_failing_commit_is_not_reported_as_success(tmp_path: Path) -> None:
     # always fails gives the same non-zero exit through repo config.
     _git(["config", "commit.gpgsign", "true"], project_path)
     _git(["config", "gpg.program", "false"], project_path)
-    # Something staged, so the commit is genuinely attempted rather than a no-op.
-    (project_path / "new.txt").write_text("x\n")
-    _git(["add", "new.txt"], project_path)
 
     result = _run(task_id)
 

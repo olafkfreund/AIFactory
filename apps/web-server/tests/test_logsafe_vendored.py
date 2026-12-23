@@ -13,6 +13,7 @@ from pathlib import Path
 
 import pytest
 from factory_common.logsafe import sanitize_log
+from factory_common.secrets import redact
 from server.services.task_status import read_plan
 
 # What an attacker puts in a task id / spec id / filename to write their own
@@ -127,3 +128,9 @@ def test_the_numeric_conversions_still_emit(capture: _Capture) -> None:
         "ERROR:server.services.task_status:plan.json is not valid JSON at line 3 "
         "column 11 (char 42): Expecting value"
     ]
+
+
+def test_uppercase_scheme_url_credential_is_redacted() -> None:
+    assert redact("HTTPS://bot:not-a-real-pass@example.invalid/r.git") == (
+        "HTTPS://bot:***REDACTED***@example.invalid/r.git"
+    )

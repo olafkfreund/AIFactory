@@ -241,6 +241,7 @@ Read across `apps/backend/` (`routing_policy.py`, `core/model_config.py`,
 | `QUICK_MODE` | off | no | Shorter prompts / quick path (`prompts_pkg/prompts.py`, `spec/pipeline/agent_runner.py`). |
 | `BMAD_SESSION_SEGMENTATION` | off | no | Per-story session segmentation for large tasks. |
 | `USE_CLAUDE_MD` | off | no | Inject the repo `CLAUDE.md` into the agent context (`core/client.py`). |
+| `AIFACTORY_ORG_CONTEXT` | off | no | Inject the repository's org context pack (CONTRIBUTING, CODEOWNERS, AGENTS.md, CLAUDE.md, PR and issue templates, ADRs) into the agent context as reference material (`core/client.py`). While on it replaces the `USE_CLAUDE_MD` injection: `CLAUDE.md` is included even when `USE_CLAUDE_MD` is unset, is cut at 16,000 bytes, is redacted and tag-escaped, and appears under `# Project Context` instead of `# Project Instructions`. |
 | `DELEGATE_BY_DEFAULT` | off | no | Delegate the coder phase by default (per-project `.aifactory/.env`). |
 | `AIFACTORY_AGENT_STALL_TIMEOUT` | `600` | no | Seconds before an agent with no output is considered stalled. |
 | `AIFACTORY_FIRST_TOKEN_TIMEOUT` | `120` | no | Seconds to wait for the agent's first token (`agents/session.py`). |

@@ -56,6 +56,7 @@ async def self_heal_subtask(
     escalate_immediately: Callable[[], bool] | None = None,
     max_attempts: int = 2,
     verify: Callable[[], Awaitable[Any]] | None = None,
+    isolated: bool = False,
 ):
     """Run one subtask ``attempt`` with verify→retry→rollback→escalate.
 
@@ -63,6 +64,10 @@ async def self_heal_subtask(
     caller then runs its normal path). ``verify`` defaults to the project's
     verification gates (``verify_unit``). Imported lazily so this module stays
     cheap to import when the flag is off.
+
+    Only an ``isolated`` build (in its own task worktree) is rolled back: the
+    rollback drops everything uncommitted, which in a ``--direct`` build is the
+    user's own work (#2381).
     """
     if not is_self_heal_enabled():
         return None
@@ -78,7 +83,7 @@ async def self_heal_subtask(
         attempt=attempt,
         verify=verify or _verify,
         snapshot=cp.snapshot,
-        rollback=cp.rollback,
+        rollback=cp.rollback if isolated else None,
         escalate_immediately=escalate_immediately,
         max_attempts=max_attempts,
     )

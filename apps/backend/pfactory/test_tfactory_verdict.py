@@ -216,7 +216,7 @@ def test_poster_project_id_only_on_json_success(
     class Response:
         status_code = 200 if success else 409
         is_success = success
-        text = "x" * 2001
+        text = "x" * (tc._MAX_BODY_CHARS + 1)
 
         def json(self) -> object:
             if isinstance(body, Exception):
@@ -238,7 +238,7 @@ def test_poster_project_id_only_on_json_success(
 
     monkeypatch.setattr(httpx, "AsyncClient", Client)
     result = asyncio.run(tc._httpx_poster("http://tf", {}, {}))
-    assert result["body"] == "x" * 2000
+    assert result["body"] == "x" * tc._MAX_BODY_CHARS
     assert result.get("workspace_project_id") == expected
 
 

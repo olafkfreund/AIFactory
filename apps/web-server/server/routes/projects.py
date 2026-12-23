@@ -47,6 +47,7 @@ from server.project_store import (
 )
 from server.pty.access import project_id_for_path
 from server.repo_ref import parse_repo_ref
+from server.routes.project_authz import visible_project_roles
 from server.services import (
     github_app,
     project_settings_store,
@@ -96,6 +97,7 @@ from .project_authz import (
     ProjectAccess,
     accessible_project_ids,
     authorize_project_for_user,
+    guarded_by,
     require_project_access,
     require_project_role,
     resolve_owner_org_id,
@@ -126,6 +128,7 @@ def get_default_project_location() -> dict[str, str | None]:
 # Registered before the ``/{projectId}/...`` sub-routers so a project whose slug
 # equals one of their path segments (``github``, ``files``) cannot be shadowed.
 @router.get("/by-slug/{slug}")
+@guarded_by(visible_project_roles, authorize_project_for_user)
 async def get_project_by_slug(
     slug: str,
     request: Request,
@@ -506,21 +509,30 @@ async def _resolve_git_credential(cred_id: str) -> tuple[str, str] | None:
     return None
 
 
+async def _visible_project_roles(
+    request: Request, db: AsyncSession
+) -> list[tuple[str, dict[str, Any], str]]:
+    """Active projects the caller may see, with the caller's role on each."""
+    projects = await aload_projects()
+    roles = await visible_project_roles(request, db)
+    # Multi-tenancy (#925): scope to the caller's tenant when the flag is on;
+    # a project with no stamp belongs to the default tenant.
+    return [
+        (pid, p, roles[pid])
+        for pid, p in projects.items()
+        if pid in roles and project_in_tenant(p.get("tenant_id"), request)
+    ]
+
+
 async def _visible_projects(
     request: Request, db: AsyncSession
 ) -> list[tuple[str, dict[str, Any]]]:
     """Active projects the caller may see (org filter, then tenant filter)."""
-    projects = await aload_projects()
-    allowed = await accessible_project_ids(request, db)
-    items = [(pid, p) for pid, p in projects.items() if pid in allowed]
-    # Multi-tenancy (#925): scope to the caller's tenant when the flag is on;
-    # a project with no stamp belongs to the default tenant.
-    return [
-        (pid, p) for pid, p in items if project_in_tenant(p.get("tenant_id"), request)
-    ]
+    return [(pid, p) for pid, p, _ in await _visible_project_roles(request, db)]
 
 
 @router.get("")
+@guarded_by(visible_project_roles)
 async def list_projects(
     request: Request,
     db: AsyncSession = Depends(get_db),
@@ -531,8 +543,10 @@ async def list_projects(
     projects owned by an org they belong to. Returns the array directly
     (the frontend api-client.ts adds the {success, data} wrapper).
     """
-    items = await _visible_projects(request, db)
-    return [project_to_response(pid, pdata) for pid, pdata in items]
+    return [
+        {**project_to_response(pid, pdata), "role": role}
+        for pid, pdata, role in await _visible_project_roles(request, db)
+    ]
 
 
 class DiscoveredProject(BaseModel):
@@ -625,6 +639,7 @@ def _refuse_overlap(org_id: str | None, path: Path, skip: str | None = None) -> 
 
 
 @router.post("/scan")
+@guarded_by(accessible_project_ids)
 async def scan_for_projects(
     request: ScanProjectsRequest,
     http_request: Request,
@@ -776,6 +791,7 @@ def _slug_error(exc: SlugConflictError) -> HTTPException:
 
 
 @router.post("", status_code=status.HTTP_201_CREATED)
+@guarded_by(authorize_project_for_user, require_project_role)
 async def add_project(  # noqa: PLR0912, PLR0915 - one flow: clone or local, then register
     project: ProjectCreate,
     request: Request = None,  # noqa: RUF013 — FastAPI injects; None lets direct callers omit

@@ -45,7 +45,7 @@ from server.database import engine
 from server.error_ref import client_error
 from server.project_registry import load_projects
 from server.pty.access import project_id_for_path
-from server.routes.project_authz import require_project_role
+from server.routes.project_authz import guarded_by, require_project_role
 
 logger = logging.getLogger(__name__)
 
@@ -362,6 +362,7 @@ async def _dispatch_tool(
 
 
 @router.post("/mcp")
+@guarded_by(require_project_role)
 async def mcp_endpoint(request: Request) -> JSONResponse:  # noqa: PLR0911
     """JSON-RPC 2.0 MCP endpoint for the GitHub Copilot cloud agent.
 

@@ -27,9 +27,11 @@ from server.database.models import (
     TeamMembership,
     User,
 )
+from server.routes import project_authz
 from server.routes.api_keys import _store_key_hash
 from server.routes.auth_routes import create_access_token
-from sqlalchemy import select, update
+from server.utils.roles import ROLE_LEVELS
+from sqlalchemy import event, select, update
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.pool import NullPool
 
@@ -405,3 +407,89 @@ def test_grants_audit_hashes_the_email_and_throttles_last_used(world):
                 "outcome": "invalid_request",
             }
     assert outcomes == {"ok": 3, "denied": 1, "invalid_request": 1}
+
+
+_GRANT_TABLES = ("FROM teams", "FROM team_memberships", "FROM org_members")
+
+
+def _grant_reads(world: Any, count: int) -> int:
+    """Grant-table statements the grants read runs for ``count`` projects."""
+    project_registry.save_projects(
+        {
+            f"p-{i:02d}": {"path": f"/srv/p{i}", "name": f"p{i}", "org_id": "org-a"}
+            for i in range(count)
+        }
+    )
+    headers = _bearer(world.mint(name=f"count-{count}")["key"])
+    # The world's own engine, not the global Engine class.
+    engine = db_engine.async_session_factory.kw["bind"].sync_engine
+    seen: list[str] = []
+
+    def on_execute(
+        _conn: Any,
+        _cursor: Any,
+        statement: str,
+        _parameters: Any,
+        _context: Any,
+        _executemany: bool,
+    ) -> None:
+        if any(table in statement for table in _GRANT_TABLES):
+            seen.append(statement)
+
+    event.listen(engine, "before_cursor_execute", on_execute)
+    try:
+        response = world.client.post(GRANTS, headers=headers, json=ALICE)
+    finally:
+        event.remove(engine, "before_cursor_execute", on_execute)
+    assert response.status_code == 200, response.text
+    assert len(response.json()["projects"]) == count
+    return len(seen)
+
+
+def test_grant_reads_do_not_grow_with_the_project_count(world: Any) -> None:
+    few, many = _grant_reads(world, 2), _grant_reads(world, 8)
+    assert few == many, f"{few} grant reads for 2 projects, {many} for 8"
+    assert 0 < many <= 3  # 0 would mean the listener missed the engine
+
+
+def test_the_grants_read_matches_the_single_project_grant(world: Any) -> None:
+    _projects()
+
+    async def join(s: Any) -> None:
+        s.add(TeamMembership(team_id="team-x", user_id="vera", role="viewer"))
+        # A default-team membership below the org role (alice is org admin).
+        s.add(TeamMembership(team_id="team-org-a", user_id="alice", role="viewer"))
+
+    world.db(join)
+    expected: dict[str, list[dict[str, str]]] = {}
+    for user, email in (
+        ("alice", "Alice@x.test"),
+        ("mel", "mel@x.test"),
+        ("vera", "vera@x.test"),
+    ):
+
+        async def single(s: Any, user: str = user) -> list[dict[str, str]]:
+            rows = []
+            for project in await project_store.aregistry(
+                "org-a", include_archived=False
+            ):
+                role, _ = await project_authz._team_grant(
+                    {"id": user, "org_id": "org-a"},
+                    {"org_id": "org-a", "team_id": project["team_id"]},
+                    s,
+                )
+                if (
+                    role is not None
+                    and ROLE_LEVELS.get(role, -1) >= ROLE_LEVELS["viewer"]
+                ):
+                    rows.append({"id": project["id"], "role": role})
+            return sorted(rows, key=lambda row: row["id"])
+
+        expected[user] = world.db(single)
+        headers = _bearer(world.mint(name=f"same-{user}")["key"])
+        response = world.client.post(GRANTS, headers=headers, json={"email": email})
+        assert response.status_code == 200, response.text
+        assert response.json()["projects"] == expected[user], user
+    # Not vacuous: the team row wins over alice's org role.
+    assert {"id": "p-a", "role": "viewer"} in expected["alice"]
+    assert expected["vera"]

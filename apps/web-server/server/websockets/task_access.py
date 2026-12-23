@@ -17,6 +17,7 @@ from server.database import engine
 from server.routes.project_authz import (
     authorize_project_for_user,
     is_service_principal,
+    project_guard,
     project_matches_request_tenant,
     require_project_role,
 )
@@ -45,6 +46,7 @@ async def _project_authorized(
     return True
 
 
+@project_guard
 class TaskSocketAccess:
     def __init__(self, websocket: WebSocket, task_id: str):
         self.websocket = websocket
@@ -110,6 +112,7 @@ class TaskSocketAccess:
         return True
 
 
+@project_guard
 class AllTaskSocketAccess:
     def __init__(self, websocket: WebSocket):
         self.websocket = websocket

@@ -84,3 +84,38 @@ def test_reviewer_session_logs_bash_command(tmp_path, monkeypatch):
         if e["type"] == "tool_start"
     ]
     assert [e.get("tool_input") for e in starts] == ["cargo test"]
+
+
+def test_cut_and_armored_private_keys_are_scrubbed():
+    begin, end = "-----BEGIN ", "-----END "
+    cut = f"{begin}RSA PRIVATE KEY-----\nfakebody"
+    armor = (
+        f"{begin}PGP PRIVATE KEY BLOCK-----\nfakebody\n{end}PGP PRIVATE KEY BLOCK-----"
+    )
+    for text in (cut, armor):
+        assert "fakebody" not in scrub(text)
+        assert "fakebody" not in describe_tool_input({"command": text})
+
+
+def test_every_label_the_old_pattern_matched_is_still_scrubbed():
+    for label in ("", "RSA ", "EC ", "OPENSSH ", "DSA ", "PGP "):
+        pem = f"-----BEGIN {label}PRIVATE KEY-----\nfakebody\n-----END {label}PRIVATE KEY-----"
+        assert scrub(f"a {pem} z") == "a ***REDACTED*** z"
+
+
+def test_a_token_next_to_a_key_cannot_unmask_it():
+    pem = "-----BEGIN RSA PRIVATE KEY-----\nfakebody\n-----END RSA PRIVATE KEY-----"
+    text = "sk-ant-" + "q" * 12 + pem
+    assert "fakebody" not in scrub(text)
+    assert "fakebody" not in describe_tool_input({"command": text})
+
+
+def test_a_key_split_across_json_fields_leaves_no_body():
+    begin = "-----BEGIN " + "RSA PRIVATE KEY-----"
+    end = "-----END " + "RSA PRIVATE KEY-----"
+    for inp in (
+        {"lines": [begin, "fakebody1", "fakebody2", end]},
+        {"a": f"{begin}\nfakebody1", "b": f"fakebody2\n{end}"},
+        {"a": begin, "b": "fakebody1"},  # no footer: the later fields go too
+    ):
+        assert "fakebody" not in describe_tool_input(inp)

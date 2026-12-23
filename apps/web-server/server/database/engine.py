@@ -426,11 +426,14 @@ async def seed_tenant_defaults(disable_auth: bool) -> None:
         from server.project_store import (  # noqa: PLC0415
             abackfill_repositories,
             aimport_pending,
+            arekey_repositories,
         )
 
         await aimport_pending()
         # each project's first repository row, derived once (#2194)
         logger.info("Repository backfill: %s", await abackfill_repositories())
+        # rows an older parser stored get today's identity (#2332)
+        logger.info("Repository re-key: %s", await arekey_repositories())
         _backfill_project_orgs()
     except Exception:
         logger.exception("seed_tenant_defaults failed (non-fatal)")

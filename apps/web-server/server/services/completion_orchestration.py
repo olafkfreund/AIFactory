@@ -36,7 +36,7 @@ from server.services.review_redrive_service import (
 )
 
 from . import project_settings_store
-from .task_control import write_control
+from .task_control import ControlUnreadableError, write_control
 from .trusted_contract import handoff_contract
 from .trusted_contract_store import lookup
 
@@ -126,12 +126,15 @@ async def run_terminal_completion(
             sanitize_log(marker["branch"]),
             sanitize_log(marker["reason"]),
         )
-        write_control(
-            spec_dir,
-            status="human_review",
-            review_reason="branch_push_failed",
-            updated_by="web_server",
-        )
+        try:
+            write_control(
+                spec_dir,
+                status="human_review",
+                review_reason="branch_push_failed",
+                updated_by="web_server",
+            )
+        except ControlUnreadableError as e:
+            logger.error("[AgentService] push failure not recorded: %s", e.detail)
         is_completed = False
         terminal_status = "human_review"
 

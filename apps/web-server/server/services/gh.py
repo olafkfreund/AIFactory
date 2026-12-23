@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import logging
 import subprocess
+from collections.abc import Callable
 from typing import Any
 
 from server.error_ref import client_error
@@ -19,10 +20,17 @@ from server.utils.subprocess_env import child_env, project_github_env
 logger = logging.getLogger(__name__)
 
 
-def run_gh_command(args: list[str], cwd: str | None = None) -> dict[str, Any]:
+def run_gh_command(
+    args: list[str],
+    cwd: str | None = None,
+    before_run: Callable[[], None] | None = None,
+) -> dict[str, Any]:
     """Run a gh CLI command and return ``{"success": bool, ...}``.
 
-    Never raises: a failure is data, so every caller handles one shape. The
+    ``before_run`` is called once the environment is ready, directly before the
+    command; what it raises propagates and ``gh`` is not run (#2378).
+
+    A ``gh`` failure never raises: it is data, so every caller handles one shape. The
     behaviour is unchanged from the version that lived in routes/github.py --
     only the lint suppressions carry their reasons now.
     """
@@ -31,6 +39,8 @@ def run_gh_command(args: list[str], cwd: str | None = None) -> dict[str, Any]:
         # PLW1510: check=False is the point -- a non-zero exit is returned as
         # data, not raised, so callers get one shape for every outcome.
         with project_github_env(cwd, child_env()) as env:
+            if before_run is not None:
+                before_run()
             result = subprocess.run(  # noqa: S603, PLW1510
                 ["gh", *args],  # noqa: S607 - gh is resolved from PATH by design
                 capture_output=True,

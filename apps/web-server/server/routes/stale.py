@@ -38,7 +38,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from server.database.engine import get_db
 from server.error_ref import client_error
 from server.project_registry import load_projects, resolve_project_path
-from server.routes.project_authz import accessible_project_ids
+from server.routes.project_authz import accessible_project_ids, guarded_by
 from server.routes.task_service import get_spec_dirs, spec_to_task
 
 # load_projects/resolve_project_path live in projects.py; only the spec helpers
@@ -50,6 +50,7 @@ from server.services.stale_tasks import (
     find_stale,
     summarise,
 )
+from server.services.task_control import ControlUnreadableError
 from server.services.task_status import write_status
 
 # No route-level access dependency. `require_task_access` is task-scoped -- it
@@ -163,7 +164,7 @@ def sweep(
         logger.warning("reaping orphaned task %s: %s", item.task_id, item.reason())
         try:
             _mark_cancelled(spec_dir, item.reason())
-        except OSError as exc:
+        except (OSError, ControlUnreadableError) as exc:
             # Report the failure rather than counting it as reaped. A reaper
             # that says it acted and did not is the exact defect it exists to
             # find.
@@ -184,6 +185,7 @@ _DB_DEP = Depends(get_db)
 
 
 @router.get("/api/maintenance/stale-tasks")
+@guarded_by(accessible_project_ids)
 async def report_stale(
     request: Request = None,  # type: ignore[assignment]
     hours: float = Query(
@@ -202,6 +204,7 @@ async def report_stale(
 
 
 @router.post("/api/maintenance/stale-tasks/reap")
+@guarded_by(accessible_project_ids)
 async def reap_stale(
     request: Request = None,  # type: ignore[assignment]
     hours: float = Query(DEFAULT_STALE_AFTER.total_seconds() / 3600),
