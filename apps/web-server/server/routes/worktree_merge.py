@@ -86,14 +86,18 @@ def _branch_moved(
     """What to tell the user when ``branch`` is not at the merged ``commit``."""
 
     def git(*args: str) -> subprocess.CompletedProcess[str]:
-        return subprocess.run(  # noqa: S603 - fixed argv
-            ["git", *args],  # noqa: S607
-            cwd=project_path,
-            capture_output=True,
-            text=True,
-            check=False,
-            env=child_env(),
-        )
+        cmd = ["git", *args]
+        try:
+            return subprocess.run(  # noqa: S603 - fixed argv
+                cmd,
+                cwd=project_path,
+                capture_output=True,
+                text=True,
+                check=False,
+                env=child_env(),
+            )
+        except OSError as e:  # a tip that cannot be read counts as moved
+            return subprocess.CompletedProcess(cmd, 1, "", str(e))
 
     if git("rev-parse", "--verify", f"{branch}^{{commit}}").stdout.strip() == commit:
         return None
@@ -2323,13 +2327,15 @@ async def merge_worktree(
                 env=child_env(),
             )
             worktree_deleted = cleanup_result.returncode == 0
+        except OSError as e:
+            logger.warning(f"Failed to remove worktree after merge: {e}")
 
-            # Again, now that nothing can commit there any more.
-            if moved := _branch_moved(
-                project_path, worktree_path, worktree_branch, commit
-            ):
-                return {"success": False, "error": moved}
+        # Again, now that nothing can commit there any more. Not inside a cleanup
+        # handler: an error here must not end in an approval.
+        if moved := _branch_moved(project_path, worktree_path, worktree_branch, commit):
+            return {"success": False, "error": moved}
 
+        try:
             # Delete the branch (it's merged now)
             branch_result = subprocess.run(
                 ["git", "branch", "-d", worktree_branch],

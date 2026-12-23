@@ -238,6 +238,30 @@ def test_a_commit_during_the_cleanup_is_not_approved(
     assert (repo / "late.txt").read_text() == "late\n"
 
 
+def test_a_failed_recovery_does_not_approve(
+    client: TestClient, repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _task(repo, **{"new.txt": "task\n"})
+    worktree = repo / ".aifactory/worktrees/tasks" / SPEC
+    real = subprocess.run
+    approvals: list[Any] = []
+    monkeypatch.setattr(
+        worktree_merge, "approved", lambda *a, **_k: approvals.append(a)
+    )
+
+    def run(cmd: Any, *args: Any, **kw: Any) -> Any:
+        if cmd[1:3] == ["worktree", "remove"]:
+            _commit(worktree, **{"late.txt": "late\n"})
+        if cmd[1:3] == ["worktree", "add"]:
+            raise OSError("too many open files")
+        return real(cmd, *args, **kw)
+
+    monkeypatch.setattr(subprocess, "run", run)
+
+    assert client.post(f"{URL}/merge").status_code == 409
+    assert not approvals
+
+
 def test_a_merge_git_refuses_names_the_file(client: TestClient, repo: Path) -> None:
     _task(repo, **{"f.txt": "task\n"})
     (repo / "f.txt").write_text("mine\n")
