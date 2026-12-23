@@ -134,6 +134,13 @@ None yet.
 
 ## Evidence
 
+- 1 red: `pytest apps/web-server/tests/test_merge_linked_checkout.py` on the old route → 3 failed (preview, project abort, task worktree abort), 2 passed
+- 1: `pytest` with test_merge_linked_checkout.py, test_merge_paused_guard.py and test_keep_local_work.py → 128 passed
+- O1: `pytest -k test_preview_sees_the_merge` → passed
+- O2: `pytest -k test_abort_in_the_project_checkout` → passed
+- O3: `pytest -k test_abort_in_the_task_worktree` → passed
+- O4: `pytest -k "test_no_merge_is_reported_as_none or test_leftover_folder_is_not_a_worktree"` → passed
+
 ## Review triage
 
 - agy-plan r1: 2 findings
