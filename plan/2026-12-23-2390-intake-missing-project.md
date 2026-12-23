@@ -152,6 +152,9 @@ Revert the commit. There is no stored data and no migration.
 - 1: `pytest tests/test_intake_poller_service.py` with one dict shared by all passes → test_an_abandoned_pass_cannot_overwrite_a_newer_one fails, as it should
 - 2: `pytest tests/test_intake_poller_service.py -k public_health` → passed
 - 3: `pytest tests/test_intake_poller_service.py -k removing` → 2 passed
+- 3: full local suites → backend 8931 passed, 3 failed; web 2102 passed, 127 failed, 74 errors
+- 3: the failing web files on 3.25.0 and on this branch → the same 127 failures and 74 errors on both, so they come from the local setup; 1 of the 3 backend failures is also on 3.25.0, the other 2 pass when run again
+- 3: `scripts/cq_ratchet.py` for ruff and mypy → 0 regressed
 - O1: `pytest tests/test_intake_poller.py tests/test_intake_poller_service.py` → 46 passed
 - O2: `pytest tests/test_intake_poller_service.py -k public_health` → passed
 - O3: `pytest tests/test_intake_poller_service.py -k removing` → 2 passed
@@ -165,3 +168,4 @@ Revert the commit. There is no stored data and no migration.
 - codex-diff r1: 2 findings
 - codex-diff r1 F1 Reading the setting after the archive can fail a finished removal => fixed (apps/web-server/server/services/intake_poller.py)
 - codex-diff r1 F2 Configured names are logged without cleaning => fixed (apps/web-server/server/services/intake_poller.py)
+- codex-diff r2: 0 findings
