@@ -3,6 +3,7 @@ Tests for GHClient timeout and retry functionality.
 """
 
 import asyncio
+import os
 from pathlib import Path
 
 import pytest
@@ -22,9 +23,14 @@ class TestGHClient:
         )
 
     @pytest.mark.asyncio
-    async def test_timeout_raises_error(self, client):
+    async def test_timeout_raises_error(self, client, tmp_path, monkeypatch):
         """Test that commands timeout after max retries."""
-        # Use a command that will timeout (sleep longer than timeout)
+        # A slow stand-in: the real gh answers at once when it is not logged in.
+        slow_gh = tmp_path / "bin" / "gh"
+        slow_gh.parent.mkdir()
+        slow_gh.write_text("#!/bin/sh\nexec sleep 5\n")
+        slow_gh.chmod(0o755)
+        monkeypatch.setenv("PATH", str(slow_gh.parent), prepend=os.pathsep)
         with pytest.raises(GHTimeoutError) as exc_info:
             await client.run(["api", "/repos/nonexistent/repo"], timeout=0.1)
 
