@@ -10,25 +10,24 @@ import pytest
 import test_merge_paused_guard as paused
 from fastapi.testclient import TestClient
 from server.routes import worktree_merge
-from test_merge_paused_guard import (
-    CHANGED,
-    REASONS,
-    SPEC,
-    URL,
-    _commit,
-    _committed,
-    _conflict,
-    _fake_ai,
-    _git,
-    _merge_head,
-    _other_clash,
-    _pause,
-    _projects,
-    _record,
-    _refused,
-    _state,
-    _task,
-)
+
+CHANGED = paused.CHANGED
+REASONS = paused.REASONS
+SPEC = paused.SPEC
+URL = paused.URL
+_commit = paused._commit
+_committed = paused._committed
+_conflict = paused._conflict
+_fake_ai = paused._fake_ai
+_git = paused._git
+_merge_head = paused._merge_head
+_other_clash = paused._other_clash
+_pause = paused._pause
+_projects = paused._projects
+_record = paused._record
+_refused = paused._refused
+_state = paused._state
+_task = paused._task
 
 client = paused.client
 repo = paused.repo
