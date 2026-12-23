@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 2394
 intent: intent/2026-12-23-2394-copilot-dispatch-paused.md
 ---
