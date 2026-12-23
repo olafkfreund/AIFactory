@@ -9,8 +9,11 @@ unset every entrypoint is a no-op (returns None), so the live loop is unchanged;
 with it enabled, the helpers run verify/checkpoint/security/artifacts.
 """
 
+import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -76,6 +79,69 @@ async def test_self_heal_subtask_runs_and_passes(monkeypatch, tmp_path):
         label="st1", attempt=attempt, project_dir=tmp_path, verify=verify
     )
     assert out is not None and out.ok and calls == [1]
+
+
+@pytest.mark.parametrize("isolated", [True, False])
+async def test_only_an_isolated_build_is_rolled_back(monkeypatch, tmp_path, isolated):
+    """#2381: in a --direct build the checkout holds the user's own work."""
+    _enable(monkeypatch)
+
+    def git(*args):
+        subprocess.run(["git", *args], cwd=tmp_path, check=True, capture_output=True)
+
+    git("init", "-q")
+    git("config", "user.email", "t@example.invalid")
+    git("config", "user.name", "t")
+    (tmp_path / "a.txt").write_text("committed\n")
+    git("add", "a.txt")
+    git("commit", "-qm", "init")
+    (tmp_path / "a.txt").write_text("edited\n")
+    (tmp_path / "notes.txt").write_text("untracked\n")
+
+    async def attempt(_n):
+        pass
+
+    async def verify():
+        return SimpleNamespace(passed=False, failures=["nope"])
+
+    out = await shi.self_heal_subtask(
+        label="st1",
+        attempt=attempt,
+        project_dir=tmp_path,
+        max_attempts=1,
+        verify=verify,
+        **({"isolated": True} if isolated else {}),
+    )
+
+    assert out.status == "escalated" and out.rolled_back is isolated
+    assert (tmp_path / "notes.txt").exists() is not isolated
+    expected = "committed\n" if isolated else "edited\n"
+    assert (tmp_path / "a.txt").read_text() == expected
+
+
+@pytest.mark.parametrize("direct", [True, False])
+async def test_the_coder_says_whether_the_build_is_isolated(
+    monkeypatch, tmp_path, direct
+):
+    from agents import coder
+
+    from tests.test_solo_mode import _make_spec, _run_one_turn
+
+    _enable(monkeypatch)
+    spec_dir = _make_spec(tmp_path)
+    heal = AsyncMock(return_value=None)
+    monkeypatch.setattr(shi, "self_heal_subtask", heal)
+    monkeypatch.setattr(coder, "post_session_processing", AsyncMock(return_value=False))
+
+    await _run_one_turn(
+        spec_dir,
+        tmp_path,
+        source_spec_dir=None if direct else spec_dir,
+        next_subtask={"id": "st1", "description": "x", "phase_name": "p"},
+        first_run=False,
+    )
+
+    assert heal.await_args.kwargs["isolated"] is not direct
 
 
 # ---- item 2: review tier --------------------------------------------------

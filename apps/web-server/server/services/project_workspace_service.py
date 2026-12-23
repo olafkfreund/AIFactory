@@ -247,6 +247,54 @@ def _workspace_name(git_url: str, slug: str | None) -> str:
     return name
 
 
+async def _fast_forward(
+    workspace: Path, branch: str | None, timeout_seconds: float
+) -> None:
+    """Move a fetched clone to its remote tip, or leave it exactly as it is.
+
+    People and task merges put work here that exists nowhere else, so nothing
+    is reset or cleaned (#2381). A clone that cannot be fast-forwarded stays
+    behind and still counts as usable (#738): builds start from the fetched tip.
+    """
+
+    async def git(*args: str) -> str:
+        return await _run_git(list(args), cwd=workspace, timeout=timeout_seconds)
+
+    # git restores a locally deleted file on its own, so any tracked change stops it.
+    changed = await git("status", "--porcelain", "--untracked-files=no")
+    if branch and (await git("rev-parse", "--abbrev-ref", "HEAD")).strip() != branch:
+        if changed.strip():
+            raise GitOperationError(
+                "the clone has uncommitted changes and is on another branch"
+            )
+        await git("checkout", "--no-overwrite-ignore", branch)
+
+    async def state() -> str:
+        return await git("status", "--porcelain=v2", "--branch")
+
+    before = await state()
+    try:
+        if changed.strip():
+            raise GitOperationError("the clone has uncommitted changes")
+        await git(
+            "merge",
+            "--ff-only",
+            "--no-autostash",
+            "--no-overwrite-ignore",
+            "@{upstream}",
+        )
+    except GitOperationError as exc:
+        # A refusal leaves everything alone; a full disk may not, and a killed
+        # git can leave its index lock, which the status does not show.
+        if isinstance(exc.__cause__, TimeoutError) or await state() != before:
+            raise
+        logger.warning(
+            "[workspace] %s was not updated and keeps its local state: %s",
+            sanitize_log(workspace),
+            sanitize_log(exc),
+        )
+
+
 async def clone_or_update(
     git_url: str,
     branch: str | None = None,
@@ -300,7 +348,7 @@ async def clone_or_update(
 
     with askpass_ctx as cred_env:
         if (workspace / ".git").is_dir():
-            # Existing clone — fetch + reset/fast-forward.
+            # Existing clone — fetch, then fast-forward or leave it alone.
             # For credentialed pulls, point origin at the username-only URL
             # FOR THIS OPERATION ONLY, then restore the bare origin so not
             # even the username ends up in ``.git/config``. The token is not
@@ -318,45 +366,9 @@ async def clone_or_update(
                     timeout=timeout_seconds,
                     extra_env=cred_env,
                 )
-                if branch:
-                    await _run_git(
-                        ["checkout", branch],
-                        cwd=workspace,
-                        timeout=timeout_seconds,
-                    )
-                try:
-                    await _run_git(
-                        ["pull", "--ff-only"],
-                        cwd=workspace,
-                        timeout=timeout_seconds,
-                        extra_env=cred_env,
-                    )
-                except GitOperationError:
-                    # The managed mirror diverged or carries local/untracked
-                    # changes (e.g. a consumer wrote build artifacts into it),
-                    # so a fast-forward pull aborts. This clone is a disposable
-                    # mirror of origin — hard-reset to the fetched remote tip and
-                    # drop untracked cruft rather than failing the whole operation
-                    # with a 400. (Honours the documented "reset/fast-forward".)
-                    target = f"origin/{branch}" if branch else "FETCH_HEAD"
-                    await _run_git(
-                        ["reset", "--hard", target],
-                        cwd=workspace,
-                        timeout=timeout_seconds,
-                    )
-                    await _run_git(
-                        ["clean", "-fd"],
-                        cwd=workspace,
-                        timeout=timeout_seconds,
-                    )
-                    logger.warning(
-                        "[workspace] ff-only pull failed for %s; hard-reset to %s "
-                        "and cleaned untracked files",
-                        sanitize_log(workspace),
-                        sanitize_log(target),
-                    )
+                await _fast_forward(workspace, branch, timeout_seconds)
             except Exception:
-                # The fetch/checkout/pull sequence itself failed. Best-effort
+                # The fetch/checkout/merge sequence itself failed. Best-effort
                 # restore the sanitized origin so the credential doesn't linger
                 # any longer than it has to, but don't mask the real failure
                 # behind a cleanup error -- there's already an exception in
@@ -386,7 +398,7 @@ async def clone_or_update(
                         timeout_seconds=timeout_seconds,
                         after="pulled",
                     )
-            logger.info("[workspace] pulled latest into %s", sanitize_log(workspace))
+            logger.info("[workspace] fetched into %s", sanitize_log(workspace))
             return workspace
 
         # Fresh clone. The `--` separates options from positional args so a
@@ -428,7 +440,15 @@ class GitOperationError(RuntimeError):
 #: line and an exception message must be provably one of these rather than
 #: "element 0 of a list that also carries the credentialed fetch URL" -- which
 #: is all the code can otherwise say about it.
-_GIT_SUBCOMMANDS = ("clone", "fetch", "checkout", "pull", "remote")
+_GIT_SUBCOMMANDS = (
+    "clone",
+    "fetch",
+    "checkout",
+    "merge",
+    "remote",
+    "rev-parse",
+    "status",
+)
 
 
 def _safe_subcommand(args: list[str]) -> str:
