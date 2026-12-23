@@ -186,6 +186,10 @@ After the Codex diff review:
 - Step 1: a review fix held by a pause is pushed before any newer verdict is
   read; the watcher keeps it, not only the callback.
 - Step 2: every command of the LFS upload is checked, not only its start.
+- `pr_endgame.py` now imports FastAPI, so the banned-constructs gate also reads
+  its results: the create error carries a log reference, not the raw exception.
+- Generated files not in `files:`: `docs/docs/compliance/autonomy-matrix.md` and
+  `docs/static/compliance/autonomy-matrix.json` (one more import counted).
 
 ## Evidence
 

@@ -48,6 +48,7 @@ from server.utils.subprocess_env import (
 from core.commit_trailers import trailer_block, trailers_enabled
 from fastapi import HTTPException
 
+from server.error_ref import client_error
 from server.services.question_guards import require_unpaused
 
 logger = logging.getLogger(__name__)
@@ -2641,8 +2642,8 @@ async def run_pr_endgame(  # noqa: PLR0911, PLR0912, PLR0915 - existing state ma
         logger.info("[pr-endgame] %s: no PR, %s", sanitize_log(spec_id), exc.detail)
         return {"ok": False, "reason": "paused"}
     except Exception as exc:  # noqa: BLE001 — endgame must never break completion
-        logger.warning("[pr-endgame] create_pr error: %s", exc)
-        return {"ok": False, "reason": "create_pr_error", "error": str(exc)[:300]}
+        error = client_error(logger, "[pr-endgame] create_pr error", exc)
+        return {"ok": False, "reason": "create_pr_error", "error": error}
     if pr is None:
         return {"ok": False, "reason": "pr_not_created"}
 
