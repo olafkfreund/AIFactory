@@ -135,9 +135,23 @@ Revert the commit. There is no stored data and no migration.
 
 ## Deviations
 
-None yet.
+- Watched entries are identified by their position in the configured list, not by
+  provider-qualified reference plus project id. The list is fixed while the loop
+  runs, so this is simpler, and two providers with the same path still count twice.
+- The setting is described in `docs/docs/environment-reference.md`, not in the
+  configuration reference, so the health field is documented there. That page
+  called the setting comma-separated; it is a JSON list, which is corrected.
 
 ## Evidence
+
+- 1 red: `pytest tests/test_intake_poller.py` before the code → ImportError: ProjectMissingError
+- 1: `pytest tests/test_intake_poller.py tests/test_intake_poller_service.py` → 46 passed
+- 1: `pytest tests/test_intake_poller_service.py` with one dict shared by all passes → test_an_abandoned_pass_cannot_overwrite_a_newer_one fails, as it should
+- 2: `pytest tests/test_intake_poller_service.py -k public_health` → passed
+- 3: `pytest tests/test_intake_poller_service.py -k removing` → 3 passed
+- O1: `pytest tests/test_intake_poller.py tests/test_intake_poller_service.py` → 46 passed
+- O2: `pytest tests/test_intake_poller_service.py -k public_health` → passed
+- O3: `pytest tests/test_intake_poller_service.py -k removing` → 3 passed
 
 ## Review triage
 

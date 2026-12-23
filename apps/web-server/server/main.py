@@ -765,6 +765,7 @@ def create_app() -> FastAPI:  # noqa: PLR0915 - router and middleware wiring
     @app.get("/api/health")
     async def health_check():
         from .provider_health import provider_credential_health
+        from .services.intake_poller import intake_health
 
         return {
             "status": "healthy",
@@ -772,6 +773,8 @@ def create_app() -> FastAPI:  # noqa: PLR0915 - router and middleware wiring
             # Provider-credential config pre-flight (#109) — booleans only, no
             # secrets; CFactory surfaces it as a provider-auth health tile.
             "provider_auth": provider_credential_health(),
+            # Watched repos whose project is gone (#2390) — counts only.
+            "intake": intake_health(),
         }
 
     # Mount static files for SPA (if build directory exists).

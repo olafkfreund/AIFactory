@@ -1237,11 +1237,11 @@ def _get_project_provider(projectId: str, *, repo_ref: str | None = None):
 
     from repo_ref import parse_repo_ref
 
-    from server.project_registry import load_projects
+    from server.project_registry import ProjectNotFoundError, load_projects
 
     projects = load_projects()
     if projectId not in projects:
-        raise ValueError(f"Project {projectId} not found")
+        raise ProjectNotFoundError(f"Project {projectId} not found")
 
     project = projects[projectId]
     settings = project.get("settings", {})

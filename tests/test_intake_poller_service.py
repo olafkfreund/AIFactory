@@ -11,6 +11,7 @@ import asyncio
 import io
 import logging
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -126,7 +127,7 @@ async def test_idle_poll_logs_heartbeat(monkeypatch, caplog):
     idle heartbeat — otherwise 'started but never polls' is invisible (#868)."""
     stop = asyncio.Event()
 
-    def fake_poll_once(repos, deps):
+    def fake_poll_once(repos, deps, **_kw):
         stop.set()  # end the loop after this one tick
         return {"routed": 0, "failed": 0, "skipped-queued": 3}
 
@@ -147,7 +148,7 @@ async def test_hung_poll_is_abandoned_not_wedged(monkeypatch, caplog):
     stop = asyncio.Event()
     calls = {"n": 0}
 
-    def maybe_hang(repos, deps):
+    def maybe_hang(repos, deps, **_kw):
         calls["n"] += 1
         if calls["n"] == 1:
             time.sleep(0.5)  # first tick blocks past poll_timeout -> abandoned
@@ -381,3 +382,165 @@ def test_api_token_ignores_github_pat(monkeypatch):
 
     monkeypatch.setenv("AIFACTORY_TOKEN", "aif-tok")
     assert ip._api_token() == "aif-tok", "explicit AIFACTORY_TOKEN wins"
+
+
+# --- #2390: a watched repository whose project is missing -------------------
+
+
+@pytest.fixture(autouse=True)
+def _clean_intake_state():
+    ip._watch_state.reset(0)
+    yield
+    ip._watch_state.reset(0)
+
+
+def _run_ticks(monkeypatch, ticks, repos):
+    """Run one loop pass per entry of ``ticks``; each is what the pass found."""
+    stop = asyncio.Event()
+    left = list(ticks)
+    counts = []
+
+    def fake_poll_once(_repos, _deps, *, project_found):
+        counts.append(ip.intake_health()["missing_projects"])
+        project_found.update(left.pop(0))
+        if not left:
+            stop.set()
+        return {}
+
+    monkeypatch.setattr(ip, "poll_once", fake_poll_once)
+    asyncio.run(ip.poller_loop(interval=0.01, stop=stop, deps=object(), repos=repos))
+    return counts
+
+
+def _project_logs(caplog):
+    return [
+        (r.levelname, bool(r.exc_info))
+        for r in caplog.records
+        if "intake project" in r.getMessage()
+    ]
+
+
+def test_missing_project_is_logged_on_change_only(monkeypatch, caplog):
+    repos = [ip.RepoConfig("github", "o/r", "gone")]
+    with caplog.at_level(logging.INFO):
+        counts = _run_ticks(
+            monkeypatch,
+            # missing twice, an unrelated error, back, missing again
+            [{0: False}, {0: False}, {}, {0: True}, {0: False}],
+            repos,
+        )
+    assert counts == [0, 1, 1, 1, 0]
+    assert ip.intake_health()["missing_projects"] == 1
+    assert _project_logs(caplog) == [
+        ("WARNING", False),
+        ("INFO", False),
+        ("WARNING", False),
+    ]
+
+
+def test_same_path_on_two_providers_counts_twice(monkeypatch):
+    repos = [ip.RepoConfig(p, "o/r", "gone") for p in ("github", "gitlab")]
+    _run_ticks(monkeypatch, [{0: False, 1: False}], repos)
+    assert ip.intake_health()["missing_projects"] == 2
+    assert ip.intake_health()["watched"] == 2
+
+
+def test_an_abandoned_pass_cannot_overwrite_a_newer_one(monkeypatch, caplog):
+    stop = asyncio.Event()
+    release = threading.Event()
+    late_done = threading.Event()
+    calls = []
+
+    def fake_poll_once(_repos, _deps, *, project_found):
+        calls.append(1)
+        if len(calls) == 1:
+            release.wait(5)
+            project_found[0] = False  # the old observation arrives last
+            late_done.set()
+        elif len(calls) == 2:
+            project_found[0] = True
+        else:
+            release.set()
+            assert late_done.wait(5)
+            stop.set()
+        return {}
+
+    monkeypatch.setattr(ip, "poll_once", fake_poll_once)
+    with caplog.at_level(logging.INFO):
+        asyncio.run(
+            ip.poller_loop(
+                interval=0.01,
+                stop=stop,
+                deps=object(),
+                repos=[ip.RepoConfig("github", "o/r", "p")],
+                poll_timeout=0.2,
+            )
+        )
+    assert ip.intake_health()["missing_projects"] == 0
+    assert _project_logs(caplog) == []
+
+
+def test_fetch_tells_a_missing_project_from_other_errors(monkeypatch):
+    cfg = ip.RepoConfig("github", "o/r", "gone")
+    monkeypatch.setattr("server.project_registry.load_projects", dict)
+    with pytest.raises(ip.ProjectMissingError, match="Project gone not found"):
+        ip._fetch_issues(cfg)
+
+    def down():
+        raise ValueError("registry unreadable")
+
+    monkeypatch.setattr("server.project_registry.load_projects", down)
+    with pytest.raises(ValueError, match="unreadable") as err:
+        ip._fetch_issues(cfg)
+    assert not isinstance(err.value, ip.ProjectMissingError)
+
+
+def test_public_health_shows_counts_only(monkeypatch):
+    from fastapi.testclient import TestClient
+    from server.main import create_app
+
+    monkeypatch.setenv("AIFACTORY_INTAKE_POLLER", "1")
+    repos = [
+        ip.RepoConfig("github", "secret-org/secret-repo", "secret-id"),
+        ip.RepoConfig("github", "o/r", "p"),
+    ]
+    _run_ticks(monkeypatch, [{0: False, 1: True}], repos)
+    resp = TestClient(create_app()).get("/api/health")  # no credentials
+
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["status"] == "healthy"
+    assert {"version", "provider_auth"} <= body.keys()
+    assert body["intake"] == {"enabled": True, "watched": 2, "missing_projects": 1}
+    assert "secret" not in resp.text
+
+
+@pytest.mark.parametrize(
+    ("raw", "warns"),
+    [
+        ('[{"repo": "o/r", "project_id": "p1"}]', True),
+        ('[{"repo": "o/r", "project_id": "other"}]', False),
+        ("not json", False),
+    ],
+)
+def test_removing_a_watched_project_warns(monkeypatch, caplog, raw, warns):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from server.routes import projects
+
+    monkeypatch.setenv("AIFACTORY_INTAKE_POLLER", "1")
+    monkeypatch.setenv("AIFACTORY_INTAKE_REPOS", raw)
+    monkeypatch.setattr(
+        "server.services.agent_service.get_agent_service",
+        lambda: SimpleNamespace(get_running_task_ids=list),
+    )
+    monkeypatch.setattr(projects, "_project_scope", lambda _access: None)
+    archive = AsyncMock()
+    monkeypatch.setattr(projects, "aarchive_project", archive)
+
+    asyncio.run(projects.remove_project("p1", _access=None))
+
+    archive.assert_awaited_once()
+    logged = [r for r in caplog.records if "still watched" in r.getMessage()]
+    assert len(logged) == int(warns)
