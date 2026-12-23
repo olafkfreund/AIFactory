@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 2381
 spec: spec/2026-12-23-2381-keep-local-work.md
 tiers:
