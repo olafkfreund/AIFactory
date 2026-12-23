@@ -389,9 +389,9 @@ def test_api_token_ignores_github_pat(monkeypatch):
 
 @pytest.fixture(autouse=True)
 def _clean_intake_state():
-    ip._watch_state.reset(0)
+    ip._watch_state.reset(())
     yield
-    ip._watch_state.reset(0)
+    ip._watch_state.reset(())
 
 
 def _run_ticks(monkeypatch, ticks, repos):
@@ -436,6 +436,15 @@ def test_missing_project_is_logged_on_change_only(monkeypatch, caplog):
         ("INFO", False),
         ("WARNING", False),
     ]
+
+
+def test_logged_names_stay_on_one_line(monkeypatch, caplog):
+    repos = [ip.RepoConfig("github", "o/r\nforged", "id\nforged")]
+    with caplog.at_level(logging.INFO):
+        _run_ticks(monkeypatch, [{0: False}, {0: True}], repos)
+    logged = [r.getMessage() for r in caplog.records if "forged" in r.getMessage()]
+    assert len(logged) == 2
+    assert not any("\n" in line for line in logged)
 
 
 def test_same_path_on_two_providers_counts_twice(monkeypatch):
@@ -515,22 +524,16 @@ def test_public_health_shows_counts_only(monkeypatch):
     assert "secret" not in resp.text
 
 
-@pytest.mark.parametrize(
-    ("raw", "warns"),
-    [
-        ('[{"repo": "o/r", "project_id": "p1"}]', True),
-        ('[{"repo": "o/r", "project_id": "other"}]', False),
-        ("not json", False),
-    ],
-)
-def test_removing_a_watched_project_warns(monkeypatch, caplog, raw, warns):
+@pytest.mark.parametrize(("watched", "warns"), [("p1", True), ("other", False)])
+def test_removing_a_watched_project_warns(monkeypatch, caplog, watched, warns):
     from types import SimpleNamespace
     from unittest.mock import AsyncMock
 
     from server.routes import projects
 
-    monkeypatch.setenv("AIFACTORY_INTAKE_POLLER", "1")
-    monkeypatch.setenv("AIFACTORY_INTAKE_REPOS", raw)
+    # Never re-read after the archive: an unreadable setting must not fail it.
+    monkeypatch.setattr(ip, "load_repo_configs", None)
+    ip._watch_state.reset([ip.RepoConfig("github", "o/r", watched)])
     monkeypatch.setattr(
         "server.services.agent_service.get_agent_service",
         lambda: SimpleNamespace(get_running_task_ids=list),

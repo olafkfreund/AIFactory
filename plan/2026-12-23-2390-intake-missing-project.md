@@ -141,6 +141,9 @@ Revert the commit. There is no stored data and no migration.
 - The setting is described in `docs/docs/environment-reference.md`, not in the
   configuration reference, so the health field is documented there. That page
   called the setting comma-separated; it is a JSON list, which is corrected.
+- The removal warning uses the list the running poller loaded, not
+  `load_repo_configs()`: reading the setting again after the archive could fail a
+  removal that had already happened.
 
 ## Evidence
 
@@ -148,10 +151,10 @@ Revert the commit. There is no stored data and no migration.
 - 1: `pytest tests/test_intake_poller.py tests/test_intake_poller_service.py` → 46 passed
 - 1: `pytest tests/test_intake_poller_service.py` with one dict shared by all passes → test_an_abandoned_pass_cannot_overwrite_a_newer_one fails, as it should
 - 2: `pytest tests/test_intake_poller_service.py -k public_health` → passed
-- 3: `pytest tests/test_intake_poller_service.py -k removing` → 3 passed
+- 3: `pytest tests/test_intake_poller_service.py -k removing` → 2 passed
 - O1: `pytest tests/test_intake_poller.py tests/test_intake_poller_service.py` → 46 passed
 - O2: `pytest tests/test_intake_poller_service.py -k public_health` → passed
-- O3: `pytest tests/test_intake_poller_service.py -k removing` → 3 passed
+- O3: `pytest tests/test_intake_poller_service.py -k removing` → 2 passed
 
 ## Review triage
 
@@ -159,3 +162,6 @@ Revert the commit. There is no stored data and no migration.
 - codex r1 F1 [blocker] An abandoned pass can overwrite a newer observation => fixed (plan/2026-12-23-2390-intake-missing-project.md)
 - codex r1 F2 [blocker] A project removed between two lookups still raises an unclassified error => fixed (plan/2026-12-23-2390-intake-missing-project.md)
 - codex r1 F3 Two watches that differ only in provider collapse into one count => fixed (plan/2026-12-23-2390-intake-missing-project.md)
+- codex-diff r1: 2 findings
+- codex-diff r1 F1 Reading the setting after the archive can fail a finished removal => fixed (apps/web-server/server/services/intake_poller.py)
+- codex-diff r1 F2 Configured names are logged without cleaning => fixed (apps/web-server/server/services/intake_poller.py)
