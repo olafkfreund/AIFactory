@@ -5,17 +5,18 @@ from __future__ import annotations
 from pathlib import Path
 
 from fastapi.testclient import TestClient
-from test_merge_paused_guard import (  # noqa: F401 - fixtures
+from test_merge_paused_guard import (
     SPEC,
     URL,
     _commit,
     _git,
     _init,
     _merge_head,
-    _projects,
     _task,
-    client,
+    client as _client,
 )
+
+client = _client  # the fixture, under the name the tests ask for
 
 
 def _linked_project(tmp_path: Path) -> Path:

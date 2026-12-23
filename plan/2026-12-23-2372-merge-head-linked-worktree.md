@@ -146,3 +146,6 @@ None yet.
 - agy-plan r1: 2 findings
 - agy-plan r1 F1 a project inside a larger checkout now reaches that checkout's merge, and the plan does not say so => fixed (5722482f)
 - agy-plan r1 F2 the preview line range is one line short => fixed (5722482f)
+- agy-diff r1: 2 findings
+- agy-diff r1 F1 preview could answer 500 for a folder that is not a git checkout => rejected: tried with no .git and with a broken .git; an earlier check answers 409, the same as before the change
+- agy-diff r1 F2 a helper is imported but not used => fixed (apps/web-server/tests/test_merge_linked_checkout.py)
