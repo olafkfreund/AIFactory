@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 2394
 spec: spec/2026-12-23-2394-copilot-dispatch-paused.md
 tiers:         # every implementation step
@@ -185,3 +185,7 @@ None yet.
 ## Evidence
 
 ## Review triage
+
+- agy-plan r1: 2 findings
+- agy-plan r1 F1 [blocker] a second question on a resumed task strands it => fixed (7e186ba6)
+- agy-plan r1 F2 an unreadable question file answers 404 instead of keeping the pause => fixed (7e186ba6)
