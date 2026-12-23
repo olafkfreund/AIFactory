@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 2390
 tiers:
   1: "standard — new local logic in the poller with regression tests"
