@@ -13,6 +13,8 @@ files:
   - apps/backend/intake/poller.py
   - apps/web-server/server/services/intake_poller.py
   - apps/web-server/server/main.py
+  - apps/web-server/server/project_registry.py
+  - apps/web-server/server/routes/github.py
   - apps/web-server/server/routes/projects.py
   - tests/test_intake_poller.py
   - tests/test_intake_poller_service.py
@@ -38,16 +40,23 @@ intake. In production this hid a dead entry for at least five weeks.
 
 ## Design
 
-- `intake/poller.py` gets `ProjectMissingError(ValueError)`. `poll_once` catches
-  it before the general `except`, counts it in `fetch-errors`, and does not log.
-- `services/intake_poller.py`, `_provider_for`: look the id up with
-  `load_projects()` before building the provider. If it is missing, remember
-  `(repo, project_id)` in a module-level set, log one warning if it is new, and
-  raise `ProjectMissingError`. If it is there and was remembered, forget it and
-  log one info line.
-- An error while reading the registry (for example, the database is down) is not
-  a missing project: it goes through the general `except`, with its traceback,
-  and leaves the set unchanged.
+- `server/project_registry.py` gets `ProjectNotFoundError(ValueError)`.
+  `_get_project_provider` raises it at the lookup that supplies the project data,
+  with the same message. Its other callers catch `ValueError` or `Exception` and
+  see no difference. There is no second lookup, so a project removed between two
+  reads cannot slip through as an ordinary error.
+- `intake/poller.py` gets `ProjectMissingError`, because the backend package does
+  not import the server. `_provider_for` translates the server error into it.
+- `poll_once` gets an optional `project_found` dict, filled during the pass:
+  `False` for a missing project, `True` after a successful fetch, no entry after
+  any other fetch error. A missing project is counted in `fetch-errors` and not
+  logged there; every other error keeps its traceback.
+- `poller_loop` gives each pass its own dict and reads it only when that pass
+  completed in time. Only the loop changes the remembered state and logs the
+  change. An abandoned pass writes to a dict nobody reads, so it can neither
+  repeat a warning nor bring back an old result. No entry leaves the state as it was.
+- The key is the provider-qualified reference (`_declared_ref`) plus the project
+  id, so a GitHub and a GitLab repository with the same path count separately.
 - `intake_health()` returns `{"enabled": bool, "watched": int, "missing_projects": int}`.
   `missing_projects` is 0 until the first pass has run. `/api/health` is public,
   so it never contains a repository name or project id.
@@ -65,13 +74,11 @@ Rejected:
 - Creating the project automatically: the poller knows no organisation or tenant,
   and it would bring back projects that were removed on purpose.
 - Refusing to remove a watched project: an outdated setting would block a removal.
-- A new error type in `routes/github.py`: it has 16 other callers that do not
-  need it.
+- Looking the project up in the poller before asking for the provider: the
+  project could still be removed between the two reads.
 - A page in the settings UI: #2174 plans to retire this setting.
 
-Risks: one more registry read per watched repository and pass, which is small
-next to the GitHub request that follows it. The health response gains a field;
-existing fields do not change.
+Risks: the health response gains a field; existing fields do not change.
 
 ## Done when
 
@@ -83,20 +90,25 @@ existing fields do not change.
 
 ## Steps
 
-1. `apps/backend/intake/poller.py:51,257` and
-   `apps/web-server/server/services/intake_poller.py:120`: add
-   `ProjectMissingError`, the lookup, the remembered set and the two log lines →
+1. `apps/web-server/server/project_registry.py`,
+   `apps/web-server/server/routes/github.py:1244`,
+   `apps/backend/intake/poller.py:51,257` and
+   `apps/web-server/server/services/intake_poller.py:120,448`: add the two error
+   types, the `project_found` dict and the loop's state with its two log lines →
    verify by tests: two passes with a missing project give one warning and no
    traceback; the healthy repository in the same pass is still routed; recovery
-   logs once; missing again logs again; a registry read error keeps its traceback
-   and does not count as missing
+   logs once; missing again logs again; an unrelated `ValueError` and a registry
+   read error keep their traceback and change nothing; an abandoned pass that
+   finishes after a newer one changes neither the count nor the log; two watches
+   with the same path on two providers count as two
    Deps: none
-   Traps: `_provider_for` runs in a worker thread and an abandoned pass can overlap the next one, so use only single set operations; reset the module-level set between tests
+   Traps: keep the message `Project <id> not found`; reset the module state between tests
    Skills: none
 2. `apps/web-server/server/services/intake_poller.py` and
    `apps/web-server/server/main.py:765`: add `intake_health()` and the `intake`
-   field; describe it in the configuration reference → verify by a test that the
-   counts are right and that neither the repository nor the id is in the response
+   field; describe it in the configuration reference → verify by a test on the
+   real unauthenticated endpoint with one missing project: HTTP 200, `status`
+   `healthy`, `version` and `provider_auth` still there, and exactly the three intake values
    Deps: 1
    Traps: the endpoint is public; `status` must not change; run the OpenAPI drift check
    Skills: none
@@ -128,3 +140,8 @@ None yet.
 ## Evidence
 
 ## Review triage
+
+- codex r1: 3 findings
+- codex r1 F1 [blocker] An abandoned pass can overwrite a newer observation => fixed (plan/2026-12-23-2390-intake-missing-project.md)
+- codex r1 F2 [blocker] A project removed between two lookups still raises an unclassified error => fixed (plan/2026-12-23-2390-intake-missing-project.md)
+- codex r1 F3 Two watches that differ only in provider collapse into one count => fixed (plan/2026-12-23-2390-intake-missing-project.md)
