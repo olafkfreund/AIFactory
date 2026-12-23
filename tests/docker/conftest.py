@@ -11,14 +11,20 @@ P0.1 is pending (Dockerfile.chainguard doesn't exist yet).
 
 from __future__ import annotations
 
+import os
+
 import pytest
 
+import temp_home
 from tests.docker.helpers import (
     DOCKERFILE_PATH,
     build_or_reuse,
     docker_available,
     docker_kill,
 )
+
+# These tests need the registry login and the Docker context of the real home.
+os.environ.setdefault("DOCKER_CONFIG", f"{temp_home.REAL_HOME}/.docker")
 
 IMAGE_TAG = "aifactory:p0-test"
 

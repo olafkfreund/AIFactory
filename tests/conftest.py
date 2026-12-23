@@ -19,6 +19,10 @@ from unittest.mock import MagicMock
 
 import pytest
 
+# First of all: the product modules below fix their paths under the home folder.
+sys.path.append(str(Path(__file__).parent.parent))
+import temp_home  # noqa: E402, F401
+
 # =============================================================================
 # AMBIENT AUTH DISABLE - Match CI so route tests don't 401 locally
 # =============================================================================

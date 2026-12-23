@@ -22,10 +22,15 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
+sys.path.append(str(Path(__file__).resolve().parents[3]))
+import temp_home  # noqa: E402, F401 - before any ``server`` module (#2388)
+
 WEB_SERVER = Path(__file__).resolve().parents[1]
 
 if str(WEB_SERVER) not in sys.path:
     sys.path.insert(0, str(WEB_SERVER))
+# The fixtures below import services that need the backend's ``core``.
+sys.path.append(str(WEB_SERVER.parent / "backend"))
 
 # ``tests/`` itself, so ``verdict_helpers`` imports by name from any test file
 # rather than each one re-deriving how to unwrap an ``honest_status`` refusal.

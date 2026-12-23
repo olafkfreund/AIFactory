@@ -173,7 +173,10 @@ Revert the commit. Test code only; no data or deployment is touched.
 
 ## Deviations
 
-None yet.
+- Step 2: `apps/web-server/tests/conftest.py` also appends `apps/backend` to
+  `sys.path`. Its fixtures import services that need `core`, so a web test file
+  run alone failed at setup unless another file had added the path first. The
+  isolation test must be able to run alone.
 
 ## Evidence
 
