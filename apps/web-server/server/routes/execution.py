@@ -50,6 +50,7 @@ from server.services.question_guards import (
     close_approval_rejection,
     require_approval_clear,
     require_recover_clear,
+    require_unpaused,
 )
 from server.services.task_branch import record_branch
 from server.services.trusted_contract import handoff_contract, resolve_contract
@@ -2018,6 +2019,7 @@ async def dispatch_task_to_copilot(
         _bound_github_repo, load_projects().get(project_id, {})
     )
     require_approval_clear(spec_dir)
+    require_unpaused(spec_dir)
     if not bound_repo or _github_repo_identity(request.repo_full_name) != bound_repo:
         raise HTTPException(status_code=404, detail="Project not found")
     task_metadata_path = spec_dir / "task_metadata.json"
