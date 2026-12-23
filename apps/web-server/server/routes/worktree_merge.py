@@ -80,6 +80,17 @@ async def _merge_refusal(project_path: Path, ref: str, pins: list[str]) -> str |
     return f"Merge refused: {reason}" if reason else None
 
 
+def _branch_moved(branch: str, *, no_commit: bool | None) -> dict[str, object]:
+    first = "commit the merge that is open here, then " if no_commit else ""
+    return {
+        "success": False,
+        "error": (
+            f"{branch} got new commits during the merge. What was there before is "
+            f"merged; {first}merge again to add the rest."
+        ),
+    }
+
+
 class WorktreeMergeOptions(BaseModel):
     noCommit: bool | None = False
 
@@ -2281,13 +2292,7 @@ async def merge_worktree(
 
         # Newer work on the branch would lose its worktree and count as approved.
         if _commit_id(project_path, worktree_branch) != commit:
-            return {
-                "success": False,
-                "error": (
-                    f"{worktree_branch} got new commits during the merge. What was "
-                    "there before is merged; merge again to add the rest."
-                ),
-            }
+            return _branch_moved(worktree_branch, no_commit=options.noCommit)
 
         # Clean up worktree after successful merge
         worktree_deleted = False
@@ -2302,6 +2307,10 @@ async def merge_worktree(
                 env=child_env(),
             )
             worktree_deleted = cleanup_result.returncode == 0
+
+            # Again, now that nothing can commit there any more.
+            if _commit_id(project_path, worktree_branch) != commit:
+                return _branch_moved(worktree_branch, no_commit=options.noCommit)
 
             # Delete the branch (it's merged now)
             branch_result = subprocess.run(
