@@ -155,6 +155,12 @@ Revert the squash commit. No data or format changes.
   worktree status, which it does after every failed merge. No reason for a
   refused merge was ever shown. The error is now cleared when the task changes
   or an abort starts.
+- Step 2: the merge route merges the commit it checked, with the usual
+  "Merge branch" message, because the branch can move in between.
+- Step 4: the message is built in the page from new `taskReview` translation
+  keys (en, fr, pt-BR), files the plan did not list.
+- Step 5: a failed fast-forward is passed over only when the clone's status is
+  the same as before; otherwise the error is raised.
 - Step 2: `apps/web-server/openapi.yaml` is unchanged, because no route
   docstring changed.
 
@@ -163,6 +169,7 @@ Revert the squash commit. No data or format changes.
 - 1 red: `pytest tests/test_cli_merge_keeps_changes.py` on the old code → 17 failed, 128 passed
 - 1: `pytest tests/test_cli_merge_keeps_changes.py tests/test_worktree_merge_dirty.py` → 148 passed
 - 2 red: `pytest apps/web-server/tests/test_keep_local_work.py` on the old code → 24 failed, 8 passed
+- 2 red: `pytest -k "carriage or moves_after or midway"` on 65b01010 → 3 failed
 - 2: `pytest apps/web-server/tests/test_keep_local_work.py` → 32 passed; `test_merge_paused_guard.py` → 87 passed
 - 3 red: the six `test_a_file_changed_during_the_ai_step_is_kept` cases on the old code → 6 failed
 - 3: the same six cases → passed
@@ -188,3 +195,8 @@ Revert the squash commit. No data or format changes.
 - codex r1 F4 the check would run after the last pause check => fixed (plan/2026-12-23-2381-keep-local-work.md)
 - codex r1 F5 text comparison misses line endings and links => fixed (spec/2026-12-23-2381-keep-local-work.md)
 - codex r1 F6 the web page hides the file names => fixed (plan/2026-12-23-2381-keep-local-work.md)
+- codex r2: 4 findings
+- codex r2 F1 [blocker] diff review: a carriage return in a file name is read as a newline, so the check looks at the wrong file => fixed (3066f4c8)
+- codex r2 F2 [blocker] the merge route checks a branch name that can move before the merge => fixed (3066f4c8)
+- codex r2 F3 a clone update that times out counts as a harmless refusal => fixed (3066f4c8)
+- codex r2 F4 the commit-first message is not translated => fixed (3066f4c8)
