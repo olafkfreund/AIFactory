@@ -13,7 +13,9 @@ files:
   - tests/conftest.py
   - tests/test_temp_home.py
   - tests/rmux/test_wrapper.py
+  - tests/docker/conftest.py
   - apps/backend/conftest.py
+  - apps/backend/core/test_temp_home_backend.py
   - apps/web-server/tests/conftest.py
   - apps/web-server/tests/test_temp_home_web.py
 dependencies: []
@@ -39,9 +41,9 @@ Running the tests changes the developer's real `~/.aifactory`. Reproduced on
 
 ## Proposed outcome
 
-- **O1.** A test run writes nothing under the developer's home folder, in all three test trees (`tests/`, `apps/web-server/tests/`, `apps/backend/`).
+- **O1.** AIFactory code run by the tests writes nothing under the developer's home folder, in all three test trees (`tests/`, `apps/web-server/tests/`, `apps/backend/`). pytest itself and third-party plugins start earlier and are not covered.
 - **O2.** A test result no longer depends on what is in the developer's `~/.aifactory`.
-- **O3.** A test fails if a tree stops using the temporary home.
+- **O3.** A test fails if any one of the three trees stops using the temporary home.
 
 ## Design
 
@@ -54,15 +56,21 @@ fixture runs too late. `HOME` must be set when the conftest itself is imported.
 
 A new `temp_home.py` at the repo root does that once per process:
 
-- makes a temporary folder, sets `HOME` and `USERPROFILE` to it, removes it at exit;
+- makes a temporary folder and sets `HOME` and `USERPROFILE` to it. Only the
+  process that made it removes it at exit (checked by process id), so a forked
+  child cannot;
 - removes `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_STATE_HOME`, `XDG_CACHE_HOME`,
-  `CLAUDE_CONFIG_DIR`, `CODEX_HOME` and `GH_CONFIG_DIR`, which would point back at
-  real folders;
+  `CLAUDE_CONFIG_DIR`, `CODEX_HOME` and `GH_CONFIG_DIR`;
+- removes every variable that starts with `AIFACTORY_`, `APP_`, `FACTORY_` or
+  `GRAPHITI_`, and `DATABASE_URL` and `PROJECT_WORKSPACE_ROOT`, when its value
+  contains the real home path (for example `APP_SKILLS_PATH` or a SQLite
+  `DATABASE_URL`). The Postgres URL of the CI jobs has no such path and stays;
 - sets `APP_PROJECTS_DATA_DIR` and `APP_DATABASE_URL` to an empty string. Removing
   them is not enough: a `.env` file in the folder pytest runs from would fill them
-  again. Empty wins over `.env`, and the default under the temporary home is used;
-- sets `DOCKER_CONFIG` to the real `~/.docker` if unset, so `tests/docker/` keeps
-  its registry login and Docker context.
+  again. Empty wins over `.env`, and the default under the temporary home is used.
+
+`tests/docker/conftest.py` sets `DOCKER_CONFIG` to the real `~/.docker` if unset:
+only those tests need the registry login and the Docker context.
 
 Three conftests import it first: `tests/`, `apps/web-server/tests/` and a new
 `apps/backend/`. Each adds the repo root with `sys.path.append` (not `insert`,
@@ -74,6 +82,8 @@ Rejected:
 
 - A root `conftest.py`: not loaded for `pytest tests/`, because
   `tests/pytest.ini` makes `tests/` the top folder (checked with pytest 9.2.0).
+- A launcher that sets `HOME` before Python starts: it would also cover plugins,
+  but not a plain `pytest tests/x.py`, which is how the damage was done.
 - A per-test fixture: too late for the import-time paths.
 - Redirecting single variables such as `APP_PROJECTS_DATA_DIR`: most paths come
   from `Path.home()` directly.
@@ -83,8 +93,8 @@ runs that tree on its own and it would otherwise stay unprotected.
 
 Risks, accepted and not handled:
 
-- `DATABASE_URL` is left alone (the CI Postgres jobs need it). A developer who
-  exports it still reaches that database.
+- A `DATABASE_URL` that does not point into the home, such as a developer's own
+  Postgres, is still used. The CI Postgres jobs depend on that.
 - A live test that used the default `~/.kube/config` now needs `KUBECONFIG`
   exported. `gvisor-smoke.yml` already sets it.
 - Python or Node installed through home-based shims (pyenv, `pip --user`) may not
@@ -100,7 +110,7 @@ part of this change; no shared package is needed.
 |---|---|---|
 | O1 nothing written under the developer's home | step 2 before/after listing of a throwaway home is identical | pre-merge |
 | O2 results do not depend on the developer's files | `TestPostPlannerGate` passes with solo mode on in that home | pre-merge |
-| O3 a tree that stops using the temporary home fails a test | `tests/test_temp_home.py`, `apps/web-server/tests/test_temp_home_web.py` | pre-merge |
+| O3 a tree that stops using the temporary home fails a test | one isolation test per tree, each run in its own pytest process | pre-merge |
 
 ## Steps
 
@@ -115,38 +125,47 @@ part of this change; no shared package is needed.
 2. Add `temp_home.py` at the repo root (as in Design; export `REAL_HOME` and
    `HOME`). Import it in `tests/conftest.py` (above the line that adds
    `apps/backend` to `sys.path`), in `apps/web-server/tests/conftest.py` (above
-   `import pytest`) and in the new `apps/backend/conftest.py`. Add the two test
-   files: each first asserts `"temp_home" in sys.modules` (a plain import would
-   make the test pass by itself), then `Path.home() == Path(temp_home.HOME)` and
-   `!= temp_home.REAL_HOME`; the web one also asserts that
-   `server.paths.AI_FACTORY_DIR` and `server.database.engine.DATABASE_PATH` are
-   under `temp_home.HOME`, and that `Settings()` stays there with a `.env` that
-   names another folder → verify by the Tests section.
+   `import pytest`) and in the new `apps/backend/conftest.py`. Set
+   `DOCKER_CONFIG` in `tests/docker/conftest.py`. Add one isolation test per tree
+   (`tests/test_temp_home.py`, `apps/web-server/tests/test_temp_home_web.py`,
+   `apps/backend/core/test_temp_home_backend.py`): each first asserts
+   `"temp_home" in sys.modules` (a plain import would make the test pass by
+   itself), then `Path.home() == Path(temp_home.HOME)` and
+   `!= temp_home.REAL_HOME`. The web one also asserts that
+   `server.paths.AI_FACTORY_DIR` and the engine's active `DATABASE_URL` are under
+   `temp_home.HOME`, and that `Settings()` stays there with a `.env` that names
+   another folder. The first one also covers, in a child process: a SQLite
+   `DATABASE_URL` and an `APP_SKILLS_PATH` in the old home are dropped, a Postgres
+   URL is kept, and a forked child that exits normally leaves the folder in
+   place → verify by the Tests section.
    Deps: 1
-   Traps: the two test files need different names; `temp_home.py` must not
+   Traps: the three test files need different names; `temp_home.py` must not
    import any product module.
    Skills: none
 
 ## Tests
 
-Never run these with the real `HOME`. Make a throwaway one that plays the real
-home, with `.aifactory/config.json` = `{"solo": {"enabled": true}}` and
-`.aifactory/settings.json` = `{"autoBuildPath": ""}`. List its files with
-checksums, then run with `HOME` set to it:
+Never run these with the real `HOME`. For each run make a fresh throwaway folder
+that plays the real home, with `.aifactory/config.json` =
+`{"solo": {"enabled": true}}`, `.aifactory/settings.json` =
+`{"autoBuildPath": ""}` and a small SQLite file. List its files with checksums
+before and after. Each line is its own pytest process, as in CI:
 
-```
-pytest -o asyncio_mode=auto tests/test_temp_home.py tests/test_profile_token_at_rest.py \
-  tests/test_merger_lifespan_wiring.py tests/test_cli_integration_endpoints.py \
-  tests/test_plan_review_gate_snapshot.py tests/test_project_workspace_cloning.py \
-  tests/rmux/test_wrapper.py tests/test_github_env.py tests/test_lfs_push.py \
-  apps/web-server/tests/test_temp_home_web.py \
-  apps/web-server/tests/test_project_env_route.py
-pytest apps/backend/agents
-```
+1. O2, first and alone: `pytest tests/test_plan_review_gate_snapshot.py`
+2. `pytest -o asyncio_mode=auto tests/test_temp_home.py
+   tests/test_profile_token_at_rest.py tests/test_merger_lifespan_wiring.py
+   tests/test_cli_integration_endpoints.py tests/test_project_workspace_cloning.py
+   tests/rmux/test_wrapper.py tests/test_github_env.py tests/test_lfs_push.py`,
+   with `DATABASE_URL` naming the SQLite file
+3. `pytest apps/web-server/tests/test_temp_home_web.py
+   apps/web-server/tests/test_project_env_route.py`, with the same `DATABASE_URL`
+4. `pytest apps/backend/core/test_temp_home_backend.py apps/backend/agents`
+5. the three isolation tests, each alone; each must fail when its conftest import
+   is removed
 
-Expected: all pass, and the file list and checksums are unchanged. A prototype of
-the helper (loaded with `-p`) gave 247 passed, 26 skipped and 1 failed (the step
-1 test), with the home unchanged.
+Expected: all pass, and files and checksums are unchanged. Then the full suites,
+in the same way. CI runs `tests/docker/` with a registry login; locally it needs
+one too.
 
 ## Rollback
 
@@ -159,3 +178,11 @@ None yet.
 ## Evidence
 
 ## Review triage
+
+- codex-plan r1: 6 findings
+- codex-plan r1 F1 an exported SQLite DATABASE_URL still reaches the real database => fixed (plan/2026-12-23-2388-tests-temp-home.md)
+- codex-plan r1 F2 the isolation tests share one process and the backend tree has none => fixed (plan/2026-12-23-2388-tests-temp-home.md)
+- codex-plan r1 F3 plugins load before the conftest => fixed (plan/2026-12-23-2388-tests-temp-home.md)
+- codex-plan r1 F4 every test gets the real Docker configuration, and APP_SKILLS_PATH is missed => fixed (plan/2026-12-23-2388-tests-temp-home.md)
+- codex-plan r1 F5 a forked child could remove the folder => fixed (plan/2026-12-23-2388-tests-temp-home.md)
+- codex-plan r1 F6 the solo mode check runs after a test that can change its input => fixed (plan/2026-12-23-2388-tests-temp-home.md)
