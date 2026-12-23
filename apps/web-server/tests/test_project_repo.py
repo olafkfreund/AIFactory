@@ -14,7 +14,11 @@ if str(_WEB_SERVER) not in sys.path:
 
 from server.routes.task_service import project_repo  # noqa: E402
 
-_HOSTS = {"github": "github.com", "gitlab": "gitlab.com"}
+_HOSTS = {
+    "github": "github.com",
+    "gitlab": "gitlab.com",
+    "azure_devops": "dev.azure.com",
+}
 
 
 def _record(
@@ -50,6 +54,7 @@ def test_free_text_is_never_reported():
     [
         (_record("o/r"), "o/r"),
         (_record("g/p", provider="gitlab"), "gitlab:g/p"),
+        (_record("o/p/r", provider="azure_devops"), "azure_devops:o/p/r"),
         (_record("o/r", status="conflict"), None),
         (_record("o/r", status="unresolved", provider="unresolved"), None),
         # an unknown host that a gitProvider setting turned into "github"
@@ -70,6 +75,7 @@ def test_issue_repo_counts_only_when_recorded():
     }
     assert project_repo(project, "o/lib") == "o/Lib"
     assert project_repo(project, "github:o/lib") == "o/Lib"
+    assert project_repo(project, "GitHub:o/lib") == "o/Lib"
     assert project_repo(project, "gitlab:g/p") == "gitlab:g/p"
     assert project_repo(project, "victim/app") == "o/main"
     assert project_repo(project, "g/p") == "o/main"

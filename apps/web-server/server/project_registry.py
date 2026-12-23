@@ -200,7 +200,7 @@ def project_repo(project_data: dict[str, Any], issue_repo: str | None = None) ->
         if r["status"] == "ok" and _PUBLIC_HOSTS.get(r["provider"]) == r["instance"]:
             prefix = "" if r["provider"] == "github" else f"{r['provider']}:"
             usable[f"{prefix}{r['namespace']}"] = r["primary"]
-    wanted = (issue_repo or "").removeprefix("github:").casefold()
+    wanted = (issue_repo or "").casefold().removeprefix("github:")
     return next(
         (name for name in usable if name.casefold() == wanted),
         next((name for name, primary in usable.items() if primary), None),

@@ -103,7 +103,7 @@ def test_unrecorded_issue_repo_is_not_reported(tmp_path, monkeypatch):
         assert worker["correlation"]["repo"] == "me/mine"
 
 
-def test_event_still_goes_out_when_the_lookup_fails(tmp_path, monkeypatch):
+def test_event_still_goes_out_when_the_lookup_fails(tmp_path, monkeypatch, caplog):
     spec_dir = _project(tmp_path, "p2364x", clonedFrom="https://github.com/o/x")
 
     def boom():
@@ -114,6 +114,7 @@ def test_event_still_goes_out_when_the_lookup_fails(tmp_path, monkeypatch):
     event = _event("p2364x", spec_dir)
     assert event is not None
     assert event["correlation"]["repo"] is None
+    assert "project repo lookup failed" in caplog.text
 
 
 def test_worker_event_without_the_web_server_has_no_repo(monkeypatch, caplog):
