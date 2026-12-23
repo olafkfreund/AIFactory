@@ -10,6 +10,8 @@ from unittest.mock import AsyncMock, MagicMock, Mock
 
 import pytest
 from fastapi import HTTPException
+from fastapi.testclient import TestClient
+from httpx import Response
 from server.routes import execution, plan_approval
 from server.services import (
     agent_service,
@@ -36,7 +38,9 @@ def _claim(spec_dir: Path) -> None:
     (spec_dir / "implementation_plan.json").write_text(json.dumps(plan))
 
 
-def _dispatch_client(tmp_path, monkeypatch):
+def _dispatch_client(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> tuple[TestClient, Mock, AsyncMock]:
     dispatch = Mock(return_value={"agent_handle": "c", "dispatched_at": "now"})
     emit = AsyncMock()
     monkeypatch.setattr(copilot_dispatch_service, "is_dispatch_enabled", lambda: True)
@@ -50,7 +54,7 @@ def _dispatch_client(tmp_path, monkeypatch):
     return _client(tmp_path, monkeypatch, execution), dispatch, emit
 
 
-def _post(client):
+def _post(client: TestClient) -> Response:
     return client.post(
         f"{URL}/dispatch-to-copilot", json={"repo_full_name": "o/r", "issue_number": 1}
     )
