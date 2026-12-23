@@ -161,6 +161,10 @@ Revert the squash commit. No data or format changes.
   keys (en, fr, pt-BR), files the plan did not list.
 - Step 5: a failed fast-forward is passed over only when the clone's status is
   the same as before; otherwise the error is raised.
+- Step 2: when the branch got new commits during the merge, the route keeps the
+  worktree and says to merge again.
+- `test_merge_worktree_logger.py` and `test_git_credentials.py` expected the
+  deleted file and `git pull`; both now check the new behaviour.
 - Step 2: `apps/web-server/openapi.yaml` is unchanged, because no route
   docstring changed.
 
@@ -170,18 +174,18 @@ Revert the squash commit. No data or format changes.
 - 1: `pytest tests/test_cli_merge_keeps_changes.py tests/test_worktree_merge_dirty.py` → 148 passed
 - 2 red: `pytest apps/web-server/tests/test_keep_local_work.py` on the old code → 24 failed, 8 passed
 - 2 red: `pytest -k "carriage or moves_after or midway"` on 65b01010 → 3 failed
-- 2: `pytest apps/web-server/tests/test_keep_local_work.py` → 32 passed; `test_merge_paused_guard.py` → 87 passed
+- 2: `pytest apps/web-server/tests/test_keep_local_work.py` → 33 passed; `test_merge_paused_guard.py` → 87 passed
 - 3 red: the six `test_a_file_changed_during_the_ai_step_is_kept` cases on the old code → 6 failed
 - 3: the same six cases → passed
 - 4: `vitest run src/components/task-detail` → passed; `test_resolve_uncommitted_keeps_changes.py` → 54 passed
 - 5 red: `pytest apps/web-server/tests/test_workspace_dirty_resync.py` on the old code → 16 failed, 4 passed
-- 5: `pytest apps/web-server/tests/test_workspace_dirty_resync.py` → 20 passed
+- 5: `pytest apps/web-server/tests/test_workspace_dirty_resync.py` → 23 passed
 - 6 red: `pytest tests/test_self_heal_integration.py` on the old code → 4 failed
 - 6: `pytest tests/test_self_heal_integration.py` → 25 passed
 - 7: `test_a_failed_squash_restores_everything` → passed on the old and the new code
 - O1: `pytest tests/test_cli_merge_keeps_changes.py apps/web-server/tests/test_keep_local_work.py` → passed
 - O2: `vitest run src/components/task-detail/hooks` → 3 passed
-- O3: `pytest apps/web-server/tests/test_workspace_dirty_resync.py` → 20 passed
+- O3: `pytest apps/web-server/tests/test_workspace_dirty_resync.py` → 23 passed
 - O4: `pytest tests/test_self_heal_integration.py` → 25 passed
 - O5: `test_a_failed_squash_restores_everything` → passed
 - O6: `test_a_file_changed_during_the_ai_step_is_kept` → 6 passed
@@ -200,3 +204,6 @@ Revert the squash commit. No data or format changes.
 - codex r2 F2 [blocker] the merge route checks a branch name that can move before the merge => fixed (3066f4c8)
 - codex r2 F3 a clone update that times out counts as a harmless refusal => fixed (3066f4c8)
 - codex r2 F4 the commit-first message is not translated => fixed (3066f4c8)
+- codex r3: 2 findings
+- codex r3 F1 [blocker] diff review: a branch that moves during the merge loses its worktree and counts as approved => fixed (53b35119)
+- codex r3 F2 a timed-out clone update with an unchanged status counts as usable although git's lock may remain => fixed (53b35119)
