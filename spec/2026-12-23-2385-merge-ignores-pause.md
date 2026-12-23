@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 2385
 intent: intent/2026-12-23-2385-merge-ignores-pause.md
 ---
