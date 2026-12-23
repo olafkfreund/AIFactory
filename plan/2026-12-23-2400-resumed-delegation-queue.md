@@ -109,7 +109,7 @@ Rejected: writing the queue in the `/start` route (a second writer, and the next
 caller would miss it); letting the tracker follow `planning` items (it cannot
 tell a paused task from a delegated one, and would start decline clocks early).
 
-Risk: a failed write of `projects.json` now also fails a `/start` delegation
+Risk: a failed write of the project store now also fails a `/start` delegation
 after Copilot was assigned. Auto-Fix already behaves this way.
 
 Out of scope: the approve route (#2399) and the separate `dispatch-to-copilot`
@@ -182,8 +182,7 @@ planner wrote `implementation_plan.json`. `/start` then runs spec creation
 
    - `apps/web-server/server/routes/execution.py:894-895`: before
      `wants_delegation`, import `_provider_for, _read_task_metadata,
-     delegation_closed` from `..services.auto_fix_service` (`# noqa: TID252`,
-     like the imports around it) and drop the `_provider_for` import inside the
+     delegation_closed` from `server.services.auto_fix_service`, absolute like the imports at the top and drop the `_provider_for` import inside the
      `if`. Then
 
      ```python
