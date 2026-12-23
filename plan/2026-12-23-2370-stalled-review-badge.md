@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 2370
 tiers:
   1: "standard — one new branch in the card's reason line, with a new regression test"
@@ -130,3 +130,7 @@ Revert the PR. Display only: no data, API or setting changes.
 ## Evidence
 
 ## Review triage
+
+- agy-plan r1: 2 findings
+- agy-plan r1 F1 the card test must import i18n => fixed (fb96d3e4b4)
+- agy-plan r1 F2 the French cases must switch back to English => fixed (fb96d3e4b4)
