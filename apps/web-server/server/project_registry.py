@@ -41,6 +41,10 @@ from . import project_store
 from .config import get_settings
 
 
+class ProjectNotFoundError(ValueError):
+    """The project id is not an active project in the registry."""
+
+
 def get_projects_file() -> Path:
     """Get path to the projects data file."""
     settings = get_settings()
