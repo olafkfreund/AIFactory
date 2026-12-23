@@ -145,6 +145,30 @@ def _upsert_queue_item(project_id: str, item: dict[str, Any]) -> None:
     _set_queue(project_id, queue)
 
 
+def mark_delegated(project_id: str, spec_id: str, delegated_at: str) -> None:
+    """Set the task's queue item, if it has one, to ``delegated`` (#2400)."""
+    for item in get_queue(project_id):
+        if item.get("specId") == spec_id:
+            _upsert_queue_item(
+                project_id,
+                {
+                    **item,
+                    "status": "delegated",
+                    "delegatedAt": delegated_at,
+                    "updatedAt": delegated_at,
+                },
+            )
+
+
+def delegation_closed(project_id: str, spec_id: str) -> bool:
+    """True when the queue says Copilot refused or already answered this task."""
+    return any(
+        item.get("specId") == spec_id
+        and item.get("status") in ("declined", "in_review")
+        for item in get_queue(project_id)
+    )
+
+
 @contextlib.contextmanager
 def _queued(project_id: str, item: dict[str, Any]) -> Iterator[None]:
     """Record ``item``; take that back if the pause state refuses admission."""
@@ -565,7 +589,7 @@ async def start_auto_fix(project_id: str, issue_number: int) -> dict[str, Any]:
             from .delegation_runner import run_delegation
 
             provider = _provider_for(project_id)
-            result = await run_delegation(
+            await run_delegation(
                 project_id=project_id,
                 project_path=project_path,
                 spec_id=spec_id,
@@ -573,17 +597,6 @@ async def start_auto_fix(project_id: str, issue_number: int) -> dict[str, Any]:
                 provider=provider,
             )
 
-            # Mirror the delegation outcome onto the queue so the tracker has
-            # a delegatedAt timestamp to start its 24h decline clock.
-            _upsert_queue_item(
-                project_id,
-                {
-                    **queue_item,
-                    "status": "delegated",
-                    "delegatedAt": result["delegatedAt"],
-                    "updatedAt": result["delegatedAt"],
-                },
-            )
             return {
                 "specId": spec_id,
                 "taskId": task_id,

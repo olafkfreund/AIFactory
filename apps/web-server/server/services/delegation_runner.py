@@ -85,6 +85,7 @@ async def run_delegation(
     """
     from ..services.agent_service import get_agent_service
     from ..websockets.events import broadcast_event, emit_task_status
+    from .auto_fix_service import mark_delegated  # noqa: PLC0415 - import cycle
     from .delegation_formatter import render_plan_as_comment
 
     task_id = f"{project_id}:{spec_id}"
@@ -184,6 +185,8 @@ async def run_delegation(
     # 5. Emit status + broadcast event.
     # ------------------------------------------------------------------
     delegated_at = datetime.now(UTC).isoformat()
+    # Here, not in the callers: a resumed task comes back through /start.
+    mark_delegated(project_id, spec_id, delegated_at)
     await emit_task_status(task_id, "delegated")
     await broadcast_event(
         "auto_fix:delegated",

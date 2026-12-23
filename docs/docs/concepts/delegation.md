@@ -72,6 +72,8 @@ flowchart LR
 | `merged` | PR was merged. The originating issue closes automatically per Copilot's commit message. |
 | `declined` | 24 hours elapsed with no matching PR. AIFactory surfaces a notice; you can re-run with the local agent. |
 
+A delegation that paused (for a question or a plan review) stays at `planning` in the Auto-Fix queue. Once the task is resumed and handed to the agent, the queue item moves to `delegated` and polling starts. A task that was never in the queue is not added to it.
+
 The 5-minute polling lag comes from piggybacking on the existing Auto-Fix poll. A webhook-driven receiver is on the roadmap.
 
 ## What AIFactory's enrichment comment contains
@@ -116,7 +118,7 @@ Format lives in `apps/web-server/server/services/delegation_formatter.py`. If `i
 
 After 24 hours with no matching PR, the task transitions to `declined` and emits a notice. You have two options:
 
-1. **Retry with the local AIFactory agent** — uncheck "Delegate" on the same spec and re-trigger. AIFactory's planner output is preserved, so the local coder starts from a richer context than a fresh task.
+1. **Retry with the local AIFactory agent** — press Start. A task that is `declined` or `in_review` in the Auto-Fix queue runs on the local agent; it is not handed to Copilot again. AIFactory's planner output is preserved, so the local coder starts from a richer context than a fresh task.
 2. **Re-assign Copilot manually** — sometimes Copilot just needed a more concrete prompt. Click the issue link, add a comment, and re-assign `@copilot-swe-agent`.
 
 ### Where do I see Copilot credit usage?

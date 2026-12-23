@@ -891,8 +891,19 @@ async def start_task(
     # delegation runner instead of running the local coder/QA pipeline.
     settings = projects[project_id].get("settings") or {}
     provider_type = (settings.get("gitProvider") or "github").lower()
-    wants_delegation = bool(task_metadata.get("enableDelegation"))
-    issue_number = task_metadata.get("githubIssueNumber")
+    from server.services.auto_fix_service import (
+        _provider_for,
+        _read_task_metadata,
+        delegation_closed,
+    )
+
+    # Auto-Fix writes these two flags only to requirements.json (#2400).
+    flags = _read_task_metadata(spec_dir)
+    # A refused or answered delegation is never handed over again: run locally.
+    wants_delegation = bool(flags.get("enableDelegation")) and not delegation_closed(
+        project_id, spec_id
+    )
+    issue_number = flags.get("githubIssueNumber")
     if isinstance(issue_number, str) and issue_number.isdigit():
         issue_number = int(issue_number)
 
@@ -901,7 +912,6 @@ async def start_task(
         and provider_type in ("github", "gitlab")
         and isinstance(issue_number, int)
     ):
-        from ..services.auto_fix_service import _provider_for
         from ..services.delegation_runner import run_delegation
 
         try:
