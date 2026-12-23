@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 2384
 spec: spec/2026-12-23-2384-cli-merge-followups.md
 tiers:
@@ -181,17 +181,8 @@ On a fresh `git archive origin/dev` (6f245017) with the trial patch,
 
 ## Review triage
 
-Plan review of the first draft, two reviewers. Each was reproduced first.
-
-- Blocker, required filter deletes the file: fixed (kept file written back).
-- Blocker, checkout deletes a folder the base filled: fixed (folder refused).
-- Major, quoted name deleted or changed on both sides passes: fixed.
-- Major, no test for the pins: added `test_ai_path_runs_no_content_filter`.
-- Minor, extra `core.hooksPath` flag: dropped.
-
-Second review (agy, NOT READY). All four held.
-
-- Major, old git reaches the AI path: fixed (step 2).
-- Major, quoted rename target written literally: fixed (step 4).
-- Minor, emptied or unread mapped file dropped: fixed (step 4).
-- Minor, step order and tier reason: fixed (steps and `tiers:`).
+- agy-plan r1: 4 findings
+- agy-plan r1 F1 [blocker] an old git reaches the AI path and the merge reports success => fixed (0157a1b19e)
+- agy-plan r1 F2 [blocker] a base rename to a quoted name is applied wrongly => fixed (0157a1b19e)
+- agy-plan r1 F3 an emptied or unread mapped file is dropped => fixed (0157a1b19e)
+- agy-plan r1 F4 step order and tiers do not fit the checks => fixed (0157a1b19e)
