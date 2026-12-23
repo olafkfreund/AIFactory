@@ -765,7 +765,7 @@ def create_app() -> FastAPI:  # noqa: PLR0915 - router and middleware wiring
     @app.get("/api/health")
     async def health_check():
         from .provider_health import provider_credential_health
-        from .services.intake_poller import intake_health
+        from .services.intake_poller import intake_health  # noqa: PLC0415
 
         return {
             "status": "healthy",

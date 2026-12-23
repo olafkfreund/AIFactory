@@ -1043,6 +1043,7 @@ async def remove_project(
 ):
     """Archive a project: it leaves every list and lookup, files and history stay."""
     from factory_common.logsafe import sanitize_log  # noqa: PLC0415
+
     from server.services.agent_service import get_agent_service  # noqa: PLC0415
     from server.services.intake_poller import is_watched  # noqa: PLC0415
 

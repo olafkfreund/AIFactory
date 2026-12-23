@@ -43,6 +43,8 @@ from pfactory.tiers import Tier  # noqa: E402
 from repo_ref import parse_repo_ref, qualify_repo  # noqa: E402
 from runners.github.providers.protocol import as_issue_int  # noqa: E402
 
+from server.project_registry import ProjectNotFoundError  # noqa: E402
+
 logger = logging.getLogger(__name__)
 
 __all__ = [
@@ -183,7 +185,6 @@ def _provider_for(cfg: RepoConfig):
     before phase 5 keeps working. The project's settings still supply the
     credential.
     """
-    from ..project_registry import ProjectNotFoundError
     from ..routes.github import _get_project_provider
 
     # The reference's OWN qualification wins; cfg.provider only fills a gap.
