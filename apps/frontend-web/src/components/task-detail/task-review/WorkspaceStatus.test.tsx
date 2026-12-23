@@ -57,9 +57,13 @@ test('no button when no merge is open', () => {
   expect(abortButton()).toBeNull();
 });
 
-test('no button while a merge is running', () => {
-  renderStatus(true, { isMerging: true });
-  renderStatus(true, { mergeStep: 'merging' });
+// The work to merge and the error draw the progress block, where the button was before #2397.
+test.each([{ isMerging: true }, { mergeStep: 'merging' }])('no button while a merge is running %o', (running) => {
+  renderStatus(true, {
+    worktreeStatus: { exists: true, filesChanged: 1 } as WorktreeStatus,
+    workspaceError: 'failed',
+    ...running,
+  });
   expect(abortButton()).toBeNull();
 });
 
