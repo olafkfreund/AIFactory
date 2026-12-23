@@ -257,6 +257,7 @@ None yet.
 - 2: `pytest tests/test_delegation_queue.py --asyncio-mode=auto` → 6 passed
 - 3: `pytest tests/test_delegation_queue.py --asyncio-mode=auto` → 6 passed
 - 3: `pytest` on the web-server test files about delegation, start and Auto-Fix → 458 passed
+- 2: `scripts/cq_ratchet.py` for ruff and for mypy --strict → 4 files checked each, 0 regressed
 - 4: docs/docs/concepts/delegation.md
 - O1: `pytest tests/test_delegation_queue.py --asyncio-mode=auto -k resumed` → passed
 - O2: `pytest tests/test_delegation_queue.py --asyncio-mode=auto -k gets_none` → passed
@@ -269,3 +270,5 @@ None yet.
 - agy-plan r1: 2 findings
 - agy-plan r1 F1 the import needs no lint exception when it is absolute => fixed (e515f69c34)
 - agy-plan r1 F2 the risk note names projects.json, but the project store is written => fixed (e515f69c34)
+- agy-diff r1: 1 finding
+- agy-diff r1 F1 the lint and type checks are not in the evidence => fixed (plan/2026-12-23-2400-resumed-delegation-queue.md)
