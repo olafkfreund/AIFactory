@@ -68,6 +68,14 @@ does not block.
 - Return a result from the runner instead of raising: callers would mark the
   task `delegated`.
 
+### A second question on a resumed task
+
+The resumed planner may ask again. The run then stops with 409 after the planner
+has already used the first answer. That answer must count as delivered: left
+claimed, it would block the answer to the second question. The two checks after
+the planner therefore raise `PausedAfterPlanningError`, and answer delivery
+treats it as started. A question file that cannot be read keeps the pause (409).
+
 ## Risks
 
 - A task approved before this change with no plan file still says

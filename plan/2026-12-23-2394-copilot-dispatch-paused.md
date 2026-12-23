@@ -62,7 +62,7 @@ without it.
 | O2 Delegation starts no planner and Auto-Fix records nothing for a paused task | `test_delegation_does_not_plan_a_paused_task`, `test_auto_fix_records_no_admission_for_a_paused_spec` | pre-merge |
 | O3 No comment and no Copilot after the planner asked a person | `test_delegation_stops_when_the_planner_pauses`, `test_delegation_stops_on_a_question_the_monitor_has_not_recorded`, `test_delegation_stops_when_paused_during_the_comment` | pre-merge |
 | O4 An approved plan leaves no pause and can be delegated | `test_an_approved_task_is_delegated` | pre-merge |
-| O6 An answered question resumes a delegated task; a new one stops it | `test_an_answer_resumes_a_delegated_task` | pre-merge |
+| O6 An answered question resumes a delegated task; a new one stops it, and its answer resumes it again | `test_an_answer_resumes_a_delegated_task`, `test_an_unreadable_question_keeps_the_pause` | pre-merge |
 | O5 Unpaused tasks behave as today | `test_route_dispatches_an_unpaused_task`, `test_delegation_ignores_a_stale_claim`, existing delegation tests | pre-merge |
 
 ## Steps
@@ -77,11 +77,15 @@ without it.
      `_finish_delivery`:
 
      ```python
+     class PausedAfterPlanningError(HTTPException):
+         """A delegated run paused again after its planner ran with the answers."""
+
+
      def answers_resuming(spec_dir: Path) -> bool:
          """True while a claimed delivery restarts the task and no question blocks."""
          try:
              records = list(list_records(spec_dir, strict=True))
-         except (OSError, ValueError, RecursionError):
+         except (HTTPException, OSError, ValueError, RecursionError):
              return False
          return not any(map(_blocks_launch, records)) and any(
              "_launch_claimed_at" in record and record.get("delivery") == "inboxed"
@@ -90,30 +94,37 @@ without it.
      ```
 
      In `_admit_delivery`, change `result.get("status") == "queued"` to
-     `result.get("status") in ("queued", "delegated")`.
+     `result.get("status") in ("queued", "delegated")`. Before its
+     `except Exception`, add `except PausedAfterPlanningError:` that sets
+     `result = {"success": True, "status": "delegated"}`: the planner used the
+     answers, and answers left claimed would block the answer to its next
+     question.
    - `apps/web-server/server/services/delegation_runner.py`: import
      `HTTPException`, `question_answers`, `question_pause` and `paused_reason`;
      keep `task_control`. Add below `PLANNER_TIMEOUT_SECONDS` (line 48):
 
      ```python
-     def _require_not_paused(spec_dir: Path) -> None:
+     def _require_not_paused(
+         spec_dir: Path, error: type[HTTPException] = HTTPException
+     ) -> None:
          """Refuse with 409 while the task waits for a person (#2394)."""
          reason = paused_reason(task_control.read_control(spec_dir))
          # An answer restarts the task before it clears needs_input.
          if reason and not (
              reason == "needs_input" and question_answers.answers_resuming(spec_dir)
          ):
-             raise HTTPException(409, f"task is paused: {reason}")
+             raise error(409, f"task is paused: {reason}")
          # The planner writes its question before it exits; the monitor records
          # the pause later, so the control state alone is too early here.
          if question_pause.local_pause_claimed(spec_dir) and (
              question_pause.confirm_local(spec_dir) is not None
          ):
-             raise HTTPException(409, "task is paused: needs_input")
+             raise error(409, "task is paused: needs_input")
      ```
 
      Call it in place of `task_control.read_control(spec_dir)` (line 76), before
-     `posted = False` (line 122), and after `assigned = False` (line 148). Keep
+     `posted = False` (line 122), and after `assigned = False` (line 148). The two later
+     calls pass `question_answers.PausedAfterPlanningError`. Keep
      both later calls outside the `try` blocks: the comment block catches every
      `Exception`.
    - `apps/web-server/server/services/auto_fix_service.py:541`: replace
