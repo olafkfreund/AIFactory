@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 2373
 spec: spec/2026-12-23-2373-resolve-git-merge-ids.md
 tiers:         # every implementation step
@@ -176,3 +176,11 @@ Two read-only reviewers in the planning workflow, not the agy review:
   when its guard is removed.
 - Ten related test files missing from Tests: added.
 - "Nothing is written" untrue because of `git fetch`: reworded.
+
+- agy-plan r1: 6 findings
+- agy-plan r1 F1 [blocker] a merge replaced during the branch lookup is adopted => fixed (a6e552e0)
+- agy-plan r1 F2 file name and MERGE_MSG encoding => rejected: MERGE_MSG is already written back with surrogateescape; a name that is not UTF-8, or one from the fallback listing, is reported as not found and nothing is committed
+- agy-plan r1 F3 a partly resolved merge answers success => fixed (a6e552e0)
+- agy-plan r1 F4 pathspec edge cases and the wording of the refusal => fixed (a6e552e0)
+- agy-plan r1 F5 a stale local branch is accepted => rejected: /merge opens merges from the local tip, so refusing it would block them; now a listed limit
+- agy-plan r1 F6 a line number slip => rejected: line numbers are at a fixed commit and the block is named
