@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 2397
 tiers:
   1: "standard - local UI logic with translations, with a new component test"
@@ -137,3 +137,8 @@ None yet.
 ## Evidence
 
 ## Review triage
+
+- agy-plan r1: 3 findings
+- agy-plan r1 F1 wrong end line of the block to delete => fixed (630bfaed5f)
+- agy-plan r1 F2 copying DiscardDialog would leave the dialog open => fixed (630bfaed5f)
+- agy-plan r1 F3 the running-merge test needs a workspace error to fail => fixed (630bfaed5f)
