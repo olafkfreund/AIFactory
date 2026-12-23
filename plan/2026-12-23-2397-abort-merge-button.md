@@ -132,9 +132,21 @@ Revert the commit. No data or settings change.
 
 ## Deviations
 
-None yet.
+- Step 1: the running-merge test does not set `workspaceError`. With an open
+  merge the old button's block needs more state than this test sets, so the
+  test passes on the old component either way. It guards the new box: each of
+  its two conditions has its own case.
 
 ## Evidence
+
+- 1 red: `npx vitest run src/components/task-detail/task-review/WorkspaceStatus.test.tsx` on the old component → 2 failed, 4 passed
+- 1: `npx vitest run src/components src/shared/i18n` → 36 files, 253 passed, 6 skipped
+- 1: `npx tsc --noEmit` → exit 0
+- 1: `npx eslint` on the two .tsx files → 0 errors, 35 warnings, as before
+- O1: `npx vitest run src/components/task-detail/task-review/WorkspaceStatus.test.tsx -t "offers to abort"` → passed
+- O2: `npx vitest run src/components/task-detail/task-review/WorkspaceStatus.test.tsx -t "offers to abort"` → passed
+- O3: `npx vitest run src/components/task-detail/task-review/WorkspaceStatus.test.tsx -t "no button"` → passed
+- O4: `npx vitest run src/components/task-detail/task-review/WorkspaceStatus.test.tsx -t "every abort merge message"` → passed
 
 ## Review triage
 
