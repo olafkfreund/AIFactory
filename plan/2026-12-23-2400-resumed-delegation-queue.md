@@ -252,6 +252,18 @@ None yet.
 
 ## Evidence
 
+- 1 red: `pytest tests/test_delegation_queue.py --asyncio-mode=auto` on the old code → 2 failed, 4 passed
+- 1: `pytest tests/test_delegation_queue.py --asyncio-mode=auto` → 6 passed
+- 2: `pytest tests/test_delegation_queue.py --asyncio-mode=auto` → 6 passed
+- 3: `pytest tests/test_delegation_queue.py --asyncio-mode=auto` → 6 passed
+- 3: `pytest` on the web-server test files about delegation, start and Auto-Fix → 458 passed
+- 4: docs/docs/concepts/delegation.md
+- O1: `pytest tests/test_delegation_queue.py --asyncio-mode=auto -k resumed` → passed
+- O2: `pytest tests/test_delegation_queue.py --asyncio-mode=auto -k gets_none` → passed
+- O3: `pytest tests/test_delegation_queue.py --asyncio-mode=auto -k marks_its` → passed
+- O4: `pytest tests/test_delegation_queue.py --asyncio-mode=auto -k turn_delegation_off` → passed
+- O5: `pytest tests/test_delegation_queue.py --asyncio-mode=auto -k closed_delegation` → passed; both cases fail without the check
+
 ## Review triage
 
 - agy-plan r1: 2 findings
