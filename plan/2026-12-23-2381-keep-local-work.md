@@ -174,7 +174,7 @@ Revert the squash commit. No data or format changes.
 - 1: `pytest tests/test_cli_merge_keeps_changes.py tests/test_worktree_merge_dirty.py` → 148 passed
 - 2 red: `pytest apps/web-server/tests/test_keep_local_work.py` on the old code → 24 failed, 8 passed
 - 2 red: `pytest -k "carriage or moves_after or midway"` on 65b01010 → 3 failed
-- 2: `pytest apps/web-server/tests/test_keep_local_work.py` → 34 passed; `test_merge_paused_guard.py` → 87 passed
+- 2: `pytest apps/web-server/tests/test_keep_local_work.py` → 35 passed; `test_merge_paused_guard.py` → 87 passed
 - 3 red: the six `test_a_file_changed_during_the_ai_step_is_kept` cases on the old code → 6 failed
 - 3: the same six cases → passed
 - 4: `vitest run src/components/task-detail` → passed; `test_resolve_uncommitted_keeps_changes.py` → 54 passed
@@ -210,3 +210,7 @@ Revert the squash commit. No data or format changes.
 - codex r4: 2 findings
 - codex r4 F1 [blocker] diff review: a commit between the tip check and the cleanup still counts as approved => fixed (c66f3f98)
 - codex r4 F2 the retry advice is wrong when a noCommit merge is still open => fixed (c66f3f98)
+- codex r5: 3 findings
+- codex r5 F1 [blocker] diff review: approval goes ahead when the final tip check fails => fixed (4886ed20; a commit made in a locked worktree after that check comes after the approval and stays on its branch)
+- codex r5 F2 merging again fails once the worktree is removed => fixed (4886ed20)
+- codex r5 F3 the open-merge hint relies on the noCommit option => fixed (4886ed20)
