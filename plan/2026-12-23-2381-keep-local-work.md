@@ -148,11 +148,36 @@ Revert the squash commit. No data or format changes.
 
 ## Deviations
 
-None yet.
+- Step 1: `merge_refusal` is a module function in `core/worktree.py`, not a new
+  file. It needs that module's git environment and error type, so a new file
+  would import in a circle.
+- Step 4: `useTaskDetail.ts` cleared the error whenever it refreshed the
+  worktree status, which it does after every failed merge. No reason for a
+  refused merge was ever shown. The error is now cleared when the task changes
+  or an abort starts.
+- Step 2: `apps/web-server/openapi.yaml` is unchanged, because no route
+  docstring changed.
 
 ## Evidence
 
-None yet.
+- 1 red: `pytest tests/test_cli_merge_keeps_changes.py` on the old code → 17 failed, 128 passed
+- 1: `pytest tests/test_cli_merge_keeps_changes.py tests/test_worktree_merge_dirty.py` → 148 passed
+- 2 red: `pytest apps/web-server/tests/test_keep_local_work.py` on the old code → 24 failed, 8 passed
+- 2: `pytest apps/web-server/tests/test_keep_local_work.py` → 32 passed; `test_merge_paused_guard.py` → 87 passed
+- 3 red: the six `test_a_file_changed_during_the_ai_step_is_kept` cases on the old code → 6 failed
+- 3: the same six cases → passed
+- 4: `vitest run src/components/task-detail` → passed; `test_resolve_uncommitted_keeps_changes.py` → 54 passed
+- 5 red: `pytest apps/web-server/tests/test_workspace_dirty_resync.py` on the old code → 16 failed, 4 passed
+- 5: `pytest apps/web-server/tests/test_workspace_dirty_resync.py` → 20 passed
+- 6 red: `pytest tests/test_self_heal_integration.py` on the old code → 4 failed
+- 6: `pytest tests/test_self_heal_integration.py` → 25 passed
+- 7: `test_a_failed_squash_restores_everything` → passed on the old and the new code
+- O1: `pytest tests/test_cli_merge_keeps_changes.py apps/web-server/tests/test_keep_local_work.py` → passed
+- O2: `vitest run src/components/task-detail/hooks` → 3 passed
+- O3: `pytest apps/web-server/tests/test_workspace_dirty_resync.py` → 20 passed
+- O4: `pytest tests/test_self_heal_integration.py` → 25 passed
+- O5: `test_a_failed_squash_restores_everything` → passed
+- O6: `test_a_file_changed_during_the_ai_step_is_kept` → 6 passed
 
 ## Review triage
 

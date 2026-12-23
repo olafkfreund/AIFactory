@@ -65,6 +65,21 @@ logger = logging.getLogger(__name__)
 router = APIRouter()
 
 
+_NOT_REGULAR = "it is not a regular file; resolve it by hand"
+_CHANGED = "it changed while it was being resolved; nothing was written"
+
+
+async def _merge_refusal(project_path: Path, ref: str, pins: list[str]) -> str | None:
+    """Why merging ``ref`` here could lose local files, or None (#2381)."""
+    from core.worktree import WorktreeError, merge_refusal  # noqa: PLC0415
+
+    try:
+        reason = await asyncio.to_thread(merge_refusal, project_path, "HEAD", ref, pins)
+    except (WorktreeError, OSError, subprocess.SubprocessError) as e:
+        return client_error(logger, "Merge refused: cannot read the checkout", e)
+    return f"Merge refused: {reason}" if reason else None
+
+
 class WorktreeMergeOptions(BaseModel):
     noCommit: bool | None = False
 
@@ -726,6 +741,8 @@ async def resolve_worktree_conflicts(
         return {"success": False, "error": client_error(logger, "Git merge failed", e)}
     # The token marks this request's merge in MERGE_MSG until it ends.
     token = uuid.uuid4().hex
+    if refusal := await _merge_refusal(project_path, work_commit, pins):
+        return {"success": False, "error": refusal}
     require_unpaused(spec_dir)
     merge_result = subprocess.run(
         [
@@ -952,7 +969,11 @@ async def resolve_worktree_conflicts(
                 failed_files.append({"file": file_path, "error": "File not found"})
                 continue
 
-            content = full_path.read_text()
+            before = _read_regular(full_path)
+            if before is None:
+                failed_files.append({"file": file_path, "error": _NOT_REGULAR})
+                continue
+            content = before[0].decode().replace("\r\n", "\n")
 
             if "<<<<<<< " not in content:
                 logger.info(f"File {file_path} has no conflict markers, staging")
@@ -989,6 +1010,9 @@ async def resolve_worktree_conflicts(
                     resolved_content = _clean_conflict_markers(resolved_content)
 
                 _require_own_merge(spec_dir, project_path, token)
+                if _read_regular(full_path) != before:
+                    failed_files.append({"file": file_path, "error": _CHANGED})
+                    continue
                 full_path.write_text(resolved_content)
                 logger.info(f"Wrote resolved content to {full_path}")
 
@@ -1580,7 +1604,10 @@ async def resolve_uncommitted_conflicts(
         "resolved": resolved_files,
         "failed": failed_files,
         "keptIn": kept_in,
-        "message": f"Successfully resolved {len(resolved_files)} conflicting files",
+        "message": (
+            "Your changes and the task's are merged in these files, but not "
+            f"committed: {', '.join(resolved_files)}. Commit them, then merge again."
+        ),
     }
     if failed_files:
         reasons = "; ".join(f"{f['file']}: {f['error']}" for f in failed_files)
@@ -1779,7 +1806,11 @@ async def resolve_git_merge_conflicts(  # noqa: PLR0911 - #1832 pins guard
                 continue
 
             # Read file content with conflict markers
-            content = full_path.read_text()
+            before = _read_regular(full_path)
+            if before is None:
+                failed_files.append({"file": file_path, "error": _NOT_REGULAR})
+                continue
+            content = before[0].decode().replace("\r\n", "\n")
 
             # Check if file actually has conflict markers
             if "<<<<<<< " not in content:
@@ -1816,7 +1847,10 @@ async def resolve_git_merge_conflicts(  # noqa: PLR0911 - #1832 pins guard
                     # Try to clean up obvious marker remnants
                     resolved_content = _clean_conflict_markers(resolved_content)
 
-                # Write resolved content
+                # Write resolved content, but never over an edit made meanwhile.
+                if _read_regular(full_path) != before:
+                    failed_files.append({"file": file_path, "error": _CHANGED})
+                    continue
                 full_path.write_text(resolved_content)
                 logger.info(f"Wrote resolved content to {sanitize_log(full_path)}")
 
@@ -2184,24 +2218,8 @@ async def merge_worktree(
             "error": f"Could not determine task branch: {branch_error}",
         }
 
-    # Clean up internal auto-generated files that can block merge
-    # These are untracked files created by agents in worktrees that would
-    # collide with the same untracked files in the main working directory.
-    _INTERNAL_MERGE_BLOCKERS = [
-        ".aifactory-security.json",
-        ".aifactory-status",
-    ]
     # The branch lookup above may fetch; a pause written meanwhile counts.
     require_unpaused(spec_dir)
-    for fname in _INTERNAL_MERGE_BLOCKERS:
-        blocker = project_path / fname
-        if blocker.exists():
-            # Best-effort cleanup: a stale/racing blocker file is not fatal to
-            # the merge that follows, so a failed unlink is deliberately
-            # ignored rather than aborting the merge.
-            with suppress(OSError):
-                blocker.unlink()
-                logger.info(f"Removed merge-blocking file: {fname}")
 
     # #1076: merge the PULL REQUEST, not a local branch, when one exists.
     #
@@ -2244,7 +2262,10 @@ async def merge_worktree(
         if options.noCommit:
             merge_cmd.append("--no-commit")
 
-        # The PR lookup above was slow; a pause written meanwhile counts.
+        if refusal := await _merge_refusal(project_path, worktree_branch, pins):
+            return {"success": False, "error": refusal}
+
+        # The lookups above were slow; a pause written meanwhile counts.
         require_unpaused(spec_dir)
         result = subprocess.run(
             merge_cmd,
@@ -2303,9 +2324,13 @@ async def merge_worktree(
                 "conflicts": True,
                 "output": e.stdout + e.stderr,
             }
+        # git names the user's files that are in the way; a reference id does not.
+        blocked = "would be overwritten by merge" in e.stderr
         return {
             "success": False,
-            "error": client_error(logger, "Merge failed", e),
+            "error": e.stderr.strip()
+            if blocked
+            else client_error(logger, "Merge failed", e),
             "output": e.stdout + e.stderr,
         }
 
