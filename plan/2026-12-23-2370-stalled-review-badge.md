@@ -70,7 +70,8 @@ badges; translate every review-reason badge in the task window; frontend only.
 All commands run in `apps/frontend-web`. The worktree needs its own `npm ci` at
 the repo root: the main checkout has no vitest.
 
-1. **Card.** Add `components/TaskCard.review-stalled.test.tsx`: a
+1. **Card.** Add `components/TaskCard.review-stalled.test.tsx`, which imports
+   `../shared/i18n` (the test setup does not start i18n): a
    `review_stalled` task with one pending subtask shows
    `Incomplete · Review stalled` and a Resume button. It fails. A second case,
    `errors` with a pending subtask, shows only `Incomplete`; it guards the
@@ -94,7 +95,8 @@ the repo root: the main checkout has no vitest.
    cases: both badges and "Resume Task" with a pending subtask; only
    "Incomplete", and no "Has Errors", for `errors` with a pending subtask;
    "Revue bloquée" with a completed and with a pending subtask, rendered in
-   English and then switched to French inside `act`, which guards the memo's
+   English and then switched to French inside `act` (an `afterEach` switches
+   back to English), which guards the memo's
    `t` dependency. The window has two
    "Resume Task" buttons, so use `getAllByRole`. Add
    `stores/__tests__/review-reason-locales.test.ts`: each of `en`, `fr` and
