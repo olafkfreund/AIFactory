@@ -80,15 +80,31 @@ async def _merge_refusal(project_path: Path, ref: str, pins: list[str]) -> str |
     return f"Merge refused: {reason}" if reason else None
 
 
-def _branch_moved(branch: str, *, no_commit: bool | None) -> dict[str, object]:
-    first = "commit the merge that is open here, then " if no_commit else ""
-    return {
-        "success": False,
-        "error": (
-            f"{branch} got new commits during the merge. What was there before is "
-            f"merged; {first}merge again to add the rest."
-        ),
-    }
+def _branch_moved(
+    project_path: Path, worktree_path: Path, branch: str, commit: str
+) -> str | None:
+    """What to tell the user when ``branch`` is not at the merged ``commit``."""
+
+    def git(*args: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(  # noqa: S603 - fixed argv
+            ["git", *args],  # noqa: S607
+            cwd=project_path,
+            capture_output=True,
+            text=True,
+            check=False,
+            env=child_env(),
+        )
+
+    if git("rev-parse", "--verify", f"{branch}^{{commit}}").stdout.strip() == commit:
+        return None
+    if not worktree_path.exists():  # merging again needs it
+        git("worktree", "add", str(worktree_path), branch)
+    pending = git("rev-parse", "-q", "--verify", "MERGE_HEAD").returncode == 0
+    first = "commit the merge that is open here, then " if pending else ""
+    return (
+        f"{branch} changed during the merge. What was there before is merged; "
+        f"{first}merge again to add the rest."
+    )
 
 
 class WorktreeMergeOptions(BaseModel):
@@ -2291,8 +2307,8 @@ async def merge_worktree(
         )
 
         # Newer work on the branch would lose its worktree and count as approved.
-        if _commit_id(project_path, worktree_branch) != commit:
-            return _branch_moved(worktree_branch, no_commit=options.noCommit)
+        if moved := _branch_moved(project_path, worktree_path, worktree_branch, commit):
+            return {"success": False, "error": moved}
 
         # Clean up worktree after successful merge
         worktree_deleted = False
@@ -2309,8 +2325,10 @@ async def merge_worktree(
             worktree_deleted = cleanup_result.returncode == 0
 
             # Again, now that nothing can commit there any more.
-            if _commit_id(project_path, worktree_branch) != commit:
-                return _branch_moved(worktree_branch, no_commit=options.noCommit)
+            if moved := _branch_moved(
+                project_path, worktree_path, worktree_branch, commit
+            ):
+                return {"success": False, "error": moved}
 
             # Delete the branch (it's merged now)
             branch_result = subprocess.run(

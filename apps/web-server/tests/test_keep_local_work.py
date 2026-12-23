@@ -201,7 +201,7 @@ def test_a_branch_that_moves_after_the_check_is_not_merged_further(
 
     # The new commit keeps its worktree, and the task is not reported as merged.
     assert response.status_code == 409, response.text
-    assert "new commits" in response.json()["error"]
+    assert "changed during the merge" in response.json()["error"]
     worktree = repo / ".aifactory/worktrees/tasks" / SPEC
     assert (worktree / "local.env").read_text() == "task\n"
     assert (repo / "new.txt").read_text() == "task\n"
@@ -210,25 +210,32 @@ def test_a_branch_that_moves_after_the_check_is_not_merged_further(
     assert subject == f"Merge branch 'aifactory/{SPEC}'"
 
 
+@pytest.mark.parametrize("no_commit", [False, True])
 def test_a_commit_during_the_cleanup_is_not_approved(
-    client: TestClient, repo: Path, monkeypatch: pytest.MonkeyPatch
+    client: TestClient, repo: Path, monkeypatch: pytest.MonkeyPatch, no_commit: bool
 ) -> None:
     _task(repo, **{"new.txt": "task\n"})
     worktree = repo / ".aifactory/worktrees/tasks" / SPEC
     real = subprocess.run
 
     def run(cmd: Any, *args: Any, **kw: Any) -> Any:
-        if cmd[1:3] == ["worktree", "remove"]:
+        if cmd[1:3] == ["worktree", "remove"] and not (worktree / "late.txt").exists():
             _commit(worktree, **{"late.txt": "late\n"})
         return real(cmd, *args, **kw)
 
-    monkeypatch.setattr(worktree_merge.subprocess, "run", run)
-
-    response = client.post(f"{URL}/merge", json={"noCommit": True})
+    with monkeypatch.context() as patch:
+        patch.setattr(subprocess, "run", run)
+        response = client.post(f"{URL}/merge", json={"noCommit": no_commit})
 
     assert response.status_code == 409, response.text
-    assert "commit the merge that is open" in response.json()["error"]
-    assert _git(repo, "show", f"aifactory/{SPEC}:late.txt") == "late\n"
+    assert ("merge that is open" in response.json()["error"]) == no_commit
+    if no_commit:
+        _git(repo, "commit", "-qm", "the open merge")
+
+    # The advice works: the worktree is back, and merging again adds the rest.
+    again = client.post(f"{URL}/merge")
+    assert again.status_code == 200, again.text
+    assert (repo / "late.txt").read_text() == "late\n"
 
 
 def test_a_merge_git_refuses_names_the_file(client: TestClient, repo: Path) -> None:
