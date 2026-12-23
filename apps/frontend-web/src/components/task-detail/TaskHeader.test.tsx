@@ -57,11 +57,14 @@ describe('TaskHeader review detail', () => {
     expect(screen.queryByText(/TFactory refused the fix/)).not.toBeInTheDocument();
   });
 
-  it.each([
-    { reviewReason: 'errors' as const },
-    { status: 'in_progress' as const },
-  ])('shows no detail line for %o', (overrides) => {
-    renderHeader(overrides);
+  // #2376: a damaged task says which file is damaged.
+  it('shows the sentence for a task with errors', () => {
+    renderHeader({ reviewReason: 'errors' });
+    expect(screen.getByText(DETAIL)).toBeInTheDocument();
+  });
+
+  it('shows no detail line outside human review', () => {
+    renderHeader({ status: 'in_progress' });
     expect(screen.queryByText(DETAIL)).not.toBeInTheDocument();
   });
 });

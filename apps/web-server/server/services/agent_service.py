@@ -581,13 +581,15 @@ class AgentService(
         phase_enum = phase_enum_map.get(status)
 
         try:
+            # Read before the plan is parsed, so a damaged record is refused
+            # here and no fallback status is announced for it.
+            spec_dir = plan_file.parent
+            control = task_control.read_control(spec_dir)
             plan = json.loads(plan_file.read_text())
 
             # Don't overwrite if user explicitly marked task as done via kanban.
             # Issue #259: the control store is the source of truth for this; fall
             # back to the plan file for pre-#259 specs (read_control migrates it).
-            spec_dir = plan_file.parent
-            control = task_control.read_control(spec_dir)
             control_status = control.get("status")
             if (
                 status == control_status == "human_review"
@@ -763,6 +765,8 @@ class AgentService(
                         "overallProgress": 100,
                     }
                 await self._safe_emit_task_update(task_id, update_payload)
+        except task_control.ControlUnreadableError as e:
+            logger.error("[AgentService] Plan status not updated: %s", e.detail)
         except Exception as e:
             logger.error(f"[AgentService] Failed to update plan status: {e}")
             # Still emit status event so frontend updates even if plan file write failed
@@ -939,7 +943,14 @@ class AgentService(
         # Mark queued + emit OUTSIDE the lock (I/O + WS fan-out): the task is
         # already safely parked in the queue, so releasing the lock first keeps
         # admissions snappy and avoids holding it across non-admission work.
-        await self._mark_task_queued(task_id, project_path, spec_id)
+        try:
+            await self._mark_task_queued(task_id, project_path, spec_id)
+        except task_control.ControlUnreadableError:
+            # Un-park, so it cannot start later once the file is repaired.
+            self._task_queue = deque(
+                q for q in self._task_queue if q.task_id != task_id
+            )
+            raise
         return None
 
     async def _start_task_execution_durable(  # noqa: PLR0913 - parity with start_task_execution
@@ -1017,7 +1028,11 @@ class AgentService(
                 raise
 
         # outcome == "queued": park + surface the queued status for the cockpit.
-        await self._mark_task_queued(task_id, project_path, spec_id)
+        try:
+            await self._mark_task_queued(task_id, project_path, spec_id)
+        except task_control.ControlUnreadableError:
+            await self._store().remove_queued(task_id)
+            raise
         return None
 
     async def _spawn_task_execution(

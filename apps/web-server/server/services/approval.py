@@ -160,7 +160,11 @@ def merge_pull_request(
     argv = ["pr", "merge", str(number), "--squash"]
     if body:
         argv += ["--body", body]
-    merged = run_gh_command(argv, cwd=str(project_path))
+    merged = run_gh_command(
+        argv,
+        cwd=str(project_path),
+        before_run=lambda: require_unpaused(spec_dir),
+    )
     if merged.get("success"):
         return True, f"merged pull request #{number}"
     # The gh stderr is LOGGED, not returned: it can carry command lines, paths

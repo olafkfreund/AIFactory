@@ -49,6 +49,7 @@ from server.services.question_guards import (
     approval_rejected,
     close_approval_rejection,
     require_approval_clear,
+    require_recover_clear,
 )
 from server.services.task_branch import record_branch
 from server.services.trusted_contract import handoff_contract, resolve_contract
@@ -951,7 +952,7 @@ async def start_task(
             parallel=effective_parallel,
             workers=effective_workers,
         )
-    except BuildBackendUnavailableError:
+    except (BuildBackendUnavailableError, HTTPException):
         raise
     except Exception as e:
         raise HTTPException(
@@ -1178,7 +1179,7 @@ async def recover_task(
             detail="Task/spec not found",
         )
 
-    require_approval_clear(spec_dir)
+    require_recover_clear(spec_dir)
 
     # Clean up from running_tasks if present
     agent_service = get_agent_service()
@@ -1214,13 +1215,15 @@ async def recover_task(
     if plan_file.exists():
         try:
             plan = json.loads(plan_file.read_text())
-        except json.JSONDecodeError as e:
+        except (OSError, ValueError, RecursionError) as e:
             logger.warning(
                 "[RecoverTask] Failed to read implementation_plan.json for %s, "
                 "starting from empty: %s",
                 sanitize_log(task_id),
                 sanitize_log(e),
             )
+        if not isinstance(plan, dict):
+            plan = {}
 
     # Reset status from request body or default to backlog
     reset_status = request.targetStatus or "backlog"
@@ -1266,6 +1269,8 @@ async def recover_task(
                 clear_review_reason=True,
                 updated_by="web_server",
             )
+        except task_control.ControlUnreadableError:
+            raise
         except Exception as e:
             # If auto-restart fails, still return success for recovery
 
@@ -1861,7 +1866,7 @@ async def create_from_trusted_plan(  # noqa: PLR0912, PLR0913 - ordered trust ga
             workers=eff_workers,
         )
         await emit_task_status(task_id, "in_progress")
-    except BuildBackendUnavailableError:
+    except (BuildBackendUnavailableError, HTTPException):
         raise
     except Exception as e:
         raise HTTPException(

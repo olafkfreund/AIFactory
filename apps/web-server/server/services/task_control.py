@@ -41,6 +41,7 @@ from pathlib import Path
 from typing import Any
 
 from factory_common.logsafe import sanitize_log
+from fastapi import HTTPException
 
 logger = logging.getLogger(__name__)
 
@@ -56,6 +57,13 @@ CONTROL_FIELDS = ("status", "reviewReason")
 _PLAN_APPROVAL_KEYS = ("planApproved", "planApprovedBy", "planApprovedAt")
 
 
+class ControlUnreadableError(HTTPException):
+    """The pause state cannot be read, so it may be a pause (#2376): 409."""
+
+    def __init__(self, detail: str) -> None:
+        super().__init__(409, detail)
+
+
 def control_file_path(spec_dir: Path) -> Path:
     """Return the path to the control-plane file for a spec dir."""
     return spec_dir / CONTROL_FILE_NAME
@@ -68,6 +76,9 @@ def _now_iso() -> str:
 def read_control(spec_dir: Path) -> dict[str, Any]:
     """Read the control-plane state for a spec.
 
+    Raises :class:`ControlUnreadableError` when the control file, or without
+    one the legacy plan, is present but cannot be read as a JSON object.
+
     Returns a dict that may contain ``status``, ``reviewReason``,
     ``updatedAt`` and ``updatedBy``. Returns an empty dict when there is
     no control state to surface.
@@ -79,33 +90,41 @@ def read_control(spec_dir: Path) -> dict[str, Any]:
     (callers that mutate control state will create it on next write).
     """
     cfile = control_file_path(spec_dir)
-    if cfile.exists():
-        try:
-            data = json.loads(cfile.read_text())
-            if isinstance(data, dict):
-                return data
-        except (json.JSONDecodeError, OSError) as e:
-            logger.warning(
-                "[task_control] Failed to read %s, falling back to legacy: %s",
-                sanitize_log(cfile),
-                sanitize_log(e),
-            )
+    # A dangling link is damage too, not an absent file.
+    if cfile.exists() or cfile.is_symlink():
+        return _read_object(cfile, "the task control file cannot be read")
 
     # Backward-compat read-time migration from implementation_plan.json.
     legacy = spec_dir / "implementation_plan.json"
-    if legacy.exists():
-        with contextlib.suppress(json.JSONDecodeError, OSError):
-            plan = json.loads(legacy.read_text())
-            if isinstance(plan, dict):
-                migrated: dict[str, Any] = {}
-                for field in CONTROL_FIELDS:
-                    if field in plan and plan[field] is not None:
-                        migrated[field] = plan[field]
-                if migrated:
-                    migrated["_migratedFromPlan"] = True
-                    return migrated
+    if legacy.exists() or legacy.is_symlink():
+        plan = _read_object(legacy, "the task plan file cannot be read")
+        migrated = {f: plan[f] for f in CONTROL_FIELDS if plan.get(f) is not None}
+        if migrated:
+            migrated["_migratedFromPlan"] = True
+            return migrated
 
     return {}
+
+
+def _read_object(path: Path, detail: str) -> dict[str, Any]:
+    """The JSON object in ``path``, else :class:`ControlUnreadableError`."""
+    try:
+        data = json.loads(path.read_text())
+        if not isinstance(data, dict):
+            raise ValueError("not a JSON object")
+    except (OSError, ValueError, RecursionError) as e:
+        logger.warning(
+            "[task_control] Cannot read %s: %s: %s",
+            sanitize_log(path),
+            type(e).__name__,
+            sanitize_log(e),
+        )
+        if path.name != CONTROL_FILE_NAME:
+            # Where to look (#1069). Parse errors only: an OSError names a full path.
+            where = f": {e}" if isinstance(e, ValueError) else ""
+            detail = f"{detail} ({path.name}{where})"
+        raise ControlUnreadableError(detail) from e
+    return data
 
 
 def write_control(  # noqa: PLR0913 - keyword-only fields of one control record
@@ -142,7 +161,15 @@ def write_control(  # noqa: PLR0913 - keyword-only fields of one control record
     """
     spec_dir.mkdir(parents=True, exist_ok=True)
 
-    current = read_control(spec_dir)
+    try:
+        current = read_control(spec_dir)
+    except ControlUnreadableError:
+        # "done"/"cancelled" record that the task is over, so no pause is left to
+        # protect; an agent can break the plan before a control file exists.
+        cfile = control_file_path(spec_dir)
+        if status not in ("done", "cancelled") or cfile.exists() or cfile.is_symlink():
+            raise
+        current = {}
     # Drop the migration marker so it never gets persisted.
     current.pop("_migratedFromPlan", None)
 

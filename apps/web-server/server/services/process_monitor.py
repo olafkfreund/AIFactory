@@ -461,16 +461,20 @@ async def monitor_process(
                             del service._task_log_writers[task_id]
 
                         if needs_input:
-                            task_control.write_control(
-                                spec_dir,
-                                status="human_review",
-                                review_reason="needs_input",
-                                updated_by="needs_input_pause",
-                            )
-                            await service._safe_emit_task_status(
-                                task_id, "human_review", "needs_input"
-                            )
-                            question_pause.on_question_open(task_id)
+                            try:
+                                task_control.write_control(
+                                    spec_dir,
+                                    status="human_review",
+                                    review_reason="needs_input",
+                                    updated_by="needs_input_pause",
+                                )
+                            except task_control.ControlUnreadableError as e:
+                                logger.error("needs_input not recorded: %s", e.detail)
+                            else:
+                                await service._safe_emit_task_status(
+                                    task_id, "human_review", "needs_input"
+                                )
+                                question_pause.on_question_open(task_id)
                         else:
                             await service._update_plan_status(
                                 project_path, spec_id, "human_review", task_id

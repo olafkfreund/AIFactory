@@ -611,7 +611,7 @@ async def _start_build(
             force=skip_planning,
         )
         await emit_task_status(task_id, "in_progress")
-    except BuildBackendUnavailableError:
+    except (BuildBackendUnavailableError, HTTPException):
         raise
     except Exception as exc:  # noqa: BLE001
         raise HTTPException(

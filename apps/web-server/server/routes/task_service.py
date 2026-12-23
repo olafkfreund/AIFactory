@@ -207,9 +207,13 @@ def sync_worktree_to_main_spec(project_path: Path, spec_id: str) -> bool:
 
     try:
         worktree_plan = json.loads(worktree_plan_file.read_text())
+        # A damaged main plan counts as no progress, so a good worktree wins.
         main_plan = {}
         if main_plan_file.exists():
-            main_plan = json.loads(main_plan_file.read_text())
+            with contextlib.suppress(OSError, ValueError, RecursionError):
+                main_plan = json.loads(main_plan_file.read_text())
+            if not isinstance(main_plan, dict):
+                main_plan = {}
 
         # Count completed subtasks in each plan
         def count_completed(plan: dict) -> int:
@@ -240,7 +244,7 @@ def sync_worktree_to_main_spec(project_path: Path, spec_id: str) -> bool:
             return True
 
         return False
-    except (json.JSONDecodeError, OSError) as e:
+    except (OSError, ValueError, RecursionError) as e:
         logging.getLogger(__name__).warning(
             f"[WorktreeSync] Failed to sync {sanitize_log(spec_id)}: {sanitize_log(e)}"
         )
@@ -934,7 +938,19 @@ def load_spec_metadata(spec_dir: Path) -> dict:
     # When the store is absent it falls back (read-time) to any status/
     # reviewReason still living in implementation_plan.json, so pre-#259 specs
     # behave exactly as before.
-    control = task_control.read_control(spec_dir)
+    try:
+        control = task_control.read_control(spec_dir)
+    except task_control.ControlUnreadableError as exc:
+        # Stay listed, and return before the handback override replaces this.
+        # A plan already listed as ``plan_unreadable`` (#1069) keeps that status.
+        if not (metadata["status"] == PLAN_UNREADABLE and "plan file" in exc.detail):
+            metadata["status"] = "human_review"
+            metadata["reviewReason"] = "errors"
+        metadata["reviewDetail"] = (
+            f"{exc.detail[0].upper()}{exc.detail[1:]}. See "
+            "guides/operations/damaged-task-control.md."
+        )
+        return metadata
     if control.get("status"):
         metadata["status"] = control["status"]
         # reviewReason is owned alongside status: take the store's value
