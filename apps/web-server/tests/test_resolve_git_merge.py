@@ -361,7 +361,7 @@ def test_a_merge_aborted_before_it_is_adopted_writes_nothing(
     _open(repo)
     listed = worktree_merge._git_bytes
 
-    def aborted(cwd: Path, *args: str) -> bytes:
+    def aborted(cwd: Path, *args: str) -> Any:
         found = listed(cwd, *args)
         if "--unmerged" in args:
             _git(repo, "merge", "--abort")
