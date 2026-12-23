@@ -49,7 +49,8 @@ In `WorkspaceStatus.tsx`:
 
 - Show a warning box with the button when `onAbortMerge` is given, the flag is
   true, `mergeStep` is `idle` and `isMerging` is false.
-- The button opens the existing `AlertDialog`, as `DiscardDialog` does. Its
+- The button opens the existing `AlertDialog`. Confirming closes it (no
+  `preventDefault`, unlike `DiscardDialog`). Its
   text says: abort ends the merge in the project checkout and any merge in the
   task's worktree; conflict resolutions and uncommitted merge results are
   discarded; the project merge may belong to another task or to the person;
@@ -96,11 +97,12 @@ Not changed: the card is hidden when the task has no worktree, and right after
      from `../../ui/alert-dialog`. Next to `hasGitConflicts` (line 209) add
      `const { t } = useTranslation('taskReview')` and `showAbortMerge`. Render
      the box after the workspace error block (lines 332-337). Delete the
-     `{workspaceError && onAbortMerge && (...)}` block (lines 523-552).
+     `{workspaceError && onAbortMerge && (...)}` block (lines 523-544).
    - The three `taskReview.json` files: add `merge.abort` with `notice`,
      `button`, `aborting`, `title`, `description`, `cancel`, `confirm`.
    - New `WorkspaceStatus.test.tsx`: the tests named above, plus
-     `button is disabled while aborting`.
+     `button is disabled while aborting`. The running-merge test also
+     sets `workspaceError`, so it fails when the old button is still there.
    - `task-review/README.md`: a short "Abort merge" paragraph after the
      conditional rendering section.
 
