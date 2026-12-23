@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 2385
 author: olafkfreund
 ---
@@ -65,6 +65,8 @@ background completion, automatic merge and merger sweep.
 - A pause set after the GitHub command has started cannot be stopped.
 
 ## Open questions
+
+The owner accepted every recommendation below on 2026-12-23.
 
 1. A pull request number is not stored with its task. It can only be matched
    through the pull request's head branch. What should merge by number do when
