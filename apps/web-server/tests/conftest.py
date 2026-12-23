@@ -19,11 +19,12 @@ never resolved; see #903.
 
 from __future__ import annotations
 
+import importlib
 import sys
 from pathlib import Path
 
 sys.path.append(str(Path(__file__).resolve().parents[3] / "scripts"))
-import temp_home  # noqa: F401 - before any ``server`` module (#2388)
+importlib.import_module("temp_home")  # sets HOME (#2388)
 
 WEB_SERVER = Path(__file__).resolve().parents[1]
 

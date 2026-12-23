@@ -7,6 +7,7 @@ Provides common test fixtures for the Auto-Build Framework test suite.
 """
 
 import contextlib
+import importlib
 import json
 import os
 import shutil
@@ -21,7 +22,7 @@ import pytest
 
 # First of all: the product modules below fix their paths under the home folder.
 sys.path.append(str(Path(__file__).parent.parent / "scripts"))
-import temp_home  # noqa: E402, F401
+importlib.import_module("temp_home")  # sets HOME (#2388)
 
 # =============================================================================
 # AMBIENT AUTH DISABLE - Match CI so route tests don't 401 locally
