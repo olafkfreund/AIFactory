@@ -11,13 +11,13 @@ from types import SimpleNamespace
 from typing import Any
 
 from server import project_registry
-from server.routes import projects as projects_routes
-from server.routes import tasks as tasks_routes
+from server.routes import projects, tasks
 from server.services.completion import (
     build_worker_event,
     build_worker_progress_event,
     emit_terminal_completion,
 )
+from sqlalchemy.ext.asyncio import AsyncSession
 
 
 def _project(tmp_path: Path, pid: str, **extra: str) -> Path:
@@ -35,10 +35,9 @@ def _row_repos(pid: str) -> list[str | None]:
     """The repo on both task lists: per project, and ``GET /api/tasks``."""
 
     async def go() -> list[str | None]:
-        one = await projects_routes.list_project_tasks(pid, None, None)
+        one = await projects.list_project_tasks(pid, None, None)
         request: Any = SimpleNamespace(state=SimpleNamespace(user=None))
-        no_db: Any = None  # the role check that would read it is replaced
-        every = await tasks_routes.list_tasks(pid, None, request, no_db)
+        every = await tasks.list_tasks(pid, None, request, AsyncSession())
         return [t["repo"] for t in one] + [t.repo for t in every.tasks]
 
     repos: list[str | None] = asyncio.run(go())
@@ -60,7 +59,7 @@ def test_cloned_project_reports_its_recorded_repo(tmp_path, monkeypatch):
     async def allow(*_a, **_k):
         return None
 
-    monkeypatch.setattr(tasks_routes, "require_project_role", allow)
+    monkeypatch.setattr(tasks, "require_project_role", allow)
     # what add_project writes for a gitUrl: clonedFrom, no repo setting
     spec_dir = _project(
         tmp_path, "p2364", clonedFrom="https://github.com/Owner/One.git"
@@ -81,7 +80,7 @@ def test_unrecorded_issue_repo_is_not_reported(tmp_path, monkeypatch):
     async def allow(*_a, **_k):
         return None
 
-    monkeypatch.setattr(tasks_routes, "require_project_role", allow)
+    monkeypatch.setattr(tasks, "require_project_role", allow)
     spec_dir = _project(tmp_path, "p2364f", clonedFrom="https://github.com/me/mine")
     # client input: create-and-run stores provenance.repo as sent
     (spec_dir / "requirements.json").write_text(
