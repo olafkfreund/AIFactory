@@ -718,23 +718,38 @@ def test_merge_by_number_branch_evidence(repo, monkeypatch, evidence, head, stat
     assert response.status_code == status, response.json()
 
 
-def test_merge_by_number_pause_during_the_branch_search(repo, monkeypatch):
+@pytest.mark.parametrize("scan", [1, 2])
+def test_merge_by_number_pause_during_the_branch_search(repo, monkeypatch, scan):
+    """No folder is searched between reading a task's state and the merge."""
     spec = _task(repo)
+    for n in range(8):  # some are listed after this task, whatever the order
+        other = repo / f".aifactory/specs/10{n}-other"
+        other.mkdir()
+        _pause(other, "needs_input")
     monkeypatch.setattr(github, "_use_provider_api", lambda _p: False)
-    calls = _fake_gh(monkeypatch)
-    real = github._is_task_branch
+    merged_while_paused: list[bool] = []
 
-    def search(root, spec_dir, branch):
-        found = real(root, spec_dir, branch)
-        _pause(spec, "needs_input")  # after this task was looked at
-        return found
+    def on(argv):
+        if argv[:3] == ["gh", "pr", "merge"]:
+            merged_while_paused.append((spec / "task_control.json").exists())
 
-    monkeypatch.setattr(github, "_is_task_branch", search)
-    other = repo / ".aifactory/specs/002-other"
-    other.mkdir()
-    _pause(other, "needs_input")
-    assert _merge(monkeypatch, {"p": _entry(repo)}).status_code == 409
-    assert not _gh(calls, "merge")
+    _fake_gh(monkeypatch, on)
+    state, search = github.require_unpaused, github._is_task_branch
+    reads: list[str] = []
+
+    def read_state(spec_dir):
+        state(spec_dir)
+        reads.append(spec_dir.name)
+
+    def search_folder(root, spec_dir, branch):
+        if reads.count(SPEC) == scan:
+            _pause(spec, "needs_input")
+        return search(root, spec_dir, branch)
+
+    monkeypatch.setattr(github, "require_unpaused", read_state)
+    monkeypatch.setattr(github, "_is_task_branch", search_folder)
+    assert _merge(monkeypatch, {"p": _entry(repo)}).status_code == 200
+    assert merged_while_paused == [False]
 
 
 def test_merge_by_number_pause_while_a_provider_is_built(repo, monkeypatch):
