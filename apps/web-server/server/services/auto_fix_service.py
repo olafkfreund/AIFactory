@@ -36,6 +36,7 @@ from typing import Any
 from factory_common.logsafe import sanitize_log
 
 from server.error_ref import InputRejectedError
+from server.services import task_control
 from server.services.git_base_url import safe_git_base_url  # #1360
 from server.specpath import spec_dir_for
 
@@ -513,6 +514,8 @@ async def start_auto_fix(project_id: str, issue_number: int) -> dict[str, Any]:
         "gitlab",
     )
     initial_status = "planning" if delegate else "building"
+    # Refuse (409) before the queue records an admission that cannot happen.
+    task_control.read_control(spec_dir)
 
     queue_item = {
         "issueNumber": issue_number,

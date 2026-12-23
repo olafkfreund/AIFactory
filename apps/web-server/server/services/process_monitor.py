@@ -170,7 +170,7 @@ async def monitor_process(
                                 )
 
                                 # Update plan status to human_review
-                                await service._update_plan_status(
+                                written = await service._update_plan_status(
                                     project_path,
                                     detected_spec_id,
                                     "human_review",
@@ -178,15 +178,16 @@ async def monitor_process(
                                 )
 
                                 # Emit PLAN_REVIEW phase (maps to "human_review" status) — plan_review always scales to 20%
-                                await service._emit_progress(
-                                    TaskProgress(
-                                        task_id=task_id,
-                                        phase=TaskPhase.PLAN_REVIEW,
-                                        message="Spec created - waiting for human approval",
-                                        percentage=100,
-                                    ),
-                                    previous_phase=TaskPhase.SPEC_CREATION,  # Enable status event emission
-                                )
+                                if written:
+                                    await service._emit_progress(
+                                        TaskProgress(
+                                            task_id=task_id,
+                                            phase=TaskPhase.PLAN_REVIEW,
+                                            message="Spec created - waiting for human approval",
+                                            percentage=100,
+                                        ),
+                                        previous_phase=TaskPhase.SPEC_CREATION,  # Enable status event emission
+                                    )
 
                                 # Mark phase as emitted
                                 service._task_current_phases[task_id] = (
@@ -333,7 +334,7 @@ async def monitor_process(
                                 )
 
                                 # Update plan status to human_review
-                                await service._update_plan_status(
+                                written = await service._update_plan_status(
                                     project_path,
                                     detected_spec_id,
                                     "human_review",
@@ -353,15 +354,16 @@ async def monitor_process(
                                 service._task_subtask_states.pop(task_id, None)
 
                                 # Emit PLAN_REVIEW phase (maps to "human_review" status) — plan_review always scales to 20%
-                                await service._emit_progress(
-                                    TaskProgress(
-                                        task_id=task_id,
-                                        phase=TaskPhase.PLAN_REVIEW,
-                                        message="Spec created - waiting for human approval",
-                                        percentage=100,
-                                    ),
-                                    previous_phase=TaskPhase.SPEC_CREATION,  # Enable status event emission
-                                )
+                                if written:
+                                    await service._emit_progress(
+                                        TaskProgress(
+                                            task_id=task_id,
+                                            phase=TaskPhase.PLAN_REVIEW,
+                                            message="Spec created - waiting for human approval",
+                                            percentage=100,
+                                        ),
+                                        previous_phase=TaskPhase.SPEC_CREATION,  # Enable status event emission
+                                    )
 
                                 logger.info(
                                     f"[AgentService] Spec {detected_spec_id} transitioned to PLAN_REVIEW phase"
@@ -476,7 +478,7 @@ async def monitor_process(
                                 )
                                 question_pause.on_question_open(task_id)
                         else:
-                            await service._update_plan_status(
+                            written = await service._update_plan_status(
                                 project_path, spec_id, "human_review", task_id
                             )
 
@@ -513,16 +515,17 @@ async def monitor_process(
                             emit_message = "Plan created - waiting for human approval"
                             emit_overall = None  # Let scale_progress handle it (20%)
 
-                        await service._emit_progress(
-                            TaskProgress(
-                                task_id=task_id,
-                                phase=emit_phase,
-                                message=emit_message,
-                                percentage=100,
-                                overall_progress=emit_overall,
-                            ),
-                            previous_phase=actual_phase,  # Enable status event emission
-                        )
+                        if written:
+                            await service._emit_progress(
+                                TaskProgress(
+                                    task_id=task_id,
+                                    phase=emit_phase,
+                                    message=emit_message,
+                                    percentage=100,
+                                    overall_progress=emit_overall,
+                                ),
+                                previous_phase=actual_phase,  # Enable status event emission
+                            )
 
                         logger.info(
                             "[AgentService] Task %s transitioned to %s phase (was %s)",
@@ -806,6 +809,7 @@ async def monitor_process(
         # emission. Letting _update_plan_status also emit produced the
         # 5-event flurry + phase:N/A blip — kept the file write here,
         # moved the WebSocket events to the explicit _emit_progress.
+        written = True  # False: the status was refused, so do not broadcast it
         if spec_id and project_path:
             status = "completed" if build_succeeded else "failed"
             logger.info(
@@ -815,7 +819,7 @@ async def monitor_process(
                 sanitize_log(task_id),
                 sanitize_log(project_path),
             )
-            await service._update_plan_status(
+            written = await service._update_plan_status(
                 project_path, spec_id, status, task_id, emit_events=False
             )
             logger.info(
@@ -833,16 +837,17 @@ async def monitor_process(
         # frontend lands in human_review + "errors" (needs attention)
         # rather than human_review + "completed".
         if build_succeeded:
-            await service._emit_progress(
-                TaskProgress(
-                    task_id=task_id,
-                    phase=TaskPhase.COMPLETED,
-                    message="Task completed successfully",
-                    percentage=100,
-                    overall_progress=100,
-                ),
-                previous_phase=actual_phase,  # Enable status event emission
-            )
+            if written:
+                await service._emit_progress(
+                    TaskProgress(
+                        task_id=task_id,
+                        phase=TaskPhase.COMPLETED,
+                        message="Task completed successfully",
+                        percentage=100,
+                        overall_progress=100,
+                    ),
+                    previous_phase=actual_phase,  # Enable status event emission
+                )
             if _notif_user_id:
                 try:
                     from .notification_service import notification_service
@@ -876,14 +881,15 @@ async def monitor_process(
                     sanitize_log(task_id),
                     sanitize_log(return_code),
                 )
-            await service._emit_progress(
-                TaskProgress(
-                    task_id=task_id,
-                    phase=TaskPhase.FAILED,
-                    message=fail_message,
-                ),
-                previous_phase=actual_phase,  # Enable status event emission
-            )
+            if written:
+                await service._emit_progress(
+                    TaskProgress(
+                        task_id=task_id,
+                        phase=TaskPhase.FAILED,
+                        message=fail_message,
+                    ),
+                    previous_phase=actual_phase,  # Enable status event emission
+                )
             if _notif_user_id:
                 try:
                     from .notification_service import notification_service
@@ -936,9 +942,10 @@ async def monitor_process(
     except Exception as e:
         # #1771: record the terminal status like a failed exit does, or the
         # board shows in_progress forever. Never let this skip the cleanup.
+        written = True
         if spec_id and project_path:
             try:
-                await service._update_plan_status(
+                written = await service._update_plan_status(
                     project_path, spec_id, "failed", task_id, emit_events=False
                 )
             except Exception:
@@ -960,10 +967,11 @@ async def monitor_process(
         service._task_rate_limits.pop(task_id, None)
         service._task_subtask_states.pop(task_id, None)
         service._spec_dirs.pop(task_id, None)
-        await service._emit_progress(
-            TaskProgress(
-                task_id=task_id,
-                phase=TaskPhase.FAILED,
-                message=f"Task monitoring error: {e}",
+        if written:
+            await service._emit_progress(
+                TaskProgress(
+                    task_id=task_id,
+                    phase=TaskPhase.FAILED,
+                    message=f"Task monitoring error: {e}",
+                )
             )
-        )

@@ -7,13 +7,15 @@ import contextlib
 import importlib
 import json
 import logging
+import os
 import shutil
 import subprocess
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -27,11 +29,13 @@ if _BACKEND not in sys.path:
 
 from agents.questions import write_question  # noqa: E402
 from server.routes import (  # noqa: E402
+    auto_fix,
     execution,
     from_issue,
     github,
     plan_approval,
     pr,
+    projects,
     stale,
     task_service,
     tasks,
@@ -40,7 +44,9 @@ from server.services import (  # noqa: E402
     agent_kubejob,
     agent_service,
     approval,
+    auto_fix_service,
     completion_orchestration,
+    delegation_runner,
     gh,
     merger,
     question_guards,
@@ -51,20 +57,14 @@ from server.services import (  # noqa: E402
 from server.services.agent_service import AgentService  # noqa: E402
 from server.services.process_monitor import monitor_process  # noqa: E402
 from server.services.task_status import write_status  # noqa: E402
-from test_from_plan_route import (  # noqa: E402
-    _post_from_plan,
-    _signed_plan,
-    handoff_project,  # noqa: F401 - fixture
-)
-from test_merger import (  # noqa: E402
-    _in_review,
-    _prs,
-    _sweep_env,
-)
-from test_merger import _spec as _merger_spec  # noqa: E402
-from test_questions_api import COOKIE, QuestionApp, app  # noqa: E402, F401 - fixture
 
 router = importlib.import_module("server.mcp_stdio.router")
+# Imported by name: these modules lend this one their fixtures and helpers.
+_from_plan = importlib.import_module("test_from_plan_route")
+_merger = importlib.import_module("test_merger")
+_questions = importlib.import_module("test_questions_api")
+handoff_project = _from_plan.handoff_project
+app = _questions.app
 
 SPEC = "001-x"
 TASK = f"p:{SPEC}"
@@ -76,6 +76,7 @@ DAMAGE: dict[str, bytes | None] = {
     "bad_json": b"{nope",
     "bad_utf8": b"\xff\xfe{}",
     "array": b"[]",
+    "null": b"null",
     "deep": b"[" * 200_000,
     "dangling": None,
 }
@@ -119,10 +120,13 @@ def _client(
     for module in (*modules, task_service):
         monkeypatch.setattr(module, "load_projects", lambda: projects, raising=False)
     for module in modules:
-        app.include_router(module.router, prefix="/api/tasks")
+        name = module.__name__.rsplit(".", 1)[-1]
+        prefix = "/api/projects" if name in ("projects", "auto_fix") else "/api/tasks"
+        app.include_router(module.router, prefix=prefix)
     for route in app.routes:
         if isinstance(route, APIRoute):
             for dep in route.dependant.dependencies[:1]:
+                assert dep.call is not None
                 app.dependency_overrides[dep.call] = lambda: {}
     return TestClient(app, raise_server_exceptions=False)
 
@@ -154,10 +158,10 @@ def test_damaged_control_file_refuses(tmp_path: Path, kind: str) -> None:
     path = _control(spec_dir, kind)
     before = _bytes(path)
     for call in [*GATES, *WRITERS]:
-        _refused(lambda call=call: call(spec_dir), CONTROL_DETAIL)
+        _refused(partial(call, spec_dir), CONTROL_DETAIL)
     for status in ("done", "cancelled"):
         _refused(
-            lambda s=status: task_control.write_control(spec_dir, status=s),
+            partial(task_control.write_control, spec_dir, status=status),
             CONTROL_DETAIL,
         )
     assert _bytes(path) == before
@@ -168,7 +172,7 @@ def test_damaged_legacy_plan_refuses(tmp_path: Path, kind: str) -> None:
     spec_dir = _spec(tmp_path)
     path = _plan(spec_dir, kind)
     for call in [*GATES, *WRITERS]:
-        _refused(lambda call=call: call(spec_dir), PLAN_DETAIL)
+        _refused(partial(call, spec_dir), PLAN_DETAIL)
     assert path.read_bytes() == DAMAGE[kind]
     assert not task_control.control_file_path(spec_dir).exists()
 
@@ -234,7 +238,8 @@ def test_create_pr_and_start_answer_409(
 # -- step 2: routes that start or change a task --------------------------------
 def _service(cap: int = 4) -> AgentService:
     service = AgentService()
-    service.settings.MAX_CONCURRENT_TASKS = cap
+    # A copy: ``config.get_settings()`` is one object for the whole process.
+    service.settings = service.settings.model_copy(update={"MAX_CONCURRENT_TASKS": cap})
     return service
 
 
@@ -309,9 +314,9 @@ def test_recover_still_honors_open_approval_questions(
 
 @pytest.mark.parametrize("decision", [None, "reject"])
 def test_answer_post_leaves_the_question_and_inbox_alone(
-    app: QuestionApp, decision: str | None
+    app: Any, decision: str | None
 ) -> None:
-    fields = {"needs_approval": True} if decision else {}
+    fields: dict[str, Any] = {"needs_approval": True} if decision else {}
     qid = app.ask(**fields)
     task_control.control_file_path(app.spec).write_bytes(b"{nope")
     body: dict[str, Any] = {"answer": "UTC"}
@@ -319,9 +324,9 @@ def test_answer_post_leaves_the_question_and_inbox_alone(
         body = {"decision": decision, "note": "no", "confirm_token": app.token(qid)}
     before = {p: p.read_bytes() for p in app.spec.rglob("*") if p.is_file()}
 
-    response = app.answer(qid, body, COOKIE if decision else None)
+    response = app.answer(qid, body, _questions.COOKIE if decision else None)
 
-    assert response.status_code == 409, response.text
+    assert response.status_code == 409, response.json()
     assert response.json()["detail"] == CONTROL_DETAIL
     after = {p: p.read_bytes() for p in app.spec.rglob("*") if p.is_file()}
     assert {p: d for p, d in after.items() if p.suffix != ".lock"} == {
@@ -400,10 +405,10 @@ def test_late_damage_from_trusted_plan_answers_409(
     project_id, project_path, base_sha, approved_sha = handoff_project
     monkeypatch.setattr(github, "_get_project_provider", lambda *_a, **_k: None)
     start = _late()
-    response, _ = _post_from_plan(
+    response, _ = _from_plan._post_from_plan(
         project_id,
         project_path,
-        {"plan": _signed_plan(base_sha, approved_sha)},
+        {"plan": _from_plan._signed_plan(base_sha, approved_sha)},
         fake_service=MagicMock(start_task_execution=start),
     )
     assert response.status_code == 409, response.text
@@ -439,7 +444,7 @@ def test_late_damage_at_the_queued_write_unparks(
 ) -> None:
     _spec(tmp_path)
     service = _service(cap=1)
-    service.running_tasks["p:other"] = object()  # type: ignore[assignment]
+    service.running_tasks["p:other"] = cast(Any, object())
     store = MagicMock(
         admit=AsyncMock(return_value="queued"),
         remove_queued=AsyncMock(return_value=True),
@@ -466,7 +471,9 @@ def test_late_damage_at_the_queued_write_unparks(
 
 
 # -- step 3: callers that list, sweep or announce ------------------------------
-def _good_and_damaged(tmp_path: Path, store: Callable[[Path, str], Path], kind: str):
+def _good_and_damaged(
+    tmp_path: Path, store: Callable[[Path, str], Path], kind: str
+) -> tuple[Path, Path]:
     damaged = _spec(tmp_path)
     store(damaged, kind)
     good = damaged.parent / "002-y"
@@ -556,26 +563,31 @@ def test_reaper_continues_past_a_damaged_task(
 def test_merger_sweep_continues_past_a_damaged_task(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    spec_dir, runner = _sweep_env(tmp_path, monkeypatch, _prs())
+    spec_dir, runner = _merger._sweep_env(tmp_path, monkeypatch, _merger._prs())
     path = _control(spec_dir, "bad_json")
-    good = _in_review(_merger_spec(tmp_path / "proj", "002-y"))
+    good = _merger._in_review(_merger._spec(tmp_path / "proj", "002-y"))
     report = merger.sweep(dry_run=True, runner=runner)
-    assert good.name in json.dumps(report)
+    results = {r["task"]: r for r in report["results"]}
+    assert results[f"p1:{spec_dir.name}"]["action"] == "skipped"
+    assert results[f"p1:{spec_dir.name}"]["reason"].startswith("sweep_error")
+    assert results[f"p1:{good.name}"]["action"] == "would_open"
     assert path.read_bytes() == DAMAGE["bad_json"]
 
 
 @pytest.mark.parametrize("kind", PLAN_DAMAGE)
-def test_plan_status_update_announces_nothing(tmp_path: Path, kind: str) -> None:
+def test_plan_status_update_announces_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
     spec_dir = _spec(tmp_path)
     path = _plan(spec_dir, kind)
     service = _service()
-    service._safe_emit_task_status = AsyncMock()  # type: ignore[method-assign]
-    service._safe_emit_task_update = AsyncMock()  # type: ignore[method-assign]
+    monkeypatch.setattr(service, "_safe_emit_task_status", AsyncMock())
+    monkeypatch.setattr(service, "_safe_emit_task_update", AsyncMock())
     asyncio.run(
         service._update_plan_status(tmp_path / "repo", SPEC, "human_review", TASK)
     )
-    service._safe_emit_task_status.assert_not_awaited()
-    service._safe_emit_task_update.assert_not_awaited()
+    cast(AsyncMock, service._safe_emit_task_status).assert_not_awaited()
+    cast(AsyncMock, service._safe_emit_task_update).assert_not_awaited()
     assert path.read_bytes() == DAMAGE[kind]
     assert not task_control.control_file_path(spec_dir).exists()
 
@@ -597,15 +609,15 @@ def test_monitor_needs_input_announces_nothing(
     opened = MagicMock()
     monkeypatch.setattr(question_pause, "on_question_open", opened)
     service = _service()
-    service._emit_progress = AsyncMock()  # type: ignore[method-assign]
-    service._safe_emit_task_status = AsyncMock()  # type: ignore[method-assign]
-    service._update_plan_status = AsyncMock()  # type: ignore[method-assign]
-    service.running_tasks[TASK] = _Exit0()  # type: ignore[assignment]
+    monkeypatch.setattr(service, "_emit_progress", AsyncMock())
+    monkeypatch.setattr(service, "_safe_emit_task_status", AsyncMock())
+    monkeypatch.setattr(service, "_update_plan_status", AsyncMock())
+    service.running_tasks[TASK] = cast(Any, _Exit0())
     asyncio.run(
-        monitor_process(service, TASK, _Exit0(), tmp_path / "repo", SPEC)  # type: ignore[arg-type]
+        monitor_process(service, TASK, cast(Any, _Exit0()), tmp_path / "repo", SPEC)
     )
-    service._safe_emit_task_status.assert_not_awaited()
-    service._update_plan_status.assert_not_awaited()
+    cast(AsyncMock, service._safe_emit_task_status).assert_not_awaited()
+    cast(AsyncMock, service._update_plan_status).assert_not_awaited()
     opened.assert_not_called()
     assert TASK not in service.running_tasks
 
@@ -623,12 +635,12 @@ def test_kubejob_review_pause_announces_nothing(
     opened = MagicMock()
     monkeypatch.setattr(question_pause, "on_question_open", opened)
     service = _service()
-    service._release_task_credential = MagicMock()  # type: ignore[method-assign]
-    service._safe_emit_task_status = AsyncMock()  # type: ignore[method-assign]
-    service._record_kubejob_terminal = AsyncMock()  # type: ignore[method-assign]
-    service._report_kubejob_usage = AsyncMock()  # type: ignore[method-assign]
+    monkeypatch.setattr(service, "_release_task_credential", MagicMock())
+    monkeypatch.setattr(service, "_safe_emit_task_status", AsyncMock())
+    monkeypatch.setattr(service, "_record_kubejob_terminal", AsyncMock())
+    monkeypatch.setattr(service, "_report_kubejob_usage", AsyncMock())
     asyncio.run(service._on_kubejob_build_done(TASK))
-    service._safe_emit_task_status.assert_not_awaited()
+    cast(AsyncMock, service._safe_emit_task_status).assert_not_awaited()
     opened.assert_not_called()
 
 
@@ -668,7 +680,7 @@ def test_pause_set_during_credential_setup_stops_the_merge(
     entries: list[int] = []
 
     @contextlib.contextmanager
-    def slow_env(_path: str, base: dict[str, str]):
+    def slow_env(_path: str, base: dict[str, str]) -> Iterator[dict[str, str]]:
         entries.append(1)
         if len(entries) == 2:  # the merge, after the PR lookup
             task_control.write_control(spec_dir, review_reason="needs_input")
@@ -713,3 +725,198 @@ def test_the_guides_default_record_keeps_the_task_paused(tmp_path: Path) -> None
         lambda: plan_approval._require_plan_review(spec_dir),
         "task is not awaiting plan review",
     )
+
+
+# -- diff review round 1 -------------------------------------------------------
+PAUSED = '{"status": "human_review", "reviewReason": "needs_input"}'
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root ignores directory permissions")
+@pytest.mark.parametrize("name", ["task_control.json", "implementation_plan.json"])
+def test_unsearchable_spec_dir_refuses(tmp_path: Path, name: str) -> None:
+    spec_dir = _spec(tmp_path)
+    (spec_dir / name).write_text(PAUSED)
+    spec_dir.chmod(0o600)
+    try:
+        for call in (task_control.read_control, question_guards.require_recover_clear):
+            _refused(partial(call, spec_dir), CONTROL_DETAIL)
+    finally:
+        spec_dir.chmod(0o700)
+
+
+def test_spec_path_that_is_a_file_refuses(tmp_path: Path) -> None:
+    spec_dir = tmp_path / "not-a-dir"
+    spec_dir.write_text("x")
+    for call in (task_control.read_control, question_guards.require_recover_clear):
+        _refused(partial(call, spec_dir), CONTROL_DETAIL)
+
+
+@pytest.mark.parametrize(
+    ("name", "kind"),
+    [("task_control.json", k) for k in DAMAGE]
+    + [("implementation_plan.json", k) for k in DAMAGE],
+)
+def test_damaged_task_does_not_break_list_or_detail(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str, kind: str
+) -> None:
+    _damage(_spec(tmp_path), name, kind)
+    healthy = tmp_path / "repo" / ".aifactory" / "specs" / "002-y"
+    healthy.mkdir()
+    (healthy / "spec.md").write_text("# y\n")
+    client = _client(tmp_path, monkeypatch, projects, tasks)
+
+    listed = client.get("/api/projects/p/tasks")
+
+    assert listed.status_code == 200, listed.text
+    assert {t["specId"] for t in listed.json()} == {SPEC, "002-y"}
+    for url in (URL, "/api/tasks/p:002-y"):
+        response = client.get(url)
+        assert response.status_code == 200, response.text
+
+
+def test_board_move_does_not_repair_a_damaged_main_plan(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    spec_dir = _spec(tmp_path)
+    path = _plan(spec_dir, "bad_json")
+    task_control.control_file_path(spec_dir).write_text('{"status": "queued"}')
+    worktree = (
+        tmp_path / "repo/.aifactory/worktrees/tasks" / SPEC / ".aifactory/specs" / SPEC
+    )
+    worktree.mkdir(parents=True)
+    done = {"phases": [{"subtasks": [{"status": "completed"}]}]}
+    (worktree / "implementation_plan.json").write_text(json.dumps(done))
+    _quiet(monkeypatch)
+    client = _client(tmp_path, monkeypatch, tasks)
+
+    response = client.patch(f"{URL}/status", json={"status": "done"})
+
+    assert response.status_code == 409, response.text
+    assert path.read_bytes() == DAMAGE["bad_json"]
+
+
+def test_slot_release_never_records_success_when_control_is_unreadable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    spec_dir = _spec(tmp_path)
+    _control(spec_dir, "bad_json")
+    service = _service()
+    store = MagicMock(mark_terminal=AsyncMock(), get_state=AsyncMock(return_value=None))
+    monkeypatch.setattr(service, "_store", lambda: store)
+    monkeypatch.setattr(service, "_store_enabled", True)
+
+    asyncio.run(service._free_durable_slot_on_exit(TASK, spec_dir))
+
+    assert store.mark_terminal.await_args.args[1] == "failed"
+
+
+class _Exit1(_Exit0):
+    returncode = 1
+
+
+@pytest.mark.parametrize("exit_type", [_Exit0, _Exit1])
+@pytest.mark.parametrize("review", [False, True])
+def test_monitor_does_not_announce_a_refused_status(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    exit_type: type[_Exit0],
+    review: bool,
+) -> None:
+    spec_dir = _spec(tmp_path)
+    _control(spec_dir, "bad_json")
+    done = {"phases": [{"subtasks": [{"status": "completed"}]}]}
+    (spec_dir / "implementation_plan.json").write_text(json.dumps(done))
+    if review:
+        (spec_dir / "review_state.json").write_text('{"approved": false}')
+    service = _service()
+    emit = AsyncMock()
+    monkeypatch.setattr(service, "_emit_progress", emit)
+    service.running_tasks[TASK] = cast(Any, exit_type())
+
+    asyncio.run(
+        monitor_process(service, TASK, cast(Any, exit_type()), tmp_path / "repo", SPEC)
+    )
+
+    announced = {c.args[0].phase.value for c in emit.await_args_list}
+    assert not announced & {"completed", "failed", "plan_review"}, announced
+    assert TASK not in service.running_tasks
+
+
+def _delegated(tmp_path: Path, spec_id: str = SPEC) -> Path:
+    spec_dir = tmp_path / "repo" / ".aifactory" / "specs" / spec_id
+    spec_dir.mkdir(parents=True)
+    (spec_dir / "spec.md").write_text("# x\n")
+    meta = {"enableDelegation": True, "githubIssueNumber": 1}
+    for name, data in (
+        ("task_metadata.json", meta),
+        ("requirements.json", {"metadata": meta}),
+    ):
+        (spec_dir / name).write_text(json.dumps(data))
+    (spec_dir / "implementation_plan.json").write_text('{"phases": []}')
+    return spec_dir
+
+
+def test_late_damage_at_delegated_start_answers_409(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _delegated(tmp_path)
+    start = _late()
+    service = _dispatch_service(start)
+    monkeypatch.setattr(execution, "get_agent_service", lambda: service)
+    monkeypatch.setattr(agent_service, "get_agent_service", lambda: service)
+    monkeypatch.setattr(auto_fix_service, "_provider_for", lambda _p: MagicMock())
+    _quiet(monkeypatch)
+    client = _client(tmp_path, monkeypatch, execution)
+
+    response = client.post(f"{URL}/start", json={})
+
+    assert response.status_code == 409, response.text
+    start.assert_awaited_once()
+
+
+def test_delegation_refuses_before_announcing_planning(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _control(_delegated(tmp_path), "bad_json")
+    emit = _quiet(monkeypatch)
+
+    with pytest.raises(HTTPException) as caught:
+        asyncio.run(
+            delegation_runner.run_delegation(
+                project_id="p",
+                project_path=tmp_path / "repo",
+                spec_id=SPEC,
+                issue_number=1,
+                provider=MagicMock(),
+            )
+        )
+
+    assert caught.value.status_code == 409
+    emit.assert_not_awaited()
+
+
+@pytest.mark.parametrize("damaged", [True, False])
+def test_auto_fix_on_a_damaged_spec_answers_409(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, damaged: bool
+) -> None:
+    prefix = auto_fix_service._issue_prefix_for("github")
+    spec_dir = _spec(tmp_path).rename(
+        tmp_path / "repo" / ".aifactory" / "specs" / f"002-{prefix}1-x"
+    )
+    if damaged:
+        _control(spec_dir, "bad_json")
+    start = _late()
+    service = _dispatch_service(start)
+    queued = MagicMock()
+    monkeypatch.setattr(agent_service, "get_agent_service", lambda: service)
+    monkeypatch.setattr(auto_fix_service, "_upsert_queue_item", queued)
+    monkeypatch.setattr(
+        "server.project_registry.load_projects",
+        lambda: {"p": {"path": str(tmp_path / "repo")}},
+    )
+    client = _client(tmp_path, monkeypatch, auto_fix)
+
+    response = client.post("/api/projects/p/auto-fix/1/start")
+
+    assert response.status_code == 409, response.text
+    assert queued.called is not damaged

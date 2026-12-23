@@ -147,6 +147,8 @@ async def start_auto_fix_one(
         raise HTTPException(
             status_code=404, detail=client_error(logger, "Project not found", e)
         ) from e
+    except HTTPException:
+        raise  # e.g. 409: the pause state cannot be read
     except Exception as e:
         logger.exception(
             "[auto_fix] start_auto_fix failed project=%s issue=%s",

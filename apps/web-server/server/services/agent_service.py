@@ -158,6 +158,31 @@ def _load_backend_env(path: Path, env: dict[str, str]) -> None:
                     env[key] = value.strip()
 
 
+def _exit_lifecycle(task_id: str, spec_dir: Path | None) -> tuple[str, str | None]:
+    """Map the control-plane status (task_control.json) to a lifecycle_state."""
+    if spec_dir is None:
+        return "done", None
+    try:
+        ctrl = task_control.read_control(spec_dir)
+        status = (ctrl.get("status") or "").lower()
+        reason = (ctrl.get("review_reason") or "").lower()
+        if status in ("failed",) or reason in ("errors", "invalid_plan"):
+            return "failed", reason or "build failed"
+        if status in ("human_review", "ai_review", "review_pending"):
+            return "review", None
+    except task_control.ControlUnreadableError as e:
+        # Never record success over a state nobody could read.
+        _log.error("[AgentService] Exit of %s: %s", sanitize_log(task_id), e.detail)
+        return "failed", "task control state unreadable"
+    except Exception:  # noqa: BLE001 - status read is best-effort
+        _log.debug(
+            "[AgentService] could not read control status for %s on exit",
+            sanitize_log(task_id),
+            exc_info=True,
+        )
+    return "done", None
+
+
 class AgentService(
     KubejobMixin,
     CredentialMixin,
@@ -419,29 +444,9 @@ class AgentService(
         if task_id in self.running_tasks:
             # Restart/continuation kept the slot — not terminal yet.
             return
-        # Map the control-plane status (task_control.json) to a lifecycle_state.
-        lifecycle = "done"
-        error: str | None = None
-        try:
-            if spec_dir is None:
-                spec_dir = self._spec_dirs.get(task_id)
-            if spec_dir is not None:
-                ctrl = task_control.read_control(spec_dir)
-                status = (ctrl.get("status") or "").lower()
-                reason = (ctrl.get("review_reason") or "").lower()
-                if status in ("failed",) or reason in ("errors", "invalid_plan"):
-                    lifecycle = "failed"
-                    error = reason or "build failed"
-                elif status in ("human_review", "ai_review", "review_pending"):
-                    lifecycle = "review"
-                elif status == "done":
-                    lifecycle = "done"
-        except Exception:  # noqa: BLE001 - status read is best-effort
-            _log.debug(
-                "[AgentService] could not read control status for %s on exit",
-                sanitize_log(task_id),
-                exc_info=True,
-            )
+        if spec_dir is None:
+            spec_dir = self._spec_dirs.get(task_id)
+        lifecycle, error = _exit_lifecycle(task_id, spec_dir)
         # Running-cost: a build that paused at review still spent real tokens, but
         # emit_terminal_completion only fires on terminal states (done/failed/
         # stuck), so a review-paused build's usage never reaches the cockpit. Emit
@@ -493,7 +498,7 @@ class AgentService(
         task_id: str,
         *,
         emit_events: bool = True,
-    ) -> None:
+    ) -> bool:
         """Update the status field in implementation_plan.json after task completion.
 
         Also emits WebSocket events so the frontend updates in real-time UNLESS
@@ -502,6 +507,9 @@ class AgentService(
         is the single canonical terminal emission. Mid-run callers
         (plan_review / human_review checkpoints) keep the default ``True`` so
         kanban gets subtask data immediately.
+
+        Returns False when the write was refused (unreadable pause state), so the
+        caller must not announce ``status``.
         """
 
         logger = logging.getLogger(__name__)
@@ -541,7 +549,7 @@ class AgentService(
                     "returning early (status=%s is not terminal)",
                     sanitize_log(status),
                 )
-                return
+                return True
             logger.warning(
                 "[AgentService._update_plan_status] plan_file does not exist; "
                 "recording terminal status=%s so the task does not stay running",
@@ -596,13 +604,13 @@ class AgentService(
                 and control.get("reviewReason") == "needs_input"
                 and not control.get("_migratedFromPlan")
             ):
-                return
+                return True
             if control_status == "done" or plan.get("status") == "done":
                 logger.info(
                     "[AgentService._update_plan_status] Status is 'done' (user-set), skipping overwrite for %s",
                     sanitize_log(spec_id),
                 )
-                return
+                return True
 
             # Fix 2: Validate that the plan is not just a minimal status object
             # A valid plan should have phases and subtasks from spec creation
@@ -613,7 +621,7 @@ class AgentService(
                 )
                 if emit_events:
                     await self._safe_emit_task_status(task_id, "failed", "invalid_plan")
-                return
+                return True
 
             # Compute the control-plane status/reviewReason this checkpoint sets.
             new_review_reason: str | None = None
@@ -767,6 +775,7 @@ class AgentService(
                 await self._safe_emit_task_update(task_id, update_payload)
         except task_control.ControlUnreadableError as e:
             logger.error("[AgentService] Plan status not updated: %s", e.detail)
+            return False
         except Exception as e:
             logger.error(f"[AgentService] Failed to update plan status: {e}")
             # Still emit status event so frontend updates even if plan file write failed
@@ -786,6 +795,7 @@ class AgentService(
                         "[AgentService] Failed to emit fallback task:status for %s",
                         sanitize_log(task_id),
                     )
+        return True
 
     def _read_parallel_opts(
         self, project_path: Path, spec_id: str

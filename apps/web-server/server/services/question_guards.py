@@ -8,7 +8,12 @@ from agents.questions import QID_RE, update_question
 from core.file_utils import write_json_atomic
 from fastapi import HTTPException
 
-from .task_control import control_file_path, read_control, write_control
+from .task_control import (
+    control_file_path,
+    control_present,
+    read_control,
+    write_control,
+)
 
 APPROVAL_PENDING = "approval question pending: answer it in the portal"
 
@@ -85,7 +90,7 @@ def require_approval_clear(spec_dir: Path, *, retry_rejected: bool = False) -> N
 def require_recover_clear(spec_dir: Path) -> None:
     """Recover rebuilds a broken plan, so that damage alone does not stop it."""
     cfile = control_file_path(spec_dir)
-    if cfile.exists() or cfile.is_symlink():
+    if control_present(cfile, "the task control file cannot be read"):
         require_approval_clear(spec_dir)
         return
     # Without a control file only the approval questions can block.

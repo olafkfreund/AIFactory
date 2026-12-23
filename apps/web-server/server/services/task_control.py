@@ -69,6 +69,26 @@ def control_file_path(spec_dir: Path) -> Path:
     return spec_dir / CONTROL_FILE_NAME
 
 
+def control_present(path: Path, detail: str) -> bool:
+    """Whether ``path`` has a directory entry; a dangling link counts.
+
+    Only a confirmed missing entry is absent. A lookup that fails otherwise
+    could be hiding a pause, so it raises :class:`ControlUnreadableError`.
+    """
+    try:
+        path.lstat()
+    except FileNotFoundError:
+        return False
+    except OSError as e:
+        logger.warning(
+            "[task_control] Cannot look up %s: %s",
+            sanitize_log(path),
+            type(e).__name__,
+        )
+        raise ControlUnreadableError(detail) from e
+    return True
+
+
 def _now_iso() -> str:
     return datetime.now(UTC).isoformat()
 
@@ -90,14 +110,15 @@ def read_control(spec_dir: Path) -> dict[str, Any]:
     (callers that mutate control state will create it on next write).
     """
     cfile = control_file_path(spec_dir)
-    # A dangling link is damage too, not an absent file.
-    if cfile.exists() or cfile.is_symlink():
-        return _read_object(cfile, "the task control file cannot be read")
+    detail = "the task control file cannot be read"
+    if control_present(cfile, detail):
+        return _read_object(cfile, detail)
 
     # Backward-compat read-time migration from implementation_plan.json.
     legacy = spec_dir / "implementation_plan.json"
-    if legacy.exists() or legacy.is_symlink():
-        plan = _read_object(legacy, "the task plan file cannot be read")
+    detail = "the task plan file cannot be read"
+    if control_present(legacy, detail):
+        plan = _read_object(legacy, detail)
         migrated = {f: plan[f] for f in CONTROL_FIELDS if plan.get(f) is not None}
         if migrated:
             migrated["_migratedFromPlan"] = True

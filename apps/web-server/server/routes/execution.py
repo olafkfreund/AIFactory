@@ -912,7 +912,7 @@ async def start_task(
                 issue_number=int(issue_number),
                 provider=provider,
             )
-        except BuildBackendUnavailableError:
+        except (BuildBackendUnavailableError, HTTPException):
             raise
         except Exception as e:
             logger.exception(
@@ -1132,6 +1132,23 @@ async def _refuse_recovery_while_running(
     )
 
 
+def _plan_or_empty(plan_file: Path, task_id: str) -> dict[str, Any]:
+    """The plan Recover rebuilds from: ``{}`` when it is absent or unreadable."""
+    if not plan_file.exists():
+        return {}
+    try:
+        plan = json.loads(plan_file.read_text())
+    except (OSError, ValueError, RecursionError) as e:
+        logger.warning(
+            "[RecoverTask] Failed to read implementation_plan.json for %s, "
+            "starting from empty: %s",
+            sanitize_log(task_id),
+            sanitize_log(e),
+        )
+        return {}
+    return plan if isinstance(plan, dict) else {}
+
+
 @router.post("/{task_id}/recover")
 async def recover_task(
     task_id: str,
@@ -1207,23 +1224,11 @@ async def recover_task(
             del agent_service.running_tasks[task_id]
 
     # Sync from worktree to main spec first to preserve progress
-    sync_worktree_to_main_spec(project_path, spec_id)
+    sync_worktree_to_main_spec(project_path, spec_id, replace_damaged=True)
 
     # Reset status in implementation_plan.json
     plan_file = spec_dir / "implementation_plan.json"
-    plan = {}
-    if plan_file.exists():
-        try:
-            plan = json.loads(plan_file.read_text())
-        except (OSError, ValueError, RecursionError) as e:
-            logger.warning(
-                "[RecoverTask] Failed to read implementation_plan.json for %s, "
-                "starting from empty: %s",
-                sanitize_log(task_id),
-                sanitize_log(e),
-            )
-        if not isinstance(plan, dict):
-            plan = {}
+    plan = _plan_or_empty(plan_file, task_id)
 
     # Reset status from request body or default to backlog
     reset_status = request.targetStatus or "backlog"

@@ -184,10 +184,14 @@ def get_worktree_spec_dir(project_path: Path, spec_id: str) -> Path | None:
     return None
 
 
-def sync_worktree_to_main_spec(project_path: Path, spec_id: str) -> bool:
+def sync_worktree_to_main_spec(
+    project_path: Path, spec_id: str, *, replace_damaged: bool = False
+) -> bool:
     """Sync implementation_plan.json from worktree to main spec if worktree has newer data.
 
-    Returns True if sync was performed, False otherwise.
+    Returns True if sync was performed, False otherwise. A damaged main plan is
+    left as it is unless ``replace_damaged`` (Recover) asks for a good worktree
+    plan to take its place.
     """
     try:
         spec_id = safe_spec_component(spec_id)
@@ -207,12 +211,14 @@ def sync_worktree_to_main_spec(project_path: Path, spec_id: str) -> bool:
 
     try:
         worktree_plan = json.loads(worktree_plan_file.read_text())
-        # A damaged main plan counts as no progress, so a good worktree wins.
-        main_plan = {}
+        main_plan: dict[str, Any] = {}
         if main_plan_file.exists():
-            with contextlib.suppress(OSError, ValueError, RecursionError):
+            # For Recover a damaged main plan counts as no progress; otherwise
+            # the parse error leaves it untouched.
+            damage = (OSError, ValueError, RecursionError) if replace_damaged else ()
+            with contextlib.suppress(*damage):
                 main_plan = json.loads(main_plan_file.read_text())
-            if not isinstance(main_plan, dict):
+            if replace_damaged and not isinstance(main_plan, dict):
                 main_plan = {}
 
         # Count completed subtasks in each plan
@@ -1371,20 +1377,17 @@ def task_to_dict(task: Task) -> dict:
                 # Load archive metadata from plan file
                 plan_file = spec_dir / "implementation_plan.json"
                 if plan_file.exists():
-                    # ponytail: display-only enrichment -- a malformed plan file
-                    # just leaves the archive metadata fields unset
-                    with contextlib.suppress(json.JSONDecodeError):
-                        plan = json.loads(plan_file.read_text())
-                        if "archivedAt" in plan:
-                            archive_metadata["archivedAt"] = plan["archivedAt"]
-                        if "archivedInVersion" in plan:
-                            archive_metadata["archivedInVersion"] = plan[
-                                "archivedInVersion"
-                            ]
-                        if isinstance(plan, dict) and isinstance(
-                            plan.get("contractHold"), str
-                        ):
-                            hold_note = plan["contractHold"]
+                    # ponytail: display-only enrichment -- a damaged plan file
+                    # reads as {} and leaves the archive metadata fields unset
+                    plan, _ = read_plan(plan_file)
+                    if "archivedAt" in plan:
+                        archive_metadata["archivedAt"] = plan["archivedAt"]
+                    if "archivedInVersion" in plan:
+                        archive_metadata["archivedInVersion"] = plan[
+                            "archivedInVersion"
+                        ]
+                    if isinstance(plan.get("contractHold"), str):
+                        hold_note = plan["contractHold"]
 
     result = {
         "id": task.id,
