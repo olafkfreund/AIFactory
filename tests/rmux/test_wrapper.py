@@ -78,6 +78,7 @@ class TestDefaultSocketDir:
     def test_never_returns_slash_tmp(self, monkeypatch) -> None:
         """Regression guard for R0a gotcha: rmux refuses /tmp."""
         monkeypatch.delenv("XDG_RUNTIME_DIR", raising=False)
+        monkeypatch.setenv("HOME", "/home/someone")
         sd = _default_socket_dir()
         assert not str(sd).startswith("/tmp")
 

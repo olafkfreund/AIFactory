@@ -13,6 +13,7 @@ the correct working directory (and therefore the correct GitHub remote).
 import functools
 import json
 import logging
+from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -20,6 +21,7 @@ from typing import Any
 from factory_common.logsafe import sanitize_log
 
 from server.error_ref import client_error
+from server.services.gh import run_gh_command
 from server.utils.subprocess_env import child_env, project_github_env
 
 logger = logging.getLogger(__name__)
@@ -399,6 +401,7 @@ class PRDataService:
         project_path: Path,
         pr_number: int,
         method: str = "squash",
+        before_run: Callable[[], None] | None = None,
     ) -> dict[str, Any]:
         """Merge a PR with configurable merge method.
 
@@ -417,9 +420,10 @@ class PRDataService:
                 "error": f"Invalid merge method: {method}. Must be one of: merge, squash, rebase",
             }
 
-        result = _run_gh(
+        result = run_gh_command(  # _run_gh would swallow the 409
             ["pr", "merge", str(pr_number), f"--{method}"],
             cwd=str(project_path),
+            before_run=before_run,
         )
         if not result["success"]:
             return {
