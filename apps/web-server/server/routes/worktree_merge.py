@@ -334,10 +334,7 @@ async def get_worktree_merge_preview(  # noqa: PLR0911 - #1832 pins guard
     # Check if there's an active merge in progress (MERGE_HEAD exists)
     # This is different from the merge-tree dry run above - this means a real merge
     # is in progress with unresolved conflict markers in files
-    merge_in_progress = False
-    merge_head_file = project_path / ".git" / "MERGE_HEAD"
-    if merge_head_file.exists():
-        merge_in_progress = True
+    merge_in_progress = _git_path(project_path, "MERGE_HEAD").exists()
 
     # Get commit counts
     try:
@@ -2069,8 +2066,10 @@ async def abort_worktree_merge(
     if worktree_path and worktree_path.exists():
         try:
             # Check if worktree is in a merge state
-            merge_head = worktree_path / ".git" / "MERGE_HEAD"
-            if merge_head.exists() or (worktree_path / "MERGE_HEAD").exists():
+            # A leftover folder has no .git; git there answers for the project.
+            if (worktree_path / ".git").exists() and _git_path(
+                worktree_path, "MERGE_HEAD"
+            ).exists():
                 result = subprocess.run(
                     ["git", "merge", "--abort"],
                     cwd=worktree_path,
@@ -2100,13 +2099,7 @@ async def abort_worktree_merge(
     if project_path and project_path.exists():
         try:
             # Check if main project is in a merge state
-            git_dir = project_path / ".git"
-            merge_head = (
-                git_dir / "MERGE_HEAD"
-                if git_dir.is_dir()
-                else project_path / ".git" / "MERGE_HEAD"
-            )
-            if merge_head.exists():
+            if _git_path(project_path, "MERGE_HEAD").exists():
                 result = subprocess.run(
                     ["git", "merge", "--abort"],
                     cwd=project_path,
