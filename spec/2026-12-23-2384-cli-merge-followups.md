@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 2384
 intent: intent/2026-12-23-2384-cli-merge-followups.md
 ---
