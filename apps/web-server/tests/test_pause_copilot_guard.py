@@ -6,12 +6,12 @@ import json
 from collections.abc import Callable
 from contextlib import nullcontext
 from pathlib import Path
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock, Mock
 
 import pytest
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
-from httpx import Response
 from server.routes import execution, plan_approval
 from server.services import (
     agent_service,
@@ -54,7 +54,7 @@ def _dispatch_client(
     return _client(tmp_path, monkeypatch, execution), dispatch, emit
 
 
-def _post(client: TestClient) -> Response:
+def _post(client: TestClient) -> Any:
     return client.post(
         f"{URL}/dispatch-to-copilot", json={"repo_full_name": "o/r", "issue_number": 1}
     )
