@@ -11,13 +11,13 @@ from types import SimpleNamespace
 from typing import Any
 
 from server import project_registry
-from server.routes import projects as projects_routes, tasks as tasks_routes
+from server.routes import projects as projects_routes
+from server.routes import tasks as tasks_routes
 from server.services.completion import (
     build_worker_event,
     build_worker_progress_event,
     emit_terminal_completion,
 )
-from sqlalchemy.ext.asyncio import AsyncSession
 
 
 def _project(tmp_path: Path, pid: str, **extra: str) -> Path:
@@ -34,10 +34,11 @@ def _project(tmp_path: Path, pid: str, **extra: str) -> Path:
 def _row_repos(pid: str) -> list[str | None]:
     """The repo on both task lists: per project, and ``GET /api/tasks``."""
 
-    async def go():
+    async def go() -> list[str | None]:
         one = await projects_routes.list_project_tasks(pid, None, None)
-        request = SimpleNamespace(state=SimpleNamespace(user=None))
-        every = await tasks_routes.list_tasks(pid, None, request, AsyncSession())
+        request: Any = SimpleNamespace(state=SimpleNamespace(user=None))
+        no_db: Any = None  # the role check that would read it is replaced
+        every = await tasks_routes.list_tasks(pid, None, request, no_db)
         return [t["repo"] for t in one] + [t.repo for t in every.tasks]
 
     repos: list[str | None] = asyncio.run(go())
