@@ -65,7 +65,7 @@ Rejected:
 - Creating the project automatically: the poller knows no organisation or tenant,
   and it would bring back projects that were removed on purpose.
 - Refusing to remove a watched project: an outdated setting would block a removal.
-- A new error type in `routes/github.py`: it has 18 other call sites that do not
+- A new error type in `routes/github.py`: it has 16 other callers that do not
   need it.
 - A page in the settings UI: #2174 plans to retire this setting.
 
