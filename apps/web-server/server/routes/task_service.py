@@ -220,6 +220,9 @@ def sync_worktree_to_main_spec(
                 main_plan = json.loads(main_plan_file.read_text())
             if replace_damaged and not isinstance(main_plan, dict):
                 main_plan = {}
+        # count_completed needs objects; anything else is left for read_plan.
+        if not (isinstance(worktree_plan, dict) and isinstance(main_plan, dict)):
+            worktree_plan, main_plan = {}, {}  # nothing to compare, so no sync
 
         # Count completed subtasks in each plan
         def count_completed(plan: dict) -> int:

@@ -188,7 +188,9 @@ def write_control(  # noqa: PLR0913 - keyword-only fields of one control record
         # "done"/"cancelled" record that the task is over, so no pause is left to
         # protect; an agent can break the plan before a control file exists.
         cfile = control_file_path(spec_dir)
-        if status not in ("done", "cancelled") or cfile.exists() or cfile.is_symlink():
+        if status not in ("done", "cancelled") or control_present(
+            cfile, "the task control file cannot be read"
+        ):
             raise
         current = {}
     # Drop the migration marker so it never gets persisted.

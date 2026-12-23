@@ -848,7 +848,7 @@ async def monitor_process(
                     ),
                     previous_phase=actual_phase,  # Enable status event emission
                 )
-            if _notif_user_id:
+            if _notif_user_id and written:  # a refused completion is no success
                 try:
                     from .notification_service import notification_service
 

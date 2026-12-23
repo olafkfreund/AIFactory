@@ -183,6 +183,15 @@ def _exit_lifecycle(task_id: str, spec_dir: Path | None) -> tuple[str, str | Non
     return "done", None
 
 
+def _control_or_none(spec_dir: Path) -> dict[str, Any] | None:
+    """The pause state, or None (logged) when it cannot be read."""
+    try:
+        return task_control.read_control(spec_dir)
+    except task_control.ControlUnreadableError as e:
+        _log.error("[AgentService] Plan status not updated: %s", e.detail)
+        return None
+
+
 class AgentService(
     KubejobMixin,
     CredentialMixin,
@@ -526,6 +535,21 @@ class AgentService(
         logger.info(
             f"[AgentService._update_plan_status] plan_file exists: {plan_file.exists()}"
         )
+        # Read before either branch below: an unreadable pause state gets no
+        # write and no announcement, plan or no plan.
+        spec_dir = plan_file.parent
+        control = _control_or_none(spec_dir)
+        if control is None or (
+            status not in _TERMINAL_PLAN_STATUSES and not plan_file.exists()
+        ):
+            if control is not None:
+                logger.warning(
+                    "[AgentService._update_plan_status] plan_file does not exist, "
+                    "returning early (status=%s is not terminal)",
+                    sanitize_log(status),
+                )
+            return control is not None
+
         if not plan_file.exists():
             # A TERMINAL status must not depend on an artifact the failure
             # prevented (#1430). Task status lives in the plan file, so a build
@@ -543,13 +567,6 @@ class AgentService(
             # never a licence to replace it" -- is about a plan that exists and
             # would be lost. There is nothing to lose when none was ever
             # written, and the alternative is a task that is permanently a lie.
-            if status not in _TERMINAL_PLAN_STATUSES:
-                logger.warning(
-                    "[AgentService._update_plan_status] plan_file does not exist, "
-                    "returning early (status=%s is not terminal)",
-                    sanitize_log(status),
-                )
-                return True
             logger.warning(
                 "[AgentService._update_plan_status] plan_file does not exist; "
                 "recording terminal status=%s so the task does not stay running",
@@ -589,10 +606,6 @@ class AgentService(
         phase_enum = phase_enum_map.get(status)
 
         try:
-            # Read before the plan is parsed, so a damaged record is refused
-            # here and no fallback status is announced for it.
-            spec_dir = plan_file.parent
-            control = task_control.read_control(spec_dir)
             plan = json.loads(plan_file.read_text())
 
             # Don't overwrite if user explicitly marked task as done via kanban.

@@ -49,6 +49,7 @@ from server.services import (  # noqa: E402
     delegation_runner,
     gh,
     merger,
+    notification_service,
     question_guards,
     question_pause,
     task_control,
@@ -740,6 +741,8 @@ def test_unsearchable_spec_dir_refuses(tmp_path: Path, name: str) -> None:
     try:
         for call in (task_control.read_control, question_guards.require_recover_clear):
             _refused(partial(call, spec_dir), CONTROL_DETAIL)
+        finish = partial(task_control.write_control, spec_dir, status="done")
+        _refused(finish, CONTROL_DETAIL)
     finally:
         spec_dir.chmod(0o700)
 
@@ -829,8 +832,11 @@ def test_monitor_does_not_announce_a_refused_status(
     if review:
         (spec_dir / "review_state.json").write_text('{"approved": false}')
     service = _service()
-    emit = AsyncMock()
+    emit, notify, release = AsyncMock(), AsyncMock(), MagicMock()
     monkeypatch.setattr(service, "_emit_progress", emit)
+    monkeypatch.setattr(service, "_release_task_credential", release)
+    monkeypatch.setattr(notification_service.notification_service, "notify", notify)
+    service._task_user_ids[TASK] = "u"
     service.running_tasks[TASK] = cast(Any, exit_type())
 
     asyncio.run(
@@ -840,6 +846,8 @@ def test_monitor_does_not_announce_a_refused_status(
     announced = {c.args[0].phase.value for c in emit.await_args_list}
     assert not announced & {"completed", "failed", "plan_review"}, announced
     assert TASK not in service.running_tasks
+    release.assert_called_once_with(TASK)
+    assert "task_complete" not in [c.kwargs["type"] for c in notify.await_args_list]
 
 
 def _delegated(tmp_path: Path, spec_id: str = SPEC) -> Path:
@@ -895,28 +903,94 @@ def test_delegation_refuses_before_announcing_planning(
     emit.assert_not_awaited()
 
 
+@pytest.mark.parametrize("delegate", [False, True])
+@pytest.mark.parametrize("queued_before", [False, True])
 @pytest.mark.parametrize("damaged", [True, False])
-def test_auto_fix_on_a_damaged_spec_answers_409(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, damaged: bool
+def test_auto_fix_refusal_leaves_the_queue_as_it_was(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    damaged: bool,
+    queued_before: bool,
+    delegate: bool,
 ) -> None:
     prefix = auto_fix_service._issue_prefix_for("github")
-    spec_dir = _spec(tmp_path).rename(
-        tmp_path / "repo" / ".aifactory" / "specs" / f"002-{prefix}1-x"
-    )
-    if damaged:
+    made = _delegated(tmp_path) if delegate else _spec(tmp_path)
+    spec_dir = made.rename(made.parent / f"002-{prefix}1-x")
+    if damaged:  # else the damage appears only at dispatch, after the pre-check
         _control(spec_dir, "bad_json")
-    start = _late()
-    service = _dispatch_service(start)
-    queued = MagicMock()
+    old = {"issueNumber": 1, "repo": "", "status": "failed", "specId": "old"}
+    other = {"issueNumber": 2, "repo": "", "status": "building", "specId": "b"}
+    before = [old, other] if queued_before else [other]
+    queue = list(before)
+    service = _dispatch_service(_late())
     monkeypatch.setattr(agent_service, "get_agent_service", lambda: service)
-    monkeypatch.setattr(auto_fix_service, "_upsert_queue_item", queued)
+    monkeypatch.setattr(auto_fix_service, "_provider_for", lambda _p: MagicMock())
+    monkeypatch.setattr(auto_fix_service, "get_queue", lambda _p: list(queue))
+    monkeypatch.setattr(
+        auto_fix_service,
+        "_set_queue",
+        lambda _p, items: queue.__setitem__(slice(None), items),
+    )
     monkeypatch.setattr(
         "server.project_registry.load_projects",
         lambda: {"p": {"path": str(tmp_path / "repo")}},
     )
+    _quiet(monkeypatch)
     client = _client(tmp_path, monkeypatch, auto_fix)
 
     response = client.post("/api/projects/p/auto-fix/1/start")
 
     assert response.status_code == 409, response.text
-    assert queued.called is not damaged
+    assert queue == before
+
+
+# -- diff review round 2 -------------------------------------------------------
+@pytest.mark.parametrize("status", ["human_review", "failed", "completed"])
+@pytest.mark.parametrize(
+    ("name", "kind"),
+    [("task_control.json", "bad_json"), ("implementation_plan.json", "dangling")],
+)
+def test_missing_plan_with_unreadable_state_writes_nothing(
+    tmp_path: Path, name: str, kind: str, status: str
+) -> None:
+    spec_dir = _spec(tmp_path)
+    _damage(spec_dir, name, kind)
+    before = sorted(spec_dir.iterdir())
+
+    written = asyncio.run(
+        _service()._update_plan_status(tmp_path / "repo", SPEC, status, TASK)
+    )
+
+    assert written is False
+    assert sorted(spec_dir.iterdir()) == before
+
+
+@pytest.mark.parametrize(
+    ("main", "tree", "code"),
+    [
+        ("[]", '{"phases": []}', 409),
+        ("null", '{"phases": []}', 409),
+        ('{"phases": []}', "[]", 200),
+        ('{"phases": []}', "null", 200),
+    ],
+)
+def test_board_move_with_a_non_object_plan(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, main: str, tree: str, code: int
+) -> None:
+    spec_dir = _spec(tmp_path)
+    plan = spec_dir / "implementation_plan.json"
+    plan.write_text(main)
+    task_control.control_file_path(spec_dir).write_text('{"status": "queued"}')
+    worktree = (
+        tmp_path / "repo/.aifactory/worktrees/tasks" / SPEC / ".aifactory/specs" / SPEC
+    )
+    worktree.mkdir(parents=True)
+    (worktree / "implementation_plan.json").write_text(tree)
+    _quiet(monkeypatch)
+    client = _client(tmp_path, monkeypatch, tasks)
+
+    response = client.patch(f"{URL}/status", json={"status": "done"})
+
+    assert response.status_code == code, response.text
+    if code == 409:
+        assert plan.read_text() == main

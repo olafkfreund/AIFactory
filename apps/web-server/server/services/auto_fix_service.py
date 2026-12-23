@@ -29,6 +29,7 @@ import contextlib
 import json
 import logging
 import sys
+from collections.abc import Iterator
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -141,6 +142,26 @@ def _upsert_queue_item(project_id: str, item: dict[str, Any]) -> None:
     if not found:
         queue.append(item)
     _set_queue(project_id, queue)
+
+
+@contextlib.contextmanager
+def _queued(project_id: str, item: dict[str, Any]) -> Iterator[None]:
+    """Record ``item``; take that back if the pause state refuses admission."""
+    key = (item["issueNumber"], item.get("repo", ""))
+
+    def same(q: dict[str, Any]) -> bool:
+        return (q["issueNumber"], q.get("repo", "")) == key
+
+    previous = next((q for q in get_queue(project_id) if same(q)), None)
+    _upsert_queue_item(project_id, item)
+    try:
+        yield
+    except task_control.ControlUnreadableError:
+        if previous is None:
+            _set_queue(project_id, [q for q in get_queue(project_id) if not same(q)])
+        else:
+            _upsert_queue_item(project_id, previous)
+        raise
 
 
 def _existing_issue_numbers(project_path: Path) -> set[int]:
@@ -525,62 +546,61 @@ async def start_auto_fix(project_id: str, issue_number: int) -> dict[str, Any]:
         "createdAt": now_iso,
         "updatedAt": now_iso,
     }
-    _upsert_queue_item(project_id, queue_item)
-
     task_id = f"{project_id}:{spec_id}"
     agent_service = get_agent_service()
 
-    if delegate:
-        # Delegation flow (#94, #144): hand off to the shared runner so
-        # the wizard's task-start path (routes/execution.py) and Auto-Fix
-        # take the exact same code path. The runner awaits the planner
-        # subprocess (fix for gap #3 from #144) before reading the plan
-        # and posting the enrichment comment.
-        from .delegation_runner import run_delegation
+    with _queued(project_id, queue_item):
+        if delegate:
+            # Delegation flow (#94, #144): hand off to the shared runner so
+            # the wizard's task-start path (routes/execution.py) and Auto-Fix
+            # take the exact same code path. The runner awaits the planner
+            # subprocess (fix for gap #3 from #144) before reading the plan
+            # and posting the enrichment comment.
+            from .delegation_runner import run_delegation
 
-        provider = _provider_for(project_id)
-        result = await run_delegation(
-            project_id=project_id,
-            project_path=project_path,
-            spec_id=spec_id,
-            issue_number=issue_number,
-            provider=provider,
-        )
+            provider = _provider_for(project_id)
+            result = await run_delegation(
+                project_id=project_id,
+                project_path=project_path,
+                spec_id=spec_id,
+                issue_number=issue_number,
+                provider=provider,
+            )
 
-        # Mirror the delegation outcome onto the queue so the tracker has
-        # a delegatedAt timestamp to start its 24h decline clock.
-        _upsert_queue_item(
-            project_id,
-            {
-                **queue_item,
+            # Mirror the delegation outcome onto the queue so the tracker has
+            # a delegatedAt timestamp to start its 24h decline clock.
+            _upsert_queue_item(
+                project_id,
+                {
+                    **queue_item,
+                    "status": "delegated",
+                    "delegatedAt": result["delegatedAt"],
+                    "updatedAt": result["delegatedAt"],
+                },
+            )
+            return {
+                "specId": spec_id,
+                "taskId": task_id,
                 "status": "delegated",
-                "delegatedAt": result["delegatedAt"],
-                "updatedAt": result["delegatedAt"],
-            },
-        )
-        return {
-            "specId": spec_id,
-            "taskId": task_id,
-            "status": "delegated",
-        }
+            }
 
-    # ----------------------------------------------------------------------
-    # Default flow: AIFactory runs the full pipeline.
-    # ----------------------------------------------------------------------
-    try:
-        await agent_service.start_task_execution(
-            task_id=task_id,
-            project_path=project_path,
-            spec_id=spec_id,
-            auto_continue=True,
-            # Only a spec this call created is forced; a reused one may carry a
-            # review gate that run.py's pre-flight must honour (#1925).
-            force=created,
-        )
-    except ValueError as e:
-        # Already running — that's fine
-        if "already running" not in str(e):
-            raise
+        # ----------------------------------------------------------------------
+        # Default flow: AIFactory runs the full pipeline.
+        # ----------------------------------------------------------------------
+        try:
+            await agent_service.start_task_execution(
+                task_id=task_id,
+                project_path=project_path,
+                spec_id=spec_id,
+                auto_continue=True,
+                # Only a spec this call created is forced; a reused one may carry a
+                # review gate that run.py's pre-flight must honour (#1925).
+                force=created,
+            )
+        except ValueError as e:
+            # Already running — that's fine
+            if "already running" not in str(e):
+                raise
 
     await broadcast_event(
         "auto_fix:started",
