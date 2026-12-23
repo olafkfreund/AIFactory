@@ -20,7 +20,7 @@ from unittest.mock import MagicMock
 import pytest
 
 # First of all: the product modules below fix their paths under the home folder.
-sys.path.append(str(Path(__file__).parent.parent))
+sys.path.append(str(Path(__file__).parent.parent / "scripts"))
 import temp_home  # noqa: E402, F401
 
 # =============================================================================

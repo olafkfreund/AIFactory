@@ -1,6 +1,5 @@
 """The web-server tests never use the real home folder (#2388)."""
 
-import os
 import sys
 from pathlib import Path
 
@@ -20,7 +19,8 @@ def test_server_paths_are_under_the_temporary_home():
     from server.database import engine
 
     assert paths.AI_FACTORY_DIR.is_relative_to(Path.home())
-    if not os.environ.get("DATABASE_URL"):  # the CI Postgres jobs set their own
+    # The CI Postgres jobs set their own.
+    if not engine.DATABASE_URL.startswith("postgres"):
         assert str(Path.home()) in engine.DATABASE_URL
 
 

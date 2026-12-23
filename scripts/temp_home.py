@@ -31,18 +31,22 @@ for _name in (
     "CLAUDE_CONFIG_DIR",
     "CODEX_HOME",
     "GH_CONFIG_DIR",
+    "DEBUG_LOG_FILE",
 ):
     os.environ.pop(_name, None)
 
-# Any setting of ours that points into the real home, a SQLite URL included.
+# Any setting of ours that points into the real home.
 for _name, _value in list(os.environ.items()):
     if REAL_HOME in _value and (
         _name.startswith(("AIFACTORY_", "APP_", "FACTORY_", "GRAPHITI_"))
-        or _name in ("DATABASE_URL", "PROJECT_WORKSPACE_ROOT")
+        or _name == "PROJECT_WORKSPACE_ROOT"
     ):
         del os.environ[_name]
 
-# Empty, not removed: a `.env` file in the working folder would fill them again.
+# Empty, not removed: a `.env` file would fill them again. Empty means the default
+# under the home folder. Only the Postgres URL of the CI jobs is kept.
+if not os.environ.get("DATABASE_URL", "").startswith("postgres"):
+    os.environ["DATABASE_URL"] = ""
 os.environ["APP_PROJECTS_DATA_DIR"] = ""
 os.environ["APP_DATABASE_URL"] = ""
 

@@ -178,7 +178,26 @@ Revert the commit. Test code only; no data or deployment is touched.
   run alone failed at setup unless another file had added the path first. The
   isolation test must be able to run alone.
 
+- Step 2: the helper is `scripts/temp_home.py`, not a file at the repo root. The
+  root is outside every lint scope, and `test_ruff_scope_covers_the_tree.py`
+  refuses a Python file there.
+- Step 2: `DATABASE_URL` is kept only when it is a Postgres URL and is set to an
+  empty string otherwise. A `.env` file in `apps/backend`, or a relative SQLite
+  path, still led to a real database (Codex diff review). `DEBUG_LOG_FILE` is
+  removed too.
+- Step 2: `DOCKER_CONFIG` is set by a session fixture in `tests/docker/`, not when
+  its conftest is imported, so other tests do not get it.
+- `apps/backend/runners/github/test_gh_client.py` (not in `files:`): its timeout
+  test needed a logged-in `gh`, which it found in the real home. It now uses a
+  slow stand-in.
+
 ## Evidence
+
+- 1: `HOME=$(mktemp -d) pytest tests/rmux/test_wrapper.py` → all passed
+- 2: `pytest tests/test_temp_home.py`, `pytest apps/web-server/tests/test_temp_home_web.py`, `pytest apps/backend/core/test_temp_home_backend.py` → all passed, each alone
+- O1: `the test commands of the plan, each with a stand-in home` → files and checksums unchanged in all seven runs
+- O2: `pytest tests/test_plan_review_gate_snapshot.py` with solo mode on in the stand-in home → 18 passed
+- O3: `the three isolation tests with the conftest imports removed` → 3 failed
 
 ## Review triage
 
@@ -189,3 +208,10 @@ Revert the commit. Test code only; no data or deployment is touched.
 - codex-plan r1 F4 every test gets the real Docker configuration, and APP_SKILLS_PATH is missed => fixed (plan/2026-12-23-2388-tests-temp-home.md)
 - codex-plan r1 F5 a forked child could remove the folder => fixed (plan/2026-12-23-2388-tests-temp-home.md)
 - codex-plan r1 F6 the solo mode check runs after a test that can change its input => fixed (plan/2026-12-23-2388-tests-temp-home.md)
+- codex-diff r1: 6 findings
+- codex-diff r1 F1 [blocker] a .env file in apps/backend restores the real database => fixed (scripts/temp_home.py)
+- codex-diff r1 F2 [blocker] a relative SQLite path is not recognised => fixed (scripts/temp_home.py)
+- codex-diff r1 F3 every test gets the real Docker configuration => fixed (tests/docker/conftest.py)
+- codex-diff r1 F4 the Docker conftest can hide a missing import in tests/conftest.py => fixed (tests/docker/conftest.py)
+- codex-diff r1 F5 DEBUG_LOG_FILE still leads to the real home => fixed (scripts/temp_home.py)
+- codex-diff r1 F6 the child-process checks do not run on Windows => fixed (tests/test_temp_home.py)
