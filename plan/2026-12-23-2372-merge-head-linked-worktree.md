@@ -55,6 +55,10 @@ person meant the merge in the project checkout. The route tries both places.
 It does not check for a pause or a running agent, and it did not before. This
 is what the route already says it does, so this issue adds no guard.
 
+A project folder without its own `.git`, inside a larger checkout, now finds and
+aborts the merge open in that checkout. `resolve-conflicts` already looks and
+merges there, so abort now matches it.
+
 The web app can hardly show the abort button today. It renders only while
 `mergeStep` is not `idle` and there is an error. `unifiedMerge` sets the error
 and returns to `idle` in the same update. So O2 and O3 are reached through the
@@ -85,7 +89,7 @@ clearer message is lost until #2373 lands. It is not fixed here.
 ## Steps
 
 1. `apps/web-server/server/routes/worktree_merge.py` and the new test file:
-   - Line 338-340 (preview): set `merge_in_progress` from
+   - Lines 338-341 (preview): set `merge_in_progress` from
      `_git_path(project_path, "MERGE_HEAD").exists()`.
    - Lines 2072-2073 (abort, task worktree): the condition becomes
      `(worktree_path / ".git").exists() and _git_path(worktree_path, "MERGE_HEAD").exists()`.
