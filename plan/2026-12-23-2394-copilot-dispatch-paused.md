@@ -180,7 +180,8 @@ Revert the commit. No data changes.
 
 ## Deviations
 
-None yet.
+- Tests: the guard file has 19 tests (15 fail on the old code), not 18 and 14. The
+  test for an unreadable question was added after the plan review.
 
 ## Evidence
 
@@ -200,3 +201,5 @@ None yet.
 - agy-plan r1: 2 findings
 - agy-plan r1 F1 [blocker] a second question on a resumed task strands it => fixed (7e186ba6)
 - agy-plan r1 F2 an unreadable question file answers 404 instead of keeping the pause => fixed (7e186ba6)
+- agy-diff r1: 1 finding
+- agy-diff r1 F1 the plan's test counts are one short => fixed (plan/2026-12-23-2394-copilot-dispatch-paused.md)

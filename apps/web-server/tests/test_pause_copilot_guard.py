@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from contextlib import nullcontext
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, Mock
@@ -78,7 +79,9 @@ def test_route_dispatches_an_unpaused_task(tmp_path, monkeypatch):
     dispatch.assert_called_once()
 
 
-async def _run(tmp_path, monkeypatch, planner):
+async def _run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, planner: Callable[[], object]
+) -> tuple[int, Mock, MagicMock]:
     """Run delegation with ``planner()`` as the planning run."""
     spawned = Mock()
 
