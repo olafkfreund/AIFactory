@@ -161,7 +161,7 @@ qualified id again.
 
 ## Deviations
 
-None yet.
+- Step 1: `_finish_own_merge` has no `task_id` argument; nothing used it.
 
 ## Evidence
 

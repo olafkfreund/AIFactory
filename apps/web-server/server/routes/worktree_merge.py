@@ -705,13 +705,12 @@ def _untouched_conflict(repo: Path, pins: list[str], path: str) -> bool:
     return _git_bytes(repo, *pins, "hash-object", "--", path).strip() == stages[b"2"]
 
 
-async def _finish_own_merge(  # noqa: PLR0913 - one request's merge
+async def _finish_own_merge(
     spec_dir: Path,
     project_path: Path,
     pins: list[str],
     token: str,
     worktree_branch: str,
-    task_id: str,
 ) -> dict:
     """Resolve the conflicted files of the merge marked *token*, then commit it."""
     logger = logging.getLogger(__name__)
@@ -1191,9 +1190,7 @@ async def resolve_worktree_conflicts(
             },
         }
 
-    return await _finish_own_merge(
-        spec_dir, project_path, pins, token, worktree_branch, task_id
-    )
+    return await _finish_own_merge(spec_dir, project_path, pins, token, worktree_branch)
 
 
 # -- resolve-uncommitted (#2374) ---------------------------------------------
@@ -1791,7 +1788,7 @@ async def resolve_git_merge_conflicts(
         sanitize_log(branch),
         sanitize_log(task_id),
     )
-    return await _finish_own_merge(spec_dir, project_path, pins, token, branch, task_id)
+    return await _finish_own_merge(spec_dir, project_path, pins, token, branch)
 
 
 def _clean_conflict_markers(content: str) -> str:
