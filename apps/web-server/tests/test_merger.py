@@ -23,7 +23,6 @@ import pytest  # noqa: E402
 from server.services import merger as mg  # noqa: E402
 from server.services.pr_endgame import CmdResult  # noqa: E402
 from server.services.task_control import (  # noqa: E402
-    ControlUnreadableError,
     read_control,
     write_control,
 )

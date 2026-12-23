@@ -29,7 +29,7 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 from factory_common.logsafe import sanitize_log
 
@@ -135,7 +135,7 @@ def push_with_lfs(
 
     def run(argv: list[str], timeout: int) -> tuple[int, str, str]:
         r = (
-            runner(argv, cwd, timeout)
+            cast(Callable[..., CmdResult], runner)(argv, cwd, timeout)
             if getattr(runner, "func", runner) is _default_runner
             else runner(argv, cwd)
         )

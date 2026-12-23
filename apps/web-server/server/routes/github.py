@@ -2451,7 +2451,7 @@ def _is_task_branch(root: FilePath, spec_dir: FilePath, branch: str) -> bool:
     return not recorded and branch.rsplit("/", 1)[-1] == spec_dir.name
 
 
-def _same_repo(a: dict, b: dict) -> bool:
+def _same_repo(a: dict[str, Any], b: dict[str, Any]) -> bool:
     if repo := _bound_github_repo(a):
         return repo == _bound_github_repo(b)
     sa, sb = a.get("settings") or {}, b.get("settings") or {}
@@ -2487,7 +2487,7 @@ async def _pr_head_branch(
                 _github_repo_identity(f"{owner.get('login')}/{source.get('name')}"),
                 _github_repo_identity(str(data.get("url", "")).split("/pull/")[0]),
             } - {""}
-    except Exception as exc:  # noqa: BLE001 - unknown owner: the merge is refused
+    except Exception as exc:  # unknown owner: the merge is refused
         logger.warning("merge pr: head lookup failed", exc_info=True)
         raise HTTPException(
             409, "cannot check for a paused task: pull request lookup failed"
@@ -2535,20 +2535,21 @@ async def merge_pr(
             merge_method = request.mergeMethod if request else "squash"
             read = provider.fetch_pr
 
-            async def read_then_check(number: int):
+            async def read_then_check(number: int) -> Any:
                 pr = await read(number)
                 check()
                 return pr
 
             provider.fetch_pr = read_then_check
             success = await provider.merge_pr(prNumber, merge_method=merge_method)
-            if success:
-                return {"success": True}
-            else:
-                return JSONResponse(
+            return (
+                {"success": True}
+                if success
+                else JSONResponse(
                     status_code=500,
                     content={"success": False, "error": "Failed to merge PR"},
                 )
+            )
         except HTTPException:
             raise
         except Exception as e:
