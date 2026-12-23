@@ -2400,30 +2400,48 @@ async def approve_pr(
     return result
 
 
-def _require_branch_unpaused(
+def _branch_tasks(
     project_id: str, path: FilePath, branch: str, repos: set[str]
-) -> None:
-    """409 when *branch* belongs to a paused task on this repository (#2385)."""
+) -> list[FilePath]:
+    """The spec folders that own *branch* on this repository (#2385).
+
+    409 when a folder of this repository cannot be searched.
+    """
     projects = load_projects()
     mine = {**projects.get(project_id, {}), "path": str(path)}
+    owners: list[FilePath] = []
     for pid, project in {**projects, project_id: mine}.items():
         if project.get("org_id") != mine.get("org_id"):
             continue
         root = FilePath(project["path"])
-        for spec_dir in (root / ".aifactory" / "specs").glob("*"):
-            try:
-                require_unpaused(spec_dir)
-                continue
-            except HTTPException as exc:
-                held = exc
-            if not _is_task_branch(root, spec_dir, branch):
-                continue
-            if (
-                pid == project_id
-                or _same_repo(project, mine)
-                or _bound_github_repo(project) in repos
-            ):
-                raise held
+        unreadable = False
+        found: list[FilePath] = []
+        try:
+            specs = list((root / ".aifactory" / "specs").iterdir())
+        except FileNotFoundError:
+            continue
+        except OSError:
+            specs, unreadable = [], True
+        try:
+            found = [d for d in specs if _is_task_branch(root, d, branch)]
+        except OSError:
+            unreadable = True
+        if (found or unreadable) and (
+            pid == project_id
+            or _same_repo(project, mine)
+            or _bound_github_repo(project) in repos
+        ):
+            if unreadable:
+                raise HTTPException(
+                    409, "cannot check for a paused task: its folder cannot be read"
+                )
+            owners += found
+    return owners
+
+
+def _require_all_unpaused(owners: list[FilePath]) -> None:
+    for spec_dir in owners:
+        require_unpaused(spec_dir)
 
 
 def _is_task_branch(root: FilePath, spec_dir: FilePath, branch: str) -> bool:
@@ -2433,20 +2451,21 @@ def _is_task_branch(root: FilePath, spec_dir: FilePath, branch: str) -> bool:
     except (OSError, ValueError):
         meta = {}
     meta = meta if isinstance(meta, dict) else {}
-    recorded = {recorded_branch(root, spec_dir.name), meta.get("source_branch")}
-    recorded.discard(None)
+    source = meta.get("source_branch")
+    recorded = {
+        b
+        for b in (recorded_branch(root, spec_dir.name), source)
+        if b and isinstance(b, str)
+    }
     if branch in recorded:
         return True
     checkout = task_repo_dir(root, spec_dir.name)
-    bases = {
-        "",
-        "HEAD",
-        "main",
-        "master",
-        meta.get("base_branch"),
-        current_branch(root),
-    }
-    if checkout and branch not in bases and current_branch(checkout) == branch:
+    if (
+        checkout
+        and branch not in ("", "HEAD", "main", "master")
+        and branch != meta.get("base_branch")
+        and current_branch(checkout) == branch != current_branch(root)
+    ):
         return True
     return not recorded and branch.rsplit("/", 1)[-1] == spec_dir.name
 
@@ -2461,13 +2480,15 @@ def _same_repo(a: dict[str, Any], b: dict[str, Any]) -> bool:
 
 async def _pr_head_branch(
     project_id: str, path: FilePath, number: int
-) -> tuple[str, set[str]]:
-    """The head branch, and the GitHub repositories the pull request names."""
+) -> tuple[str, set[str], Any]:
+    """The head branch, the GitHub repositories the pull request names, and the
+    provider that read it (``None`` for ``gh``)."""
     repos: set[str] = set()
+    provider = None
     try:
         if _use_provider_api(project_id):
-            pr = await _get_project_provider(project_id).fetch_pr(number)
-            head = pr.source_branch
+            provider = _get_project_provider(project_id)
+            head = (await provider.fetch_pr(number)).source_branch
         else:
             seen = run_gh_command(
                 [
@@ -2496,7 +2517,7 @@ async def _pr_head_branch(
         raise HTTPException(
             409, "cannot check for a paused task: pull request lookup failed"
         )
-    return head, repos
+    return head, repos, provider
 
 
 @project_router.post(
@@ -2525,13 +2546,15 @@ async def merge_pr(
         error = f"Invalid merge method: {method}. Must be one of: merge, squash, rebase"
         return JSONResponse(status_code=400, content={"success": False, "error": error})
 
-    head, repos = await _pr_head_branch(projectId, project_path, prNumber)
-    check = partial(_require_branch_unpaused, projectId, project_path, head, repos)
+    head, repos, provider = await _pr_head_branch(projectId, project_path, prNumber)
+    owners = await asyncio.to_thread(
+        _branch_tasks, projectId, project_path, head, repos
+    )
+    check = partial(_require_all_unpaused, owners)
     check()
 
-    if _use_provider_api(projectId):
+    if provider is not None:
         try:
-            provider = _get_project_provider(projectId)
             merge_method = request.mergeMethod if request else "squash"
             read = provider.fetch_pr
 

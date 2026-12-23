@@ -363,8 +363,10 @@ def test_fix_push_held_by_a_pause(tmp_path, monkeypatch, state, lifted):
 
     monkeypatch.setattr(pe.asyncio, "sleep", sleep)
 
-    def review():
-        return pe.ReviewState("approved" if "push" in order else "changes_requested")
+    verdicts = iter(["changes_requested"])
+
+    def review():  # a fresh review approves the unfixed head during the pause
+        return pe.ReviewState(next(verdicts, "approved"))
 
     fixer = AsyncMock(side_effect=lambda *_a, **_k: _damage(spec, state))
     with patch("qa.correction.apply_correction", new=fixer):
@@ -440,7 +442,13 @@ def test_create_pr_late_pause(repo, tmp_path, monkeypatch, when, pushed, state):
     if when == "push_credentials":
         _on_env(monkeypatch, pr_route, lambda: _damage(spec, state))
     if when == "lfs_upload":
-        monkeypatch.setattr(pr_route, "lfs_upload", lambda *_a: _damage(spec, state))
+
+        def upload(run, _ref):
+            run(["git", "version"], 5)
+            _damage(spec, state)
+            run(["git", "lfs", "push"], 5)
+
+        monkeypatch.setattr(pr_route, "lfs_upload", upload)
     if when == "create_credentials":
 
         def late():
@@ -464,6 +472,7 @@ def test_create_pr_late_pause(repo, tmp_path, monkeypatch, when, pushed, state):
     assert response.status_code == 409, response.json()
     assert not _gh(calls, "create")
     assert not posts
+    assert ["git", "lfs", "push"] not in calls
     remote = _git(repo, "ls-remote", "origin", f"refs/heads/{BRANCH}")
     assert bool(remote) is pushed
 
@@ -677,6 +686,8 @@ def test_merge_by_number_repository_identity(  # noqa: PLR0913 - parametrized
         ("source_branch", "custom/fix", 409),
         ("source_branch", f"release/{SPEC}", 200),
         ("build_clone", "custom/fix", 409),
+        ("empty", BRANCH, 409),
+        ("not_a_name", BRANCH, 409),
         ("none", f"release/{SPEC}", 409),
     ],
 )
@@ -691,6 +702,12 @@ def test_merge_by_number_branch_evidence(repo, monkeypatch, evidence, head, stat
         (spec / ".task_branch").write_text("custom/fix\n")
     if evidence == "source_branch":
         (spec / "task_metadata.json").write_text('{"source_branch": "custom/fix"}')
+    if evidence == "empty":
+        (spec / "task_metadata.json").write_text('{"source_branch": ""}')
+    if evidence == "not_a_name":
+        (spec / "task_metadata.json").write_text(
+            '{"source_branch": {}, "base_branch": []}'
+        )
     if evidence == "build_clone":
         clone = repo / ".aifactory/worktrees/builds" / SPEC
         _git(repo, "clone", "-q", str(repo), str(clone))
@@ -699,6 +716,62 @@ def test_merge_by_number_branch_evidence(repo, monkeypatch, evidence, head, stat
     _fake_gh(monkeypatch, head=head)
     response = _merge(monkeypatch, {"p": _entry(repo)})
     assert response.status_code == status, response.json()
+
+
+def test_merge_by_number_pause_during_the_branch_search(repo, monkeypatch):
+    spec = _task(repo)
+    monkeypatch.setattr(github, "_use_provider_api", lambda _p: False)
+    calls = _fake_gh(monkeypatch)
+    real = github._is_task_branch
+
+    def search(root, spec_dir, branch):
+        found = real(root, spec_dir, branch)
+        _pause(spec, "needs_input")  # after this task was looked at
+        return found
+
+    monkeypatch.setattr(github, "_is_task_branch", search)
+    other = repo / ".aifactory/specs/002-other"
+    other.mkdir()
+    _pause(other, "needs_input")
+    assert _merge(monkeypatch, {"p": _entry(repo)}).status_code == 409
+    assert not _gh(calls, "merge")
+
+
+def test_merge_by_number_pause_while_a_provider_is_built(repo, monkeypatch):
+    spec = _task(repo)
+    methods = _provider(monkeypatch, "gitlab")
+    build = github._get_project_provider
+    built: list[int] = []
+
+    def construct(*a, **k):
+        if built:
+            _pause(spec, "needs_input")
+        built.append(1)
+        return build(*a, **k)
+
+    monkeypatch.setattr(github, "_get_project_provider", construct)
+    _merge(monkeypatch, {"p": _entry(repo)})
+    assert not (methods and (spec / "task_control.json").exists())
+    assert built == [1]
+
+
+@pytest.mark.parametrize(
+    ("where", "status"), [("mine", 409), ("same_repo", 409), ("unrelated", 200)]
+)
+def test_merge_by_number_unreadable_spec_folder(
+    repo, tmp_path, monkeypatch, where, status
+):
+    root = repo if where == "mine" else tmp_path / "other"
+    (root / ".aifactory").mkdir(parents=True, exist_ok=True)
+    (root / ".aifactory/specs").symlink_to("specs")  # a loop: listing it fails
+    theirs = GITHUB if where == "same_repo" else {**GITHUB, "gitRepo": "o/else"}
+    projects = {"p": _entry(repo, settings=GITHUB)}
+    if where != "mine":
+        projects["q"] = _entry(root, settings=theirs)
+    monkeypatch.setattr(github, "_use_provider_api", lambda _p: False)
+    calls = _fake_gh(monkeypatch)
+    assert _merge(monkeypatch, projects).status_code == status
+    assert bool(_gh(calls, "merge")) is (status == 200)
 
 
 def test_merge_by_number_invalid_method(repo, monkeypatch):

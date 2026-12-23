@@ -71,6 +71,7 @@ def _upload_and_push(
     with project_github_env(worktree_path, child_env()) as env:
 
         def run(argv: list[str], timeout: int) -> tuple[int, str, str]:
+            check()  # the upload publishes too, after a few probes
             p = subprocess.run(  # noqa: S603, PLW1510
                 argv,
                 cwd=worktree_path,
@@ -81,7 +82,6 @@ def _upload_and_push(
             )
             return p.returncode, p.stdout, p.stderr
 
-        check()
         err = lfs_upload(run, branch)
         if err:
             return client_error(logger, "Failed to push LFS objects", err)

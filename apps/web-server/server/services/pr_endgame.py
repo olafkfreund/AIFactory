@@ -1766,6 +1766,7 @@ async def watch_and_finish(  # noqa: PLR0911, PLR0915 - merge-gate human-stop (#
     conflict_cycles = 0
     gate_held = False
     paused = False
+    held: ReviewState | None = None  # its fix is committed but not pushed yet
     publish = runner if spec_dir is None else pause_checked(spec_dir, runner)
     polls = max(1, (max_minutes * 60) // max(1, poll_interval))
     # #1766: a slow gate or GitHub must not stretch the stop past max_minutes.
@@ -1779,7 +1780,9 @@ async def watch_and_finish(  # noqa: PLR0911, PLR0915 - merge-gate human-stop (#
             paused = True
             continue
         paused = False
-        if review_fn is not None:
+        if held is not None:
+            rs = held  # push first: a newer verdict does not cover that fix
+        elif review_fn is not None:
             rs = await asyncio.to_thread(review_fn)
         else:
             rs = await asyncio.to_thread(
@@ -1804,8 +1807,10 @@ async def watch_and_finish(  # noqa: PLR0911, PLR0915 - merge-gate human-stop (#
                     ok = await asyncio.to_thread(fix_fn, rs.findings)
                 except HTTPException:
                     fix_cycles -= 1  # a pause does not use up a cycle
+                    held = rs
                     paused = True
                     continue
+                held = None
                 if not ok:
                     return {
                         "pr": pr,

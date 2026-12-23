@@ -177,7 +177,15 @@ Revert the commit. No data, schema or setting changes.
 
 ## Deviations
 
-None yet.
+After the Codex diff review:
+
+- Step 3: the branch's tasks are looked up once, off the loop; the check before
+  the merge only reads their pause state. A task folder that cannot be listed
+  answers 409 on repositories in scope. The provider that read the pull request
+  also merges it.
+- Step 1: a review fix held by a pause is pushed before any newer verdict is
+  read; the watcher keeps it, not only the callback.
+- Step 2: every command of the LFS upload is checked, not only its start.
 
 ## Evidence
 
@@ -185,7 +193,7 @@ Temporary HOME, `--asyncio-mode=auto`. Red runs: the new test file on
 `origin/dev` with a 20 s limit per test (two cases otherwise wait out the real
 merge deadline): 52 failed, 15 passed or skipped.
 
-- 1: `pytest apps/web-server/tests/test_pause_publish_guard.py` → 66 passed, 1 skipped
+- 1: `pytest apps/web-server/tests/test_pause_publish_guard.py` → 73 passed, 1 skipped
 - 1: `pytest test_pr_endgame*.py test_task_branch.py test_qa_gate.py` → 262 passed
 - 1: `pytest test_merger.py test_unreadable_control.py test_merge_paused_guard.py test_pr_paused_guard.py` → 291 passed
 - 1 red: `pytest apps/web-server/tests/test_pause_publish_guard.py -k "endgame or adopted or fix_push or merger or paused_end"` → 21 failed
@@ -194,8 +202,9 @@ merge deadline): 52 failed, 15 passed or skipped.
 - 3: `pytest` on the other test files that import `routes.github` or `completion_orchestration` → 46 passed
 - 3 red: the step 2 red run covers `merge_by_number`
 - 3: `cq_ratchet.py --base origin/dev` (ruff and mypy) → no regression
+- 1 red: `the seven cases changed or added after the diff review, on the reviewed commit` → 11 failed
 - O1: `pytest apps/web-server/tests/test_pause_publish_guard.py -k endgame` → passed
-- O2: `pytest apps/web-server/tests/test_pause_publish_guard.py` → 66 passed, 1 skipped
+- O2: `pytest apps/web-server/tests/test_pause_publish_guard.py` → 73 passed, 1 skipped
 - O3: `pytest apps/web-server/tests/test_pause_publish_guard.py -k merge_by_number` → passed
 - O4: `pytest apps/web-server/tests/test_pause_publish_guard.py -k create_pr` → passed
 - O5: the `unreadable` cases of the same run → passed
@@ -214,3 +223,10 @@ Not run: live GitHub, GitLab or Azure DevOps, two replicas, the full suite (CI).
 - codex-plan r1 F6 entry control read => fixed (skip with log; two existing tests change)
 - codex-plan r1 F7 tests could pass without proving => fixed (assert at the command and the remote, provider path, update-branch and retry, rerun of completion, logged reason)
 - codex-plan r1 F8 invalid method became 409 => fixed (400 first on the gh path)
+- codex-diff r1: 6 findings
+- codex-diff r1 F1 [blocker] a task paused during the branch search is missed => fixed (apps/web-server/server/routes/github.py)
+- codex-diff r1 F2 [blocker] a pause while the merge provider is built is missed => fixed (apps/web-server/server/routes/github.py)
+- codex-diff r1 F3 [blocker] a task folder that cannot be listed counts as empty => fixed (apps/web-server/server/routes/github.py)
+- codex-diff r1 F4 [blocker] empty or odd branch metadata counts as evidence => fixed (apps/web-server/server/routes/github.py)
+- codex-diff r1 F5 [blocker] a new approval overtakes a held fix push => fixed (apps/web-server/server/services/pr_endgame.py)
+- codex-diff r1 F6 the LFS upload runs after probes without a check => fixed (apps/web-server/server/routes/pr.py)
