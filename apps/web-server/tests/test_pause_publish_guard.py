@@ -50,6 +50,7 @@ def _client(router: Any, prefix: str) -> TestClient:
     for route in app.routes:
         if isinstance(route, APIRoute):
             for dep in route.dependant.dependencies:
+                assert dep.call is not None
                 app.dependency_overrides[dep.call] = lambda: {}
     return TestClient(app)
 
@@ -59,8 +60,8 @@ def _fake_gh(
     on=lambda _argv: None,
     head: str | None = BRANCH,
     fork: str = "owner",
-    fail: tuple = (),
-) -> list:
+    fail: tuple[str, ...] = (),
+) -> list[Any]:
     calls: list[list[str]] = []
 
     def run(argv, *a, **k):
@@ -89,11 +90,11 @@ def _fake_gh(
     return calls
 
 
-def _gh(calls: list, verb: str) -> list:
+def _gh(calls: list[Any], verb: str) -> list[Any]:
     return [c for c in calls if c[:3] == ["gh", "pr", verb]]
 
 
-def _pushes(calls: list) -> list:
+def _pushes(calls: list[Any]) -> list[Any]:
     return [c for c in calls if c[0] == "git" and "push" in c]
 
 
@@ -120,8 +121,8 @@ def _origin(repo: Path, tmp_path: Path) -> None:
 # -- automatic merge ----------------------------------------------------------
 
 
-def _watch(tmp_path: Path, spec: Path, **kw: Any) -> dict:
-    return asyncio.run(
+def _watch(tmp_path: Path, spec: Path, **kw: Any) -> dict[str, Any]:
+    out: dict[str, Any] = asyncio.run(
         pe.watch_and_finish(
             owner="o",
             repo="r",
@@ -134,6 +135,7 @@ def _watch(tmp_path: Path, spec: Path, **kw: Any) -> dict:
             **kw,
         )
     )
+    return out
 
 
 def _spec(tmp_path: Path) -> Path:
@@ -323,11 +325,12 @@ def test_fix_push_held_by_a_pause(tmp_path, monkeypatch, state, lifted):
     _write_gate_files(spec, head_sha="h1")
     endgame = AsyncMock(return_value={"ok": True, "pr": 1})
     _complete(tmp_path, spec, endgame)
+    assert endgame.await_args is not None
     fix_fn = endgame.await_args.kwargs["fix_fn"]
     order: list[str] = []
     control = spec / "task_control.json"
 
-    def on(argv):
+    def on(argv: list[str]) -> None:
         if "push" in argv or argv[:3] == ["gh", "pr", "merge"]:
             assert not control.exists(), argv
             order.append("push" if "push" in argv else "merge")
@@ -469,7 +472,7 @@ def test_create_pr_late_pause(repo, tmp_path, monkeypatch, when, pushed, state):
 # -- merge by number ----------------------------------------------------------
 
 
-def _merge(monkeypatch, projects: dict, project_id: str = "p"):
+def _merge(monkeypatch, projects: dict[str, Any], project_id: str = "p"):
     monkeypatch.setattr(github, "load_projects", lambda: projects)
     monkeypatch.setattr(
         github,
@@ -481,7 +484,7 @@ def _merge(monkeypatch, projects: dict, project_id: str = "p"):
     )
 
 
-def _entry(path: Path, **kw: Any) -> dict:
+def _entry(path: Path, **kw: Any) -> dict[str, Any]:
     return {"path": str(path), "org_id": "o1", **kw}
 
 
@@ -556,7 +559,7 @@ def test_merge_by_number_across_projects(  # noqa: PLR0913 - parametrized
 
 
 def _provider(
-    monkeypatch, kind: str, on_get=lambda: None, methods: list | None = None
+    monkeypatch, kind: str, on_get=lambda: None, methods: list[Any] | None = None
 ) -> list[str]:
     """A real GitLab or Azure DevOps provider over a fake transport."""
     methods = [] if methods is None else methods
