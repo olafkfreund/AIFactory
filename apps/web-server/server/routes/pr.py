@@ -23,7 +23,9 @@ import asyncio
 import json
 import logging
 import subprocess
+from collections.abc import Callable
 from contextlib import suppress
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -38,7 +40,7 @@ from server.services.audit_service import ACTION_TASK_CREATE_PR, audit_task_rout
 from server.services.build_backend import task_repo_dir
 from server.services.http_verdict import honest_status
 from server.services.pr_endgame import _default_runner
-from server.services.question_guards import paused_reason
+from server.services.question_guards import paused_reason, require_unpaused
 from server.services.task_branch import resolve_task_branch_fetching
 from server.services.task_control import read_control
 from server.specpath import safe_spec_component
@@ -56,7 +58,10 @@ router = APIRouter()
 
 
 def _upload_and_push(
-    worktree_path: str, branch: str, push_cmd: list[str]
+    worktree_path: str,
+    branch: str,
+    push_cmd: list[str],
+    check: Callable[[], None] = lambda: None,
 ) -> subprocess.CompletedProcess[str] | str:
     """Upload LFS objects, then push: the push result, or a client-safe LFS error.
 
@@ -76,9 +81,11 @@ def _upload_and_push(
             )
             return p.returncode, p.stdout, p.stderr
 
+        check()
         err = lfs_upload(run, branch)
         if err:
             return client_error(logger, "Failed to push LFS objects", err)
+        check()
         return subprocess.run(  # noqa: S603, PLW1510
             push_cmd,
             cwd=worktree_path,
@@ -351,7 +358,11 @@ async def create_pr_from_task(
     push_cmd = ["git", "push", "-u", "origin", worktree_branch]
     try:
         pushed = await asyncio.to_thread(
-            _upload_and_push, str(worktree_path), worktree_branch, push_cmd
+            _upload_and_push,
+            str(worktree_path),
+            worktree_branch,
+            push_cmd,
+            partial(require_unpaused, spec_dir),
         )
         if isinstance(pushed, str):
             return {"success": False, "error": pushed}
@@ -361,6 +372,8 @@ async def create_pr_from_task(
                 "success": False,
                 "error": f"Failed to push branch: {result.stderr.strip()}",
             }
+    except HTTPException:
+        raise
     except subprocess.TimeoutExpired:
         return {"success": False, "error": "Push timed out"}
     except Exception as e:
@@ -417,6 +430,7 @@ async def create_pr_from_task(
                 # let it run.
                 pass
             else:
+                require_unpaused(spec_dir)
                 created = await provider.create_pr(
                     source_branch=worktree_branch,
                     target_branch=base_branch,
@@ -434,6 +448,8 @@ async def create_pr_from_task(
                         "provider": provider_type_value,
                     },
                 }
+        except HTTPException:
+            raise
         except AttributeError:
             # Provider hasn't implemented create_pr yet — surface a clear error
             # instead of silently falling through to gh CLI (which would hit
@@ -492,7 +508,11 @@ async def create_pr_from_task(
     if options.draft:
         gh_args.append("--draft")
 
-    gh_result = run_gh_command(gh_args, cwd=str(project_path))
+    gh_result = run_gh_command(
+        gh_args,
+        cwd=str(project_path),
+        before_run=partial(require_unpaused, spec_dir),
+    )
 
     if not gh_result["success"]:
         return {

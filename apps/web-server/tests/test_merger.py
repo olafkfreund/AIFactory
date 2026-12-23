@@ -993,8 +993,8 @@ def test_corrupt_control_stops_the_merger(tmp_path: Path) -> None:
         json.dumps({"status": "human_review", "reviewReason": "needs_input"})
     )
     runner = FakeRunner(_routes())
-    with pytest.raises(ControlUnreadableError):
-        mg._process_spec("proj", tmp_path, spec_dir, dry_run=False, runner=runner)
+    out = mg._process_spec("proj", tmp_path, spec_dir, dry_run=False, runner=runner)
+    assert out["reason"] == "paused:unreadable"
     assert not runner.calls
     assert mg._sync_status(spec_dir, {"action": "opened"}) is False
     assert (spec_dir / "task_control.json").read_text() == "{"

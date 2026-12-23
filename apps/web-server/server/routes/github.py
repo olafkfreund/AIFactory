@@ -13,6 +13,7 @@ import re
 import shutil
 import subprocess
 import sys
+from functools import partial
 from pathlib import Path as FilePath
 from typing import Any
 
@@ -35,10 +36,13 @@ from server.routes.project_authz import (
     resolve_owner_org_id,
 )
 from server.services import github_app, project_settings_store
+from server.services.build_backend import task_repo_dir
 from server.services.gh import run_gh_command  # re-exported: see services/gh.py
 from server.services.git_base_url import safe_git_base_url  # #1360
 from server.services.http_verdict import honest_status
 from server.services.originator import issue_originator
+from server.services.question_guards import require_unpaused
+from server.services.task_branch import current_branch, recorded_branch
 from server.specpath import browse_roots, within_roots
 from server.utils.subprocess_env import child_env, github_token
 
@@ -2396,6 +2400,105 @@ async def approve_pr(
     return result
 
 
+def _require_branch_unpaused(
+    project_id: str, path: FilePath, branch: str, repos: set[str]
+) -> None:
+    """409 when *branch* belongs to a paused task on this repository (#2385)."""
+    projects = load_projects()
+    mine = {**projects.get(project_id, {}), "path": str(path)}
+    for pid, project in {**projects, project_id: mine}.items():
+        if project.get("org_id") != mine.get("org_id"):
+            continue
+        root = FilePath(project["path"])
+        for spec_dir in (root / ".aifactory" / "specs").glob("*"):
+            try:
+                require_unpaused(spec_dir)
+                continue
+            except HTTPException as exc:
+                held = exc
+            if not _is_task_branch(root, spec_dir, branch):
+                continue
+            if (
+                pid == project_id
+                or _same_repo(project, mine)
+                or _bound_github_repo(project) in repos
+            ):
+                raise held
+
+
+def _is_task_branch(root: FilePath, spec_dir: FilePath, branch: str) -> bool:
+    """Recorded evidence first; the spec-id suffix only when there is none."""
+    try:
+        meta = json.loads((spec_dir / "task_metadata.json").read_text())
+    except (OSError, ValueError):
+        meta = {}
+    meta = meta if isinstance(meta, dict) else {}
+    recorded = {recorded_branch(root, spec_dir.name), meta.get("source_branch")}
+    recorded.discard(None)
+    if branch in recorded:
+        return True
+    checkout = task_repo_dir(root, spec_dir.name)
+    bases = {
+        "",
+        "HEAD",
+        "main",
+        "master",
+        meta.get("base_branch"),
+        current_branch(root),
+    }
+    if checkout and branch not in bases and current_branch(checkout) == branch:
+        return True
+    return not recorded and branch.rsplit("/", 1)[-1] == spec_dir.name
+
+
+def _same_repo(a: dict, b: dict) -> bool:
+    if repo := _bound_github_repo(a):
+        return repo == _bound_github_repo(b)
+    sa, sb = a.get("settings") or {}, b.get("settings") or {}
+    keys = ("gitProvider", "gitRepo", "gitUrl", "gitBaseUrl", "gitOrg", "gitProject")
+    return bool(sa.get("gitRepo")) and all(sa.get(k) == sb.get(k) for k in keys)
+
+
+async def _pr_head_branch(
+    project_id: str, path: FilePath, number: int
+) -> tuple[str, set[str]]:
+    """The head branch, and the GitHub repositories the pull request names."""
+    repos: set[str] = set()
+    try:
+        if _use_provider_api(project_id):
+            pr = await _get_project_provider(project_id).fetch_pr(number)
+            head = pr.source_branch
+        else:
+            seen = run_gh_command(
+                [
+                    "pr",
+                    "view",
+                    str(number),
+                    "--json",
+                    "headRefName,headRepository,headRepositoryOwner,url",
+                ],
+                cwd=str(path),
+            )
+            data = json.loads(seen["output"])
+            head = data["headRefName"]
+            source = data.get("headRepository") or {}
+            owner = data.get("headRepositoryOwner") or {}
+            repos = {
+                _github_repo_identity(f"{owner.get('login')}/{source.get('name')}"),
+                _github_repo_identity(str(data.get("url", "")).split("/pull/")[0]),
+            } - {""}
+    except Exception as exc:  # noqa: BLE001 - unknown owner: the merge is refused
+        logger.warning("merge pr: head lookup failed", exc_info=True)
+        raise HTTPException(
+            409, "cannot check for a paused task: pull request lookup failed"
+        ) from exc
+    if not head:
+        raise HTTPException(
+            409, "cannot check for a paused task: pull request lookup failed"
+        )
+    return head, repos
+
+
 @project_router.post(
     "/prs/{prNumber}/merge",
     dependencies=[Depends(require_project_access("admin"))],
@@ -2413,10 +2516,31 @@ async def merge_pr(
             content={"success": False, "error": f"Project {projectId} not found"},
         )
 
+    method = request.mergeMethod if request else "squash"
+    if not _use_provider_api(projectId) and method not in (
+        "merge",
+        "squash",
+        "rebase",
+    ):
+        error = f"Invalid merge method: {method}. Must be one of: merge, squash, rebase"
+        return JSONResponse(status_code=400, content={"success": False, "error": error})
+
+    head, repos = await _pr_head_branch(projectId, project_path, prNumber)
+    check = partial(_require_branch_unpaused, projectId, project_path, head, repos)
+    check()
+
     if _use_provider_api(projectId):
         try:
             provider = _get_project_provider(projectId)
             merge_method = request.mergeMethod if request else "squash"
+            read = provider.fetch_pr
+
+            async def read_then_check(number: int):
+                pr = await read(number)
+                check()
+                return pr
+
+            provider.fetch_pr = read_then_check
             success = await provider.merge_pr(prNumber, merge_method=merge_method)
             if success:
                 return {"success": True}
@@ -2425,6 +2549,8 @@ async def merge_pr(
                     status_code=500,
                     content={"success": False, "error": "Failed to merge PR"},
                 )
+        except HTTPException:
+            raise
         except Exception as e:
             return JSONResponse(
                 status_code=500,
@@ -2438,7 +2564,9 @@ async def merge_pr(
 
     service = get_pr_data_service()
     merge_method = request.mergeMethod if request else "squash"
-    result = service.merge_pr(project_path, prNumber, method=merge_method)
+    result = service.merge_pr(
+        project_path, prNumber, method=merge_method, before_run=check
+    )
 
     if not result["success"]:
         error_msg = result.get("error", "")

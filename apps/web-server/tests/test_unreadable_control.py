@@ -570,7 +570,7 @@ def test_merger_sweep_continues_past_a_damaged_task(
     report = merger.sweep(dry_run=True, runner=runner)
     results = {r["task"]: r for r in report["results"]}
     assert results[f"p1:{spec_dir.name}"]["action"] == "skipped"
-    assert results[f"p1:{spec_dir.name}"]["reason"].startswith("sweep_error")
+    assert results[f"p1:{spec_dir.name}"]["reason"] == "paused:unreadable"
     assert results[f"p1:{good.name}"]["action"] == "would_open"
     assert path.read_bytes() == DAMAGE["bad_json"]
 
