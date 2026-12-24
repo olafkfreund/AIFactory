@@ -11,6 +11,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).parent.parent / "apps" / "backend"))
 
 from pfactory.tfactory_client import (
+    RemoteBranchMoved,
     _build_worktree,
     _git_info_and_push,
     build_ingest_payload,
@@ -115,6 +116,20 @@ def test_packed_adopted_ingest_uses_recorded_sha_not_stale_local_branch(
     assert payload["source_sha"] == built
     assert payload["source_branch"] == "factory/17"
     assert git(project, "rev-parse", "HEAD") == approved
+    # Origin is read once more before the send: unreadable, gone, moved (#2421).
+    for tip, refusal in (
+        (None, tc.PushFailed),
+        ("", tc.RemoteBranchMoved),
+        (approved, tc.RemoteBranchMoved),
+    ):
+        tips = iter([built, tip])
+        monkeypatch.setattr(tc, "_remote_tip", lambda *_a, _t=tips, **_k: next(_t))
+        with pytest.raises(refusal):
+            build_ingest_payload(spec, "017", contract={"provenance": identity})
+    # A push that could not be confirmed.
+    monkeypatch.setattr(tc, "_git_info_and_push", lambda *_a: (str(origin), None))
+    with pytest.raises(tc.PushFailed):
+        build_ingest_payload(spec, "017", contract={"provenance": identity})
 
 
 def test_nonadopted_custom_branch_keeps_lease(tmp_path):
@@ -149,7 +164,8 @@ def test_nonadopted_custom_branch_keeps_lease(tmp_path):
     spec = project / ".aifactory/specs/017"
     spec.mkdir(parents=True)
     (spec / ".task_branch").write_text("custom")
-    assert _git_info_and_push(spec, "017") == (str(origin), None)
+    with pytest.raises(RemoteBranchMoved):
+        _git_info_and_push(spec, "017")
     assert (
         git(project, "ls-remote", "origin", "refs/heads/custom").split()[0]
         == remote_sha
@@ -199,7 +215,8 @@ def test_adopted_branch_push_uses_approved_tip_as_lease(tmp_path):
     git(other, "add", "file")
     git(other, "commit", "-qm", "newer")
     git(other, "push", "-q", "origin", "HEAD:refs/heads/factory/17")
-    assert _git_info_and_push(spec, "017", adopted)[1] is None
+    with pytest.raises(RemoteBranchMoved):
+        _git_info_and_push(spec, "017", adopted)
 
 
 def test_payload_still_sets_branch_without_git(tmp_path):
@@ -258,19 +275,7 @@ def test_payload_includes_git_fields_for_a_real_worktree(tmp_path, monkeypatch):
     subprocess.run(["git", "add", "-A"], cwd=wt, check=True)
     subprocess.run(["git", "commit", "-qm", "c"], cwd=wt, check=True)
     # neutralize the network push
-    real = subprocess.run
-
-    def fake_run(args, **kw):
-        if args[:2] == ["git", "push"]:
-
-            class R:
-                stdout = ""
-                returncode = 0
-
-            return R()
-        return real(args, **kw)
-
-    monkeypatch.setattr(subprocess, "run", fake_run)
+    monkeypatch.setattr("pfactory.tfactory_client._push_with_lease", lambda *_: True)
     sd = proj / ".aifactory" / "specs" / "1"
     sd.mkdir(parents=True)
     (sd / "spec.md").write_text("## Acceptance Criteria\n- works\n")
@@ -427,7 +432,7 @@ def test_packed_path_pushes_build_ref_from_project_repo_not_clone_base(tmp_path)
     )
 
 
-def test_worktree_on_real_build_branch_is_trusted(tmp_path):
+def test_worktree_on_real_build_branch_is_trusted(tmp_path, monkeypatch):
     # The legacy path where the worktree genuinely IS on aifactory/<spec_id> keeps
     # working: a non-base branch is used verbatim.
     sd = tmp_path / "workspaces" / "proj" / ".aifactory" / "specs" / "043-y"
@@ -442,6 +447,7 @@ def test_worktree_on_real_build_branch_is_trusted(tmp_path):
         / "tasks"
         / "043-y"
     )
+    monkeypatch.setattr("pfactory.tfactory_client._push_with_lease", lambda *_: True)
     _init_repo_on_branch(wt, "aifactory/043-y")
 
     payload = build_ingest_payload(sd, "043-y", contract=None)

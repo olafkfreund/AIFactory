@@ -4260,7 +4260,16 @@ paths:
 
         Returns the send result plus the TFactory spec/project id + the pushed branch
 
-        so the caller can poll TFactory for the verdict.'
+        so the caller can poll TFactory for the verdict.
+
+
+        Answers 409, and hands nothing over, when the branch on origin holds commits
+
+        this task does not have, or an adopted pull request''s branch was changed or
+
+        deleted. The push uses an explicit ``--force-with-lease``. Answers 502, and
+
+        hands nothing over, when the push fails or origin cannot be read.'
       operationId: handoff_to_tfactory_api_tasks__task_id__handoff_tfactory_post
       parameters:
       - name: task_id
