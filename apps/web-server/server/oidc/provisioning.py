@@ -144,7 +144,7 @@ async def _stop_held_access(db: AsyncSession, user_id: str) -> dict[str, int]:
         result = await db.execute(
             statement.execution_options(synchronize_session=False)
         )
-        counts[name] = cast("CursorResult[Any]", result).rowcount
+        counts[name] = cast(CursorResult[Any], result).rowcount
     return counts
 
 
@@ -201,7 +201,7 @@ async def _bind_by_email(
     # since the lookup is not bound (#2261). Only the call that fills the
     # empty subject revokes, so it happens once.
     bound = cast(
-        "CursorResult[Any]",
+        CursorResult[Any],
         await db.execute(
             update(User)
             .where(
