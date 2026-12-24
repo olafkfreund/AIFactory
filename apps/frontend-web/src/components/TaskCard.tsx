@@ -135,6 +135,7 @@ function taskCardPropsAreEqual(prevProps: TaskCardProps, nextProps: TaskCardProp
   return (
     prevTask.id === nextTask.id &&
     prevTask.status === nextTask.status &&
+    prevTask.queued === nextTask.queued &&
     prevTask.title === nextTask.title &&
     prevTask.specId === nextTask.specId &&
     prevTask.description === nextTask.description &&
@@ -262,7 +263,7 @@ export const TaskCard = memo(function TaskCard({
   const handleStartStop = useCallback(async () => {
     setIsStartingStopping(true);
     try {
-      if (isRunning && !isStuck) {
+      if (task.queued || (isRunning && !isStuck)) {
         await stopTask(task.id);
       } else {
         await startTask(task.id);
@@ -272,7 +273,7 @@ export const TaskCard = memo(function TaskCard({
     } finally {
       setIsStartingStopping(false);
     }
-  }, [isRunning, isStuck, task.id]);
+  }, [isRunning, isStuck, task.id, task.queued]);
 
   const handleRecover = useCallback(async () => {
     setIsRecovering(true);
@@ -345,15 +346,17 @@ export const TaskCard = memo(function TaskCard({
 
   const reviewReasonInfo = task.status === 'human_review' ? getReviewReasonLabel(task.reviewReason) : null;
 
-  const statusText = isStuck
-    ? t('labels.needsRecovery')
-    : isIncomplete
-      ? t('labels.needsResume')
-      : hasActiveExecution && executionPhase
-        ? EXECUTION_PHASE_LABELS[executionPhase] ?? getStatusLabel(task.status)
-        : reviewReasonInfo
-          ? reviewReasonInfo.label
-          : getStatusLabel(task.status);
+  const statusText = task.queued
+    ? t('tasks:agentInbox.queued')
+    : isStuck
+      ? t('labels.needsRecovery')
+      : isIncomplete
+        ? t('labels.needsResume')
+        : hasActiveExecution && executionPhase
+          ? EXECUTION_PHASE_LABELS[executionPhase] ?? getStatusLabel(task.status)
+          : reviewReasonInfo
+            ? reviewReasonInfo.label
+            : getStatusLabel(task.status);
 
   const tone: WorkTone = useMemo(() => {
     if (isTaskEmptyOutcome(task)) return 'warning';
@@ -432,6 +435,15 @@ export const TaskCard = memo(function TaskCard({
         disabled: isArchiving, busy: isArchiving,
         onClick: () => { void handleArchive(); },
       });
+    } else if (task.queued) {
+      list.push({
+        id: 'stop',
+        label: t('actions.stop'),
+        variant: 'primary',
+        disabled: isStartingStopping,
+        busy: isStartingStopping,
+        onClick: () => { void handleStartStop(); },
+      });
     } else if (isStuck) {
       list.push({
         id: 'recover',
@@ -496,6 +508,7 @@ export const TaskCard = memo(function TaskCard({
     failed,
     isArchived,
     task.status,
+    task.queued,
     task.reviewReason,
     isRunning,
     isStartingStopping,
