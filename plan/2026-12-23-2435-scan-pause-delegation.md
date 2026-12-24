@@ -136,10 +136,16 @@ None yet.
 
 ## Evidence
 
-Trial on a copy of the branch: 28 failed, 23 passed on the old code; 51 passed
-with the fix. All 21 mutations made a test fail. The related test files: one
-failure, `test_worktree_cleanup.py::test_failed_removal_is_returned_and_logged`,
-which fails the same way without the fix and passes alone.
+- 1 red: `pytest tests/test_scan_pause_delegation.py tests/test_pause_copilot_guard.py` with the code of dev → 28 failed, 23 passed
+- 1: 6bee619e74
+- 1: `pytest tests/test_scan_pause_delegation.py tests/test_pause_copilot_guard.py` → 51 passed
+- 1: `pytest` on the related test files of apps/web-server → 1566 passed, 1 skipped
+- 1: `pytest` on the five root test files about content scans → 139 passed
+- 2: docs/docs/concepts/delegation.md
+- O1: `pytest tests/test_scan_pause_delegation.py` → passed, in the 51 above
+- O2: `pytest tests/test_scan_pause_delegation.py tests/test_pause_copilot_guard.py` → 51 passed
+- O3: `pytest tests/test_scan_pause_delegation.py` → passed, in the 51 above
+- O4: `pytest tests/test_scan_pause_delegation.py` → passed, in the 51 above
 
 ## Review triage
 
