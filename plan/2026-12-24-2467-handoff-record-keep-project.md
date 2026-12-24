@@ -74,7 +74,8 @@ One function, `write_handoff_record(spec_dir, result)`, in
   the bytes are ASCII as before).
 
 `_recorded_tfactory_project` reads `tfactory_project_id` when `sent` is true,
-else `last_sent_project_id`. Both pass the same `_PROJECT_ID` check as in
+and `last_sent_project_id` only when `sent` is false. A record where `sent` is
+missing or something else gives no project. Both pass the same `_PROJECT_ID` check as in
 #2450. The writer gets the old id only through this reader, so nothing
 unchecked is copied. A second failure reads the kept id, so it survives any
 number of failures.
