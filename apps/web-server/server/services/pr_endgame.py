@@ -584,6 +584,15 @@ _EVIDENCE_LINE = (
     "a pass cannot lift a red floor."
 )
 _HEAD_SHA = re.compile(r"[0-9a-fA-F]{7,40}")
+_FULL_SHA = re.compile(r"[0-9a-fA-F]{40}")
+# #2171: the time the stale lookup gets at the watcher's final timeout.
+_STALE_MIN_SECONDS = 1.0
+_STALE_MAX_SECONDS = 20.0
+REVERIFY_BLOCKED = (
+    "the task branch AIFactory would hand to TFactory and the pull request head "
+    "are not the same commit; update the task branch from the pull request, or "
+    "push it, then re-verify"
+)
 _ARTIFACT_PATH = re.compile(r"(intent|spec|plan)/[A-Za-z0-9][A-Za-z0-9._-]{0,200}\.md")
 
 
@@ -622,6 +631,7 @@ def verify_evidence_block(
     *,
     head: str | None,
     allowed: bool,
+    stale: Mapping[str, object] | None = None,
 ) -> str:
     """The PR-body section recording the verify verdict, votes and floor (Factory#1963).
 
@@ -664,6 +674,16 @@ def verify_evidence_block(
             f"CI parity: {yn(signals.get('ci_parity'))}",
             f"- Merge gate: {'allowed' if allowed else 'held'}",
         ]
+        v, h = (stale or {}).get("verified_sha"), (stale or {}).get("head_sha")
+        if (
+            isinstance(v, str)
+            and _FULL_SHA.fullmatch(v)
+            and isinstance(h, str)
+            and _FULL_SHA.fullmatch(h)
+        ):
+            lines.append(
+                f"- Verification: stale (verified `{v[:12]}`, head `{h[:12]}`)"
+            )
     except Exception:  # noqa: BLE001 - a body section must never break the endgame
         logger.debug("[pr-endgame] verify evidence fell back", exc_info=True)
         lines = ["- Verdict: hold (TFactory, model-assisted)"]
@@ -1254,6 +1274,97 @@ def _pr_head(owner: str, repo: str, pr: int, runner: Runner) -> str | None:
         return None
 
 
+def _same_tree(  # noqa: PLR0913 - one read per commit, runner and cwd injected
+    owner: str, repo: str, a: str, b: str, runner: Runner, cwd: str | None = None
+) -> bool | None:
+    """Whether commits ``a`` and ``b`` have the same git tree (#2171).
+
+    True equal, False measured different, None unknown. Never raises.
+    """
+    try:
+        if not all(isinstance(x, str) and _FULL_SHA.fullmatch(x) for x in (a, b)):
+            return None
+        trees = []
+        for sha in (a, b):
+            res = runner(
+                [
+                    "gh",
+                    "api",
+                    f"/repos/{owner}/{repo}/git/commits/{sha}",
+                    "--jq",
+                    ".tree.sha",
+                ],
+                cwd,
+            )
+            tree = res.out.strip().lower() if res.ok else ""
+            if not _FULL_SHA.fullmatch(tree):
+                return None
+            trees.append(tree)
+        return trees[0] == trees[1]
+    except Exception:  # noqa: BLE001 - unknown, never equal
+        return None
+
+
+def stale_verification(  # noqa: PLR0913 - one question, its inputs injected
+    spec_dir: Path,
+    spec_id: str,
+    head: str,
+    owner: str,
+    repo: str,
+    runner: Runner = _default_runner,
+    cwd: str | None = None,
+) -> dict[str, str] | None:
+    """None when ``head`` is covered by TFactory's triaged result (#2171).
+
+    Covered: ``head`` is the verified commit, TFactory's test write-back on
+    it, or a commit with the same tree. Also None when no triaged result can
+    be read. Otherwise both SHAs and ``compared``: "different" (measured,
+    stale) or "unknown" (the trees could not be compared). Never raises.
+    """
+    try:
+        from pfactory.tfactory_client import (  # noqa: PLC0415
+            tfactory_verified_sha,
+        )
+
+        from server.services.tf_writeback import writeback_base  # noqa: PLC0415
+
+        verified = tfactory_verified_sha(spec_dir, spec_id)
+        if (
+            not verified
+            or verified == head
+            or writeback_base(spec_dir, head) == verified
+        ):
+            return None
+        same = _same_tree(owner, repo, verified, head, runner, cwd)
+        if same is True:
+            return None
+        return {
+            "verified_sha": verified,
+            "head_sha": head,
+            "compared": "different" if same is False else "unknown",
+        }
+    except Exception:  # noqa: BLE001 - nothing readable is not a measured stale
+        return None
+
+
+def _reverify_path(
+    spec_dir: Path, spec_id: str, project_id: str | None, head: str | None
+) -> str | None:
+    """The re-handoff route, only when following it would verify ``head``.
+
+    ``head`` is the pull request head on the remote. The handoff force-pushes
+    the local build commit, so any other commit gets no link (#2171).
+    """
+    try:
+        from pfactory.tfactory_client import handover_commit  # noqa: PLC0415
+
+        if project_id and head and handover_commit(Path(spec_dir), spec_id) == head:
+            return f"/api/tasks/{project_id}:{spec_id}/handoff-tfactory"
+    except Exception:  # noqa: BLE001 - no link is the safe answer
+        return None
+    return None
+
+
 _GREEN_CONCLUSIONS = frozenset({"success", "neutral", "skipped"})
 
 
@@ -1735,6 +1846,7 @@ async def watch_and_finish(  # noqa: PLR0911, PLR0915 - merge-gate human-stop (#
     merge_gate: Callable[[str], bool] | None = None,
     merge_body: str | None = None,
     spec_dir: Path | None = None,
+    stale_fn: Callable[[], Mapping[str, object] | None] | None = None,
 ) -> dict:
     """Poll the PR's reviews and merge only on a CLEAN Copilot approval.
 
@@ -1772,10 +1884,16 @@ async def watch_and_finish(  # noqa: PLR0911, PLR0915 - merge-gate human-stop (#
     polls = max(1, (max_minutes * 60) // max(1, poll_interval))
     # #1766: a slow gate or GitHub must not stretch the stop past max_minutes.
     deadline = time.monotonic() + max_minutes * 60
+    # #2171: polling stops early enough to leave the stale lookup its time.
+    stop = deadline - (_STALE_MAX_SECONDS if stale_fn is not None else 0)
     for _ in range(polls):
-        if time.monotonic() >= deadline:
+        if time.monotonic() >= stop:
             break
-        await asyncio.sleep(poll_interval)
+        await asyncio.sleep(
+            poll_interval
+            if stale_fn is None
+            else min(poll_interval, stop - time.monotonic())
+        )
         if _paused(spec_dir):  # no verdict, fixer, push or merge while paused
             logger.info("[pr-endgame] pr=%d task is paused; waiting", pr)
             paused = True
@@ -1968,17 +2086,39 @@ async def watch_and_finish(  # noqa: PLR0911, PLR0915 - merge-gate human-stop (#
             }
         # else: pending (or approved-but-not-by-Copilot when require_copilot) → keep waiting
 
+    stale = None
+    if gate_held and not paused and stale_fn is not None:
+        left = deadline - time.monotonic()
+        if left > 0:
+            try:
+                stale = await asyncio.wait_for(
+                    asyncio.to_thread(stale_fn),
+                    min(max(left, _STALE_MIN_SECONDS), _STALE_MAX_SECONDS),
+                )
+            except TimeoutError:
+                logger.info("[pr-endgame] pr=%d stale lookup ran out of time", pr)
+    if stale:
+        logger.info(
+            "[pr-endgame] pr=%d TFactory verified %s but the head is %s; "
+            "handing to a human",
+            pr,
+            sanitize_log(stale.get("verified_sha")),
+            sanitize_log(stale.get("head_sha")),
+        )
     return {
         "pr": pr,
         "verdict": "pending",
         "merged": False,
         "reason": "paused_timeout"
         if paused
+        else "verification_stale"
+        if stale
         else "merge_gate_timeout"
         if gate_held
         else "review_timeout (no Copilot approval)"
         if require_copilot
         else "review_timeout",
+        **(stale or {}),
     }
 
 
@@ -2329,12 +2469,33 @@ def _build_merge_gate(  # noqa: PLR0913 - one-shot builder for run_pr_endgame
             try:
                 from pfactory.tfactory_client import (  # noqa: PLC0415
                     tfactory_verdict,
+                    tfactory_verified_sha,
                 )
 
                 from server.services.tf_writeback import writeback_base  # noqa: PLC0415
 
                 verified = writeback_base(spec_dir, head) or head
                 verdict = tfactory_verdict(spec_dir, spec_id, head=verified, vote=vote)
+                source = (
+                    tfactory_verified_sha(spec_dir, spec_id)
+                    if verdict is None
+                    else None
+                )
+                if source and source != verified:
+                    same = _same_tree(owner, name, source, head, runner)
+                    if same is True:
+                        reused: dict[str, Any] = {}
+                        # A pass covers an identical tree; nothing else is reused (#2171).
+                        if (
+                            tfactory_verdict(
+                                spec_dir, spec_id, head=source, vote=reused
+                            )
+                            == "pass"
+                        ):
+                            verdict, verified = "pass", source
+                            vote.update(reused)
+                    elif same is False:
+                        state["stale"] = {"verified_sha": source, "head_sha": head}
             except ImportError:
                 verdict = None
             ci = (
@@ -2379,6 +2540,7 @@ def _build_merge_gate(  # noqa: PLR0913 - one-shot builder for run_pr_endgame
                     state["vote"],
                     head=state.get("verified", head),
                     allowed=ok,
+                    stale=state.get("stale"),
                 )
                 if block not in written and write_verify_evidence(
                     owner, name, pr, block, runner=runner
@@ -2740,6 +2902,24 @@ async def run_pr_endgame(  # noqa: PLR0911, PLR0912, PLR0915 - existing state ma
     )
     merge_gate = _with_receipt_veto(merge_gate, spec_dir, asyncio.get_running_loop())
 
+    def _stale() -> dict[str, object] | None:
+        try:
+            head = _pr_head(owner, name, pr, runner)
+            found = (
+                stale_verification(spec_dir, spec_id, head, owner, name, runner)
+                if head
+                else None
+            )
+            if not found or found.pop("compared") != "different":
+                return None  # unknown is not reported as stale
+            link = _reverify_path(spec_dir, spec_id, project_id, head)
+            if project_id and link is None:
+                found["detail"] = REVERIFY_BLOCKED
+                logger.info("[pr-endgame] pr=%d: %s", pr, REVERIFY_BLOCKED)
+            return {**found, "reverify": link}
+        except Exception:  # noqa: BLE001 - the reason is best-effort
+            return None
+
     # Kick off the chosen reviewer now that the PR exists. Copilot is requested
     # via GitHub; the aifactory reviewer is triggered by the caller's
     # on_pr_opened (it has the review engine + project id).
@@ -2779,6 +2959,7 @@ async def run_pr_endgame(  # noqa: PLR0911, PLR0912, PLR0915 - existing state ma
         merge_gate=merge_gate,
         merge_body=trailer_block(spec_dir) or None,
         spec_dir=spec_dir,
+        stale_fn=_stale if merge_gate is not None else None,
     )
     if background:
         # A strong reference, held until the watcher finishes. The event loop

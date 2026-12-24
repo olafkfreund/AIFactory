@@ -222,9 +222,9 @@ def test_pr_merge_refuses_task_paused_during_pr_lookup(
 ) -> None:
     spec_dir = _task(repo)
 
-    def open_pr(*_a: Any) -> tuple[int, str]:
+    def open_pr(*_a: Any) -> tuple[int, str, None]:
         _pause(spec_dir, reason)
-        return 7, state
+        return 7, state, None
 
     gh = Mock(side_effect=AssertionError("gh ran on a paused task"))
     monkeypatch.setattr(approval, "_open_pr", open_pr)
@@ -278,7 +278,7 @@ def test_unpaused_pr_merge_calls_gh_once(
 ) -> None:
     spec_dir = _task(repo)
     gh = Mock(return_value={"success": True})
-    monkeypatch.setattr(approval, "_open_pr", lambda *_a: (7, "OPEN"))
+    monkeypatch.setattr(approval, "_open_pr", lambda *_a: (7, "OPEN", None))
     monkeypatch.setattr(approval, "run_gh_command", gh)
 
     response = client.post(f"{URL}/merge")
