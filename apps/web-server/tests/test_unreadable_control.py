@@ -448,10 +448,12 @@ def test_late_damage_at_the_queued_write_unparks(
     _spec(tmp_path)
     service = _service(cap=1)
     service.running_tasks["p:other"] = cast(Any, object())
-    store = MagicMock(
-        admit=AsyncMock(return_value="queued"),
-        remove_queued=AsyncMock(return_value=True),
-    )
+
+    async def admit(*_a: Any, on_park: Callable[[], None], **_kw: Any) -> str:
+        on_park()  # raising here rolls the admission back
+        return "queued"
+
+    store = MagicMock(admit=admit)
     service._store_enabled = durable
     monkeypatch.setattr(service, "_store", lambda: store)
     emit = _quiet(monkeypatch)
@@ -469,8 +471,6 @@ def test_late_damage_at_the_queued_write_unparks(
         )
     emit.assert_not_awaited()
     assert not service._task_queue
-    if durable:
-        store.remove_queued.assert_awaited_once_with(TASK)
 
 
 # -- step 3: callers that list, sweep or announce ------------------------------

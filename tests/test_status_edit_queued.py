@@ -383,6 +383,14 @@ async def test_a_failed_dispatch_leaves_the_card_in_backlog(monkeypatch, spec):
 # -- real ordering with the queue drain ---------------------------------------
 
 
+def _assert_only_the_drain_wrote(spec, before):
+    """The drain stores in_progress (#2476); the refused Recover writes nothing."""
+    after = _snapshot(spec)
+    plan = "implementation_plan.json"
+    assert after["files"][plan] == before["files"][plan]
+    assert after["control"]["status"] == "in_progress"
+
+
 async def test_recover_while_the_drain_is_starting_it_is_refused(monkeypatch, spec):
     """One replica: the task is popped from the queue, not yet in running_tasks."""
     gate = asyncio.Event()
@@ -401,7 +409,7 @@ async def test_recover_while_the_drain_is_starting_it_is_refused(monkeypatch, sp
     with pytest.raises(HTTPException) as err:
         await recover
     assert err.value.status_code == 409
-    assert _snapshot(spec) == before
+    _assert_only_the_drain_wrote(spec, before)
     assert TASK in spawned
 
 
@@ -441,7 +449,7 @@ async def test_recover_while_another_replica_drains_it_is_refused(
         await _recover("backlog")
 
     assert err.value.status_code == 409
-    assert _snapshot(spec) == before
+    _assert_only_the_drain_wrote(spec, before)
     assert TASK in spawned
 
 

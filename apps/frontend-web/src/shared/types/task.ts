@@ -550,6 +550,7 @@ export interface TaskRecoveryResult {
   taskId: string;
   recovered: boolean;
   newStatus: TaskStatus;
+  reviewReason?: ReviewReason | null;
   message: string;
   autoRestarted?: boolean;
   autoRestartError?: string;

@@ -126,7 +126,12 @@ terminal and need nothing.
 
 ## Deviations
 
-None yet.
+- `apps/frontend-web/src/shared/types/task.ts` is changed as well: the answer of
+  Recover now carries `reviewReason`, without which the page would clear the
+  reason it had just received (second plan review, F5).
+- `test_unreadable_control_admits_nothing` is now
+  `test_a_card_that_cannot_be_written_admits_nothing` and covers a failed write
+  too (F4).
 
 ## Evidence
 

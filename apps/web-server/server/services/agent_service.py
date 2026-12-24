@@ -34,7 +34,7 @@ from .agent_emit import (
     _dedup_signature,  # noqa: F401  (re-export)
 )
 from .agent_kubejob import KubejobMixin
-from .agent_queue import QueueMixin
+from .agent_queue import QueueMixin, _store_queued
 from .agent_skill_context import SkillContextMixin
 from .agent_spec_creation import SpecCreationMixin
 from .agent_worktree_sync import WorktreeSyncMixin
@@ -942,6 +942,9 @@ class AgentService(
                 )
 
             # At the cap — park FIFO and mark queued. Do not start, do not 409.
+            # Stored before a drain can see the entry, so the mark cannot land
+            # on a later status (#2476); unreadable control parks nothing.
+            _store_queued(project_path, spec_id)
             self._task_queue.append(
                 QueuedTask(
                     task_id=task_id,
@@ -969,14 +972,7 @@ class AgentService(
         # Mark queued + emit OUTSIDE the lock (I/O + WS fan-out): the task is
         # already safely parked in the queue, so releasing the lock first keeps
         # admissions snappy and avoids holding it across non-admission work.
-        try:
-            await self._mark_task_queued(task_id, project_path, spec_id)
-        except task_control.ControlUnreadableError:
-            # Un-park, so it cannot start later once the file is repaired.
-            self._task_queue = deque(
-                q for q in self._task_queue if q.task_id != task_id
-            )
-            raise
+        await self._mark_task_queued(task_id, project_path, spec_id)
         return None
 
     async def _start_task_execution_durable(  # noqa: PLR0913 - parity with start_task_execution
@@ -1018,8 +1014,14 @@ class AgentService(
         cap = self._concurrency_cap()
 
         # ValueError (already running/queued) propagates to the 409 mapping.
+        # ``on_park`` stores ``queued`` before any drain can see the row (#2476);
+        # it raising (unreadable control) rolls the admission back.
         outcome = await self._store().admit(
-            task_id, spawn_args, cap, correlation_key=correlation_key
+            task_id,
+            spawn_args,
+            cap,
+            correlation_key=correlation_key,
+            on_park=lambda: _store_queued(project_path, spec_id),
         )
 
         if outcome == "started":
@@ -1053,12 +1055,8 @@ class AgentService(
                 )
                 raise
 
-        # outcome == "queued": park + surface the queued status for the cockpit.
-        try:
-            await self._mark_task_queued(task_id, project_path, spec_id)
-        except task_control.ControlUnreadableError:
-            await self._store().remove_queued(task_id)
-            raise
+        # outcome == "queued": surface the queued status for the cockpit.
+        await self._mark_task_queued(task_id, project_path, spec_id)
         return None
 
     async def _spawn_task_execution(
