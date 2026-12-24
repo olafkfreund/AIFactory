@@ -161,6 +161,17 @@ None yet.
 
 ## Evidence
 
+- 1 red: `pytest tests/secrets/test_p2_rotation_all_places.py` with the code of dev → 18 failed
+- 1: 1484b644bc
+- 1: `pytest tests/secrets` → 27 passed, 6 skipped
+- 1: `pytest tests/secrets tests/audit tests/test_profile_token_at_rest.py` → 159 passed, 6 skipped, 2 failed; the 2 are the ones the plan names
+- O1: `pytest tests/secrets/test_p2_rotation_all_places.py` → 18 passed
+- O2: `pytest tests/secrets/test_p2_rotation_all_places.py` → 18 passed
+- O3: `pytest tests/secrets/test_p2_rotation_all_places.py` → 18 passed
+- O4: `pytest tests/secrets/test_p2_rotation_all_places.py` → 18 passed
+- O5: `pytest tests/secrets/test_p2_rotation_all_places.py` → 18 passed
+- O6: `pytest tests/secrets/test_p2_rotation_all_places.py` → 18 passed
+
 ## Review triage
 
 - agy-plan r1: 5 findings
