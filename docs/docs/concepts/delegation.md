@@ -39,6 +39,8 @@ The "Delegated to Copilot ↗" badge appears on the task detail panel once a tas
 
 A delegated task that requires plan review is delegated when the plan is approved, the same way **Start** does it. Nothing is built locally, also not by **Recover** or right after spec creation. A delegation that was declined or is finished is not handed over again: Approve, Start and Recover run it on the local agent. A delegated task's spec creation stops before the build. If delegation is turned on only after spec creation has started, the task is built locally, and the task log says so. An existing plan is posted to the issue as it is; no planner runs. This holds for the **Approve** button and for the approve-plan API and MCP tools. Approve checks the git provider before it saves anything. If delegation fails later, the approval is kept, the task goes to **Backlog** and **Start** tries again.
 
+With the `kubejob` build backend the planner runs as a Kubernetes Job. A planning-only Job that succeeds does not complete the task and starts no pull request or TFactory hand-over; the task goes to `backlog` and the planner's usage is reported. A planning-only Job that fails marks the task as failed. Known limit: delegation does not wait for the Job, so the enrichment comment is posted, and the agent assigned, without the plan (#2422).
+
 ## Provider differences
 
 The hybrid model is identical across providers — AIFactory's planner runs locally, posts the enriched comment, then hands off. The wiring differs slightly:
