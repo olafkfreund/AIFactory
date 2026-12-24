@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 2297
 intent: intent/2026-12-23-2297-sso-takeover-revoke.md
 ---
