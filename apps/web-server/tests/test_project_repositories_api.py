@@ -390,7 +390,7 @@ def test_project_archive_rejects_scope_changes(api, change, monkeypatch):  # noq
         "server.services.agent_service.get_agent_service",
         lambda: SimpleNamespace(
             get_running_task_ids=change_before_archive,
-            queued_task_ids=AsyncMock(return_value=set()),
+            admitted_task_ids=AsyncMock(return_value=set()),
         ),
     )
     response = client.delete(base, headers=headers)

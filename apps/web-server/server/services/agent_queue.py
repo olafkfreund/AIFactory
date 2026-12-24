@@ -110,12 +110,16 @@ class QueueMixin:
             return True
         return state is not None and state.get("lifecycle_state") == "queued"
 
-    async def queued_task_ids(self) -> set[str]:
-        """Every task parked here or in a queued store row. A store failure raises."""
+    async def admitted_task_ids(self) -> set[str]:
+        """Every task parked here, or queued or running in the store. A failure raises.
+
+        Queued rows are read first: a drain on any replica only moves them to running.
+        """
         async with self._admission_lock:
             ids = {q.task_id for q in self._task_queue}
         if self._store_enabled:
             ids.update(await self._store().get_queued_job_ids())
+            ids.update(await self._store().get_running_job_ids())
         return ids
 
     async def remove_queued(self, task_id: str) -> bool:

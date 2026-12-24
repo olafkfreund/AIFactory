@@ -1050,7 +1050,7 @@ async def remove_project(
     service = get_agent_service()
     try:
         # Queued first: a task only moves from queued to running (#2434).
-        active = await service.queued_task_ids()
+        active = await service.admitted_task_ids()
     except Exception as e:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,

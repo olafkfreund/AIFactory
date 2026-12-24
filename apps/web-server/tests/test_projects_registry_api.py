@@ -277,7 +277,7 @@ def test_delete_archives_and_blocks_while_running(api, monkeypatch):
     running = [f"{pid}:001-x"]
     fake = SimpleNamespace(
         get_running_task_ids=lambda: running,
-        queued_task_ids=AsyncMock(return_value=set()),
+        admitted_task_ids=AsyncMock(return_value=set()),
     )
     monkeypatch.setattr("server.services.agent_service.get_agent_service", lambda: fake)
     blocked = client.delete(f"/api/projects/{pid}")

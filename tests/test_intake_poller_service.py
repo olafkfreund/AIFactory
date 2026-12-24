@@ -537,7 +537,7 @@ def test_removing_a_watched_project_warns(monkeypatch, caplog, watched, warns):
     monkeypatch.setattr(
         "server.services.agent_service.get_agent_service",
         lambda: SimpleNamespace(
-            get_running_task_ids=list, queued_task_ids=AsyncMock(return_value=set())
+            get_running_task_ids=list, admitted_task_ids=AsyncMock(return_value=set())
         ),
     )
     monkeypatch.setattr(projects, "_project_scope", lambda _access: None)

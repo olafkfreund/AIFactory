@@ -94,7 +94,7 @@ is follow-up issue #2442.
      `delete(JobState).where(job_id == ..., lifecycle_state == "queued")
      .returning(JobState.job_id)`; return `deleted.first() is not None`. Import
      `delete` from sqlalchemy.
-   red: `python -m pytest tests/test_stop_queued_task.py` on the old code → 18 failed.
+   red: `python -m pytest tests/test_stop_queued_task.py` on the old code → 20 failed.
    → verify by `pytest tests/test_stop_queued_task.py tests/test_agent_queue_mixin.py tests/test_agent_service_durable_admission.py apps/web-server/tests/test_agent_service_admission.py`
    Deps: none
    Traps: take `_admission_lock` only around the memory queue; it is not reentrant.
@@ -179,24 +179,30 @@ Revert the commit. No data or schema changes.
 
 ## Deviations
 
-None yet.
+After the code review:
+
+- `queued_task_ids` is named `admitted_task_ids` and also reads the running rows
+  of the store. A task that another replica just started now blocks the removal
+  of its project too.
+- Two tests more: that case, and a stop that waits for a drain in the middle of
+  a start.
 
 ## Evidence
 
-- 1 red: `pytest tests/test_stop_queued_task.py` with the code of dev → 18 failed
+- 1 red: `pytest tests/test_stop_queued_task.py` with the code of dev → 20 failed
 - 1: 9a4af327b6
-- 1: `pytest tests/test_stop_queued_task.py` → 18 passed
-- 2 red: `pytest tests/test_stop_queued_task.py` with the code of dev → 18 failed
+- 1: `pytest tests/test_stop_queued_task.py` → 20 passed
+- 2 red: `pytest tests/test_stop_queued_task.py` with the code of dev → 20 failed
 - 2: 9a4af327b6
 - 2: `pytest` on the 20 related files of apps/web-server → 708 passed
-- 2: `pytest` on the 24 related root test files and test_is_running_anywhere.py → 606 passed
+- 2: `pytest` on the 24 related root test files and test_is_running_anywhere.py → 608 passed
 - 3: guides/REMOTE_MCP_SERVER.md
 - 3: guides/CLAUDE_CODE_MCP_TOOLS.md
-- O1: `pytest tests/test_stop_queued_task.py` → 18 passed
-- O2: `pytest tests/test_stop_queued_task.py` → 18 passed
-- O3: `pytest tests/test_is_running_anywhere.py` → passed, in the 606 above
+- O1: `pytest tests/test_stop_queued_task.py` → 20 passed
+- O2: `pytest tests/test_stop_queued_task.py` → 20 passed
+- O3: `pytest tests/test_is_running_anywhere.py` → passed, in the 608 above
 - O4: `pytest tests/test_stop_queued_task.py tests/test_kubejob_delegation.py` → passed, in the runs above
-- O5: `pytest tests/test_projects_registry_api.py` in apps/web-server → passed, in the 708 above
+- O5: `pytest tests/test_stop_queued_task.py` → 20 passed
 
 ## Review triage
 

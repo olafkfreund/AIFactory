@@ -7,6 +7,7 @@ import sys
 import threading
 from pathlib import Path
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 from fastapi import HTTPException
@@ -250,6 +251,24 @@ async def test_delete_and_archive_refuse_when_the_queue_is_unreadable(
     assert spec.exists()
 
 
+async def test_stop_that_waits_for_a_mid_spawn_drain_stops_the_build(monkeypatch, spec):
+    """The service itself, for a drain that starts after the route has checked."""
+    gate = asyncio.Event()
+    service, spawned = _service(monkeypatch, gate=gate)
+    await _queue_second(service, spec)
+    drain = asyncio.create_task(_finish_first(service))
+    await asyncio.sleep(0.05)  # popped from the queue, not yet in running_tasks
+
+    stop = asyncio.create_task(service.stop_task(TASK))
+    await asyncio.sleep(0.05)
+    gate.set()
+    await drain
+
+    assert await stop is True
+    assert TASK in spawned
+    assert TASK not in service.running_tasks
+
+
 @pytest.mark.parametrize("durable", [False, True])
 async def test_remove_project_refuses_while_a_task_is_queued(
     monkeypatch, spec, factory, durable
@@ -270,6 +289,24 @@ async def test_remove_project_refuses_while_a_task_is_queued(
 
     assert caught.value.status_code == 409
     assert not archived
+
+
+async def test_remove_project_refuses_a_task_another_replica_promoted(
+    monkeypatch, spec, factory
+):
+    service, _ = _service(monkeypatch, factory)
+    await _queue_second(service, spec)
+    service.running_tasks.clear()
+    await service._store().drain(5)  # running in the store, unknown to this server
+    archive = AsyncMock()
+    monkeypatch.setattr(projects, "aarchive_project", archive)
+    monkeypatch.setattr(projects, "_project_scope", lambda _a: None)
+
+    with pytest.raises(HTTPException) as caught:
+        await projects.remove_project("proj", _access=ACCESS)
+
+    assert caught.value.status_code == 409
+    archive.assert_not_awaited()
 
 
 async def test_remove_project_refuses_when_the_queue_is_unreadable(
