@@ -2489,9 +2489,9 @@ def _build_merge_gate(  # noqa: PLR0913 - one-shot builder for run_pr_endgame
 
                     verified = writeback_base(spec_dir, head) or head
                 verdict = tfactory_verdict(spec_dir, spec_id, head=verified, vote=vote)
-                source = (
+                source = (  # tree reuse asks `gh`, so GitHub only
                     tfactory_verified_sha(spec_dir, spec_id)
-                    if verdict is None
+                    if verdict is None and evidence_host is None
                     else None
                 )
                 if source and source != verified:
@@ -2823,6 +2823,8 @@ async def _run_gitlab_endgame(  # noqa: PLR0913 - mirrors run_pr_endgame
             "provider": "gitlab",
             "repo": repo,
         }
+    if adopted_pr is None and _paused(spec_dir):
+        return {"ok": False, "reason": "paused"}
     pid = urllib.parse.quote(repo, safe="")
 
     def mr_path(n: int) -> str:
@@ -2881,20 +2883,37 @@ async def _run_gitlab_endgame(  # noqa: PLR0913 - mirrors run_pr_endgame
         except Exception:  # noqa: BLE001
             return False
 
-    async def ready(verified: str) -> bool:
+    async def read_mr() -> dict | None:
+        try:
+            mr = await client.api_get(mr_path(iid))
+        except Exception:  # noqa: BLE001
+            return None
+        return mr if isinstance(mr, dict) else None
+
+    def unchanged(mr: dict | None, verified: str) -> bool:
+        return mr is not None and (
+            mr.get("state", "opened"),
+            mr.get("sha"),
+            mr.get("source_branch"),
+            mr.get("target_branch"),
+        ) == ("opened", verified, branch, base)
+
+    async def ready(verified: str) -> bool | None:
+        mr = await read_mr()
+        if mr is None:
+            return None  # look again, as `head()` does on a read error
+        if not unchanged(mr, verified):
+            return False
+        if _paused(spec_dir):  # right before the publish
+            return None
         try:
             await client.api_post(f"{mr_path(iid)}/notes", {"body": "/ready"})
         except Exception:  # noqa: BLE001 - the read-back decides
             logger.debug("[pr-endgame] gitlab /ready note failed", exc_info=True)
-        try:
-            mr = await client.api_get(mr_path(iid))
-        except Exception:  # noqa: BLE001
-            return False
-        if not isinstance(mr, dict) or mr.get("draft") or mr.get("work_in_progress"):
-            return False
-        if mr.get("sha") == verified:
-            return True
-        # Ready on a head nobody verified: GitLab has no conditional ready.
+        mr = await read_mr()
+        if unchanged(mr, verified):
+            return not (mr.get("draft") or mr.get("work_in_progress"))
+        # Changed or unreadable: GitLab has no conditional ready, so back to draft.
         try:
             await client.api_post(f"{mr_path(iid)}/notes", {"body": "/draft"})
         except Exception:  # noqa: BLE001

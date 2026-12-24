@@ -7,6 +7,7 @@ no ``git`` may run for a GitLab project.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import sys
@@ -25,6 +26,7 @@ import server.services.completion_orchestration as orch  # noqa: E402
 from pfactory import tfactory_client  # noqa: E402
 from server.routes import github  # noqa: E402
 from server.services import pr_endgame as pe  # noqa: E402
+from test_pause_publish_guard import _pause
 from test_pr_endgame import FakeRunner  # noqa: E402
 from test_qa_gate import _write_gate_files  # noqa: E402
 
@@ -76,12 +78,19 @@ class FakeGitLab:
         self.move_on_ready = False  # `/ready` also lands on a new head
         self.create_error = False
         self.get_error = False
+        self.on_ready: dict[str, Any] = {}  # what else changes with `/ready`
+        self.lose_read_back = False  # reads fail after `/ready`
+        self.gets: list[str] = []
+        self.on_get: Any = None  # called with the number of each MR read
 
     async def api_get(self, endpoint: str, params: Any = None) -> Any:
+        self.gets.append(endpoint)
         if endpoint.endswith("/merge_requests"):
             return self.opened
         if self.get_error:
             raise RuntimeError("gitlab unavailable")
+        if self.on_get:
+            self.on_get(len(self.gets))
         return self.mrs.pop(0) if len(self.mrs) > 1 else self.mrs[0]
 
     async def api_post(self, endpoint: str, data: Any = None) -> Any:
@@ -89,8 +98,11 @@ class FakeGitLab:
         if (data or {}).get("body") == "/ready" and self.flip:
             for mr in self.mrs:
                 mr["draft"] = False
+                mr.update(self.on_ready)
                 if self.move_on_ready:
                     mr["sha"] = OTHER
+        if (data or {}).get("body") == "/ready" and self.lose_read_back:
+            self.get_error = True
         return {}
 
     async def create_pr(self, **kw: Any) -> dict[str, Any]:
@@ -418,3 +430,138 @@ async def test_completion_reads_an_adopted_gitlab_head_without_gh(
     endgame.assert_awaited_once()
     assert endgame.await_args.kwargs["provider"] == "gitlab"
     assert endgame.await_args.kwargs["expected_head"] == "head-sha-1"
+
+
+CHANGED = [{"target_branch": "release"}, {"source_branch": "other"}]
+
+
+CLOSED = [{"state": "closed"}, {"state": "merged"}]
+
+
+@pytest.mark.parametrize("change", [*CHANGED, *CLOSED, {"sha": OTHER}])
+async def test_an_mr_changed_after_the_verdict_is_not_marked_ready(world, change):
+    # reads: head, head again, then the read right before `/ready`
+    world.client = FakeGitLab(_mr(), _mr(), {**_mr(), **change})
+
+    res = await _run(world, adopted_pr=7)
+
+    _held(world, res)
+    assert "/ready" not in world.client.bodies(MR_NOTES)
+
+
+@pytest.mark.parametrize("change", CHANGED)
+async def test_a_branch_changed_during_ready_goes_back_to_draft(world, change):
+    world.client.on_ready = change
+
+    res = await _run(world, adopted_pr=7)
+
+    _held(world, res)
+    notes = world.client.bodies(MR_NOTES)
+    assert notes.index("/draft") > notes.index("/ready")
+
+
+async def test_an_unreadable_mr_after_ready_goes_back_to_draft(world):
+    world.client.lose_read_back = True
+
+    res = await _run(world, adopted_pr=7)
+
+    _held(world, res)
+    assert "/draft" in world.client.bodies(MR_NOTES)
+
+
+async def test_a_paused_task_is_not_marked_ready(world):
+    _pause(world.spec_dir, "needs_input")
+
+    res = await _run(world, adopted_pr=7)
+
+    _held(world, res)
+    assert "/ready" not in world.client.bodies(MR_NOTES)
+
+
+async def test_a_paused_task_opens_no_mr(world):
+    _pause(world.spec_dir, "needs_input")
+
+    res = await _run(world)
+
+    assert res == {"ok": False, "reason": "paused"}
+    assert world.client.created == []
+
+
+async def test_another_verified_commit_is_never_compared_with_gh(world, monkeypatch):
+    """#2171 compares trees through ``gh``; a GitLab MR holds instead."""
+    world.verdict = {}
+    monkeypatch.setattr(tfactory_client, "tfactory_verified_sha", lambda *_a: OTHER)
+
+    res = await _run(world, adopted_pr=7)
+
+    _held(world, res)
+
+
+async def test_a_comment_approval_releases_nothing(world):
+    """No verdict: nobody is asked who commented, so no comment can approve."""
+    world.verdict = {}
+
+    res = await _run(world, adopted_pr=7, review_tier="human")
+
+    _held(world, res)
+    assert "/ready" not in world.client.bodies(MR_NOTES)
+    assert set(world.client.gets) == {f"{PROJECT}/merge_requests/7"}
+
+
+def _poll_again(monkeypatch: pytest.MonkeyPatch, on_sleep: Any = None) -> None:
+    """Let the watcher poll for a minute, without waiting."""
+    real = asyncio.sleep
+
+    async def sleep(_seconds: float) -> None:
+        if on_sleep:
+            on_sleep()
+        await real(0)
+
+    monkeypatch.setattr(pe, "_MAX_POLL_MINUTES", 1)
+    monkeypatch.setattr(pe, "_POLL_INTERVAL_SECONDS", 20)
+    monkeypatch.setattr(pe.asyncio, "sleep", sleep)
+
+
+async def test_one_failed_read_before_ready_is_retried(world, monkeypatch):
+    _poll_again(monkeypatch)
+
+    def fail_third(n: int) -> None:  # head, head again, read before `/ready`
+        if n == 3:
+            raise RuntimeError("gitlab unavailable")
+
+    world.client.on_get = fail_third
+
+    res = await _run(world, adopted_pr=7)
+
+    assert res["ready"] is True
+    assert world.client.bodies(MR_NOTES).count("/ready") == 1
+
+
+async def test_a_pause_during_the_last_read_holds_ready_until_lifted(
+    world, monkeypatch
+):
+    ready_while_paused: list[bool] = []
+
+    def lift() -> None:
+        ready_while_paused.append("/ready" in world.client.bodies(MR_NOTES))
+        (world.spec_dir / "task_control.json").unlink(missing_ok=True)
+
+    _poll_again(monkeypatch, lift)
+    world.client.on_get = lambda n: n == 3 and _pause(world.spec_dir, "needs_input")
+
+    res = await _run(world, adopted_pr=7)
+
+    assert ready_while_paused[0] is False
+    assert res["ready"] is True
+    assert world.client.bodies(MR_NOTES).count("/ready") == 1
+
+
+async def test_a_pipeline_of_another_commit_is_not_green(world):
+    mr = _mr()
+    mr["head_pipeline"]["sha"] = OTHER
+    world.client = FakeGitLab(mr)
+
+    await _run(world, adopted_pr=7)
+
+    notes = world.client.bodies(MR_NOTES)
+    assert any("host CI green: no" in body for body in notes)
