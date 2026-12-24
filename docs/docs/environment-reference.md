@@ -600,7 +600,7 @@ are under [Intake poller](#intake-poller).)
 | `TFACTORY_BASE_URL` | `""` | conditional | TFactory base URL; unset disables the handoff (a local marker is still written). |
 | `TFACTORY_TOKEN` | (none) | no | Bearer token for TFactory (falls back to `APP_API_TOKEN`). |
 | `TFACTORY_HANDOFF_PATH` | `/api/handoff` | no | TFactory handoff endpoint path. |
-| `TFACTORY_PROJECT_ID` | (derived) | no | TFactory project ID for the handoff (`tfactory_client.py`). The pull-request back-fill and task calls use the project recorded in the task's `tfactory_handoff.json` first. |
+| `TFACTORY_PROJECT_ID` | (derived) | no | TFactory project ID for the handoff (`tfactory_client.py`). The pull-request back-fill and task calls use the project recorded in the task's `tfactory_handoff.json` first. A repeat hand-over whose send fails leaves `sent: false` in that file and keeps the last successful project as `last_sent_project_id`. |
 
 ## Workspace object storage (fsspec `WorkspaceStore`)
 

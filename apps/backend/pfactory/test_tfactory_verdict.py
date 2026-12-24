@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -283,11 +284,11 @@ def test_handoff_marker_is_atomically_replaced(
         return {"sent": True, "tfactory_project_id": "2b2e"}
 
     monkeypatch.setattr(tc, "send_handoff", handoff)
-    mkstemp = tc.tempfile.mkstemp
+    mkstemp = tempfile.mkstemp
     replace = tc.os.replace
     operations: list[tuple[str, Path, Path | None]] = []
 
-    def tracked_mkstemp(**kwargs: object) -> tuple[int, str]:
+    def tracked_mkstemp(**kwargs: Any) -> tuple[int, str]:
         fd, path = mkstemp(**kwargs)
         operations.append(("mkstemp", Path(path), None))
         return fd, path
@@ -296,7 +297,7 @@ def test_handoff_marker_is_atomically_replaced(
         operations.append(("replace", Path(src), dst))
         replace(src, dst)
 
-    monkeypatch.setattr(tc.tempfile, "mkstemp", tracked_mkstemp)
+    monkeypatch.setattr(tempfile, "mkstemp", tracked_mkstemp)
     monkeypatch.setattr(tc.os, "replace", tracked_replace)
     result = asyncio.run(
         tc.maybe_auto_handoff_tfactory(tmp_path, "048-feat", contract=None)
@@ -308,7 +309,7 @@ def test_handoff_marker_is_atomically_replaced(
         ("replace", operations[0][1], marker),
     ]
     assert operations[0][1].parent == tmp_path
-    assert not list(tmp_path.glob("*.tmp"))
+    assert not list(tmp_path.glob("*.tmp*"))
 
 
 @pytest.mark.parametrize("verdict,expected", [("flag", "pass"), ("reject", "fail")])
