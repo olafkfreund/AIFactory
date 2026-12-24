@@ -173,20 +173,14 @@ None yet.
 
 ## Evidence
 
-Trial run on a scratch copy, 2026-12-24.
-
-- New tests (46) plus `test_org_context_prompt.py` (6): 52 passed. The patch
-  applies to a fresh copy of the branch and passes the same 52 there.
-- New tests on old code: 28 failed, 18 passed.
-- Related files: 571 passed, 3 skipped. Five more QA correction, QA evidence
-  and spec phase files: 47 passed.
-- Each guard removed alone on a copy makes at least one test fail: the two
-  "no pack" returns, the two Claude guards, the flag check, the empty pack,
-  the cap (argument, `None` case, each mixin), the three command-line
-  conditions, both argv attributes, bytes against characters, measuring after
-  the scrub, the flag comparison, the fallback reset, the kept caller's prompt,
-  the three factory parts and the three `context_dir` callers.
-- `gen_autonomy_matrix.py --check`, ruff check and format: ok. mypy was not run.
+- 1 red: `pytest tests/test_org_context_providers.py` with the code of dev → 28 failed, 18 passed
+- 1: 608dd520
+- 1: `pytest` on the root test files that name providers, the QA loop, the spec runner or the pack → 1228 passed, 3 skipped
+- 1: `python scripts/cq_ratchet.py --base origin/dev` for ruff and mypy → no new violations
+- O1: `pytest tests/test_org_context_providers.py` → 46 passed
+- O2: `pytest tests/test_org_context_providers.py` → 46 passed
+- O3: `pytest tests/test_org_context_providers.py` → 46 passed
+- O4: `pytest tests/test_org_context_providers.py` → 46 passed
 
 ## Review triage
 
