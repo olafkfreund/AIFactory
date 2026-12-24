@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 2447
 intent: intent/2026-12-24-2447-scan-hold-board-approve.md
 ---
