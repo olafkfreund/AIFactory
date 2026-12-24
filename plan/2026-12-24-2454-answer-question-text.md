@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 2454
 tiers:
   1: "light: one sentence in two files, checked by a test in each existing test file"
