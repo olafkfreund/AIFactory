@@ -1000,7 +1000,7 @@ def _resolve_git_conflicts_with_ai(
     moved = set()
     if merge_base:
         diff = subprocess.run(  # noqa: S603
-            [  # noqa: S607
+            [
                 *("git", *pins, "diff", "--no-ext-diff", "--no-textconv"),
                 *("--name-status", "-M", "--diff-filter=R", merge_base, base_branch),
             ],
