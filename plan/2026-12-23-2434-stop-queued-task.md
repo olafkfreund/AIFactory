@@ -183,6 +183,21 @@ None yet.
 
 ## Evidence
 
+- 1 red: `pytest tests/test_stop_queued_task.py` with the code of dev → 18 failed
+- 1: 9a4af327b6
+- 1: `pytest tests/test_stop_queued_task.py` → 18 passed
+- 2 red: `pytest tests/test_stop_queued_task.py` with the code of dev → 18 failed
+- 2: 9a4af327b6
+- 2: `pytest` on the 20 related files of apps/web-server → 708 passed
+- 2: `pytest` on the 24 related root test files and test_is_running_anywhere.py → 606 passed
+- 3: guides/REMOTE_MCP_SERVER.md
+- 3: guides/CLAUDE_CODE_MCP_TOOLS.md
+- O1: `pytest tests/test_stop_queued_task.py` → 18 passed
+- O2: `pytest tests/test_stop_queued_task.py` → 18 passed
+- O3: `pytest tests/test_is_running_anywhere.py` → passed, in the 606 above
+- O4: `pytest tests/test_stop_queued_task.py tests/test_kubejob_delegation.py` → passed, in the runs above
+- O5: `pytest tests/test_projects_registry_api.py` in apps/web-server → passed, in the 708 above
+
 ## Review triage
 
 - agy-plan r1: 4 findings
