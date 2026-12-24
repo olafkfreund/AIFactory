@@ -212,3 +212,6 @@ After the code review:
 - agy-plan r1 F3 low plan/2026-12-23-2434-stop-queued-task.md:98-103: When `remove_queued` raises on a store outage in `archive_tasks`, appending to `errors` and falling through to `apps/ => fixed (20534396ea)
 - agy-plan r1 F4 low plan/2026-12-23-2434-stop-queued-task.md:56-75: Importing `safe_spec_component` in `agent_queue.py` to call `spec_dir_for(path, safe_spec_component(spec))` is redunda => fixed (20534396ea)
 - agy-plan r2: 0 findings
+- agy-diff r1: 2 findings
+- agy-diff r1 F1 medium apps/web-server/server/routes/projects.py:1050-1065: In durable mode (`_store_enabled=True`), `remove_project` still races `_drain_queue_durable` and can archive a => fixed (121c00bfaa)
+- agy-diff r1 F2 low tests/test_stop_queued_task.py:120-134: `test_stop_while_the_drain_is_starting_it_stops_the_build` does not exercise the second `if task_id not in self.running_tasks: => fixed (121c00bfaa)
