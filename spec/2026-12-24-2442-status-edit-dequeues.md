@@ -8,69 +8,94 @@ intent: intent/2026-12-24-2442-status-edit-dequeues.md
 
 ## Design
 
-Two helpers in `server/routes/tasks.py`.
+Decided by the manager on the owner's pre-approval of 2026-12-23.
 
-`leave_queue_unless_in_progress(task_id, new_status)`: for any status other
-than `in_progress` it calls `AgentService.remove_queued` (#2434). A failure
-becomes 503. When something was removed it calls `drop_delegation`. It is
-called after the checks that can refuse and before the first write, by:
+One helper in `server/routes/tasks.py`:
+`keeps_queued_place(task_id, new_status, service=None) -> bool`.
 
-- the three status writers (`PATCH .../status`, `PUT`/`PATCH`, `recover`);
-- `merge_worktree`, once, before the PR merge and the local merge;
-- `reject_plan`;
-- `start_task`, when it holds an unapproved task for plan review.
+- `in_progress` or `queued`: ask `is_queued_anywhere(task_id, strict=True)`.
+  True means the task is queued. The caller then writes no status and answers
+  with the queued state. No write, so nothing can land on a build that the
+  drain starts a moment later.
+- Any other status: `remove_queued` (#2434). If something was removed, call
+  `drop_delegation`. Return False.
+- A failed read or removal becomes 503 "nothing was changed".
 
-`keep_queued(task_id, project_path, spec_id, new_status)`: after an
-`in_progress` write, if the task is queued and not running, it writes `queued`
-again. So a queued task's status stays `queued`: the board shows no stuck card
-and the stale reaper, which never reaps `queued`, leaves it alone. `recover`
-then skips its auto-restart. A `recover` restart that parks at the cap also
-ends as `queued`, not `in_progress`.
+`strict` is new on `AgentService.is_queued_anywhere`. Without it a store error
+reads as queued, which Stop needs. With it the error is raised.
 
-`start_task` turns the "already queued" `ValueError` (raised by both the memory
-queue and the store) into the normal `queued` answer.
+Callers, each after the refusals it can check first and before the first write:
+
+| Caller | Status passed | When it answers True |
+|---|---|---|
+| `PATCH .../status` | the new status | returns the task, writes no status |
+| `PUT`/`PATCH /api/tasks/{id}` | the new status | saves title and the rest, writes no status |
+| `recover` | `targetStatus` or `backlog` | answers `newStatus: queued` |
+| `start_task` | `in_progress` | answers `status: queued` |
+| `merge_worktree` | `done` | not possible |
+| `reject_plan` | `rejected` | not possible |
+| `dispatch_task_to_copilot` | `copilot_running` | not possible |
+
+- `start_task` asks once, after the approval check and before the first write.
+  So it covers every path below: no plan yet, delegation, plan review.
+- `recover` asks before `_refuse_recovery_while_running`. A drain that wins the
+  race makes the removal fail, and the running check then answers 409.
+- A `recover` restart that parks at the cap ends as `queued`. It no longer
+  writes `in_progress` over the queue's own `queued`.
+- `update_task` checks the plan and `done` before it writes `spec.md`.
 
 ## Alternatives rejected
 
+- Write `queued` again after an `in_progress` edit (the first draft): it could
+  overwrite a build that had just started, and a failed queue read made it mark
+  a task that was never queued.
 - Have the drain read the control status before a start: two drains to change,
-  and the queue entry would stay and block a later Start with "already queued".
+  and the queue entry would stay.
 - Do it inside `task_control.write_control`: synchronous, and also used by the
-  queue and the build itself.
+  queue and the build.
 - Refuse the move with 409: the person would have to Stop first; the issue asks
   for the dequeue.
-- Leave `in_progress` on a queued card and teach the reaper about the queue: the
-  sweep is synchronous and the card would still read as stuck.
-- Ask `is_queued_anywhere` at the top of `start_task`: needs a new call on every
-  Start and changes many test fakes.
+- Turn the "already queued" error of `start_task` into a `queued` answer: it
+  misses the spec creation and delegation paths.
 
 ## Risks
 
-- The drain may promote the task just before the removal. Then it is already
-  running and the edit behaves as for any running task today.
-- With the job store down, every board move except to `in_progress` answers 503,
-  also for tasks that were never queued. So do merge and reject. Delete and
-  Archive already do this.
-- A merge that is refused after the removal (GitHub refuses, merge conflict, no
-  worktree) leaves the task out of the queue, in Backlog. Removing later would
-  let the build start during the merge.
-- If the board's Start fails on a queued task for another reason, the board
-  patches the old column back (`backlog`), which takes the task out.
-- From the board, dragging a queued card to Backlog sends nothing, because the
-  card is already drawn there. Stop takes it out.
-- Recover with `autoRestart` to `backlog` queues the task again at the end.
-- `start_task` matches the text "already queued". A reworded error would bring
-  back the 500; a test fails then.
-- Not covered, read from code only: approve-plan on a task that is already
-  queued writes `in_progress` and keeps the entry. It is not a status edit.
+- The drain may start the task just before the removal. It is then running, and
+  the edit behaves as for any running task today. `recover` refuses it.
+- With the job store down, the routes above and Start answer 503, also for tasks
+  that were never queued. Start and Recover answered 409 there before.
+- A refusal after the removal leaves the card in Backlog, out of the queue. The
+  person sees the error and presses Start again:
+  - merge: GitHub refuses, stale verification, conflict, no worktree, unreadable
+    merge drivers, a pause written meanwhile;
+  - dispatch: the GitHub call fails (502, or the `fallback` answer);
+  - recover: 409 when the store fails right after the removal; an auto-restart
+    that fails answers 200 with `autoRestartError`;
+  - any route: the control file is damaged in between (409) or a file write
+    fails (500).
+- A queued task that reads as queued is shown as `pending`, in Backlog.
+- From the board, dragging a queued card to Backlog sends nothing. Stop takes it
+  out. (Read from the code in the first draft.)
+- Start on a queued task keeps the options of the first Start. A review setting
+  switched on after queueing does not hold the queued build.
 
 ## Verification
 
-- O1: `test_moving_a_queued_card_dequeues_it` (3 routes, memory and store),
-  `test_other_columns_dequeue_too`, `test_merge_dequeues` (PR and local path,
-  also the delegation), `test_rejecting_the_plan_dequeues`,
-  `test_start_that_needs_review_dequeues`.
+All in `tests/test_status_edit_queued.py`, 54 tests.
+
+- O1: `test_moving_a_queued_card_dequeues_it`, `test_other_columns_dequeue_too`,
+  `test_merge_dequeues`, `test_rejecting_the_plan_dequeues`,
+  `test_dispatch_to_copilot_dequeues`, `test_edit_on_another_replica_dequeues`,
+  `test_a_failed_dispatch_leaves_the_card_in_backlog`.
 - O2: `test_in_progress_keeps_the_place_and_stays_queued`,
+  `test_recover_to_queued_keeps_the_place`,
   `test_recover_restart_at_the_cap_reads_as_queued`,
-  `test_start_on_a_queued_task_says_queued`.
-- O3: `test_unreadable_queue_refuses_the_edit`.
+  `test_start_on_a_queued_task_says_queued`,
+  `test_in_progress_never_writes_over_a_drained_build`.
+- O3: `test_unreadable_queue_refuses_the_edit` (patch, put, recover, reject,
+  merge, dispatch), `test_an_unreadable_queue_writes_nothing_for_in_progress`,
+  `test_start_with_an_unreadable_queue_writes_nothing`.
 - O4: `test_refused_done_keeps_the_place`.
+- O5: `test_recover_while_the_drain_is_starting_it_is_refused` (one replica),
+  `test_recover_while_another_replica_drains_it_is_refused` (two services on
+  one job store).
