@@ -199,9 +199,8 @@ Revert the commit. No data, schema or setting changes.
 ## Deviations
 
 - After the diff review, step 1 differs in three points. A directory in the
-  file's place counts as "no file" (`file_at`). A rename the base took back is
-  dropped from `path_mappings`, so the file is compared and merged under its own
-  name. A file gone on both sides is skipped, so a directory that replaced it is
+  file's place counts as "no file" (`file_at`). A file whose
+  rename the base took back is left for the user. A file gone on both sides is skipped, so a directory that replaced it is
   left alone. Three tests cover this.
 - The counts under Why and Tests are from the trial run (14 tests). The file now
   holds 19.
@@ -228,3 +227,7 @@ Revert the commit. No data, schema or setting changes.
 - agy-diff r1 F1 [blocker] a file deleted on both sides is refused when a directory replaced it => fixed (apps/backend/core/workspace/merge.py)
 - agy-diff r1 F2 [blocker] an edit is lost when the base took a rename back => fixed (apps/backend/core/workspace/merge.py)
 - agy-diff r1 F3 the test counts in the plan are out of date => fixed (plan/2026-12-23-2411-merge-delete-conflict.md)
+- agy-diff r2: 3 findings
+- agy-diff r2 F1 [blocker] dropping the stale rename loses the base's edit when the task edited the file => fixed (apps/backend/core/workspace/merge.py)
+- agy-diff r2 F2 the rename is dropped after the checks that used it => fixed (apps/backend/core/workspace/merge.py)
+- agy-diff r2 F3 the base is asked twice for one file => fixed (apps/backend/core/workspace/merge.py)

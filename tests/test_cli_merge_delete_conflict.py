@@ -9,7 +9,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).parent))
 
-from test_cli_merge_keeps_changes import (  # noqa: F401 - fixture
+from test_cli_merge_keeps_changes import (
     _commit,
     _git,
     _isolated_git,
@@ -19,6 +19,9 @@ from test_cli_merge_keeps_changes import (  # noqa: F401 - fixture
     _task,
     ws_merge,
 )
+
+# The autouse fixture is used by pytest, by name.
+__all__ = ["_isolated_git"]
 
 TEXT = "".join(f"line {i}\n" for i in range(20))
 
@@ -235,7 +238,7 @@ def test_a_file_deleted_on_both_sides_may_become_a_directory(
 
 
 @pytest.mark.parametrize("task_deletes", [True, False], ids=["deleted", "edited"])
-def test_a_rename_the_base_took_back_is_not_followed(
+def test_a_rename_the_base_took_back_is_left_for_the_user(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, task_deletes: bool
 ) -> None:
     repo = _repo(tmp_path, **{"f.txt": TEXT})
@@ -250,12 +253,11 @@ def test_a_rename_the_base_took_back_is_not_followed(
     _git(repo, "commit", "-qm", "base removes")
     _commit(repo, "base writes it again", **{"f.txt": "base\n" + TEXT})
 
-    _ok, remaining = _run(repo, monkeypatch)
+    ok, remaining = _run(repo, monkeypatch)
 
+    assert ok is False
+    assert ("f.txt", "the base took a rename of it back, so it was not applied") in [
+        (c["file"], c["reason"]) for c in remaining
+    ]
     assert not (repo / "g.txt").exists()
-    lost = ("f.txt", "deleted by the task, changed on the base")
-    assert (lost in [(c["file"], c["reason"]) for c in remaining]) is task_deletes
-    if task_deletes:
-        assert (repo / "f.txt").read_text() == "base\n" + TEXT
-    else:
-        assert "deleted" not in str(remaining)
+    assert (repo / "f.txt").read_text() == "base\n" + TEXT

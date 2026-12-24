@@ -1000,8 +1000,10 @@ def _resolve_git_conflicts_with_ai(
     moved = set()
     if merge_base:
         diff = subprocess.run(  # noqa: S603
-            ["git", *pins, "diff", "--no-ext-diff", "--no-textconv", "--name-status"]  # noqa: S607
-            + ["-M", "--diff-filter=R", merge_base, base_branch],
+            [  # noqa: S607
+                *("git", *pins, "diff", "--no-ext-diff", "--no-textconv"),
+                *("--name-status", "-M", "--diff-filter=R", merge_base, base_branch),
+            ],
             cwd=project_dir,
             capture_output=True,
             text=True,
@@ -1022,13 +1024,12 @@ def _resolve_git_conflicts_with_ai(
             continue  # new in the task: there is nothing to have deleted
         target = _apply_path_mapping(file_path, path_mappings)
         ours = file_at(base_branch, target)
-        if not ours and target != file_path and file_at(base_branch, file_path):
-            # The base undid this rename, so nothing below may follow it.
-            del path_mappings[file_path]
-            target, ours = file_path, file_at(base_branch, file_path)
         theirs = file_at(spec_branch, file_path)
         if "?" in (before, ours, theirs):
             reason = "git could not list it, so it was not applied"
+        elif not ours and target != file_path and file_at(base_branch, file_path):
+            # The mapping is stale: every branch below would follow it to nowhere.
+            reason = "the base took a rename of it back, so it was not applied"
         elif not theirs and (
             (ours != before or target != file_path) if ours else file_path in moved
         ):
