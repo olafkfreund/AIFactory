@@ -1041,8 +1041,10 @@ def _take_submodule(
     )
     commands = f"{fetch} && {update}"
     if not present:
-        # The first update clones it. It fails when origin lacks the commit.
-        commands = f"{update} || ({commands})"
+        # The first update clones it. It fails when origin lacks the commit. With
+        # nothing cloned, the fetch would go into the superproject.
+        cloned = shlex.join(["test", "-e", f"{path}/.git"])
+        commands = f"{update} || ({cloned} && {commands})"
     where = "has no branch with it" if present else "is not set up here"
     return (
         f"the new commit {sha[:12]} is staged, but your submodule {where}. "
@@ -1166,8 +1168,13 @@ def _resolve_git_conflicts_with_ai(
 
     targets = {mapped(f) for f in [*(f for f, _ in changed_files), *conflicting_files]}
     # #2419: a file the task made a folder does not block the paths under it.
-    replaced = _replaced_files(
-        project_dir, base_branch, merge_base, changed_files, mapped
+    # Not when a path under it is in conflict: that one may stay unmerged.
+    replaced = frozenset(
+        top
+        for top in _replaced_files(
+            project_dir, base_branch, merge_base, changed_files, mapped
+        )
+        if not any(f.startswith(f"{top}/") for f in conflicting_files)
     )
     blocked = _local_changes(project_dir, sorted(targets), replaced)
     if blocked:

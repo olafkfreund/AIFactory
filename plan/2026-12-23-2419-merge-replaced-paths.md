@@ -1,5 +1,5 @@
 ---
-status: approved
+status: draft
 issue: 2419
 tiers:
   1: "standard - local change in merge.py with a real submodule, rollback tests and one mutation per guard"
@@ -93,6 +93,10 @@ keeps the bytes and mode, deletes `f` and writes the new files with
 `_checkout_from_ref`. On any failure it removes the new folder, if one was made,
 restores the file and resets its index entries to `HEAD`.
 
+A file is not replaced when a path under the new folder is in the list of
+conflicting files, because that path may stay unmerged. The merge is then
+refused as before this change.
+
 `_apply_replaced` runs before the new-files loop. If any new name under `f/` is
 quoted by git, it does not delete `f`. Written or not, `f` and every new name
 under `f/` go into `skipped`, so neither the copy loop nor the delete loop
@@ -122,7 +126,8 @@ superproject, so the commit counts as not present.
   `git -C <path> fetch <worktree>/<path> <sha>:refs/aifactory/<sha12> &&
   git submodule update --init -- <path>`.
 - Not set up (no `.git`): the printed command is
-  `git submodule update --init -- <path> || (<the two commands above>)`. The
+  `git submodule update --init -- <path> || (test -e <path>/.git && <the two
+  commands above>)`. The
   first part sets the folder up. Only when origin lacks the commit does it fail,
   and only then is the task worktree needed.
 - `<worktree>/<path>` is printed as a full path, since `-C` changes the folder.

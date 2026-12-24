@@ -138,10 +138,25 @@ def test_an_uninitialised_submodule_gets_no_git_and_is_set_up_first(
     assert str(repo) in ran_in and str(repo / "sub") not in ran_in
     command = _printed_command(capsys.readouterr().out)
     assert command.startswith(
-        "git submodule update --init -- sub || (git -C sub fetch "
+        "git submodule update --init -- sub || (test -e sub/.git && git -C sub fetch "
     )
     _run_as_the_user(repo, command)
     assert _git(repo / "sub", "rev-parse", "HEAD").strip() == new
+
+
+def test_the_printed_command_never_fetches_into_the_superproject(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo, _ = _moved_only_by_the_task(tmp_path)
+    _git(repo, "submodule", "deinit", "-q", "-f", "sub")
+    shutil.rmtree(repo / ".git" / "modules" / "sub")
+    _stub_ai(monkeypatch)
+    assert _merge(repo, "existing") is False
+    command = _printed_command(capsys.readouterr().out)
+    # The clone fails here: git refuses a local remote by default.
+    assert subprocess.run(command, shell=True, cwd=repo, check=False).returncode != 0
+
+    assert _git(repo, "for-each-ref", "refs/aifactory") == ""
 
 
 def test_a_submodule_with_local_changes_is_left_alone_and_named(
@@ -185,6 +200,28 @@ def test_a_file_the_task_made_a_folder_is_merged(
     assert (repo / "f" / "d" / "b.txt").read_text() == "bbb\n"
     staged = _git(repo, "diff", "--cached", "--no-renames", "--name-status")
     assert staged.splitlines() == ["M\tapp.txt", "D\tf", "A\tf/a.txt", "A\tf/d/b.txt"]
+
+
+def test_the_file_stays_when_a_path_under_the_folder_is_in_conflict(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = _file_to_folder(tmp_path)
+    _stub_ai(monkeypatch)
+    check = ws_merge._check_git_conflicts
+
+    def with_conflict(*args: object) -> dict:
+        found = check(*args)
+        return {
+            **found,
+            "conflicting_files": [*found["conflicting_files"], "f/a.txt", "f/d/b.txt"],
+        }
+
+    monkeypatch.setattr(ws_merge, "_check_git_conflicts", with_conflict)
+    before = snapshot(repo)
+
+    assert _merge(repo, "existing") is False
+
+    assert snapshot(repo) == before
 
 
 def test_the_file_stays_when_the_folder_cannot_be_written(
