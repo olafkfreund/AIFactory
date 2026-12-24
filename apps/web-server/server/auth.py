@@ -46,6 +46,7 @@ import logging
 import re
 from contextlib import suppress
 from functools import lru_cache
+from typing import Any
 from weakref import WeakKeyDictionary
 
 from fastapi import Request, WebSocket, status

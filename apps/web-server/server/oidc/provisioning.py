@@ -273,7 +273,6 @@ async def jit_provision_user(
     """
     sub = userinfo["sub"]
     email = userinfo["email"]
-    name = userinfo.get("name") or email.split("@")[0]
     role = _role_for_userinfo(userinfo)
 
     revoked = False
