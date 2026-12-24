@@ -356,6 +356,22 @@ Read in `apps/web-server/server/services/intake_poller.py`,
 | `PFACTORY_TOKEN` | (none) | no | PFactory token for ingest (falls back to `APP_API_TOKEN`). |
 | `PFACTORY_INGEST_URL` | `""` | no | PFactory ingest endpoint the poller posts to. |
 
+`POST /api/tasks/from-issue` takes an optional `agent`: `claude`, `codex` or
+`antigravity` (any other value is a 422). It runs that build's planning, coding
+and QA-fix phases on the agent; the tier still sets planning, review and
+autonomy, and QA stays on the Claude model. `codex` and `antigravity` must be in
+`AIFACTORY_RUNTIMES` and logged in, or the request is refused with 422
+`agent_unavailable`; no other provider is substituted. A build that runs as a
+Kubernetes Job needs `OPENAI_API_KEY` or the seeded `codex-auth.json` for
+`codex` (`CODEX_API_KEY` is not forwarded), and `GEMINI_API_KEY`,
+`GOOGLE_API_KEY` or the seeded `gemini-oauth_creds.json` for `antigravity`.
+`claude` uses the tier's Claude model (`sonnet` when the tier's model is not a
+Claude one). A subtask `model` in the plan that belongs to another agent is
+ignored, and a task with a requested agent gets no fallback model: it fails with
+the reason in its log. A redelivered issue returns the existing task unchanged.
+When the request carries `agent`, the response does too: the one the task was
+created with, or null. Compare it with what you sent.
+
 `GET /api/health` reports the poller as `intake`: `enabled`, `watched` (repos in
 the list) and `missing_projects` (watched repos whose project no longer exists).
 Issues in those repos are not picked up. The server log names them once, when it

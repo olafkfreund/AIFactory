@@ -1,5 +1,9 @@
 ## [Unreleased]
 
+### Fixed
+
+- Task rows had an empty `repo`: rows and completion events now report it from the project's repository records only. Settings, clone URLs and an issue repository that is not one of those records are no longer reported; self-hosted instances report none. (#2364)
+
 ## 3.21.12 - 2026-11-25
 
 Merged to `dev` since 3.21.11.

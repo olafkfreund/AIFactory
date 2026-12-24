@@ -18,6 +18,7 @@ from phase_config import (
     TaskMetadataConfig,
     get_phase_model,
     get_phase_thinking_budget,
+    infer_provider_from_model,
     load_task_metadata,
 )
 from review.state import ReviewState, requires_review_before_coding
@@ -107,6 +108,16 @@ class RunGates:
         return budget
 
     def subtask_model(self, subtask_id: object, live_model: object) -> str | None:
+        model = self._planned_subtask_model(subtask_id, live_model)
+        # #2401: a planner-written model must not move a build off the requested agent.
+        agent = self.metadata.get("requestedAgent")
+        if agent and model and infer_provider_from_model(model) != agent:
+            return None
+        return model
+
+    def _planned_subtask_model(
+        self, subtask_id: object, live_model: object
+    ) -> str | None:
         if self.approved_plan is None:
             return live_model if isinstance(live_model, str) and live_model else None
 
