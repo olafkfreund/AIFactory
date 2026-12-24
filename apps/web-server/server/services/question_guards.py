@@ -1,5 +1,6 @@
 """Control-plane guards for tasks paused on questions."""
 
+import hashlib
 import json
 from datetime import UTC, datetime
 from pathlib import Path
@@ -41,7 +42,7 @@ def scan_held(spec_dir: Path, control: dict[str, object]) -> bool:
             return False
     except FileNotFoundError:
         return False
-    except (OSError, ValueError, KeyError, TypeError):
+    except (OSError, ValueError, KeyError, TypeError, RecursionError):
         pass  # an unreadable verdict may be a flagged one
     spec, scan = approval_digest(spec_dir / "spec.md"), approval_digest(verdict)
     if spec is None or scan is None:
@@ -55,6 +56,33 @@ def scan_held(spec_dir: Path, control: dict[str, object]) -> bool:
     from review.state import ReviewState  # noqa: PLC0415 - backend path
 
     return not ReviewState.load(spec_dir).is_approval_valid(spec_dir)
+
+
+def scan_warning(
+    spec_dir: Path, control: dict[str, object]
+) -> dict[str, object] | None:
+    """What a held task's scan found, for a person to read before approving (#2447).
+
+    ``digest`` is what approve-plan takes to approve exactly this warning.
+    """
+    if not scan_held(spec_dir, control):
+        return None
+    try:
+        text = (spec_dir / "injection_scan.json").read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return {"findings": [], "digest": None}
+    try:
+        matched = json.loads(text)["matched"]
+        findings = [{"pattern": m["pattern"], "file": m["file"]} for m in matched]
+        # The scanner never flags without a finding, or with anything but names.
+        if not findings or not all(
+            isinstance(value, str) for item in findings for value in item.values()
+        ):
+            raise TypeError("wrongly shaped verdict")
+    except (ValueError, KeyError, TypeError, RecursionError):
+        return {"findings": [], "digest": None}  # nothing to show: nothing to approve
+    # One read, hashed as ``approval_digest`` does: the list shown is this digest's.
+    return {"findings": findings, "digest": hashlib.sha256(text.encode()).hexdigest()}
 
 
 def held_reason(spec_dir: Path, control: dict[str, object]) -> str | None:
