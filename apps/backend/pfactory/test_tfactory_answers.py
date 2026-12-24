@@ -138,7 +138,9 @@ def test_start_is_refused_without_spec_text(tmp_path, content):
         (spec_dir / "spec.md").write_bytes(content)
     _question(spec_dir, 1, answer="yes")  # an answer is not a spec
 
-    payload = build_handoff_payload("001-x", {}, None, {}, spec_dir=spec_dir)
+    # A title is no stand-in for a spec.md that cannot be read.
+    req = {"title": "T"} if content else {}
+    payload = build_handoff_payload("001-x", req, None, {}, spec_dir=spec_dir)
 
     assert "no spec text" in handoff_refusal(payload, _INGEST)
 

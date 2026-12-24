@@ -145,3 +145,5 @@ Revert the commit. No schema or stored data changes.
 - agy-plan r1 F4 no spec_dir would raise => rejected: the fields are only set when there is one; text clarified
 - agy-plan r1 F5 existing Start tests depend on the environment => fixed (apps/web-server/tests/test_start_task_tfactory_route.py)
 - agy-plan r1 F6 one named test passes on dev => fixed (plan/2026-12-23-2479-tfactory-answers.md)
+- agy-diff r1: 1 finding
+- agy-diff r1 F1 the unreadable case does not prove that there is no fallback to the title => fixed (apps/backend/pfactory/test_tfactory_answers.py)
