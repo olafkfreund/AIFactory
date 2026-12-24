@@ -217,6 +217,9 @@ def _apply_endpoint_defaults(canonical: str, kwargs: dict[str, Any]) -> str:
 
 def _instantiate(module_path: str, class_name: str, **kwargs: Any) -> BaseLLMProvider:
     """Lazy-import a provider class and instantiate it."""
+    # #2457: the checkout the org context pack is read from. It is the working
+    # directory unless the caller names another one with ``context_dir``.
+    context_dir = kwargs.pop("context_dir", None) or kwargs.get("working_dir")
     try:
         module = importlib.import_module(module_path)
     except ImportError as exc:
@@ -225,7 +228,9 @@ def _instantiate(module_path: str, class_name: str, **kwargs: Any) -> BaseLLMPro
         ) from exc
 
     provider_cls = getattr(module, class_name)
-    return provider_cls(**kwargs)
+    provider = provider_cls(**kwargs)
+    provider._org_context_dir = context_dir
+    return provider
 
 
 # ---------------------------------------------------------------------------

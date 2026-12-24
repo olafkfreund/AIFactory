@@ -249,8 +249,6 @@ function MissionControlContent({
 
   // ---- Panes ------------------------------------------------------------
 
-  const showPlanReview = task.status === 'human_review' && task.reviewReason === 'plan_review';
-
   const planPane = (
     <PaneShell icon={<ListTree className="h-3.5 w-3.5" />} title="Plan & Subtasks">
       <ScrollArea className="h-full">
@@ -263,7 +261,7 @@ function MissionControlContent({
             executionPhase={executionPhase}
             isStuck={state.isStuck}
           />
-          {showPlanReview && <PlanReviewSection task={task} onResume={handleStartStop} />}
+          <PlanReviewSection task={task} onResume={handleStartStop} />
           <TaskSubtasks task={task} />
           <TaskMetadata task={task} />
         </div>
