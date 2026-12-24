@@ -1,6 +1,8 @@
 """#2471: approve-plan does not count a content-scan warning nobody was shown."""
 
 import json
+from pathlib import Path
+from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
@@ -9,7 +11,7 @@ from server.services import question_guards, task_control
 from test_scan_hold_board import _approve, _held
 
 
-def _covered(spec_dir):
+def _covered(spec_dir: Path) -> Any:
     return task_control.read_control(spec_dir).get("planApprovedScan")
 
 
