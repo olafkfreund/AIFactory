@@ -168,7 +168,11 @@ Revert the commit. No data or setting changes.
 
 ## Deviations
 
-None yet.
+- Step 1: the new test file is `tests/test_handoff_push_lease.py`, not
+  `apps/web-server/tests/test_handoff_push_lease.py`. The strict ratchet counts
+  every finding in new files under `apps/web-server`, tests included; it does not
+  cover `tests/`.
+- Files added: `tests/test_handoff_push_lease.py`.
 
 ## Evidence
 

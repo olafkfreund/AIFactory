@@ -382,7 +382,7 @@ def _locate_build_commit(spec_dir: Path, spec_id: str) -> tuple[Path, str] | Non
     return None
 
 
-class RemoteBranchMoved(ValueError):
+class RemoteBranchMoved(ValueError):  # noqa: N818 - a state
     """The hand-over push was refused: origin's branch is not ours to move (#2421)."""
 
     def __init__(self, branch: str, *, adopted: bool = False) -> None:
@@ -410,7 +410,7 @@ def _task_had_commit(repo: Path, branch: str, commit: str, sha: str) -> bool:
     return _git_stdout(repo, args) == "0"
 
 
-class PushFailed(ValueError):
+class PushFailed(ValueError):  # noqa: N818 - a state
     """Origin is not known to hold the task's commit, so nothing is sent (#2421)."""
 
     def __init__(self, branch: str) -> None:
@@ -437,7 +437,7 @@ def _is_ancestor(
 
 
 def _recorded_hand_over(
-    spec_dir: Path, spec_id: str, adopted: dict | None
+    spec_dir: Path, spec_id: str, adopted: dict[str, Any] | None
 ) -> tuple[str | None, str | None, str] | None:
     """``(url, branch, sha)`` when the recorded build commit settles the hand-over.
 
@@ -475,7 +475,7 @@ def _push_with_lease(
     remote: tuple[str, dict[str, str] | None],
     branch: str,
     sha: str,
-    adopted: dict | None,
+    adopted: dict[str, Any] | None,
 ) -> bool:
     """Push ``sha`` only over a head this task knows; True once origin shows it.
 
@@ -561,7 +561,7 @@ def handover_commit(spec_dir: Path, spec_id: str) -> str | None:
 def _git_info_and_push(  # noqa: PLR0911 - explicit push failure outcomes
     spec_dir: Path,
     spec_id: str,
-    adopted: dict | None = None,
+    adopted: dict[str, Any] | None = None,
     handed: list[str] | None = None,
 ) -> tuple[str | None, str | None]:
     """Return ``(git_url, source_branch)`` for the build, pushing the BUILD BRANCH
