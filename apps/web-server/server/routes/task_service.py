@@ -37,7 +37,7 @@ from server.specpath import safe_spec_component
 logger = logging.getLogger(__name__)
 
 
-from server.project_registry import load_projects, resolve_project_path
+from server.project_registry import load_projects, project_repo, resolve_project_path
 
 from ..services import task_control
 from .task_models import (
@@ -982,28 +982,9 @@ def load_spec_metadata(spec_dir: Path) -> dict:
     return metadata
 
 
-def project_repo(project_data: dict) -> str | None:
-    """Best-effort target repo (owner/name) for a project (W5, Factory #218).
-
-    Surfaced on every task so all four portals can show which repo a task runs
-    against. Reads the project's git settings, falling back to parsing a clone
-    URL. Returns ``None`` when no repo is configured.
-    """
-    settings = project_data.get("settings") or {}
-    for key in ("githubRepo", "gitRepo", "github_repo"):
-        value = settings.get(key)
-        if value and "/" in str(value):
-            return str(value)
-    org, name = settings.get("gitOrg"), settings.get("gitProject")
-    if org and name:
-        return f"{org}/{name}"
-    git_url = project_data.get("gitUrl") or project_data.get("git_url")
-    if git_url:
-        # git@github.com:owner/name.git  or  https://host/owner/name(.git)
-        match = re.search(r"[:/]([^/:]+/[^/]+?)(?:\.git)?/?$", str(git_url))
-        if match:
-            return match.group(1)
-    return None
+def task_repo(spec_dir: Path, project_data: dict) -> str | None:
+    """A task row's repo, by the same rule as its completion event (#2364)."""
+    return project_repo(project_data, read_issue_repo(spec_dir))
 
 
 def _iso_from_timestamp(ts: float) -> str:
