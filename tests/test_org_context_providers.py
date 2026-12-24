@@ -29,6 +29,9 @@ def _sent(provider) -> str:
     raise AssertionError("provider stored no prompt")
 
 
+LEFT_OUT = "Org context left out"
+
+
 def _make(name, phase, repo):
     return factory.get_provider(name, phase, working_dir=repo)
 
@@ -69,9 +72,11 @@ def test_provider_built_without_the_factory_gets_no_pack(repo):
 
 
 def test_audit_keeps_the_callers_prompt(repo):
-    provider = _make("openai-compatible", "coding", repo)
+    # The text provider: its audit row reads these two fields.
+    provider = factory.get_qa_llm_provider("openai-compatible", context_dir=repo)
     _sent(provider)
     assert provider._outbound_prompt_raw == TASK
+    assert provider._outbound_prompt_scrubbed is False
 
 
 @pytest.mark.parametrize(
@@ -86,10 +91,11 @@ def test_scrubbed_flag_with_the_pack_on(prompt, scrubbed, repo):
     assert provider._outbound_prompt_scrubbed is scrubbed
 
 
-def test_scrubbed_flag_when_the_pack_is_left_out(repo):
+def test_scrubbed_flag_when_the_pack_is_left_out(repo, caplog):
     provider = _make("copilot", "coding", repo)
     asyncio.run(provider.query("x" * 131_000))
     assert provider._outbound_prompt_scrubbed is False
+    assert LEFT_OUT in caplog.text
 
 
 def test_context_dir_wins_over_working_dir(repo):
@@ -102,18 +108,20 @@ def test_context_dir_wins_over_working_dir(repo):
 
 
 @pytest.mark.parametrize("name", ["copilot", "opencode"])
-def test_pack_left_out_when_it_would_not_fit_on_the_command_line(name, repo):
+def test_pack_left_out_when_it_would_not_fit_on_the_command_line(name, repo, caplog):
     provider = _make(name, "coding", repo)
     big = "x" * 131_000
     asyncio.run(provider.query(big))
     assert provider._pending_prompt == big
+    assert LEFT_OUT in caplog.text
 
 
-def test_command_line_limit_counts_bytes_not_characters(repo):
+def test_command_line_limit_counts_bytes_not_characters(repo, caplog):
     provider = _make("copilot", "coding", repo)
     wide = "\u00e9" * 66_000  # 66,000 characters, 132,000 bytes
     asyncio.run(provider.query(wide))
     assert provider._pending_prompt == wide
+    assert LEFT_OUT in caplog.text
 
 
 def test_no_limit_for_a_prompt_that_does_not_go_on_the_command_line(repo):
@@ -130,12 +138,14 @@ def test_no_warning_when_there_was_no_pack_to_leave_out(repo, monkeypatch, caplo
     assert "Org context left out" not in caplog.text
 
 
-def test_pack_left_out_when_the_scrub_makes_the_prompt_too_long(repo):
+def test_pack_left_out_when_the_scrub_makes_the_prompt_too_long(repo, caplog):
     provider = _make("copilot", "coding", repo)
     emails = "a@b.co " * 10_000  # 70,000 bytes before the scrub, 170,000 after
     asyncio.run(provider.query(emails))
     assert "house rule zebra" not in provider._pending_prompt
     assert provider._pending_prompt == provider._scrub_outbound_prompt(emails)
+    assert provider._outbound_prompt_scrubbed is True
+    assert LEFT_OUT in caplog.text
 
 
 @pytest.mark.parametrize(

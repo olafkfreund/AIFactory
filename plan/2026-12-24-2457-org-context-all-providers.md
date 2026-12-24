@@ -173,10 +173,11 @@ None yet.
 
 ## Evidence
 
-- 1 red: `pytest tests/test_org_context_providers.py` with the code of dev → 28 failed, 18 passed
+- 1 red: `pytest tests/test_org_context_providers.py` with the code of dev → 34 failed, 12 passed
 - 1: 608dd520
 - 1: `pytest` on the root test files that name providers, the QA loop, the spec runner or the pack → 1228 passed, 3 skipped
 - 1: `python scripts/cq_ratchet.py --base origin/dev` for ruff and mypy → no new violations
+- 1: `python scripts/gen_autonomy_matrix.py --check` → ok
 - O1: `pytest tests/test_org_context_providers.py` → 46 passed
 - O2: `pytest tests/test_org_context_providers.py` → 46 passed
 - O3: `pytest tests/test_org_context_providers.py` → 46 passed
