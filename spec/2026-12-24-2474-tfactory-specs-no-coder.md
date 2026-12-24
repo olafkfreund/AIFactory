@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 2474
 intent: intent/2026-12-24-2474-tfactory-specs-no-coder.md
 ---
