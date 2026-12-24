@@ -543,7 +543,8 @@ async def _admit_delivery(
         logger.warning("Question resume failed for %s", sanitize_log(task_id))
         result = {}
     if result.get("success") and (
-        result.get("status") in ("queued", "delegated")
+        # "planning"/"started": a delegated task, its Job queued or dispatched.
+        result.get("status") in ("queued", "delegated", "planning", "started")
         or result.get("message") == "Task execution started"
     ):
         _finish_delivery(spec_dir, claim, batch)

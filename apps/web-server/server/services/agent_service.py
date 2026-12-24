@@ -1502,6 +1502,9 @@ class AgentService(
         """Stop a running task."""
 
         logger = logging.getLogger(__name__)
+        from .delegation_runner import drop_delegation  # noqa: PLC0415
+
+        drop_delegation(task_id)  # stopped by a person: nothing is posted (#2422)
         if task_id not in self.running_tasks:
             # RFC-0016 #668: a task can be parked in the admission queue rather
             # than running. Stopping it just removes it from the queue (no
