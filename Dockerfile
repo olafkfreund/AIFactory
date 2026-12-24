@@ -239,7 +239,7 @@ RUN if [ "$WITH_RMUX" = "true" ]; then \
           exit 1 \
           ;; \
       esac; \
-      curl -fsSL "https://github.com/Helvesec/rmux/releases/download/v${RMUX_VERSION}/rmux-v${RMUX_VERSION}-${target}.tar.gz" \
+      curl -fsSL --retry 5 --retry-max-time 300 "https://github.com/Helvesec/rmux/releases/download/v${RMUX_VERSION}/rmux-v${RMUX_VERSION}-${target}.tar.gz" \
            -o /tmp/rmux.tar.gz; \
       echo "${sha}  /tmp/rmux.tar.gz" | sha256sum -c -; \
       mkdir -p /tmp/rmux-extract; \
@@ -345,7 +345,7 @@ ARG ANTIGRAVITY_VERSION=1.1.16-6607970839166976
 ARG ANTIGRAVITY_SHA256=7742953b7835b457e9102f1357a493913657dfd147435584f609d58356ec085a
 RUN set -eu; \
     url="https://storage.googleapis.com/antigravity-public/antigravity-cli/${ANTIGRAVITY_VERSION}/linux-x64/cli_linux_x64.tar.gz"; \
-    curl -fsSL -o /tmp/antigravity.tgz "$url"; \
+    curl -fsSL --retry 5 --retry-max-time 300 -o /tmp/antigravity.tgz "$url"; \
     echo "${ANTIGRAVITY_SHA256}  /tmp/antigravity.tgz" | sha256sum -c -; \
     tar xzf /tmp/antigravity.tgz -C /tmp antigravity; \
     install -m 0755 /tmp/antigravity /home/nonroot/.npm-global/bin/agy; \
