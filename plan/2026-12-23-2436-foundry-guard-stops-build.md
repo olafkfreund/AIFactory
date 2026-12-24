@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 2436
 spec: spec/2026-12-23-2436-foundry-guard-stops-build.md
 tiers:
