@@ -98,6 +98,8 @@ class CopilotAgenticProvider(BaseLLMProvider):
         extra_args: Additional CLI flags.
     """
 
+    _prompt_in_argv = True
+
     def __init__(
         self,
         model: str = _DEFAULT_MODEL,

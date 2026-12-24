@@ -239,6 +239,8 @@ class OpenCodeAgenticProvider(BaseLLMProvider):
         extra_args: Additional CLI flags appended to the ``run`` invocation.
     """
 
+    _prompt_in_argv = True
+
     def __init__(
         self,
         model: str = "",
