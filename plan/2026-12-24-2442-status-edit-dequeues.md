@@ -221,3 +221,6 @@ writers.
 - agy-plan r1 F6 LOW [test_unreadable_control.py:258], [test_scan_pause_delegation.py:185], [plan/2026-12-24-2442-status-edit-dequeues.md:54-64,80-86]: Because `leave_queue_unless_in_prog => fixed (445640ec97)
 - agy-plan r1 F7 LOW [tasks.py:556-597], [execution.py:763,1239]: Partial non-status writes happen before the 503 queue check: `update_task` writes `spec.md` (line 578) before `if update. => fixed (445640ec97)
 - agy-plan r1 F8 LOW [plan/2026-12-24-2442-status-edit-dequeues.md:65]: Bullet 5 says "Same file, next to the first helper: `keep_queued(...)`" directly after bullet 4 (`execution.py`), w => fixed (445640ec97)
+- agy-plan r2: 2 findings
+- agy-plan r2 F1 [blocker] HIGH [plan_approval.py:65-77,154-274], [agent_queue.py:70-75], [spec/2026-12-24-2442-status-edit-dequeues.md:27-39]: `POST /api/tasks/{task_id}/approve-plan` (`approve_pl => fixed (3830c974bd)
+- agy-plan r2 F2 MEDIUM [plan/2026-12-24-2442-status-edit-dequeues.md:70-93], [tasks.py:790-880], [test_merge_paused_guard.py:15]: Placing `keeps_queued_place` in `routes/tasks.py` and ca => fixed (3830c974bd)
