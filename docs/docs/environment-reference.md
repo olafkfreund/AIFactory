@@ -483,6 +483,7 @@ Read in `apps/web-server/server/oidc/*`, `saml/*`, `scim/*`,
 | `APP_OIDC_POST_LOGOUT_REDIRECT` | `/` | no | Post-logout redirect path. |
 | `APP_OIDC_DEFAULT_ROLE` | `member` | no | Role assigned to new OIDC users. |
 | `APP_OIDC_GROUP_TO_ROLE` | `""` | no | JSON map of IdP groups to roles. |
+| `APP_OIDC_REALM_OMITS_EMAIL_VERIFIED` | off | no | Create new users when the IdP sends no `email_verified` claim (Microsoft Entra ID). |
 | `APP_OIDC_DEFAULT_ORG_SLUG` | `default` | no | Default org slug for provisioned users. |
 | `APP_OIDC_DEFAULT_ORG_NAME` | `Default Organization` | no | Default org display name. |
 | `APP_OIDC_USERINFO_CACHE_TTL_S` | (built-in) | no | TTL for cached OIDC userinfo. |

@@ -60,6 +60,7 @@ ACTION_ORG_DELETE = "org.delete"
 ACTION_MEMBER_INVITE = "member.invite"
 ACTION_MEMBER_REMOVE = "member.remove"
 ACTION_MEMBER_ROLE_CHANGE = "member.role_change"
+ACTION_SSO_BIND = "user.sso_bind"
 
 ACTION_PROJECT_CREATE = "project.create"
 ACTION_PROJECT_DELETE = "project.delete"
