@@ -291,3 +291,6 @@ All from the two diff reviews:
 - agy-diff r1 F2 medium [delegation_runner.py:371-416] & [test_kubejob_delegation.py:546-569]: A concurrent Start during a Job-end post assigns Copilot (and runs `mark_delegated` and even => fixed (8b97219a0a)
 - agy-diff r1 F3 low [delegation_runner.py:258-286]: `_plan_first` writes `delegation: {issue}` to `task_control.json` before awaiting `start_task_execution`. If a full build (`planningOn => rejected: the window is one admission check, and the person has just asked to delegate this very task
 - agy-diff r1 F4 low [delegation_runner.py:172-218]: When a task is paused in `task_control.json` by something other than `web_user` or `_kubejob_review_reason`, `continue_delegation` cal => fixed (8b97219a0a)
+- agy-diff r2: 2 findings
+- agy-diff r2 F1 medium apps/web-server/server/services/build_backend.py:1817-1829 & apps/web-server/server/services/agent_kubejob.py:1170-1181: `_expire_delegated_planners` can still end => fixed (f4fa206184)
+- agy-diff r2 F2 low apps/web-server/server/services/delegation_runner.py:342-377 & apps/web-server/server/services/auto_fix_service.py:165-171: A concurrent Start during `_post_and_assig => fixed (f4fa206184)
