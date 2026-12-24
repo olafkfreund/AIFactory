@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 2416
 tiers:
   1: "standard - a one-line check in three readers, with regression tests"
@@ -173,3 +173,9 @@ None yet.
 ## Evidence
 
 ## Review triage
+
+- agy-plan r1: 4 findings
+- agy-plan r1 F1 [blocker] A link to a folder changed on both sides would be merged as text and lost => fixed (00c5db7aca)
+- agy-plan r1 F2 A both-sides submodule conflict can stage sibling files; the known limits missed it => fixed (00c5db7aca)
+- agy-plan r1 F3 Two readers of a file at a ref raise on a submodule path => deferred: #2419
+- agy-plan r1 F4 Verification gaps: a file after the folder is asserted, the link conflict gets its own test => fixed (00c5db7aca)
