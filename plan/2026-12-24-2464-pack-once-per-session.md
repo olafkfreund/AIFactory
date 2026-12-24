@@ -76,4 +76,10 @@ None yet.
 
 ## Evidence
 
+- 1 red: `pytest tests/test_org_context_providers.py` with the code of dev → 3 failed, 46 passed
+- 1: c8e7b4a7
+- 1: `pytest` on the provider tests → 1128 passed, 3 skipped
+- O1: `pytest tests/test_org_context_providers.py` → 49 passed
+- O2: `pytest tests/test_org_context_providers.py` → 49 passed
+
 ## Review triage
