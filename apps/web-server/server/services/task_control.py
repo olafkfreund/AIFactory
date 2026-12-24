@@ -212,6 +212,8 @@ def write_control(  # noqa: PLR0913 - keyword-only fields of one control record
         for key in _PLAN_APPROVAL_KEYS:
             current.pop(key, None)
 
+    if updated_by == "web_user":
+        current.pop("delegation", None)  # a person took over (#2422)
     current["updatedAt"] = _now_iso()
     current["updatedBy"] = updated_by
 
@@ -258,11 +260,47 @@ def record_planning_only(spec_dir: Path, planning_only: bool) -> None:
     never had a planning-only run gets no write.
     """
     current = read_control(spec_dir)
-    if bool(current.get("planningOnly")) == planning_only:
+    marker = current.get("delegation")
+    if bool(current.get("planningOnly")) == planning_only and not marker:
         return
     current.pop("_migratedFromPlan", None)
     current["planningOnly"] = planning_only
+    if marker and planning_only:
+        marker.pop("startedAt", None)  # set again once the Job is dispatched
+    elif marker:
+        del current["delegation"]  # a build replaces the delegation
     _atomic_write_json(control_file_path(spec_dir), current)
+
+
+def start_planner_clock(spec_dir: Path) -> None:
+    """The delegated planning Job was dispatched: its time limit starts (#2422)."""
+    current = read_control(spec_dir)
+    marker = current.get("delegation")
+    if not isinstance(marker, dict):
+        return
+    current.pop("_migratedFromPlan", None)
+    marker["startedAt"] = _now_iso()
+    _atomic_write_json(control_file_path(spec_dir), current)
+
+
+def record_delegation(spec_dir: Path, issue_number: int) -> None:
+    """Note that ``issue_number`` is delegated when the planning Job ends (#2422)."""
+    current = read_control(spec_dir)
+    current.pop("_migratedFromPlan", None)
+    current["delegation"] = {**(current.get("delegation") or {}), "issue": issue_number}
+    spec_dir.mkdir(parents=True, exist_ok=True)
+    _atomic_write_json(control_file_path(spec_dir), current)
+
+
+def claim_delegation(spec_dir: Path) -> dict[str, Any] | None:
+    """Take the pending delegation, so that only one caller acts on it."""
+    current = read_control(spec_dir)
+    marker = current.pop("delegation", None)
+    if not isinstance(marker, dict):
+        return None
+    current.pop("_migratedFromPlan", None)
+    _atomic_write_json(control_file_path(spec_dir), current)
+    return marker
 
 
 def strip_control_fields(plan: dict[str, Any]) -> dict[str, Any]:

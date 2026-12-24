@@ -158,7 +158,7 @@ async def test_start_auto_fix_delegates_when_enabled(tmp_path, monkeypatch):
 
     async def _fake_delegation(**kw):
         calls.append(kw)
-        return {"delegatedAt": "2026-06-06T12:00:00Z"}
+        return {"status": "delegated", "delegatedAt": "2026-06-06T12:00:00Z"}
 
     monkeypatch.setattr(dr, "run_delegation", _fake_delegation)
 

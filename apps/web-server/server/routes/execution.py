@@ -919,7 +919,7 @@ async def start_task(
         return {
             "success": True,
             "task_id": task_id,
-            "status": "delegated",
+            "status": result["status"],
             "delegatedAt": result["delegatedAt"],
             "commentPosted": result["commentPosted"],
             "commentSkippedAsDuplicate": result["commentSkippedAsDuplicate"],
@@ -2035,6 +2035,9 @@ async def dispatch_task_to_copilot(
         raise HTTPException(status_code=404, detail="Project not found")
     task_metadata_path = spec_dir / "task_metadata.json"
 
+    from server.services.delegation_runner import drop_delegation  # noqa: PLC0415
+
+    drop_delegation(task_id)  # handed over by hand: nothing else is posted (#2422)
     service = CopilotDispatchService()
     try:
         with project_github_token(project_path):
