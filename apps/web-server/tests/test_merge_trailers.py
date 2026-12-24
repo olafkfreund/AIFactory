@@ -103,7 +103,7 @@ def test_2171_an_unknown_comparison_is_refused_without_a_stale_report(
 
 
 def test_2171_stale_head_passes_the_repo_and_never_raises(tmp_path, monkeypatch):
-    from server.services import pr_endgame, tf_writeback
+    from server.services import pr_endgame, tf_writeback  # noqa: PLC0415
 
     seen: list[tuple[object, ...]] = []
 

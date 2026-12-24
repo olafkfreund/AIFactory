@@ -182,18 +182,19 @@ def merge_pull_request(
 
     # No head from GitHub is an unknown comparison for a verified task.
     found_stale = _stale_head(project_path, spec_dir, head or "")
-    if found_stale and found_stale.pop("compared") != "different":
-        return False, (
+    if found_stale:
+        refusal = (
             f"could not confirm that pull request #{number} head carries the "
             "tree TFactory verified; try again"
         )
-    if found_stale:
-        if stale is not None:
-            stale.update(found_stale)
-        return False, (
-            f"pull request #{number} head is not the commit TFactory verified; "
-            "re-verify before merging"
-        )
+        if found_stale.pop("compared") == "different":
+            refusal = (
+                f"pull request #{number} head is not the commit TFactory verified; "
+                "re-verify before merging"
+            )
+            if stale is not None:
+                stale.update(found_stale)
+        return False, refusal
 
     argv = ["pr", "merge", str(number), "--squash"]
     if head:

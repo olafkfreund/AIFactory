@@ -68,8 +68,8 @@ def test_merge_worktree_does_not_nameerror_on_blocker(tmp_path: Path) -> None:
 def test_2171_a_stale_head_is_a_409_with_a_reverify_link(
     offered: bool, tmp_path: Path, monkeypatch
 ) -> None:
-    from server.routes import worktree_merge
-    from server.services import pr_endgame
+    from server.routes import worktree_merge  # noqa: PLC0415
+    from server.services import pr_endgame  # noqa: PLC0415
 
     project_id, spec_id = "proj-1", "041-feat"
     project_path = tmp_path / "repo"
