@@ -129,7 +129,8 @@ Audit: action=mcp.task.start
 #### `task_stop`
 
 ```
-What can it do? Terminate the running agent subprocess. Resumable via task_start.
+What can it do? Terminate the running agent subprocess, or take a queued task out
+  of the build queue (it goes back to backlog). Resumable via task_start.
 Args: task_id (required)
 Returns: { stopped: true, task_id, details }
 Audit: action=mcp.task.stop

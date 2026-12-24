@@ -1499,7 +1499,7 @@ class AgentService(
         self._spec_creation_procs.pop(task_id, None)
 
     async def stop_task(self, task_id: str) -> bool:
-        """Stop a running task."""
+        """Stop a running task, or take a queued one out of the queue."""
 
         logger = logging.getLogger(__name__)
         from .delegation_runner import drop_delegation  # noqa: PLC0415
@@ -1507,34 +1507,18 @@ class AgentService(
         drop_delegation(task_id)  # stopped by a person: nothing is posted (#2422)
         if task_id not in self.running_tasks:
             # RFC-0016 #668: a task can be parked in the admission queue rather
-            # than running. Stopping it just removes it from the queue (no
-            # process to kill) so it never auto-starts later. With the durable
-            # store the queued row may live in Postgres (queued on another
-            # replica, or after a restart), so check there too.
-            if self._store_enabled:
-                try:
-                    if await self._store().remove_queued(task_id):
-                        logger.info(
-                            f"[AgentService] Removed queued task {sanitize_log(task_id)} "
-                            "from durable admission queue"
-                        )
-                        return True
-                except Exception:  # noqa: BLE001 - never break stop on a store hiccup
-                    logger.warning(
-                        "[AgentService] durable remove_queued failed for %s",
-                        sanitize_log(task_id),
-                        exc_info=True,
-                    )
-            if any(q.task_id == task_id for q in self._task_queue):
-                async with self._admission_lock:
-                    self._task_queue = deque(
-                        q for q in self._task_queue if q.task_id != task_id
-                    )
-                logger.info(
-                    "[AgentService] Removed queued task %s from admission queue",
+            # than running. Stopping it just removes it (no process to kill).
+            try:
+                if await self.remove_queued(task_id):
+                    return True
+            except Exception:  # noqa: BLE001 - never break stop on a store hiccup
+                logger.warning(
+                    "[AgentService] durable remove_queued failed for %s",
                     sanitize_log(task_id),
+                    exc_info=True,
                 )
-                return True
+        # Checked again: a drain may have started it while we waited (#2434).
+        if task_id not in self.running_tasks:
             # RFC-0016 #671: a build may run as a k8s Job (no in-pod process to
             # signal). Stopping it deletes the Job + frees the durable slot.
             if self._kubejob_backend_enabled():

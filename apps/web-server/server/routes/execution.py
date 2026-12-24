@@ -1083,10 +1083,14 @@ async def stop_task(
     task_id: str,
     _access: dict = Depends(require_task_access("member")),
 ):
-    """Stop a running task."""
+    """Stop a running task, or take a queued one out of the queue."""
     agent_service = get_agent_service()
 
-    if not await agent_service.is_running_anywhere(task_id):
+    # Queued first: a task only moves from queued to running (#2434).
+    if not (
+        await agent_service.is_queued_anywhere(task_id)
+        or await agent_service.is_running_anywhere(task_id)
+    ):
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Task is not running",
