@@ -421,7 +421,7 @@ def test_vendored_detection_reads_the_measured_commit(tmp_path: Path) -> None:
         )
         return done.stdout.strip()
 
-    def runner(argv: list[str], **_k: Any) -> pe.CmdResult:
+    def runner(argv: list[str], *_a: Any) -> pe.CmdResult:
         return pe.CmdResult(0, git(*argv[1:]), "")
 
     (repo / "vendor").mkdir(parents=True)
