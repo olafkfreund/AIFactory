@@ -20,6 +20,7 @@ async def _start(tmp_path):
 
     projects = {"p1": {"path": str(tmp_path), "settings": {"gitProvider": "github"}}}
     svc = MagicMock()
+    svc.is_queued_anywhere = AsyncMock(return_value=False)
     svc.start_task_execution = AsyncMock()
     provider = MagicMock()
     provider.fetch_issue = AsyncMock(

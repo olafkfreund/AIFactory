@@ -308,6 +308,7 @@ async def test_start_auto_fix_delegation_branch_assigns_copilot(tmp_path: Path):
     mock_provider.assign_to_user = AsyncMock(return_value=None)
 
     mock_agent_service = MagicMock()
+    mock_agent_service.is_queued_anywhere = AsyncMock(return_value=False)
     mock_agent_service.start_task_execution = AsyncMock(return_value=None)
 
     with (
@@ -360,6 +361,7 @@ async def test_start_auto_fix_default_branch_when_delegation_off(tmp_path: Path)
     mock_provider.assign_to_user = AsyncMock(return_value=None)
 
     mock_agent_service = MagicMock()
+    mock_agent_service.is_queued_anywhere = AsyncMock(return_value=False)
     mock_agent_service.start_task_execution = AsyncMock(return_value=None)
 
     with (
@@ -417,6 +419,7 @@ async def test_start_auto_fix_delegation_skipped_for_ado_provider(
     mock_provider.assign_to_user = AsyncMock(return_value=None)
 
     mock_agent_service = MagicMock()
+    mock_agent_service.is_queued_anywhere = AsyncMock(return_value=False)
     mock_agent_service.start_task_execution = AsyncMock(return_value=None)
 
     with (

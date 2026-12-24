@@ -98,3 +98,8 @@ web-server environment:
 
 Graceful: when unset, the routing decision still records a local
 `TFACTORY_HANDOFF.md` marker and the coder is skipped — nothing is sent.
+
+Start records the outcome in the spec's `tfactory_handoff.json`, as "Send to
+TFactory" does. Once a spec has been sent, the coder is not started for that
+request, even if the send or a later write fails. If `requirements.json` cannot
+be read, Start is refused with 409: its labels decide where the task runs.
