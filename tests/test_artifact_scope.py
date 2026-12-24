@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 # apps/backend is put on sys.path by tests/conftest.py.
 import artifact_scope as scope
@@ -256,23 +256,29 @@ def test_dependency_rule_can_be_switched_off() -> None:
         scope.findings_for_scope(declared, changed, {}, head, _SLUG)
 
 
-@pytest.mark.parametrize(
-    ("env", "expected"),
-    [
-        ({}, "report"),
-        ({"AIFACTORY_SCOPE_POLICY": ""}, "report"),
-        ({"AIFACTORY_SCOPE_POLICY": "blok"}, "report"),
-        ({"AIFACTORY_SCOPE_POLICY": "off"}, "report"),
-        ({"AIFACTORY_SCOPE_POLICY": " Report "}, "report"),
-        ({"AIFACTORY_SCOPE_POLICY": "block"}, "block"),
-        ({"AIFACTORY_SCOPE_POLICY": " BLOCK "}, "block"),
-    ],
-)
-def test_scope_policy(env: dict[str, str], expected: str) -> None:
-    assert scope.scope_policy(env) == expected
-
-
 def test_non_list_phases_are_skipped() -> None:
     from artifact_scope import _subtask_entries  # noqa: PLC0415
 
     assert _subtask_entries({"phases": 1}) == []
+
+
+def test_given_pins_replace_the_checkout(tmp_path: Path) -> None:
+    (tmp_path / "vendor").mkdir()
+    (tmp_path / "vendor" / ".hub-sha").write_text("abc\n", encoding="utf-8")
+    changed = ("vendor/a.py", "lib/b.py")
+    pinned = {PurePosixPath("lib")}
+    assert scope.dependency_paths(changed, {}, tmp_path, pinned) == {"lib/b.py"}
+    assert scope.dependency_paths(changed, {}, tmp_path, set()) == set()
+
+
+_DEVIATION = "## Deviations\n\nfiles:\n- extra.py\n"
+
+
+def test_deviation_list_without_top_level_files_declares_no_scope() -> None:
+    """The hub drops such a list, so the subtask files alone are not checked."""
+    plan = f"---\nstatus: approved\n---\n\n{_DEVIATION}"
+    impl = {"phases": [{"subtasks": [{"files_to_modify": ["src/app.py"]}]}]}
+    assert scope.declared_scope(impl, plan).files is None
+    assert scope.declared_scope(impl, "---\nstatus: approved\n---\n").files == (
+        "src/app.py",
+    )

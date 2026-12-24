@@ -394,20 +394,7 @@ def test_process_spec_opens_pr_for_stranded_branch(tmp_path, monkeypatch):
 
 
 def _scope(**kw):
-    return {"policy": "report", "blocked": False, "findings": [], **kw}
-
-
-def test_process_spec_scope_blocked_skips_before_create_pr(tmp_path, monkeypatch):
-    monkeypatch.setenv("AIFACTORY_AUTO_PR", "true")
-    monkeypatch.setattr(
-        mg.pe, "run_scope_check", lambda *_a: _scope(policy="block", blocked=True)
-    )
-    r = FakeRunner(_routes())
-    out = mg._process_spec(
-        "proj", tmp_path, _spec(tmp_path, "001-x"), dry_run=False, runner=r
-    )
-    assert out["action"] == "skipped" and out["reason"] == "out_of_scope"
-    assert not r.saw("pr create")
+    return {"findings": [], **kw}
 
 
 def test_process_spec_scope_finding_is_listed_in_the_pr_body(tmp_path, monkeypatch):

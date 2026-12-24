@@ -1,5 +1,9 @@
 ## [Unreleased]
 
+### Added
+
+- A scope check, report only (#2277): before a pull request is opened, files and dependencies the build changed outside its plan are recorded under `scopeCheck` in `task_metadata.json` and listed in the PR body. It never withholds a pull request.
+
 ### Fixed
 
 - A command-line merge no longer gives up on the smart merge when a task changed a submodule, a link to a folder, or put a folder where a file was. A symbolic link that both sides changed is now left for the user; it could be replaced by a text file while the merge reported success. A file the task added is never merged into another file the base had renamed from the same name. (#2416)

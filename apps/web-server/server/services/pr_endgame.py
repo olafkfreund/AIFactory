@@ -84,7 +84,7 @@ Runner = Callable[[list[str], "str | None"], CmdResult]
 def _default_runner(
     argv: list[str],
     cwd: str | None = None,
-    timeout: int = 120,
+    timeout: float = 120,
     before_run: Callable[[], None] | None = None,
 ) -> CmdResult:
     with project_github_env(cwd, child_env()) as env:
@@ -1982,6 +1982,29 @@ async def watch_and_finish(  # noqa: PLR0911, PLR0915 - merge-gate human-stop (#
     }
 
 
+_SCOPE_GIT_TIMEOUT_S = 10
+_SCOPE_BUDGET_S = 30
+
+
+def _within_scope_budget(runner: Runner) -> Runner:
+    """*runner* under one deadline for all git calls of a scope check.
+
+    A call never starts after the deadline. The default runner is also cut off
+    at the deadline, so a hung git cannot hold the pull request back.
+    """
+    deadline = time.monotonic() + _SCOPE_BUDGET_S
+
+    def run(argv: list[str], cwd: str | None = None) -> CmdResult:
+        left = deadline - time.monotonic()
+        if left <= 0:
+            raise subprocess.TimeoutExpired(argv, _SCOPE_BUDGET_S)
+        if runner is _default_runner:
+            return _default_runner(argv, cwd, timeout=min(_SCOPE_GIT_TIMEOUT_S, left))
+        return runner(argv, cwd)
+
+    return run
+
+
 def _artifact_paths(prov: object) -> dict[str, str]:
     """``{stage: path}`` for the first valid source artifact of each stage."""
     if not isinstance(prov, dict):
@@ -2016,24 +2039,37 @@ def run_scope_check(  # noqa: PLR0913 - one record per PR head
     worktree: Path,
     head: str | None,
     runner: Runner = _default_runner,
-) -> dict[str, Any]:
-    """Measure the declared-scope check (#2277) for the commit about to be published."""
-    prov: object = None
-    try:
-        req = json.loads((spec_dir / "requirements.json").read_text())
+) -> dict[str, Any] | None:
+    """Report the declared-scope check (#2277) for the commit about to be published.
+
+    ``None``, with nothing run or recorded, only for a paused task. Never raises:
+    an unexpected error gives an unmeasured result.
+    """
+
+    def provenance() -> tuple[str | None, object]:
+        try:
+            req = json.loads((spec_dir / "requirements.json").read_text())
+        except FileNotFoundError:
+            return None, None
         prov = req.get("provenance") if isinstance(req, dict) else None
-    except (OSError, ValueError):
-        pass
-    return scope_check.check(
-        spec_dir,
-        spec_id,
-        base,
-        worktree,
-        head,
-        plan_path=_artifact_paths(prov).get("plan"),
-        approved_head=prov.get("approved_head_sha") if isinstance(prov, dict) else None,
-        runner=runner,
-    )
+        approved = prov.get("approved_head_sha") if isinstance(prov, dict) else None
+        return _artifact_paths(prov).get("plan"), approved
+
+    try:
+        if _paused(spec_dir):
+            return None
+        return scope_check.check(
+            spec_dir,
+            spec_id,
+            base,
+            worktree,
+            head,
+            read_provenance=provenance,
+            runner=_within_scope_budget(runner),
+        )
+    except Exception as exc:  # noqa: BLE001 - report only: never stop the pull request
+        logger.warning("[pr-endgame] scope check failed: %s", type(exc).__name__)
+        return scope_check.unmeasured(head, exc)
 
 
 def _pr_title_body(spec_dir: Path, spec_id: str) -> tuple[str, str]:
@@ -2662,15 +2698,6 @@ async def run_pr_endgame(  # noqa: PLR0911, PLR0912, PLR0915 - existing state ma
             f"{body}\n\n> {PATH_RISK_FLOOR_NOTE} "
             f"{_describe_tier(review_tier)} -> {_describe_tier(review_tier_floor)}."
         )
-    if scope["blocked"]:
-        logger.info(
-            "[pr-endgame] %s: PR withheld, scope policy is block", sanitize_log(spec_id)
-        )
-        return {
-            "ok": False,
-            "reason": "out_of_scope",
-            "findings": len(scope["findings"]),
-        }
     note = scope_check.scope_note(scope)
     if note:
         body = f"{body}\n\n{note}"

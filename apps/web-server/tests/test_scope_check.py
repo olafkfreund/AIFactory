@@ -9,9 +9,11 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -23,6 +25,7 @@ for _p in (str(_WS), str(_BACKEND)):
         sys.path.insert(0, _p)
 
 from server.services import pr_endgame as pe  # noqa: E402
+from server.services import scope_check as sc  # noqa: E402
 from server.services.scope_check import check, scope_note  # noqa: E402
 
 _HEAD = "b" * 40
@@ -41,7 +44,9 @@ class _Git:
         show: str | None = None,
         diff_rc: int = 0,
         raise_on: str | None = None,
+        tree: str | None = "",
     ) -> None:
+        self.tree = tree
         self.names, self.show, self.diff_rc, self.raise_on = (
             names,
             show,
@@ -55,13 +60,23 @@ class _Git:
         self.calls.append(argv)
         self.cwds.append(cwd)
         kind = (
-            "show" if "show" in argv else "names" if "--name-status" in argv else "file"
+            "show"
+            if "show" in argv
+            else "tree"
+            if "ls-tree" in argv
+            else "names"
+            if "--name-status" in argv
+            else "file"
         )
         if kind == self.raise_on:
             raise subprocess.TimeoutExpired(argv, 120)
         if kind == "show":
             return pe.CmdResult(
                 0 if self.show is not None else 128, self.show or "", ""
+            )
+        if kind == "tree":
+            return pe.CmdResult(
+                0 if self.tree is not None else 128, self.tree or "", ""
             )
         if kind == "names":
             return pe.CmdResult(self.diff_rc, self.names, "")
@@ -95,33 +110,22 @@ def _check(
         "dev",
         spec_dir.parent / "wt",
         head,
-        plan_path=plan_path,
-        approved_head=approved_head,
+        read_provenance=lambda: (plan_path, approved_head),
         runner=git,
     )
     return result
-
-
-@pytest.fixture(autouse=True)
-def _report_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("AIFACTORY_SCOPE_POLICY", raising=False)
-
-
-def _block(monkeypatch: pytest.MonkeyPatch, policy: str) -> None:
-    monkeypatch.setenv("AIFACTORY_SCOPE_POLICY", policy)
 
 
 def test_report_records_a_finding_and_keeps_the_metadata(tmp_path: Path) -> None:
     spec_dir = _spec(tmp_path, "src/app.py")
     result = _check(spec_dir, _Git())
     assert result == {
-        "policy": "report",
         "head": _HEAD,
         "declared": True,
         "measured": True,
         "dependencies_checked": False,
         "plan_ref": "none",
-        "blocked": False,
+        "reason": "",
         "findings": [_FINDING],
     }
     meta = json.loads((spec_dir / "task_metadata.json").read_text())
@@ -143,67 +147,318 @@ def test_no_declared_scope_runs_no_diff(tmp_path: Path) -> None:
     git = _Git()
     result = _check(_spec(tmp_path), git)
     assert result["declared"] is False
-    assert result["blocked"] is False
+    assert result["reason"] == "scope not declared"
+    assert scope_note(result) == ""
     assert not git.ran("diff")
 
 
-@pytest.mark.parametrize(("policy", "blocked"), [("report", False), ("block", True)])
-def test_failed_diff_is_not_measured(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, policy: str, blocked: bool
-) -> None:
-    _block(monkeypatch, policy)
+def test_failed_diff_is_not_measured(tmp_path: Path) -> None:
     result = _check(_spec(tmp_path, "src/app.py"), _Git(diff_rc=1))
     assert (result["measured"], result["findings"]) == (False, [])
-    assert result["blocked"] is blocked
+    assert result["reason"] == "could not be measured: git diff failed"
+    assert scope_note(result) == (
+        "**Scope check (report)**\nCould not be measured: git diff failed. "
+        "Not blocking."
+    )
 
 
-@pytest.mark.parametrize(("policy", "blocked"), [("report", False), ("block", True)])
-def test_runner_raising_on_the_diff_never_escapes(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, policy: str, blocked: bool
+@pytest.mark.parametrize("raise_on", ["show", "names", "tree"])
+def test_a_raising_runner_never_escapes_or_leaks(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, raise_on: str
 ) -> None:
-    _block(monkeypatch, policy)
-    result = _check(_spec(tmp_path, "src/app.py"), _Git(raise_on="names"))
-    assert (result["declared"], result["measured"]) == (True, False)
-    assert result["blocked"] is blocked
-
-
-@pytest.mark.parametrize(("policy", "blocked"), [("report", False), ("block", True)])
-def test_runner_raising_before_the_scope_is_known_blocks_under_block(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    caplog: pytest.LogCaptureFixture,
-    policy: str,
-    blocked: bool,
-) -> None:
-    _block(monkeypatch, policy)
     caplog.set_level(logging.DEBUG)
-    git = _Git(raise_on="show")
     result = _check(
         _spec(tmp_path, "src/app.py"),
-        git,
+        _Git(raise_on=raise_on, show="---\nfiles:\n  - a.py\n---\n"),
         plan_path=_PLAN_PATH,
         approved_head=_APPROVED,
     )
-    assert result["blocked"] is blocked
     assert result["measured"] is False
+    assert result["reason"] == "could not be measured: TimeoutExpired"
     logged = "\n".join(f"{r.getMessage()}\n{r.exc_text or ''}" for r in caplog.records)
     assert _PLAN_PATH not in logged
     assert "src/other.py" not in logged
     assert all(r.exc_info is None for r in caplog.records)
 
 
+@pytest.mark.parametrize(
+    ("show", "cause"),
+    [(None, "UnreadableError"), ("# Plan\n\nno frontmatter\n", "UnreadableError")],
+)
+def test_a_plan_that_cannot_be_read_is_not_measured(
+    tmp_path: Path, show: str | None, cause: str
+) -> None:
+    git = _Git(show=show)
+    result = _check(
+        _spec(tmp_path, "src/app.py"),
+        git,
+        plan_path=_PLAN_PATH,
+        approved_head=_APPROVED,
+    )
+    assert result["reason"] == f"could not be measured: {cause}"
+    assert (result["measured"], result["findings"]) == (False, [])
+    assert not git.ran("diff")
+
+
+def test_the_output_of_a_failed_git_show_is_not_read(tmp_path: Path) -> None:
+    def git(argv: list[str], cwd: str | None = None) -> pe.CmdResult:
+        return pe.CmdResult(128, "---\nfiles:\n  - a.py\n---\n", "")
+
+    result = _check(
+        _spec(tmp_path, "src/app.py"),
+        git,
+        plan_path=_PLAN_PATH,
+        approved_head=_APPROVED,
+    )
+    assert result["reason"] == "could not be measured: UnreadableError"
+    assert (result["measured"], result["findings"]) == (False, [])
+
+
+def test_a_failed_tree_listing_is_not_measured(tmp_path: Path) -> None:
+    result = _check(
+        _spec(tmp_path, "src/app.py"),
+        _Git(tree=None, show="---\nfiles:\n---\n"),
+        plan_path=_PLAN_PATH,
+        approved_head=_APPROVED,
+    )
+    assert result["reason"] == "could not be measured: git ls-tree failed"
+    assert (result["measured"], result["findings"]) == (False, [])
+
+
+def test_a_corrupt_implementation_plan_is_not_measured(tmp_path: Path) -> None:
+    spec_dir = _spec(tmp_path)
+    (spec_dir / "implementation_plan.json").write_text("{not json")
+    result = _check(spec_dir, _Git())
+    assert result["reason"] == "could not be measured: JSONDecodeError"
+
+
+@pytest.mark.parametrize(
+    "requirements", ["{not json", "[" * 100_000], ids=["corrupt", "too-deep"]
+)
+def test_unreadable_provenance_is_reported_and_never_raises(
+    tmp_path: Path, requirements: str
+) -> None:
+    spec_dir = _spec(tmp_path, "src/app.py")
+    (spec_dir / "requirements.json").write_text(requirements)
+    git = _Git()
+    result = pe.run_scope_check(spec_dir, "001-x", "dev", tmp_path, _HEAD, git)
+    assert result is not None
+    assert result["reason"].startswith("could not be measured: ")
+    assert result["measured"] is False
+
+
+def test_an_unexpected_error_never_reaches_the_endgame(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def boom(*_a: Any, **_k: Any) -> None:
+        raise RuntimeError("x")
+
+    monkeypatch.setattr(pe.scope_check, "check", boom)
+    spec_dir = _spec(tmp_path, "src/app.py")
+    result = pe.run_scope_check(spec_dir, "001-x", "dev", tmp_path, _HEAD, _Git())
+    assert result is not None
+    assert (result["measured"], result["findings"]) == (False, [])
+    assert result["reason"] == "could not be measured: RuntimeError"
+
+
+@pytest.mark.parametrize("broken", ["record", "log"])
+def test_an_error_while_recording_or_logging_is_not_measured(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, broken: str
+) -> None:
+    def boom(*_a: Any, **_k: Any) -> None:
+        raise RuntimeError("secret")
+
+    if broken == "record":
+        monkeypatch.setattr(sc, "write_json_atomic", boom)
+    else:
+        monkeypatch.setattr(sc.logger, "info", boom)
+    result = _check(_spec(tmp_path, "src/app.py"), _Git())
+    assert (result["measured"], result["findings"]) == (False, [])
+    assert result["reason"] == "could not be measured: RuntimeError"
+
+
+def _workflows(count: int) -> tuple[str, str]:
+    """Name-status output and a plan for *count* changed workflow files."""
+    paths = [f".github/workflows/w{i}.yml" for i in range(count)]
+    plan = "---\nfiles:\n  - .github/**\ndependencies:\n---\n"
+    return "".join(f"M\0{p}\0" for p in paths), plan
+
+
+def _clock(monkeypatch: pytest.MonkeyPatch) -> list[float]:
+    """Replace the endgame's clock; the returned one-item list is the time."""
+    now = [0.0]
+    monkeypatch.setattr(pe, "time", SimpleNamespace(monotonic=lambda: now[0]))
+    return now
+
+
+def _slow_check(tmp_path: Path, runner: Any) -> dict[str, Any] | None:
+    spec_dir = _spec(tmp_path, "src/app.py")
+    plan = {"stage": "plan", "path": _PLAN_PATH}
+    prov = {"source_artifacts": [plan], "approved_head_sha": _APPROVED}
+    (spec_dir / "requirements.json").write_text(json.dumps({"provenance": prov}))
+    return pe.run_scope_check(spec_dir, "001-x", "dev", tmp_path, _HEAD, runner)
+
+
+def test_one_time_budget_covers_all_git_calls(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    now = _clock(monkeypatch)
+    names, plan = _workflows(50)
+    git = _Git(names=names, show=plan)
+
+    def slow(argv: list[str], cwd: str | None = None) -> pe.CmdResult:
+        now[0] += 4
+        return git(argv, cwd)
+
+    result = _slow_check(tmp_path, slow)
+    assert result is not None
+    assert result["reason"] == "could not be measured: TimeoutExpired"
+    assert (result["measured"], result["findings"]) == (False, [])
+    assert len(git.calls) == 8  # started at 0, 4, ... 28 s; none after 30 s
+
+
+def test_the_default_runner_never_gets_more_than_is_left(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    now = _clock(monkeypatch)
+    names, plan = _workflows(50)
+    git = _Git(names=names, show=plan)
+    seen: list[float] = []
+
+    def fake_run(argv: list[str], **kw: Any) -> Any:
+        seen.append(kw["timeout"])
+        now[0] += 9
+        done = git(argv)
+        return subprocess.CompletedProcess(argv, done.rc, done.out, done.err)
+
+    monkeypatch.setattr(pe.subprocess, "run", fake_run)
+    result = _slow_check(tmp_path, pe._default_runner)
+    assert seen == [10, 10, 10, 3]
+    assert result is not None
+    assert result["reason"] == "could not be measured: TimeoutExpired"
+
+
+@pytest.mark.parametrize("approved", [None, "main"])
+def test_a_named_plan_without_a_commit_is_not_measured(
+    tmp_path: Path, approved: str | None
+) -> None:
+    git = _Git()
+    result = _check(
+        _spec(tmp_path, "src/app.py"),
+        git,
+        head=None,
+        plan_path=_PLAN_PATH,
+        approved_head=approved,
+    )
+    assert result["reason"] == "could not be measured: UnreadableError"
+    assert git.calls == []
+
+
+@pytest.mark.parametrize(
+    ("result", "note"),
+    [
+        (None, ""),
+        ({"measured": False, "reason": "scope not declared", "findings": []}, ""),
+        (
+            {"reason": "could not be measured: OSError", "findings": []},
+            "**Scope check (report)**\nCould not be measured: OSError. Not blocking.",
+        ),
+    ],
+    ids=["paused", "not-declared", "unmeasured"],
+)
+def test_scope_note_says_unmeasured_only_for_a_failed_measurement(
+    result: dict[str, Any] | None, note: str
+) -> None:
+    assert scope_note(result) == note
+
+
+def test_a_paused_task_is_neither_measured_nor_recorded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(pe, "_paused", lambda _d: True)
+    git = _Git()
+    spec_dir = _spec(tmp_path, "src/app.py")
+    assert pe.run_scope_check(spec_dir, "001-x", "dev", tmp_path, _HEAD, git) is None
+    assert git.calls == []
+    assert json.loads((spec_dir / "task_metadata.json").read_text()) == {"keep": 1}
+
+
+def test_the_default_runner_gets_a_short_git_timeout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen: list[Any] = []
+
+    def fake_run(argv: list[str], **kw: Any) -> Any:
+        seen.append(kw["timeout"])
+        return subprocess.CompletedProcess(argv, 1, "", "")
+
+    monkeypatch.setattr(pe.subprocess, "run", fake_run)
+    pe.run_scope_check(_spec(tmp_path, "src/app.py"), "001-x", "dev", tmp_path, _HEAD)
+    assert seen == [10]
+
+
+def test_vendored_detection_reads_the_measured_commit(tmp_path: Path) -> None:
+    """The pin is committed, then removed from the working tree."""
+    repo = tmp_path / "wt"
+    env = {
+        "HOME": str(tmp_path),
+        "PATH": os.environ["PATH"],
+        "GIT_CONFIG_GLOBAL": os.devnull,
+        "GIT_CONFIG_NOSYSTEM": "1",
+    }
+
+    def git(*args: str) -> str:
+        done = subprocess.run(
+            ["git", "-c", "user.name=t", "-c", "user.email=t@t", *args],
+            cwd=repo,
+            env=env,
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        return done.stdout.strip()
+
+    def runner(argv: list[str], cwd: str | None = None) -> pe.CmdResult:
+        return pe.CmdResult(0, git(*argv[1:]), "")
+
+    (repo / "vendor").mkdir(parents=True)
+    git("init", "-q")
+    (repo / "vendor" / ".hub-sha").write_text("abc\n")
+    (repo / "vendor" / "a.py").write_text("1\n")
+    (repo / _PLAN_PATH).parent.mkdir()
+    (repo / _PLAN_PATH).write_text("---\nfiles:\n  - vendor/a.py\n---\n")
+    git("add", "-A")
+    git("commit", "-qm", "base")
+    git("update-ref", "refs/remotes/origin/dev", "HEAD")
+    (repo / "vendor" / "a.py").write_text("2\n")
+    git("commit", "-qam", "change")
+    head = git("rev-parse", "HEAD")
+    (repo / "vendor" / ".hub-sha").unlink()
+
+    result = check(
+        _spec(tmp_path),
+        "001-x",
+        "dev",
+        repo,
+        head,
+        read_provenance=lambda: (_PLAN_PATH, None),
+        runner=runner,
+    )
+    assert result["findings"] == [
+        {"rule": "undeclared-dependency", "path": "vendor/a.py"}
+    ]
+
+
 @pytest.mark.parametrize("head", [None, "refs/heads/aifactory/001-x"])
 def test_head_that_is_not_a_sha_is_not_measured(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, head: str | None
+    tmp_path: Path, head: str | None
 ) -> None:
     git = _Git()
     spec_dir = _spec(tmp_path, "src/app.py")
     result = _check(spec_dir, git, head=head)
     assert (result["declared"], result["measured"]) == (True, False)
-    assert result["blocked"] is False
+    assert result["reason"] == "could not be measured: no resolved head commit"
     assert not git.ran("diff")
-    _block(monkeypatch, "block")
-    assert _check(spec_dir, git, head=head)["blocked"] is True
 
 
 @pytest.mark.parametrize("base", ["-x", "dev..main", "dev main"])
@@ -216,29 +471,11 @@ def test_unsafe_base_is_not_measured(tmp_path: Path, base: str) -> None:
         base,
         tmp_path,
         _HEAD,
-        plan_path=None,
-        approved_head=None,
+        read_provenance=lambda: (None, None),
         runner=git,
     )
     assert result["measured"] is False
     assert not git.ran("diff")
-
-
-def test_block_with_a_finding_blocks(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    _block(monkeypatch, "block")
-    result = _check(_spec(tmp_path, "src/app.py"), _Git())
-    assert result["findings"] == [_FINDING]
-    assert result["blocked"] is True
-
-
-def test_block_without_findings_does_not_block(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    _block(monkeypatch, "block")
-    result = _check(_spec(tmp_path, "src/app.py"), _Git(names="M\0src/app.py\0"))
-    assert (result["measured"], result["blocked"]) == (True, False)
 
 
 def test_plan_text_at_the_approved_head_adds_files_and_the_dependency_rule(
@@ -280,20 +517,6 @@ def test_changed_workflow_is_diffed_for_the_dependency_rule(tmp_path: Path) -> N
     assert (result["measured"], result["findings"]) == (True, [])
 
 
-def test_plan_text_without_frontmatter_falls_back_to_the_subtasks(
-    tmp_path: Path,
-) -> None:
-    git = _Git(show="# Plan\n\nno frontmatter\n")
-    result = _check(
-        _spec(tmp_path, "src/app.py"),
-        git,
-        plan_path=_PLAN_PATH,
-        approved_head=_APPROVED,
-    )
-    assert (result["plan_ref"], result["dependencies_checked"]) == ("none", False)
-    assert result["findings"] == [_FINDING]
-
-
 def test_missing_metadata_file_is_not_created(tmp_path: Path) -> None:
     spec_dir = _spec(tmp_path, "src/app.py", metadata=False)
     assert _check(spec_dir, _Git())["measured"] is True
@@ -302,13 +525,11 @@ def test_missing_metadata_file_is_not_created(tmp_path: Path) -> None:
 
 def test_scope_note_is_empty_without_findings() -> None:
     assert scope_note(None) == ""
-    assert scope_note({"policy": "report", "findings": []}) == ""
+    assert scope_note({"findings": []}) == ""
 
 
 def test_scope_note_lists_findings_and_cleans_paths() -> None:
     result = {
-        "policy": "report",
-        "blocked": False,
         "findings": [
             {"rule": "out-of-plan", "path": "a`b\nc.py"},
             {"rule": "[x](http://evil)", "path": "d.py"},
@@ -321,24 +542,23 @@ def test_scope_note_lists_findings_and_cleans_paths() -> None:
         "- out-of-plan: `abc.py`",
         "- finding: `d.py`",
     ]
-    blocked = scope_note({**result, "policy": "nonsense", "blocked": True})
-    assert blocked.startswith("**Scope check**\n")
-    assert blocked.split("\n")[1].endswith(" Blocking.")
 
 
 def test_scope_note_stops_at_fifty_findings() -> None:
     findings = [{"rule": "out-of-plan", "path": f"f{i}.py"} for i in range(60)]
-    lines = scope_note({"policy": "report", "findings": findings}).split("\n")
+    lines = scope_note({"findings": findings}).split("\n")
     assert len([line for line in lines if line.startswith("- ")]) == 50
     assert lines[-1] == "… and 10 more"
 
 
-def _endgame(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, result: dict, **kw):
+def _endgame(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, result: dict[str, Any], **kw
+):
     """Run the endgame with the check stubbed; returns (result, checks, creates)."""
     checks: list[str | None] = []
     creates: list[dict[str, Any]] = []
 
-    def fake_check(*_a: Any, head: str | None = None, **_k: Any) -> dict:
+    def fake_check(*_a: Any, head: str | None = None, **_k: Any) -> dict[str, Any]:
         checks.append(_a[4] if len(_a) > 4 else head)
         return result
 
@@ -369,31 +589,22 @@ def _endgame(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, result: dict, **kw
 def test_endgame_report_adds_the_note_and_passes_the_head(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    res = {"policy": "report", "blocked": False, "findings": [_FINDING]}
+    res = {"findings": [_FINDING]}
     out, checks, creates = _endgame(tmp_path, monkeypatch, res, expected_head=_HEAD)
     assert checks == [_HEAD]
     assert out["reason"] == "pr_not_created"
     assert "**Scope check (report)**" in creates[0]["body"]
 
 
-def test_endgame_without_a_head_still_opens_the_pr_in_report_mode(
+def test_endgame_without_a_head_still_opens_the_pr(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    res = {"policy": "report", "blocked": False, "findings": []}
+    res = {"findings": []}
     out, checks, creates = _endgame(tmp_path, monkeypatch, res)
     assert checks == [None] and len(creates) == 1
 
 
-def test_endgame_blocked_withholds_the_pr(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    res = {"policy": "block", "blocked": True, "findings": [_FINDING]}
-    out, _checks, creates = _endgame(tmp_path, monkeypatch, res, expected_head=_HEAD)
-    assert out == {"ok": False, "reason": "out_of_scope", "findings": 1}
-    assert creates == []
-
-
-def test_endgame_adopted_pr_is_measured_but_never_blocked(
+def test_endgame_adopted_pr_is_measured_and_goes_on(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     (tmp_path / "task_metadata.json").write_text(json.dumps({"pr_number": 27}))
@@ -413,7 +624,7 @@ def test_endgame_adopted_pr_is_measured_but_never_blocked(
     def runner(argv: list[str], cwd: str | None = None) -> pe.CmdResult:
         return pe.CmdResult(0, "a" * 40, "")
 
-    res = {"policy": "block", "blocked": True, "findings": [_FINDING]}
+    res = {"findings": [_FINDING]}
     out, checks, creates = _endgame(tmp_path, monkeypatch, res, runner=runner)
     assert len(checks) == 1 and creates == []
-    assert out.get("reason") != "out_of_scope"
+    assert out["ok"] is True

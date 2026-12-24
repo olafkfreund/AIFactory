@@ -433,9 +433,6 @@ def _decide(  # noqa: PLR0912 - each branch returns a distinct sweep outcome
     scope = pe.run_scope_check(
         spec_dir, spec_id, base, ctx["worktree"], head_sha, runner
     )
-    if scope["blocked"]:
-        raise _SkipTask("out_of_scope")
-
     title, body = honest_pr_title_and_body(
         spec_dir, spec_id, project_path, ctx.get("review_tier")
     )

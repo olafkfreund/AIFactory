@@ -29,9 +29,8 @@ approval digest, so nothing here proves a plan was approved.
 
 from __future__ import annotations
 
-import os
 import re
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from fnmatch import fnmatchcase
 from pathlib import Path, PurePosixPath
@@ -288,12 +287,17 @@ def _changes_pin(diff: str) -> bool:
 
 
 def dependency_paths(
-    changed: Iterable[str], diffs: Mapping[str, str], head: Path
+    changed: Iterable[str],
+    diffs: Mapping[str, str],
+    head: Path,
+    pinned: Collection[PurePosixPath] | None = None,
 ) -> set[str]:
     """The changed paths that change a dependency.
 
     *diffs* must hold the unified diff of every changed workflow and action file
-    (a missing one raises ``KeyError``); *head* is the PR's tree.
+    (a missing one raises ``KeyError``); *head* is the PR's tree. *pinned*, when
+    given, is the directories holding a pin file in the measured commit, and the
+    checkout is not read (AIFactory's change: it measures a commit, not a tree).
     """
     paths = set(changed)
     # A pin file the PR removes still marks its directory as vendored.
@@ -301,14 +305,17 @@ def dependency_paths(
         PurePosixPath(p).parent for p in paths if PurePosixPath(p).name == _PIN_FILE
     }
 
+    def has_pin(directory: PurePosixPath) -> bool:
+        if pinned is None:
+            return (head / directory / _PIN_FILE).is_file()
+        return directory in pinned
+
     def is_dependency(path: str) -> bool:
         pure = PurePosixPath(path)
         return (
             pure.name == _PIN_FILE
             or any(fnmatchcase(pure.name, pattern) for pattern in _MANIFESTS)
-            or any(
-                d in removed or (head / d / _PIN_FILE).is_file() for d in pure.parents
-            )
+            or any(d in removed or has_pin(d) for d in pure.parents)
             or (path.startswith(_AUTOMATION) and _changes_pin(diffs[path]))
         )
 
@@ -323,6 +330,7 @@ def findings_for_scope(  # noqa: PLR0913 - one argument per input of the rule
     slug: str,
     *,
     check_dependencies: bool = True,
+    pinned: Collection[PurePosixPath] | None = None,
 ) -> list[Finding]:
     """Findings for the *changed* paths against an already parsed *scope*."""
     if scope.files is None:
@@ -345,7 +353,7 @@ def findings_for_scope(  # noqa: PLR0913 - one argument per input of the rule
     if check_dependencies:
         findings += [
             Finding(path, "undeclared-dependency", _DEPENDENCY_FIX)
-            for path in sorted(dependency_paths(paths, diffs, head))
+            for path in sorted(dependency_paths(paths, diffs, head, pinned))
             if not any(matches(e, path) for e in scope.dependencies)
         ]
     return findings
@@ -387,23 +395,19 @@ def declared_scope(implementation_plan: object, plan_text: str | None) -> Scope:
 
     ``files`` is ``None`` when neither declares a file list. Dependencies come
     from *plan_text* only. ``UnreadableError`` from *plan_text* propagates.
+
+    A plan with no top-level ``files:`` but with a deviation file list declares
+    no scope: the hub drops such a list, and checking the subtask files alone
+    would report the very paths the deviation names.
     """
     entries = _subtask_entries(implementation_plan)
     plan = parse_scope(plan_text) if plan_text is not None else Scope(None, (), ())
-    if not entries and plan.files is None:
+    unlisted = False
+    if plan_text is not None and plan.files is None:
+        lines, end = split_frontmatter(plan_text)
+        unlisted = bool(_deviation_files(deviation_lines(lines[end:])))
+    if unlisted or (not entries and plan.files is None):
         return Scope(None, plan.dependencies, plan.errors)
     files = dict.fromkeys([*filter(_valid, entries), *(plan.files or ())])
     errors = [e for e in entries if not _valid(e)]
     return Scope(tuple(files), plan.dependencies, (*errors, *plan.errors))
-
-
-_SCOPE_POLICY_ENV = "AIFACTORY_SCOPE_POLICY"
-_SCOPE_POLICIES = frozenset({"report", "block"})
-_DEFAULT_SCOPE_POLICY = "report"
-
-
-def scope_policy(env: Mapping[str, str] | None = None) -> str:
-    """``report`` (default) or ``block``; unset, empty or unknown means ``report``."""
-    source = os.environ if env is None else env
-    raw = (source.get(_SCOPE_POLICY_ENV) or "").strip().lower()
-    return raw if raw in _SCOPE_POLICIES else _DEFAULT_SCOPE_POLICY
