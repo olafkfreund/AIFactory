@@ -146,6 +146,9 @@ class Task(TaskBase):
     review_reason: str | None = Field(
         None, description="Reason for human review (e.g., 'plan_review')"
     )
+    queued: bool = Field(
+        False, description="The build waits in the build queue for a free slot"
+    )
     review_detail: str | None = Field(
         None, description="One sentence explaining review_reason, when there is one"
     )

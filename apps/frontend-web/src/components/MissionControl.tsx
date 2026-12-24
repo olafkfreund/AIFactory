@@ -135,7 +135,7 @@ function MissionControlContent({
   // Actions — kept open after start so the operator watches the run live.
   const handleStartStop = async () => {
     try {
-      if (state.isRunning && !state.isStuck) await stopTask(task.id);
+      if (task.queued || (state.isRunning && !state.isStuck)) await stopTask(task.id);
       else await startTask(task.id);
     } catch (error) {
       toast({ variant: 'destructive', title: t('labels.error', 'Task action failed'), description: error instanceof Error ? error.message : 'Task action failed' });
@@ -212,6 +212,14 @@ function MissionControlContent({
 
   const renderPrimaryAction = () => {
     if (task.status === 'human_review' && task.reviewReason === 'approval_rejected') return null;
+    if (task.queued) {
+      return (
+        <Button variant="destructive" size="sm" onClick={handleStartStop}>
+          <Square className="mr-2 h-4 w-4" />
+          Stop
+        </Button>
+      );
+    }
     if (state.isStuck) {
       return (
         <Button variant="warning" size="sm" onClick={handleRecover} disabled={state.isRecovering}>
@@ -411,7 +419,7 @@ function MissionControlContent({
         </div>
 
         <Badge variant={statusVariant} className="shrink-0">
-          {TASK_STATUS_LABELS[task.status]}
+          {task.queued ? t('tasks:agentInbox.queued') : TASK_STATUS_LABELS[task.status]}
         </Badge>
         {hasActiveExecution && (
           <span className="flex shrink-0 items-center gap-1.5 text-xs font-medium text-info">
