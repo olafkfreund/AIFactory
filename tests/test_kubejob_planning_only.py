@@ -312,6 +312,27 @@ async def test_one_failed_step_does_not_stop_the_others(
     assert k.drained == [1]
 
 
+@pytest.mark.parametrize("planning", [True, False])
+async def test_an_in_pod_start_writes_the_record(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, planning: bool
+) -> None:
+    k = _kj(tmp_path, monkeypatch, plan=PHASED)
+    await _start(k, monkeypatch, planning=not planning)
+    monkeypatch.setattr(k.svc, "_kubejob_backend_enabled", lambda: False)
+    monkeypatch.setattr(k.svc, "_spawn_task_execution", AsyncMock())
+    k.svc._store_enabled = False
+
+    await k.svc._start_build_unit(
+        task_id=TASK,
+        project_path=k.spec_dir.parents[2],
+        spec_id=SPEC,
+        stop_after_planning=planning,
+    )
+
+    control = task_control.read_control(k.spec_dir)
+    assert bool(control.get("planningOnly")) is planning
+
+
 async def test_a_refused_in_pod_start_leaves_the_record_alone(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

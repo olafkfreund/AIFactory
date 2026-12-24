@@ -173,16 +173,21 @@ the key.
 
 ## Deviations
 
+- Step 1: the record is also written on the in-pod branch, after the refusal check.
+  With a database, a planning-only run in the pod leaves a `done` row too, and the
+  task list showed it as completed; a full build in the pod did not clear the
+  record of an earlier planning Job. Found by the code review. One test, two cases.
+
 ## Evidence
 
 - 1 red: `pytest tests/test_kubejob_planning_only.py` on dev without this change → 21 failed, 5 passed
-- 1: `pytest tests/test_kubejob_planning_only.py` → 26 passed
+- 1: `pytest tests/test_kubejob_planning_only.py` → 28 passed
 - 2 red: the same file on the trial before the second plan review → 4 failed, 22 passed
 - 2: `pytest tests/` files that name the kubejob, delegation, task control or overlay code → 1291 passed, 1 skipped
 - 2: the same selection in `apps/web-server/tests` → 836 passed
 - 3: apps/web-server/server/routes/task_service.py
 - 4: docs/docs/concepts/delegation.md
-- O1: `pytest tests/test_kubejob_planning_only.py` → 26 passed
+- O1: `pytest tests/test_kubejob_planning_only.py` → 28 passed
 - O2: `pytest tests/test_kubejob_planning_only.py -k test_a_planning_job_is_not_completed` → 2 passed
 - O3: `pytest tests/test_kubejob_planning_only.py -k test_the_done_row` → passed
 - O4: `pytest tests/test_kubejob_planning_only.py -k test_a_build_after` → passed

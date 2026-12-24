@@ -711,6 +711,10 @@ class KubejobMixin:
             return None
         if problem := inpod_agent_refusal():
             raise BuildBackendUnavailableError(f"Builds refused: {problem}")
+        # The task list reads it for this backend's finished row too.
+        task_control.record_planning_only(
+            spec_dir_for(project_path, spec_id), stop_after_planning
+        )
         # #1705: claim before spawn so a crash between them leaves this pod's row;
         # a claim error is a spawn failure and callers free the slot.
         if getattr(self, "_store_enabled", False):
