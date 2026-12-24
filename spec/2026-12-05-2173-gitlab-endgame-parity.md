@@ -230,7 +230,7 @@ equal to the pinned hub commit. Decided by the manager on the owner's pre-approv
   (k) completion path: an adopted GitLab MR reaches `run_pr_endgame` without
   `_pr_head` (`gh`) being called.
 - Unchanged and green: `test_w2_approved_branch_handoff.py`,
-  `test_pr_endgame.py`, `test_pr_verify_evidence.py`,
+  `test_pr_endgame.py` (only its helper calls follow the new signature), `test_pr_verify_evidence.py`,
   `test_trusted_contract_merge.py`, `test_fleet_provider_propagation.py`
   (its refusal case moves from GitLab to Bitbucket).
 - A paused task: no MR, no `/ready`. A verified commit other than the head:
