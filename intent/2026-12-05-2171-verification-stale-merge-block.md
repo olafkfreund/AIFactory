@@ -1,5 +1,5 @@
 ---
-status: approved
+status: draft
 issue: 2171
 author: olafkfreund
 ---
@@ -17,7 +17,7 @@ The opposite case is also handled badly: when the head is a different commit wit
 
 ## Proposed outcome
 
-- A merge of a pull request whose head tree differs from the tree TFactory verified is refused on both the automatic and the manual path. The refusal names the reason `verification_stale`, the verified commit, the head commit and the existing re-verify endpoint `POST /api/tasks/{task_id}/handoff-tfactory`.
+- A merge of a pull request whose head tree differs from the tree TFactory verified is refused on both the automatic and the manual path. The refusal names the reason `verification_stale`, the verified commit and the head commit. It names the re-verify endpoint `POST /api/tasks/{task_id}/handoff-tfactory` only when following it would verify the pull request's present head. Otherwise it says that the branch and the pull request differ and what to do first, with no link. Decided by the manager on the owner's pre-approval of 2026-12-23.
 - The pull request's verify-evidence section shows one fixed line saying verification is stale.
 - A head that is a different commit with the same tree as the verified commit reuses a recorded pass and merges. A fail or a handback is never reused.
 - Tests prove each of these.
@@ -39,4 +39,4 @@ The opposite case is also handled badly: when the head is a different commit wit
 
 ## Open questions
 
-None. Out of scope and left as follow-ups: a TFactory receipt carrying test-bundle, plan and environment digests; the CFactory "verification stale" card; automatic re-handoff when stale; the admin `POST /prs/{n}/merge` route, which is not bound to a task.
+None. Out of scope and left as follow-ups: a TFactory receipt carrying test-bundle, plan, lockfile and environment digests; the CFactory "verification stale" card status; automatic re-handoff when stale; the admin `POST /prs/{n}/merge` route, which is not bound to a task.

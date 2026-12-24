@@ -1,5 +1,5 @@
 ---
-status: approved
+status: draft
 issue: 2171
 spec: spec/2026-12-05-2171-verification-stale-merge-block.md
 coders:
@@ -12,6 +12,10 @@ tiers:
   2: "heavy — loosens the merge gate by one case (identical-tree pass reuse); a security control"
   3: "standard — reason plumbing and one fixed evidence line, with regression tests"
   4: "standard — manual merge only tightens (refusal and head binding); 409 test"
+  5: "heavy — decides when a route that force-pushes is offered"
+  6: "heavy — concurrency: a time budget around a worker thread"
+  7: "heavy — merge gate: a missing head must not pass as covered"
+  8: "light — one changelog line"
 reviewers:
   - codex (plan) # default plan reviewer; a step is heavy
   - codex (diff) # another provider than the implementer
@@ -26,6 +30,9 @@ files:
   - apps/web-server/tests/test_merge_trailers.py
   - apps/web-server/tests/test_merge_worktree_logger.py
   - apps/web-server/tests/test_qa_gate.py # only if an existing assertion needs the new keyword; no behaviour change expected
+  - CHANGELOG.md
+  - intent/2026-12-05-2171-verification-stale-merge-block.md
+  - spec/2026-12-05-2171-verification-stale-merge-block.md
   - plan/2026-12-05-2171-verification-stale-merge-block.md
 dependencies: []
 ---
@@ -33,6 +40,8 @@ dependencies: []
 # Plan: Block a merge on stale TFactory verification, with a reason and a re-verify link
 
 Issue olafkfreund/AIFactory#2171. Base `dev`, branch `fix/2171-verification-stale-merge-block`. Line numbers are from `origin/dev` at `34e19b4b`; other teams edit `pr_endgame.py` in this wave, so locate each hunk by the quoted anchor if the lines have moved.
+
+Steps 1 to 4 are done and in the branch, which now includes current `dev`. Steps 5 to 8 answer the two held review findings (2026-12-24). Where they differ from steps 1 to 4, steps 5 to 8 win.
 
 ## Approved decisions (copied from the spec)
 
@@ -48,10 +57,10 @@ Decisions:
 
 - **D1** `tfactory_verified_sha(spec_dir, spec_id, *, getter=None) -> str | None` in `tfactory_client.py`: the task's `source_sha` only when the project is confirmed, the status is `triaged` and the value is 40 hex characters; otherwise `None`. `tfactory_verdict` is not changed.
 - **D2** `_same_tree(owner, repo, a, b, runner, cwd=None) -> bool | None` in `pr_endgame.py`, through `gh api /repos/{owner}/{repo}/git/commits/{sha} --jq .tree.sha`. Both inputs must be full 40-hex SHAs, checked before any request. `True`: both answers are 40 hex characters and equal. `False`: both valid and different (measured). `None`: unknown (invalid input, failed request, exception). Only `True` allows reuse; only `False` counts as stale. The GitHub API, not local git, because under kubejob the control plane may not hold the commits.
-- **D3** `stale_verification(spec_dir, spec_id, head, owner, repo, runner, cwd=None) -> dict[str, str] | None`: `None` when the head is covered or no triaged result can be read; otherwise `{"verified_sha", "head_sha", "compared": "different" | "unknown"}`; never raises. `_reverify_path(spec_dir, spec_id, project_id, head) -> str | None`: the handoff route only when `_locate_build_commit` reports the head as AIFactory's build commit at the time the link is issued. The route itself is not changed and still force-pushes the local build commit (existing behaviour; follow-up).
+- **D3** `stale_verification(spec_dir, spec_id, head, owner, repo, runner, cwd=None) -> dict[str, str] | None`: `None` when the head is covered or no triaged result can be read; otherwise `{"verified_sha", "head_sha", "compared": "different" | "unknown"}`; never raises. `_reverify_path(spec_dir, spec_id, project_id, head) -> str | None`: the handoff route only when `handover_commit` (the commit the handover would use) equals `head`, the pull request head on the remote. Otherwise no link, and the refusal says the branch and the pull request differ and what to do first. Nothing pushes. The route is not changed (follow-up). Decided by the manager on the owner's pre-approval of 2026-12-23.
 - **D4** In the merge gate's `fetch()`: verdict `None` and a verified commit other than the one asked about → equal trees and a `"pass"` there: reuse the pass, evidence at the verified SHA; equal trees and anything else: unchanged (holds); measured different trees: note both SHAs for the evidence line, verdict stays `None`; unknown comparison: nothing noted, holds. The QA gate, the handback veto, host CI, required checks and `--match-head-commit` are unchanged. An identical-tree head merges automatically only after QA approved that head.
-- **D5** `watch_and_finish(stale_fn=...)`: at the final timeout, when the gate was held, call `stale_fn` once; an answer (measured difference only) gives `reason: "verification_stale"` with `verified_sha`, `head_sha`, `reverify` (path or `None`). Evaluated at the timeout for the then-current head, independent of the QA gate. `verify_evidence_block(stale=...)` appends ``- Verification: stale (verified `<12 hex>`, head `<12 hex>`)`` only with two full 40-hex SHAs. No automatic re-handoff.
-- **D6** Manual merge: `_open_pr` returns `(number, state, head_sha)` from the one `find_pr` lookup. `merge_pull_request` refuses a stale head (fixed sentence, SHAs into an optional `stale` out-parameter), refuses an unknown comparison with another fixed sentence and without filling `stale`, and otherwise merges with `--match-head-commit <head>` for every open pull request with a known head. `merge_worktree` turns a filled `stale` into a `success: False` body with `reason`, both SHAs and `reverify` (HTTP 409 through the existing `@honest_status`). No triaged result or an unreachable TFactory merges as today, and a pass is not required.
+- **D5** `watch_and_finish(stale_fn=...)`: at the final timeout, when the gate was held, call `stale_fn` once; an answer (measured difference only) gives `reason: "verification_stale"` with `verified_sha`, `head_sha`, `reverify` (path or `None`). Evaluated at the timeout for the then-current head, independent of the QA gate. `verify_evidence_block(stale=...)` appends ``- Verification: stale (verified `<12 hex>`, head `<12 hex>`)`` only with two full 40-hex SHAs. No automatic re-handoff. A paused task keeps `paused_timeout` and no lookup runs. The lookup gets at most the time left, between 1 and 20 seconds; with no time left the plain reason is given. Polling stops 20 seconds early when there is a lookup to run. Decided by the manager on the owner's pre-approval of 2026-12-23.
+- **D6** Manual merge: `_open_pr` returns `(number, state, head_sha)` from the one `find_pr` lookup. `merge_pull_request` refuses a stale head (fixed sentence, SHAs into an optional `stale` out-parameter), refuses an unknown comparison with another fixed sentence and without filling `stale`, and otherwise merges with `--match-head-commit <head>` for every open pull request with a known head. `merge_worktree` turns a filled `stale` into a `success: False` body with `reason`, both SHAs and `reverify` (HTTP 409 through the existing `@honest_status`). No triaged result or an unreachable TFactory merges as today, and a pass is not required. A head GitHub did not return is unknown, so a verified task is refused. A task never verified, delegated or not, merges as before. Decided by the manager on the owner's pre-approval of 2026-12-23.
 
 Not changed: `services/qa_gate.py`, `services/handback_receipt_store.py`, any migration, the handoff push, `_finish_adopted_pr`'s reason, `POST /prs/{n}/merge`, the frontend, TFactory, CFactory, charts.
 
@@ -381,14 +390,35 @@ Not changed: `services/qa_gate.py`, `services/handback_receipt_store.py`, any mi
 
 After step 4, the manager runs the full check in `## Tests`, commits, and gets the Codex diff review.
 
+5. Re-verify link (finding P1). Decided by the manager on the owner's pre-approval of 2026-12-23.
+   - `apps/backend/pfactory/tfactory_client.py`: add `handover_commit(spec_dir, spec_id) -> str | None` before `_git_info_and_push`. Read `task_metadata.json` (unreadable is `{}`). If it has `approved_head_sha` or `pr_number`, the task is adopted: no `source_branch` gives `None`; a `_recorded_build_sha` is the answer. Else take `_locate_build_commit`. For an adopted task, the source branch (`_build_branch_commit` in `_project_dir`, then `_build_worktree`) must be at that same commit, or `None`.
+   - `pr_endgame.py`: add `REVERIFY_BLOCKED`, the sentence "the task branch AIFactory would hand to TFactory and the pull request head are not the same commit; update the task branch from the pull request, or push it, then re-verify". `_reverify_path` returns the route only when `project_id`, `head` and `handover_commit(...) == head`. In `run_pr_endgame`'s `_stale`, when there is a `project_id` and no link, set `detail` to the sentence and log it.
+   - `routes/worktree_merge.py`: with no link, `error` is `f"{pr_detail}: {REVERIFY_BLOCKED}"`.
+   - Tests: `test_2171_reverify_follows_the_commit_the_handover_uses` (five rows), a `detail` assert in `test_2171_a_stale_head_ends_as_verification_stale`, and both link cases in the 409 route test.
+   - red: `apps/backend/.venv/bin/pytest apps/web-server/tests/test_pr_endgame_merge_gate.py apps/web-server/tests/test_merge_worktree_logger.py -k "2171_reverify_follows or 2171_a_stale_head" -q -o asyncio_mode=auto`
+
+6. Time budget for the stale lookup (finding P2). Decided by the manager on the owner's pre-approval of 2026-12-23.
+   - `pr_endgame.py`: add `_STALE_MIN_SECONDS = 1.0` and `_STALE_MAX_SECONDS = 20.0`.
+   - In `watch_and_finish`, `stop = deadline - _STALE_MAX_SECONDS` when `stale_fn` is given, else `stop = deadline`. Break when `time.monotonic() >= stop`. With a `stale_fn`, sleep `min(poll_interval, stop - time.monotonic())`.
+   - At the end: only when the gate was held, not paused and `stale_fn` is given, and `left = deadline - time.monotonic()` is above 0, run `asyncio.wait_for(asyncio.to_thread(stale_fn), min(max(left, MIN), MAX))`. On `TimeoutError`, log and keep the plain reason.
+   - Tests: polling leaves time; no time left; a hanging lookup is cut off; the lower bound; a paused task runs no lookup.
+   - red: `apps/backend/.venv/bin/pytest apps/web-server/tests/test_pr_endgame_merge_gate.py -k "2171_no_time_left or 2171_a_hanging" -q -o asyncio_mode=auto`
+
+7. Manual merge without a head, and the cases that must still merge. Decided by the manager on the owner's pre-approval of 2026-12-23.
+   - `approval.py`, `merge_pull_request`: call `_stale_head(project_path, spec_dir, head or "")` always. An empty head is unknown for a verified task, so it is refused. For a task never verified it is `None`, as before. `--match-head-commit` stays bound to the looked-up head.
+   - Tests in `test_merge_trailers.py` with the real `_stale_head`: a task without TFactory and a delegated task never verified both merge, bound to the head; a verified task without a head is refused.
+   - red: `apps/backend/.venv/bin/pytest apps/web-server/tests/test_merge_trailers.py -k 2171_a_verified_task_without_a_pr_head -q -o asyncio_mode=auto`
+
+8. `CHANGELOG.md`, under `## [Unreleased]`, `### Fixed`: one line for #2171.
+
 ## Post-merge
 
 1. Nothing to deploy by hand: the change ships with the next AIFactory release through the normal pipeline. No chart, secret or gitops change.
 2. Follow-up issues to open (not part of this change):
-   - a safe re-verify: a handoff that is bound to an expected head (lease) and can fetch and verify the remote pull request head instead of force-pushing the local build commit. Today `reverify` is `null` when the head moved on GitHub, and the route can still overwrite a head that moves after the link was issued (existing behaviour of the route);
+   - a safe re-verify: a handoff that is bound to an expected head (lease) and can fetch and verify the remote pull request head instead of force-pushing the local build commit. Today `reverify` is `null` when the branch and the pull request differ, and the route can still overwrite a head that moves after the link was issued (existing behaviour of the route);
    - owner decision: whether the QA gate may also accept an identical tree, so an identical-tree head merges without a new QA approval;
-   - a TFactory verification receipt with test-bundle, approved-plan and environment digests checked at merge;
-   - the CFactory "verification stale" card state reading the endgame reason;
+   - a TFactory verification receipt with test-bundle, approved-plan, lockfile and environment digests checked at merge;
+   - the CFactory card status "verification stale", read from the endgame reason;
    - automatic re-handoff on stale;
    - a staleness check for the admin `POST /prs/{n}/merge` route.
 
@@ -403,7 +433,11 @@ apps/backend/.venv/bin/ruff check apps/backend/pfactory apps/web-server/server a
 apps/backend/.venv/bin/ruff format --check apps/backend/pfactory apps/web-server/server apps/web-server/tests
 ```
 
-Expected: all pass, ruff clean. Baseline measured at `34e19b4b` by the planner: 55 passed for the first command; 83 passed for the first four files of the second. The pre-commit hook (ruff, ruff-format, root `tests/` pytest, gitleaks) runs on commit and must not be skipped. CI runs the whole `apps/web-server/tests` and `apps/backend` suites.
+Expected: all pass, ruff clean. After steps 5 to 7 (measured 2026-12-24 on a trial copy): 61 passed for the first command, 286 passed for the second.
+
+Step 2 is heavy too. red (on the code before step 2): `apps/backend/.venv/bin/pytest apps/web-server/tests/test_pr_endgame_merge_gate.py -k 2171_a_pass_is_reused -q -o asyncio_mode=auto`
+
+Baseline measured at `34e19b4b` by the planner: 55 passed for the first command; 83 passed for the first four files of the second. The pre-commit hook (ruff, ruff-format, root `tests/` pytest, gitleaks) runs on commit and must not be skipped. CI runs the whole `apps/web-server/tests` and `apps/backend` suites.
 
 ## Rollback
 
@@ -431,7 +465,7 @@ Round 2, Codex, verdict NOT READY, four findings. The round limit (two) is reach
 
 ## Deviations
 
-None yet.
+- 2026-12-24, steps 5 to 7: D3, D5 and D6 changed as written above, to answer the two held findings. Decided by the manager on the owner's pre-approval of 2026-12-23. `dev` was merged into the branch first, with three conflicts resolved in `approval.py`, `pr_endgame.py` and `test_merge_worktree_logger.py`; a paused task keeps `paused_timeout`.
 
 ## Evidence
 
@@ -440,6 +474,9 @@ None yet.
 - Step 3: `pytest test_pr_endgame_merge_gate.py test_pr_verify_evidence.py test_qa_gate.py` -> 150 passed, exit 0.
 - Step 4: `pytest test_merge_trailers.py test_merge_worktree_logger.py` -> 8 passed; `test_approve_existing_pr.py` 7 passed.
 - Full `## Tests` run: 61 passed (verdict), 267 passed (web-server six files), ruff check clean, ruff format clean, exit 0.
+
+- Steps 5 to 7, trial copy: the new cases fail on the branch before the change (9 failed, 114 passed in the three changed test files) and pass after it. The lower bound, poll-reserve and paused cases also pass on the old code; each fails when its own guard is removed.
+- Guard check: 17 guards removed one at a time on copies; at least one `2171` test failed for each.
 
 ## Review triage
 
