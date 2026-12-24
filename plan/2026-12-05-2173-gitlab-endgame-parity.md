@@ -606,3 +606,6 @@ the notes API (no live GitLab was used; recorded as a spec risk).
 ## Evidence
 
 ## Review triage
+
+- agy-plan r1: 1 finding
+- agy-plan r1 F1 low [spec/2026-12-05-2173-gitlab-endgame-parity.md:229-231] vs [plan/2026-12-05-2173-gitlab-endgame-parity.md:20]: The spec's Verification section still lists `test_pr_en => fixed (20e4b5bfc3)
