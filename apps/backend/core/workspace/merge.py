@@ -1063,12 +1063,12 @@ def _resolve_git_conflicts_with_ai(
     # here, before the delete and copy branches below can act on it.
     # path_mappings pairs renames commit by commit, so a move made as a remove
     # and a later add is only seen end to end.
-    def renames(ref: str) -> dict[str, str]:
-        """Old to new name of each file ``ref`` renamed since the merge base."""
+    def renames(since: str, ref: str) -> dict[str, str]:
+        """Old to new name of each file ``ref`` renamed since ``since``."""
         diff = subprocess.run(  # noqa: S603
             [
                 *("git", *pins, "diff", "--no-ext-diff", "--no-textconv"),
-                *("--name-status", "-M", "--diff-filter=R", merge_base, ref),
+                *("--name-status", "-M", "--diff-filter=R", since, ref),
             ],
             cwd=project_dir,
             capture_output=True,
@@ -1078,8 +1078,8 @@ def _resolve_git_conflicts_with_ai(
         rows = (line.split("\t") for line in diff.stdout.splitlines())
         return {old: new for _, old, new in rows}
 
-    moved = renames(base_branch) if merge_base else {}
-    renamed = renames(spec_branch) if merge_base else {}
+    moved = renames(merge_base, base_branch) if merge_base else {}
+    renamed = renames(merge_base, spec_branch) if merge_base else {}
     both = {old for old, new in renamed.items() if moved.get(old) == new}
     same_rename = {renamed[old]: old for old in both}
     unwritten = {c["file"] for c in remaining_conflicts}
