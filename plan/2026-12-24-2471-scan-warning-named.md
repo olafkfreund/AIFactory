@@ -185,3 +185,4 @@ None yet.
 
 - agy-plan r1: 1 finding
 - agy-plan r1 F1 two sentences beside the corrected one in delegation.md go stale => fixed (docs/docs/concepts/delegation.md)
+- agy-diff r1: 0 findings
