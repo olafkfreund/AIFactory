@@ -130,6 +130,22 @@ def test_no_limit_for_a_prompt_that_does_not_go_on_the_command_line(repo):
     assert PACK_MARK in provider._pending_prompt
 
 
+@pytest.mark.parametrize("name", ["copilot", "opencode"])
+def test_pack_with_a_nul_byte_is_left_out(name, repo, caplog):
+    (repo / "AGENTS.md").write_text("house\x00rule\n", encoding="utf-8")
+    assert _sent(_make(name, "coding", repo)) == TASK
+    assert LEFT_OUT in caplog.text
+
+
+def test_codex_gets_the_pack_once_per_session(repo):
+    provider = _make("codex", "coding", repo)
+    assert PACK_MARK in _sent(provider)
+    provider._thread_id = "thread-1"  # what the first answer sets
+    assert _sent(provider) == TASK
+    provider._thread_id = None  # a new session starts empty
+    assert PACK_MARK in _sent(provider)
+
+
 def test_no_warning_when_there_was_no_pack_to_leave_out(repo, monkeypatch, caplog):
     monkeypatch.delenv("AIFACTORY_ORG_CONTEXT")
     provider = _make("copilot", "coding", repo)
