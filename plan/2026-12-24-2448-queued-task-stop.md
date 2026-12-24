@@ -191,6 +191,10 @@ Revert the commit. The field is additive and nothing is stored.
 
 ## Deviations
 
+- Step 2: a working phase on a queued card also sets its status to In Progress.
+  The plan only cleared the flag, so the card offered Start while the build ran
+  (found by the code review).
+
 ## Evidence
 
 - 1 red: `pytest tests/test_task_queued_flag.py` with the code of dev → 6 failed

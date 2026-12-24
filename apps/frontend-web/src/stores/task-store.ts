@@ -362,8 +362,12 @@ export const useTaskStore = create<TaskState>((set, get) => ({
               ...existingProgress,
               ...progress
             },
-            // A build that reports a phase has left the queue (#2448).
+            // A build that reports a phase has left the queue (#2448). The drain
+            // sends no status event, so a working phase also moves the card.
             ...(progress.phase && progress.phase !== 'idle' ? { queued: false } : {}),
+            ...(t.queued && progress.phase && !['idle', 'complete', 'failed'].includes(progress.phase)
+              ? { status: 'in_progress' as TaskStatus }
+              : {}),
             // Only set updatedAt on phase changes to reduce re-renders
             ...(phaseChanged ? { updatedAt: new Date() } : {})
           };
