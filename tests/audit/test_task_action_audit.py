@@ -14,6 +14,7 @@ import importlib
 import inspect
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 from server.routes import (
@@ -104,9 +105,13 @@ def stoppable(monkeypatch):
     async def _running_anywhere(_t):
         return True
 
+    async def _not_queued(_t):
+        return False
+
     svc = SimpleNamespace(
         is_running=lambda _t: True,
         is_running_anywhere=_running_anywhere,
+        is_queued_anywhere=_not_queued,
         stop_task=_stop,
     )
     monkeypatch.setattr(execution, "get_agent_service", lambda: svc)
@@ -136,6 +141,11 @@ def test_rest_delete_writes_one_task_row(rows, monkeypatch, tmp_path):
     spec = tmp_path / ".aifactory" / "specs" / "001-x"
     spec.mkdir(parents=True)
     monkeypatch.setattr(tasks, "load_projects", lambda: {"p": {"path": str(tmp_path)}})
+    no = AsyncMock(return_value=False)
+    service = SimpleNamespace(remove_queued=no, is_running_anywhere=no)
+    monkeypatch.setattr(
+        "server.services.agent_service.get_agent_service", lambda: service
+    )
     _run(tasks.delete_task("p:001-x", _access=USER))
     assert not spec.exists()
     assert [(r["action"], r["resource_id"]) for r in rows] == [

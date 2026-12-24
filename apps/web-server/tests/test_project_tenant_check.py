@@ -220,6 +220,12 @@ async def test_project_routes(
 ) -> None:
     if not multi_tenant:
         monkeypatch.delenv("AIFACTORY_MULTI_TENANT")
+    service = SimpleNamespace(
+        get_running_task_ids=list, admitted_task_ids=AsyncMock(return_value=set())
+    )
+    monkeypatch.setattr(
+        "server.services.agent_service.get_agent_service", lambda: service
+    )
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=tenant_app), base_url="http://test"
     ) as client:
