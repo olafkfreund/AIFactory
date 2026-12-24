@@ -28,7 +28,6 @@ import logging
 import os
 import re
 import subprocess
-import tempfile
 import time
 from collections.abc import Awaitable, Callable, Iterable
 from datetime import UTC, datetime
@@ -38,6 +37,7 @@ from urllib.parse import quote, urlparse
 
 from core import auth_preflight
 from core.child_env import child_env, lfs_upload
+from core.file_utils import write_json_atomic
 from core.git_credentials import authed_push_url
 from factory_common.logsafe import sanitize_log
 from factory_common.secrets import PLACEHOLDER, redact
@@ -1591,11 +1591,26 @@ def _recorded_tfactory_project(spec_dir: Path) -> str | None:
     # A missing or malformed marker means the legacy lookup.
     with contextlib.suppress(Exception):
         marker = json.loads((spec_dir / "tfactory_handoff.json").read_text())
-        if isinstance(marker, dict) and marker.get("sent") is True:
-            project_id = marker.get("tfactory_project_id")
+        if isinstance(marker, dict):
+            project_id = None
+            if marker.get("sent") is True:
+                project_id = marker.get("tfactory_project_id")
+            elif marker.get("sent") is False:
+                project_id = marker.get("last_sent_project_id")
             if isinstance(project_id, str) and _PROJECT_ID.fullmatch(project_id):
                 return project_id
     return None
+
+
+def write_handoff_record(spec_dir: Path, result: dict[str, Any]) -> None:
+    """Record a hand-over's outcome. A failed one keeps the project of the last
+    one that worked (#2467). Raises ``OSError``."""
+    if not spec_dir.is_dir():  # the write would recreate a deleted task
+        raise FileNotFoundError(spec_dir)
+    kept = None if result.get("sent") else _recorded_tfactory_project(spec_dir)
+    if kept:
+        result = {**result, "last_sent_project_id": kept}
+    write_json_atomic(spec_dir / "tfactory_handoff.json", result, ensure_ascii=True)
 
 
 def _task_request(
@@ -1781,15 +1796,5 @@ async def maybe_auto_handoff_tfactory(
         return {"sent": False, "reason": "error", "error": str(exc)[:300]}
     # Record a local marker so the UI / operator can see the handoff outcome.
     with contextlib.suppress(OSError):
-        fd, tmp = tempfile.mkstemp(
-            dir=spec_dir, prefix=".tfactory_handoff.", suffix=".tmp"
-        )
-        try:
-            with os.fdopen(fd, "w") as marker:
-                marker.write(json.dumps(result, indent=2))
-            Path(tmp).replace(spec_dir / "tfactory_handoff.json")
-        except Exception:
-            with contextlib.suppress(OSError):
-                Path(tmp).unlink()
-            raise
+        write_handoff_record(spec_dir, result)
     return result
