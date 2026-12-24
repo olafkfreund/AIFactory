@@ -610,13 +610,13 @@ the notes API (no live GitLab was used; recorded as a spec risk).
 ## Evidence
 
 - 1: apps/web-server/tests/test_gitlab_pr_endgame.py
-- 2 red: `pytest tests/test_gitlab_pr_endgame.py` with the code of origin/dev → 36 failed, 1 passed
+- 2 red: `pytest tests/test_gitlab_pr_endgame.py` with the code of origin/dev → 38 failed
 - 2: `pytest -n 4` on the files of `## Tests` → 822 passed, 1 skipped
-- 3 red: `pytest tests/test_gitlab_pr_endgame.py` with the code of origin/dev → 36 failed, 1 passed
+- 3 red: `pytest tests/test_gitlab_pr_endgame.py` with the code of origin/dev → 38 failed
 - 3: `pytest -n 4` on the files of `## Tests` → 822 passed, 1 skipped
-- 4 red: `pytest tests/test_gitlab_pr_endgame.py` with the code of origin/dev → 36 failed, 1 passed
+- 4 red: `pytest tests/test_gitlab_pr_endgame.py` with the code of origin/dev → 38 failed
 - 4: `pytest -n 4` on the files of `## Tests` → 822 passed, 1 skipped
-- 5 red: `pytest tests/test_gitlab_pr_endgame.py` with the code of steps 1 to 4 → 13 failed, 24 passed
+- 5 red: `pytest tests/test_gitlab_pr_endgame.py` with the code of steps 1 to 4 → 14 failed, 24 passed
 - 5: `pytest -n 4` on the files of `## Tests` → 822 passed, 1 skipped
 - 6: CHANGELOG.md
 - 6: guides/pr-endgame.md
@@ -625,3 +625,7 @@ the notes API (no live GitLab was used; recorded as a spec risk).
 
 - agy-plan r1: 1 finding
 - agy-plan r1 F1 low [spec/2026-12-05-2173-gitlab-endgame-parity.md:229-231] vs [plan/2026-12-05-2173-gitlab-endgame-parity.md:20]: The spec's Verification section still lists `test_pr_en => fixed (20e4b5bfc3)
+- agy-diff r1: 3 findings
+- agy-diff r1 F1 medium apps/web-server/tests/test_gitlab_pr_endgame.py:362-427: `test_completion_reads_an_adopted_gitlab_head_without_gh[None]` passes even without the code change (on `o => fixed (3181932d66)
+- agy-diff r1 F2 low apps/web-server/server/services/pr_endgame.py:2847-2853: `_GitLabMR._unchanged` uses `mr.get("state", "opened")`, which fails open if a GitLab MR response omits `"sta => fixed (3181932d66)
+- agy-diff r1 F3 low CHANGELOG.md:5: Missing comma in `"passed the exact head the merge request is still open"` (should be `"passed the exact head, the merge request is still open"`). (ca => fixed (3181932d66)
