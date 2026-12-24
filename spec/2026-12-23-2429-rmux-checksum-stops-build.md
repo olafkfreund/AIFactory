@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 2429
 intent: intent/2026-12-23-2429-rmux-checksum-stops-build.md
 ---
