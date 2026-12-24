@@ -52,7 +52,9 @@ def _post(  # noqa: PLR0913
         start_task_execution=start,
         running_tasks={},
         stop_stale_spec_creation=AsyncMock(),
+        remove_queued=AsyncMock(return_value=False),
         is_running_anywhere=AsyncMock(return_value=running),
+        is_queued_anywhere=AsyncMock(return_value=False),
         k8s_job_owns=AsyncMock(return_value=False),
     )
     monkeypatch.setattr(agent_service, "get_agent_service", lambda: service)

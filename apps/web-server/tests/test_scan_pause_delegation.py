@@ -54,6 +54,8 @@ def _approve(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     idle = MagicMock(
         stop_stale_spec_creation=AsyncMock(),
         is_running_anywhere=AsyncMock(return_value=False),
+        remove_queued=AsyncMock(return_value=False),
+        is_queued_anywhere=AsyncMock(return_value=False),
     )
     monkeypatch.setattr(agent_service, "get_agent_service", lambda: idle)
     client = _client(tmp_path, monkeypatch, plan_approval)

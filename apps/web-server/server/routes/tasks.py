@@ -114,6 +114,7 @@ from .task_service import (  # noqa: F401
     get_plan_with_worktree_sync,
     get_spec_dirs,
     get_worktree_spec_dir,
+    keeps_queued_place,
     load_spec_metadata,
     map_backend_status_to_frontend,
     overlay_durable_status,
@@ -475,6 +476,9 @@ async def update_task_status(
                 detail=error_msg,
             )
 
+    if await keeps_queued_place(f"{project_id}:{spec_id}", update.status):
+        return spec_to_task(project_id, spec_dir)
+
     plan["status"] = update.status
     plan_file.write_text(json.dumps(plan, indent=2))
 
@@ -557,6 +561,28 @@ async def update_task(
 
     guard_task_status(spec_dir, update.status)
 
+    # Every refusal of a status change comes before the first write (#2442).
+    new_status = update.status
+    if update.status:
+        # Sync from worktree first to get latest progress
+        plan, plan_file, plan_error = get_plan_with_worktree_sync(project_path, spec_id)
+
+        # #1081: same refusal as update_task_status — this caller carried a
+        # byte-identical write.
+        reject_if_plan_unreadable(plan_file, plan_error)
+
+        # Validate "done" status - ensure all subtasks are completed
+        if update.status == "done":
+            is_valid, error_msg = validate_done_status(plan)
+            if not is_valid:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=error_msg,
+                )
+
+        if await keeps_queued_place(f"{project_id}:{spec_id}", update.status):
+            new_status = None
+
     # Update spec.md if title/description changed
     if update.title or update.description:
         spec_file = spec_dir / "spec.md"
@@ -582,24 +608,7 @@ async def update_task(
 
         spec_file.write_text(current_content)
 
-    # Update status in implementation_plan.json
-    if update.status:
-        # Sync from worktree first to get latest progress
-        plan, plan_file, plan_error = get_plan_with_worktree_sync(project_path, spec_id)
-
-        # #1081: same refusal as update_task_status — this caller carried a
-        # byte-identical write.
-        reject_if_plan_unreadable(plan_file, plan_error)
-
-        # Validate "done" status - ensure all subtasks are completed
-        if update.status == "done":
-            is_valid, error_msg = validate_done_status(plan)
-            if not is_valid:
-                raise HTTPException(
-                    status_code=status.HTTP_400_BAD_REQUEST,
-                    detail=error_msg,
-                )
-
+    if new_status:
         plan["status"] = update.status
         plan_file.write_text(json.dumps(plan, indent=2))
 

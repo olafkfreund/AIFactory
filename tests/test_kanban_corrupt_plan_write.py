@@ -23,6 +23,7 @@ from __future__ import annotations
 import json
 import sys
 from pathlib import Path
+from unittest.mock import AsyncMock
 
 import pytest
 from fastapi import HTTPException
@@ -38,6 +39,15 @@ from test_corrupt_plan_status import CORRUPT_PLAN  # noqa: E402
 
 SPEC_ID = "096-add-an-is-palindrome-helper-py"
 TASK_ID = f"p1:{SPEC_ID}"
+
+
+@pytest.fixture(autouse=True)
+def _empty_build_queue(monkeypatch: pytest.MonkeyPatch) -> None:
+    """These tests queue nothing: do not read a real queue store (#2442)."""
+    from server.services.agent_service import AgentService  # noqa: PLC0415
+
+    for name in ("is_queued_anywhere", "remove_queued"):
+        monkeypatch.setattr(AgentService, name, AsyncMock(return_value=False))
 
 
 @pytest.fixture

@@ -135,7 +135,10 @@ def app(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> QuestionApp:
         agent_service,
         "get_agent_service",
         lambda: SimpleNamespace(
-            is_running=lambda _task_id: False, _task_queue=[], _store_enabled=False
+            is_running=lambda _task_id: False,
+            _task_queue=[],
+            _store_enabled=False,
+            remove_queued=AsyncMock(return_value=False),
         ),
     )
 

@@ -25,6 +25,13 @@ create task ─▶ SPEC (3–8 phases) ─▶ PLAN (implementation_plan.json)
   planner → coder (serial or parallel waves) → QA reviewer → QA fixer.
 - Status is tracked in `implementation_plan.json` (`status`, `planStatus`) and
   surfaced to the portal Kanban.
+- A build that waits for a free slot is queued and its card shows in Backlog.
+  Moving it to Human Review, AI Review or Done, recovering it, merging it,
+  rejecting its plan or an approval question, or dispatching it to Copilot
+  takes it out of the queue. Moving it to In Progress, pressing Start or
+  approving its plan keeps its place, and it stays queued. These requests answer 503 if the queue cannot be read. To take it out
+  from the board, press Stop: the card already is in Backlog, so dragging it
+  there does nothing.
 
 ---
 

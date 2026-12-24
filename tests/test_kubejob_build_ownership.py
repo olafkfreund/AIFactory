@@ -170,7 +170,8 @@ async def test_start_refuses_when_store_read_fails(replicas, monkeypatch):
 
     with pytest.raises(HTTPException) as caught:
         await _start()
-    assert caught.value.status_code == 409
+    # The queue is read first: Start cannot tell whether the task is parked (#2442).
+    assert caught.value.status_code == 503
     stop.assert_not_awaited()
 
 
