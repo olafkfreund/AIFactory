@@ -4,6 +4,7 @@ import asyncio
 import json
 import shutil
 from pathlib import Path
+from typing import Any
 from unittest.mock import AsyncMock, patch
 
 import pfactory.tfactory_client as tc
@@ -15,7 +16,7 @@ FAILED = {"sent": False, "reason": "http_error", "status": 500}
 SPEC = "042-go-hello"
 
 
-def _auto(tmp_path: Path, spec_dir: Path, result: dict, send=None) -> None:
+def _auto(_tmp_path: Path, spec_dir: Path, result: dict[str, Any], send=None) -> None:
     with (
         patch.object(tc, "wants_auto_handoff", return_value=True),
         patch.object(tc, "build_commit_count", return_value=1),
@@ -26,7 +27,7 @@ def _auto(tmp_path: Path, spec_dir: Path, result: dict, send=None) -> None:
     assert out == result
 
 
-def _route(tmp_path: Path, spec_dir: Path, result: dict, send=None) -> None:
+def _route(tmp_path: Path, _spec_dir: Path, result: dict[str, Any], send=None) -> None:
     projects = {"p": {"path": str(tmp_path)}}
     with (
         patch.object(execution, "load_projects", return_value=projects),
@@ -44,8 +45,11 @@ def spec_dir(tmp_path):
     return path
 
 
-def _record(spec_dir: Path) -> dict:
-    return json.loads((spec_dir / "tfactory_handoff.json").read_text())
+def _record(spec_dir: Path) -> dict[str, Any]:
+    record: dict[str, Any] = json.loads(
+        (spec_dir / "tfactory_handoff.json").read_text()
+    )
+    return record
 
 
 @pytest.mark.parametrize("hand_over", [_auto, _route])

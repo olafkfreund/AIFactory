@@ -288,7 +288,7 @@ def test_handoff_marker_is_atomically_replaced(
     replace = tc.os.replace
     operations: list[tuple[str, Path, Path | None]] = []
 
-    def tracked_mkstemp(**kwargs: object) -> tuple[int, str]:
+    def tracked_mkstemp(**kwargs: Any) -> tuple[int, str]:
         fd, path = mkstemp(**kwargs)
         operations.append(("mkstemp", Path(path), None))
         return fd, path
