@@ -67,13 +67,13 @@ Auto-Fix answers 409 for a held task.
 1. The fix and its tests.
    - `question_guards.py`: add `REVIEW_PAUSE_REASONS = ("plan_review",
      "injection_scan", "needs_input")`; `paused_reason` accepts
-     `(*REVIEW_PAUSE_REASONS, "approval_rejected")`. Add `_scan_held`, in this
+     `(*REVIEW_PAUSE_REASONS, "approval_rejected")`. Add `scan_held`, in this
      order. Not held: `injection_scan.json` is missing, or readable and not
      `flagged` in mode `on`. Held: the digest of `spec.md` or of the verdict is
      `None`. If the control state has `planApprovedScan`: held unless both
      stored hashes match. Else held if `spec.md` is `missing`. Else held unless
      `ReviewState.is_approval_valid`. Add `held_reason`: `paused_reason`, else
-     `injection_scan` when `_scan_held`. `require_unpaused` uses `held_reason`.
+     `injection_scan` when `scan_held`. `require_unpaused` uses `held_reason`.
    - `task_control.py`: `approval_digest(path)` returns the SHA-256 of the file
      read as UTF-8, `"missing"` when there is no file, and `None` on `OSError`
      or `UnicodeDecodeError`. `record_plan_approval` stores it for `spec.md`
@@ -81,19 +81,21 @@ Auto-Fix answers 409 for a held task.
      join `_PLAN_APPROVAL_KEYS`.
    - `content_scan.py`: `run_scan_gate` hashes the bytes of each file that
      matched. A flagged verdict carries it as `content`; others are unchanged.
-   - `delegation_runner.py`: `_require_not_paused(..., scan=True)` uses
-     `held_reason`, else `paused_reason`. The first call passes
+   - `delegation_runner.py`: `_require_not_paused(..., scan=True)` asks
+     `paused_reason` and `scan_held` separately, so a resuming answer, which may
+     pass `needs_input`, never hides a scan warning. The first call passes
      `scan=planned or _has_subtasks(spec_dir)`.
    - `merger.py`: both `paused_reason` calls become `held_reason`.
    - `routes/pr.py`: create uses `require_unpaused`.
    - `agent_kubejob.py`: delete `_REVIEW_PAUSE_REASONS` and use
      `question_guards.REVIEW_PAUSE_REASONS`. In `_pause_confirmed`, keep the old
-     bytes of a flagged verdict when the web server's scan does not block.
+     bytes of any existing verdict, unreadable ones included, when the web
+     server's scan does not block.
    - Tests: the new `test_scan_pause_delegation.py`; add `injection_scan` to
      `PAUSES` in `test_pause_copilot_guard.py`.
    → verify by the first command under Tests.
    red: `HOME=$(mktemp -d) pytest apps/web-server/tests/test_scan_pause_delegation.py apps/web-server/tests/test_pause_copilot_guard.py -o asyncio_mode=auto -q`
-   with the two test files on the old code: 26 failed, 23 passed.
+   with the two test files on the old code: 28 failed, 23 passed.
    Deps: none
    Traps: run tests with a temporary HOME and `-o asyncio_mode=auto`
    Skills: none
@@ -107,7 +109,7 @@ Auto-Fix answers 409 for a held task.
 
 ## Tests
 
-- `HOME=$(mktemp -d) pytest apps/web-server/tests/test_scan_pause_delegation.py apps/web-server/tests/test_pause_copilot_guard.py -o asyncio_mode=auto -q`: 49 passed.
+- `HOME=$(mktemp -d) pytest apps/web-server/tests/test_scan_pause_delegation.py apps/web-server/tests/test_pause_copilot_guard.py -o asyncio_mode=auto -q`: 51 passed.
 - `apps/backend/security/test_content_scan.py` and the web server suite in CI: no new failure.
 - Mutation checks. Remove one guard, and at least one test of the two files must fail:
   - `question_guards.py`: the hold in `held_reason`; the missing-verdict exit;
@@ -118,7 +120,8 @@ Auto-Fix answers 409 for a held task.
   - `task_control.py`: the `None` digest; `planApprovedScan` in
     `_PLAN_APPROVAL_KEYS`.
   - `content_scan.py`: the `content` hash.
-  - `agent_kubejob.py`: keeping the flagged verdict.
+  - `agent_kubejob.py`: keeping the old verdict.
+  - `delegation_runner.py`: the scan hold while an answer resumes.
   - `delegation_runner.py`: the scan hold; skipping it before a planning run.
   - `merger.py`: the skip; the status sync. `pr.py`: `require_unpaused`.
 
@@ -133,7 +136,7 @@ None yet.
 
 ## Evidence
 
-Trial on a copy of the branch: 26 failed, 23 passed on the old code; 49 passed
+Trial on a copy of the branch: 28 failed, 23 passed on the old code; 51 passed
 with the fix. All 21 mutations made a test fail. The related test files: one
 failure, `test_worktree_cleanup.py::test_failed_removal_is_returned_and_logged`,
 which fails the same way without the fix and passes alone.

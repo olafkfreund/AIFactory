@@ -22,7 +22,9 @@ The hold:
 - `question_guards.held_reason` is `paused_reason`, else `injection_scan` when
   the verdict is `flagged` in mode `on` (or cannot be read) and no approval
   covers the task.
-- `require_unpaused`, the merger and `delegation_runner` use `held_reason`.
+- `require_unpaused` and the merger use `held_reason`. `delegation_runner` asks
+  for the pause and the scan hold separately: a resuming answer may pass
+  `needs_input`, never a scan warning.
   `create_pr_from_task` uses `require_unpaused`.
 - Before a planning run, `delegation_runner` checks the control state only. The
   run scans again. The checks before the post and before the assignment include
@@ -55,7 +57,8 @@ in both modes, also after Recover or a board move. So it is the only mechanism.
 - A Job writes its verdict inside its pod. The web server does not scan again to
   release a task. A flagged verdict stays until a person approves.
 - `_pause_confirmed` already scans the web server's tree when a Job claims a
-  scan pause. That scan no longer replaces a flagged verdict with a cleaner one.
+  scan pause. That scan no longer replaces an existing
+  verdict, flagged or unreadable, with a cleaner one.
 
 Callers of `require_unpaused` (`pr`, `github`, `worktree_merge`, `approval`,
 `pr_endgame`, `auto_fix_service`, the Copilot dispatch in `execution`) now
