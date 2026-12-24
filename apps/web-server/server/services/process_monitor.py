@@ -391,7 +391,9 @@ async def monitor_process(
                         service._task_subtask_states.pop(task_id, None)
 
                         # A delegated task is delegated, not built (#2399).
-                        from server.project_registry import load_projects  # noqa: PLC0415
+                        from server.project_registry import (
+                            load_projects,  # noqa: PLC0415
+                        )
 
                         from .delegation_runner import (  # noqa: PLC0415
                             delegation_issue,
@@ -428,7 +430,9 @@ async def monitor_process(
                         )
                         if issue is not None and stopped:
                             if return_code == 0:
-                                from .auto_fix_service import _provider_for  # noqa: PLC0415
+                                from .auto_fix_service import (
+                                    _provider_for,  # noqa: PLC0415
+                                )
 
                                 try:
                                     await run_delegation(
