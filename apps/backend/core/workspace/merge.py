@@ -906,10 +906,13 @@ def _resolve_git_conflicts_with_ai(
         (f, s) for f, s in changed_files if s == "A" and f not in conflicting_files
     ]
 
-    targets = {
-        _apply_path_mapping(f, path_mappings)
-        for f in [*(f for f, _ in changed_files), *conflicting_files]
-    }
+    added = {f for f, s in changed_files if s == "A"}
+
+    def mapped(path: str) -> str:
+        """The base's name of ``path``. One the task added has no earlier name."""
+        return path if path in added else _apply_path_mapping(path, path_mappings)
+
+    targets = {mapped(f) for f in [*(f for f, _ in changed_files), *conflicting_files]}
     blocked = _local_changes(project_dir, sorted(targets))
     if blocked:
         reason = (
@@ -931,7 +934,7 @@ def _resolve_git_conflicts_with_ai(
     quoted = {
         f
         for f in [*(f for f, _ in changed_files), *conflicting_files]
-        if '"' in (f[:1], _apply_path_mapping(f, path_mappings)[:1])
+        if '"' in (f[:1], mapped(f)[:1])
     }
     for file_path in sorted(quoted):
         reason = "git quotes this name, so it was not applied"
@@ -943,7 +946,7 @@ def _resolve_git_conflicts_with_ai(
     # shortcut: one rename is followed, so a second one is only reported.
     twice = set()
     for file_path, _ in changed_files:
-        target = _apply_path_mapping(file_path, path_mappings)
+        target = mapped(file_path)
         if file_path not in quoted and target != file_path and target in path_mappings:
             twice.add(file_path)
             reason = "the base renamed it more than once, so it was not applied"
@@ -982,16 +985,80 @@ def _resolve_git_conflicts_with_ai(
                     {"file": file_path, "reason": reason, "severity": "high"}
                 )
 
-    def listed(ref: str, path: str) -> bool:
-        """True when ``ref`` has an entry at ``path``, or cannot be asked."""
+    def listed(ref: str, path: str) -> str:
+        """``ref``'s mode and id at ``path``: "" if none, "?" if it cannot be asked."""
         entry = subprocess.run(  # noqa: S603
-            ["git", "ls-tree", ref, "--", path],  # noqa: S607
+            ["git", "--literal-pathspecs", "ls-tree", ref, "--", path],  # noqa: S607
             cwd=project_dir,
             capture_output=True,
             text=True,
             check=False,
         )
-        return entry.returncode != 0 or bool(entry.stdout)
+        return "?" if entry.returncode != 0 else entry.stdout.split("\t")[0]
+
+    # #2411: deleted on one side and changed on the other is for the user. Decided
+    # here, before the delete and copy branches below can act on it.
+    # path_mappings pairs renames commit by commit, so a move made as a remove
+    # and a later add is only seen end to end.
+    moved = set()
+    if merge_base:
+        diff = subprocess.run(  # noqa: S603
+            [
+                *("git", *pins, "diff", "--no-ext-diff", "--no-textconv"),
+                *("--name-status", "-M", "--diff-filter=R", merge_base, base_branch),
+            ],
+            cwd=project_dir,
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        moved = {line.split("\t")[1] for line in diff.stdout.splitlines()}
+
+    def file_at(ref: str, path: str) -> str:
+        """``listed``, but a directory in the file's place is not the file."""
+        entry = listed(ref, path)
+        return "" if entry.startswith("040000") else entry
+
+    for file_path, _ in changed_files:
+        if not merge_base or file_path in skipped or file_path in resolved_files:
+            continue
+        before = file_at(merge_base, file_path)
+        target = mapped(file_path)
+        ours = file_at(base_branch, target)
+        theirs = file_at(spec_branch, file_path)
+        link = "120000" in (ours[:6], theirs[:6])
+        if "?" in (before, ours, theirs):
+            reason = "git could not list it, so it was not applied"
+        elif (
+            link
+            and ours
+            and theirs
+            and ours != theirs
+            and (before not in (ours, theirs) or target != file_path)
+        ):
+            # Merged as text, a link would become a file that holds its target.
+            reason = "a symbolic link changed on both sides, not merged"
+        elif not before:
+            continue  # new in the task: there is nothing to have deleted
+        elif not ours and target != file_path and file_at(base_branch, file_path):
+            # The mapping is stale: every branch below would follow it to nowhere.
+            reason = "the base took a rename of it back, so it was not applied"
+        elif not theirs and (
+            (ours != before or target != file_path) if ours else file_path in moved
+        ):
+            reason = "deleted by the task, changed on the base"
+        elif not ours and theirs and theirs != before:
+            how = "moved" if file_path in moved else "deleted"
+            reason = f"{how} on the base, changed by the task"
+        else:
+            if not ours and not theirs:
+                skipped.add(file_path)  # deleted on both sides: nothing to do
+            continue
+        skipped.add(file_path)
+        print(error(f"    ✗ {file_path}: {reason}"))  # noqa: T201
+        remaining_conflicts.append(
+            {"file": file_path, "reason": reason, "severity": "high"}
+        )
 
     # Categorize conflicting files for processing
     files_needing_ai_merge: list[ParallelMergeTask] = []
@@ -1006,7 +1073,7 @@ def _resolve_git_conflicts_with_ai(
         if file_path in skipped:
             continue
         # Apply path mapping to get the target path in the current branch
-        target_file_path = _apply_path_mapping(file_path, path_mappings)
+        target_file_path = mapped(file_path)
         debug(
             MODULE,
             f"Categorizing conflicting file: {file_path}"
@@ -1248,7 +1315,7 @@ def _resolve_git_conflicts_with_ai(
     for file_path, status in non_conflicting:
         try:
             # Apply path mapping for renamed/moved files
-            target_file_path = _apply_path_mapping(file_path, path_mappings)
+            target_file_path = mapped(file_path)
 
             if target_file_path != file_path and status != "D":
                 # File was renamed/moved - needs AI merge to incorporate changes
