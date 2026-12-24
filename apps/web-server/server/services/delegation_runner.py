@@ -90,9 +90,9 @@ def delegation_issue(
     if delegation_closed(project_id, spec_dir.name):
         return None
     issue = flags.get("githubIssueNumber")
-    if isinstance(issue, str) and issue.isdigit():
+    if isinstance(issue, str) and issue.isascii() and issue.isdigit():
         return int(issue)
-    if isinstance(issue, int):
+    if isinstance(issue, int) and not isinstance(issue, bool):
         return issue
     logger.warning(
         "[delegation_runner] %s has enableDelegation=true but no "

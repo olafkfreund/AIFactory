@@ -193,6 +193,8 @@ def test_recover_does_not_build_a_delegated_task(tmp_path, monkeypatch):
         ("github", {"enableDelegation": True, "githubIssueNumber": "7"}, 7),
         ("gitlab", {"enableDelegation": True, "githubIssueNumber": 7}, 7),
         ("github", {"enableDelegation": True, "githubIssueNumber": "x"}, None),
+        ("github", {"enableDelegation": True, "githubIssueNumber": "²"}, None),
+        ("github", {"enableDelegation": True, "githubIssueNumber": True}, None),
         ("github", {"githubIssueNumber": 7}, None),
         ("azure_devops", {"enableDelegation": True, "githubIssueNumber": 7}, None),
     ],

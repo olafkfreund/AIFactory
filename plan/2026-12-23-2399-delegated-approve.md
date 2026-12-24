@@ -215,6 +215,7 @@ Known limits are under the spec's Risks.
 - 1: 102 root test files that touch these modules, the two above included → 1510 passed, 26 skipped
 - 2 red: `pytest apps/web-server/tests/test_approve_delegated.py` on the old code → 33 failed, 12 passed
 - 2: `pytest apps/web-server/tests/test_approve_delegated.py` with the related web-server test files → 742 passed
+- 2: `pytest apps/web-server/tests/test_approve_delegated.py` after the review fix → 47 passed
 - 3 red: `pytest apps/web-server/tests/test_approve_delegated.py` on the old code → 33 failed, 12 passed
 - 3: `pytest apps/web-server/tests/test_approve_delegated.py` → passed
 - 4 red: `pytest apps/web-server/tests/test_approve_delegated.py` on the old code → 33 failed, 12 passed
@@ -241,3 +242,5 @@ Known limits are under the spec's Risks.
 - agy-plan r1 F4 a planner-only exit on a plan with a failed subtask still announces a failure => fixed (e190584908)
 - agy-plan r1 F5 the plan does not say how the monitor finds the project => fixed (e190584908)
 - agy-plan r1 F6 start_auto_fix delegates again over a declined item => rejected: it never builds as well, and #2400 put it out of scope
+- agy-diff r1: 1 finding
+- agy-diff r1 F1 a boolean or a non-ASCII digit is taken as an issue number => fixed (apps/web-server/server/services/delegation_runner.py)
