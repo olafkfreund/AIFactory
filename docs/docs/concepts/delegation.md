@@ -35,6 +35,10 @@ In **Project Settings → General**, toggle **"Delegate coding to Copilot for ne
 
 The "Delegated to Copilot ↗" badge appears on the task detail panel once a task is delegated. It links to Copilot's resulting PR once one is opened (within ~5 minutes); until then it links to the originating issue.
 
+### With review before coding
+
+A delegated task that requires plan review is delegated when the plan is approved, the same way **Start** does it. Nothing is built locally, also not by **Recover** or right after spec creation. A delegation that was declined or is finished is not handed over again: Approve, Start and Recover run it on the local agent. A delegated task's spec creation stops before the build. If delegation is turned on only after spec creation has started, the task is built locally, and the task log says so. An existing plan is posted to the issue as it is; no planner runs. This holds for the **Approve** button and for the approve-plan API and MCP tools. Approve checks the git provider before it saves anything. If delegation fails later, the approval is kept, the task goes to **Backlog** and **Start** tries again.
+
 ## Provider differences
 
 The hybrid model is identical across providers — AIFactory's planner runs locally, posts the enriched comment, then hands off. The wiring differs slightly:
