@@ -72,3 +72,5 @@ None yet.
 - O1: `pytest tests/test_mcp_remote.py tests/test_mcp_task_control.py -k passes_on` → 2 passed, with the code of dev 2 failed
 
 ## Review triage
+
+- agy-diff r1: 0 findings
