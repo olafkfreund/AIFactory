@@ -74,5 +74,5 @@ None yet.
 ## Review triage
 
 - agy-diff r1: 2 findings
-- agy-diff r1 F1 low plan/2026-12-24-2452-download-retry.md:44 (.github/workflows/secret-scan.yml:40-41): Step 1 relies on "the jobs in the pull request's CI run" as a check, but `full-hi => rejected: true, so the pull request says that the weekly scan runs these two lines first
+- agy-diff r1 F1 low plan/2026-12-24-2452-download-retry.md:44 (.github/workflows/secret-scan.yml:40-41): Step 1 relies on "the jobs in the pull request's CI run" as a check, but `full-hi => rejected: true, so the pull request says that the daily scan runs these two lines first
 - agy-diff r1 F2 low plan/2026-12-24-2452-download-retry.md:57: The `Tests` check (`grep -n 'curl -fsSL -o' .github/workflows/ci.yml .github/workflows/secret-scan.yml`) fails without the  => rejected: the diff shows the four full lines, and two of them run in CI
