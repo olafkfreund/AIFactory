@@ -69,14 +69,17 @@ Base: #2384 (branch with b5c841ff) merges first; this change sits on top of it.
 
 1. In `core/workspace/merge.py` add a `listed(ref, path)` helper and check
    every unreadable side before the new-file, delete and skip branches. Add
-   `tests/test_cli_merge_submodule.py`: five submodule cases, and the
-   deleted-on-both-sides case with a working and a failing listing. It uses
+   `tests/test_cli_merge_submodule.py`: five submodule cases (both
+   repin; base removes, task repins; base repins, task removes; base edits a file
+   the task makes a submodule; base makes a file, task repins), and the
+   deleted-on-both-sides case with a working and a failing listing, also for
+   a file named `-x.txt`. It uses
    the helpers of `test_cli_merge_keeps_changes.py`.
    -> verify: `pytest tests/test_cli_merge_submodule.py --asyncio-mode=auto`
-   gives 6 failed, 1 passed before the change and 7 passed after it; the
+   gives 6 failed, 2 passed before the change and 8 passed after it; the
    other `test_cli_merge_*` files stay green.
    Deps: #2384 merged
-   Traps: keep `--literal-pathspecs`. The tests remove the worktree's `sub`
+   Traps: put `--` before the path. `git ls-tree` reads a path literally, so no pathspec flag is needed. The tests remove the worktree's `sub`
    folder; with it, the run never reaches this code. git does not report a
    delete on both sides as a conflict, so that test adds the path to the
    conflict list itself.
@@ -86,7 +89,7 @@ Base: #2384 (branch with b5c841ff) merges first; this change sits on top of it.
 
 Temporary HOME, `--asyncio-mode=auto`. Tried on a copy of the #2384 branch:
 
-- without the change the new file gives 6 failed, 1 passed;
+- without the change the new file gives 6 failed, 2 passed;
 - with it, the files below give 451 passed, 2 skipped;
 - removing the task-side check, the base-side check or the return-code check
   each fails at least one new test;
