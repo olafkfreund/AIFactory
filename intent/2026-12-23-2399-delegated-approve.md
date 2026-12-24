@@ -35,6 +35,8 @@ and the start that follows spec creation when no review is asked for.
   plan, also in solo mode.
 - **O3.** A planner-only run that exits cleanly is not restarted as a build and
   is not recorded or announced as completed.
+- **O6.** A delegation that was declined or is finished is built locally, by
+  Approve, Start and Recover, as #2400 does for Start.
 - **O5.** After a delegation, or a failed one, the task does not show as a stuck
   local run, and neither Recover nor spec creation builds it.
 - **O4.** The Approve button says what happened: delegated, or coding starts,
@@ -47,11 +49,17 @@ approve-plan API and MCP tools, Start and Auto-Fix (both use the runner).
 
 ## Constraints
 
-- Builds on #2394 (PR #2402): it must be merged first.
+- `dev` already holds #2394, #2373, #2397 and #2400. This change builds on them.
+- Planning-only jobs in kubejob mode are left to #2408.
 - No new setting, status, dependency or endpoint.
 - Tasks without delegation behave as before.
 
 ## Open questions
 
 None. Decided by the manager on the owner's pre-approval of 2026-12-23:
-delegate after approval, rather than only say the task will be built locally.
+
+1. After approval a delegated task is delegated and goes to `backlog`. It is not
+   built locally.
+2. Recover ignores `autoRestart` for a delegated task.
+3. A declined or finished delegation is built locally, by the rule #2400 merged.
+4. Planning-only jobs in kubejob mode are left to #2408.
