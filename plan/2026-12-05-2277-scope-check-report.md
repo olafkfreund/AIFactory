@@ -233,3 +233,5 @@ Review output approves nothing.
 - agy-plan r1 F6 The spec says the host's PR head is never used for an adopted PR => fixed (9622c98afa)
 - agy-plan r1 F7 The intent says halts nothing by default, and the Tests section reports a trial => fixed (9622c98afa)
 - agy-plan r1 F8 An unreadable control file counts as paused => rejected: the pull request step treats it the same way; now written in decision 9
+- agy-diff r1: 1 finding
+- agy-diff r1 F1 The Tests section still says that steps 6 and 7 are not on the branch => rejected: that text is part of the approved plan; the Evidence section names what ran on the branch
