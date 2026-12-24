@@ -15,25 +15,31 @@ All three write the plan and the control status. None takes the task out of the
 queue, and neither drain reads the control status before it starts a task. So a
 card in Done, Human Review or Backlog still builds when a slot frees.
 
-Merging the task (`POST /api/tasks/{id}/worktree/merge`), rejecting its plan
-and `POST /api/tasks/{id}/dispatch-to-copilot` have the same gap. Start on a
+Merging the task (`POST /api/tasks/{id}/worktree/merge`), rejecting its plan,
+rejecting an approval question and `POST /api/tasks/{id}/dispatch-to-copilot`
+have the same gap. Approving the plan (`POST /api/tasks/{id}/approve-plan`) of
+a queued task moves the card to In Progress or Backlog, and can also assign
+Copilot, while the queued build stays. Start on a
 queued task answers 500 (or starts spec creation, when there is no plan yet).
 The board then puts the card back, which is one more status edit.
 
-#2434 is merged into `dev`. 50 of the 54 new tests fail on that code.
+#2434 is merged into `dev`. 62 of the 73 new tests fail on that code.
 
 ## Proposed outcome
 
 No card sits outside the queued state while its build can still start by itself.
 
 - **O1.** An edit to anything but `in_progress` or `queued`, a merge, a plan
-  rejection and a hand-over to Copilot take the task out of the queue.
+  rejection, a rejected approval question and a hand-over to Copilot take the
+  task out of the queue.
 - **O2.** `in_progress`, `queued` and Start on a queued task keep the place and
   write no status. The answer shows the queued state.
 - **O3.** If the queue cannot be read, the request answers 503 and writes
   nothing.
 - **O4.** An edit that is refused before the queue step keeps the place.
 - **O5.** Recover never resets a build that the queue drain has just started.
+- **O6.** Approving the plan of a queued task records the approval. It writes no
+  status, and starts and delegates nothing.
 
 ## Affected users and systems
 
@@ -48,6 +54,12 @@ Portal board users, API and MCP clients, the AIFactory web server.
 ## Open questions
 
 None. Decided by the manager on the owner's pre-approval of 2026-12-23:
+
+- `approve-plan` on a queued task answers `queued` after its permission and
+  pause checks. An unreadable queue answers 503.
+- It still records the approval. A queued task can wait for one: the review
+  setting can be switched on after queueing, and Auto-Fix queues without
+  `--force`. The build's own pre-flight reads that record.
 
 - Only `in_progress` and `queued` keep the place. `backlog`, `ai_review`,
   `human_review`, `done` and the `copilot_*` values take the task out.

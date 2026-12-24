@@ -10,7 +10,8 @@ intent: intent/2026-12-24-2442-status-edit-dequeues.md
 
 Decided by the manager on the owner's pre-approval of 2026-12-23.
 
-One helper in `server/routes/tasks.py`:
+One helper in `server/routes/task_service.py` (not `tasks.py`, which imports
+the sub-routers that call it):
 `keeps_queued_place(task_id, new_status, service=None) -> bool`.
 
 - `in_progress` or `queued`: ask `is_queued_anywhere(task_id, strict=True)`.
@@ -35,6 +36,8 @@ Callers, each after the refusals it can check first and before the first write:
 | `merge_worktree` | `done` | not possible |
 | `reject_plan` | `rejected` | not possible |
 | `dispatch_task_to_copilot` | `copilot_running` | not possible |
+| `approve_plan` | `in_progress` | records the approval, answers `status: queued` |
+| `answer_question`, approval rejected | `human_review` | not possible |
 
 - `start_task` asks once, after the approval check and before the first write.
   So it covers every path below: no plan yet, delegation, plan review.
@@ -43,6 +46,31 @@ Callers, each after the refusals it can check first and before the first write:
 - A `recover` restart that parks at the cap ends as `queued`. It no longer
   writes `in_progress` over the queue's own `queued`.
 - `update_task` checks the plan and `done` before it writes `spec.md`.
+- `approve_plan` asks after its permission and pause checks and before any
+  write. It covers `auto_restart` true and false, delegated or not: no plan or
+  control status, no start, no delegation.
+- It still records the approval (`ReviewState` and `record_plan_approval`). A
+  queued task has usually passed it, but not always: the review setting can be
+  switched on after queueing, and Auto-Fix queues without `--force`. The build's
+  pre-flight then needs the record.
+- A rejected approval question leaves the queue before the answer is saved.
+
+## Every other writer of a task's status
+
+| Writer | Can it meet a queued task? What happens |
+|---|---|
+| `stop`, delete, archive | Yes. Dequeue since #2434. |
+| merge, including `approval.approved` | Yes. Leaves the queue first. |
+| MCP start, recover, approve, reject, answer, apply-correction | Yes. They call the routes above. |
+| Answers that do not reject | Yes. They write `in_progress` only over `human_review`, so not over `queued`. The delivery starts the task, which answers `queued`. |
+| `close_approval_rejection`, `_restore_pause` | No status over `queued`: one clears a reason, the other needs a `plan_review` reason, which queueing clears. |
+| `apply-correction` (route, MCP, automatic) | Yes. Writes no task status. See Risks. |
+| Auto-Fix run again for the same issue | Yes. Writes no status over `queued`. See Risks. |
+| Create, create-and-run, from-plan, from-issue | No. New task, or nothing is started for an existing one. |
+| Stale reaper | No. `backlog` and `queued` are not reaped. |
+| Merger sweep | No. Writes only over `human_review`. |
+| Process monitor, Job reconcile, completion, delegation park, plan-status updates | They report the unit that just ran. A second entry is refused while it runs. See Risks. |
+| Agent tools (`update_qa_status`, `update_subtask_status`) | They write the plan only. The control status `queued` wins. |
 
 ## Alternatives rejected
 
@@ -62,12 +90,27 @@ Callers, each after the refusals it can check first and before the first write:
 
 - The drain may start the task just before the removal. It is then running, and
   the edit behaves as for any running task today. `recover` refuses it.
+- `apply-correction` on a queued task runs the fixer in the worktree while the
+  build waits. The card does not move. It is not a status change, so a dequeue
+  would be a new rule; not changed.
+- Auto-Fix on a queued task: the build path swallows "already queued" and
+  answers `started`. The delegation path hands the issue to Copilot while the
+  local build stays queued. The card stays queued, but two agents would work.
+  Not changed: it needs its own decision on which one wins.
+- A restart queued between a build's exit and its late status write can get
+  that write over `queued`. Closing it needs a compare-and-write in each monitor
+  writer; not a one-line call.
+- Two approvals at once: the second can queue the task between the first one's
+  check and its start. Same size of window, not changed.
+- From-issue and from-plan send an `in_progress` live event when their own start
+  parks at the cap. Disk says `queued`. Older behaviour, not changed.
 - With the job store down, the routes above and Start answer 503, also for tasks
   that were never queued. Start and Recover answered 409 there before.
 - A refusal after the removal leaves the card in Backlog, out of the queue. The
   person sees the error and presses Start again:
   - merge: GitHub refuses, stale verification, conflict, no worktree, unreadable
     merge drivers, a pause written meanwhile;
+  - question rejection: the answer is refused (already answered);
   - dispatch: the GitHub call fails (502, or the `fallback` answer);
   - recover: 409 when the store fails right after the removal; an auto-restart
     that fails answers 200 with `autoRestartError`;
@@ -81,7 +124,7 @@ Callers, each after the refusals it can check first and before the first write:
 
 ## Verification
 
-All in `tests/test_status_edit_queued.py`, 54 tests.
+All in `tests/test_status_edit_queued.py`, 73 tests.
 
 - O1: `test_moving_a_queued_card_dequeues_it`, `test_other_columns_dequeue_too`,
   `test_merge_dequeues`, `test_rejecting_the_plan_dequeues`,
@@ -99,3 +142,12 @@ All in `tests/test_status_edit_queued.py`, 54 tests.
 - O5: `test_recover_while_the_drain_is_starting_it_is_refused` (one replica),
   `test_recover_while_another_replica_drains_it_is_refused` (two services on
   one job store).
+- O6: `test_approving_a_queued_task_keeps_it_queued` (`auto_restart` true and
+  false, delegated and not, memory queue and job store),
+  `test_approval_a_queued_task_waits_for_is_recorded`,
+  `test_approving_with_an_unreadable_queue_writes_nothing`.
+- Questions: `test_rejecting_an_approval_question_dequeues`,
+  `test_approving_an_approval_question_keeps_the_place`,
+  `test_a_refused_decision_on_a_factual_question_keeps_the_place`.
+- Imports: `test_each_sub_router_imports_on_its_own`, a fresh interpreter for
+  each module.
