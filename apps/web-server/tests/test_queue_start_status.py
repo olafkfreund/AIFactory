@@ -62,6 +62,7 @@ class _Store:
         return {"lifecycle_state": self.row}
 
     async def mark_terminal(self, _task_id: str, state: str, error: str) -> None:
+        assert error
         self.terminal.append(state)
 
 
@@ -237,10 +238,10 @@ async def test_queued_is_stored_before_a_drain_can_see_the_row(
     assert events == [(TASK, "queued")]
 
 
+@pytest.mark.usefixtures("events")
 @pytest.mark.parametrize("error", [task_control.ControlUnreadableError, OSError])
 async def test_a_card_that_cannot_be_written_admits_nothing(
     tmp_path: Path,
-    events: list[Any],
     monkeypatch: pytest.MonkeyPatch,
     real_store: JobStateStore,
     error: type[Exception],
@@ -275,8 +276,9 @@ async def test_memory_queue_stores_queued_before_the_entry(
     assert events == [(TASK, "queued")]
 
 
+@pytest.mark.usefixtures("events")
 async def test_failure_replaces_an_in_progress_stored_during_the_spawn(
-    tmp_path: Path, events: list[Any]
+    tmp_path: Path,
 ) -> None:
     spec_dir = _spec(tmp_path)
     service = _queue(_service(store=_Store()), tmp_path)
@@ -290,10 +292,10 @@ async def test_failure_replaces_an_in_progress_stored_during_the_spawn(
     assert task_control.read_control(spec_dir)["status"] == "human_review"
 
 
+@pytest.mark.usefixtures("events")
 @pytest.mark.parametrize("refused", [False, True])
 async def test_reload_keeps_backlog(
     tmp_path: Path,
-    events: list[Any],
     monkeypatch: pytest.MonkeyPatch,
     refused: bool,
 ) -> None:
@@ -314,7 +316,7 @@ async def test_reload_keeps_backlog(
     async def get_state(_task_id: str) -> dict[str, str]:
         return {"lifecycle_state": store.terminal[-1]}
 
-    store.get_state = get_state
+    monkeypatch.setattr(store, "get_state", get_state)
     monkeypatch.setattr(job_state_store, "store_enabled", lambda: True)
     monkeypatch.setattr(agent_service, "get_agent_service", lambda: service)
     card = SimpleNamespace(id=TASK, status="backlog", review_reason=None)
@@ -322,8 +324,9 @@ async def test_reload_keeps_backlog(
     assert (card.status, card.review_reason) == ("backlog", None)
 
 
+@pytest.mark.usefixtures("events")
 async def test_refused_tfactory_spec_goes_to_backlog(
-    tmp_path: Path, events: list[Any], monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Also when something stored in_progress before the refusal."""
     monkeypatch.setattr(agent_queue, "coder_allowed", lambda _d: False)

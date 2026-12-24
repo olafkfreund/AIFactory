@@ -30,8 +30,6 @@ if TYPE_CHECKING:
 _log = logging.getLogger(__name__)
 
 _START_FAILED = "The queued build could not be started. Press Start to try again."
-# What a drain's failed spawn may overwrite: nothing runs under either.
-_UNSTARTED = ("queued", "in_progress")
 
 
 def _store_queued(project_path: Path, spec_id: str) -> None:
@@ -53,13 +51,13 @@ def _settle_queued(
     spec_id: str,
     status: str,
     review_reason: str | None = None,
-    review_detail: str | None = None,
-    replaces: tuple[str, ...] = ("queued",),
 ) -> bool:
     """Replace a stored ``queued`` with ``status`` (#2476).
 
-    False when the card says anything else: a start or a user wrote that later.
+    A failure also replaces ``in_progress``: nothing runs under it. False when
+    the card says anything else: a start or a user wrote that later.
     """
+    replaces = ("queued",) if status == "in_progress" else ("queued", "in_progress")
     try:
         spec_dir = spec_dir_for(project_path, spec_id)
         if task_control.read_control(spec_dir).get("status") not in replaces:
@@ -68,7 +66,7 @@ def _settle_queued(
             spec_dir,
             status=status,
             review_reason=review_reason,
-            review_detail=review_detail,
+            review_detail=_START_FAILED if review_reason else None,
             updated_by="web_server",
         )
     except Exception as e:  # noqa: BLE001 - never breaks the queue
@@ -162,8 +160,6 @@ class QueueMixin:
             spec_id,
             status,
             review_reason=None if to_backlog else "errors",
-            review_detail=None if to_backlog else _START_FAILED,
-            replaces=_UNSTARTED,
         ):
             await self._announce(task_id, status, *reason)
 
