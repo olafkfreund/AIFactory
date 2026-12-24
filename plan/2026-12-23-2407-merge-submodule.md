@@ -146,6 +146,13 @@ Revert the one commit. No data or setting changes.
 
 ## Evidence
 
+- 1 red: `pytest tests/test_cli_merge_submodule.py --asyncio-mode=auto` on the old code → 6 failed, 2 passed
+- 1: `pytest tests/test_cli_merge_submodule.py --asyncio-mode=auto` → 8 passed
+- 1: 132 test files that touch merging or workspaces → 3565 passed, 44 skipped
+- 1: `scripts/cq_ratchet.py`, ruff and mypy → 0 regressed
+- O1: `pytest -k test_submodule_conflict_is_left_for_the_user` → passed
+- O2: `pytest -k test_file_deleted_on_both_sides_is_a_success_only_if_listed` → passed
+
 ## Review triage
 
 - agy-plan r1: 3 findings
