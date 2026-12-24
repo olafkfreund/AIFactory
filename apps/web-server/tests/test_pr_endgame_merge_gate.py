@@ -19,7 +19,10 @@ import asyncio
 import json
 import logging
 import sys
+import threading
+import time as real_time
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -1057,3 +1060,521 @@ def test_endgame_hands_the_canonical_trailer_block_to_the_watcher(
     assert captured["merge_body"] == (
         "Agent-Identity: agent:aifactory/k1\nOriginator: human:x"
     )
+
+
+# --- #2171: verification bound to the merged tree ---------------------------
+
+_A, _B, _C, _D = "a" * 40, "b" * 40, "c" * 40, "d" * 40
+
+
+def _gate_2171(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    at_verified: str | None = None,
+    at_head: str | None = None,
+    same: bool | None,
+) -> tuple[Any, dict[str, Any]]:
+    """A merge gate whose TFactory result is for ``_A``; the PR head is ``_B``."""
+    seen: dict[str, Any] = {"sha_calls": 0}
+
+    def verdict(_spec: Path, _id: str, *, head: str, vote: dict[str, Any]) -> Any:  # noqa: ARG001 - matches tfactory_verdict's signature
+        return at_verified if head == _A else at_head
+
+    def verified_sha(*_a: object, **_k: object) -> str:
+        seen["sha_calls"] += 1
+        return _A
+
+    def disposition(_spec: Path, _tier: str | None, **kwargs: Any) -> str:
+        fetched = kwargs["fetch_signals"]()
+        return (
+            str(pe.AUTO_MERGE_DISPOSITION)
+            if fetched["tfactory_verdict"] == "pass"
+            else str(pe.HOLD_BLOCKING_DISPOSITION)
+        )
+
+    def evidence(*_args: object, head: str, **kwargs: object) -> str:
+        seen["evidence_head"] = head
+        seen["stale"] = kwargs.get("stale")
+        return "evidence"
+
+    monkeypatch.setattr(wb, "writeback_base", lambda _spec, _head: None)
+    monkeypatch.setattr("pfactory.tfactory_client.tfactory_verdict", verdict)
+    monkeypatch.setattr("pfactory.tfactory_client.tfactory_verified_sha", verified_sha)
+    monkeypatch.setattr(pe, "_same_tree", lambda *_a, **_k: same)
+    monkeypatch.setattr(pe, "host_ci_green", lambda *_a, **_k: True)
+    monkeypatch.setattr(pe, "required_checks_green", lambda *_a, **_k: True)
+    monkeypatch.setattr(pe, "merge_disposition", disposition)
+    monkeypatch.setattr(pe, "merge_gate_signals", lambda *_a, **_k: {})
+    monkeypatch.setattr(pe, "write_verify_evidence", lambda *_a, **_k: True)
+    monkeypatch.setattr(pe, "verify_evidence_block", evidence)
+    gate = pe._build_merge_gate(
+        tmp_path,
+        "001-x",
+        ("owner", "repo"),
+        None,
+        "auto",
+        None,
+        False,
+        lambda *_a: pe.CmdResult(0, "", ""),
+        "main",
+        pr=42,
+    )
+    return gate, seen
+
+
+def test_2171_a_pass_is_reused_for_an_identical_tree(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gate, seen = _gate_2171(tmp_path, monkeypatch, at_verified="pass", same=True)
+    assert gate(_B) is True
+    assert seen["evidence_head"] == _A
+
+
+@pytest.mark.parametrize(
+    ("at_verified", "same"), [("fail", True), ("pass", False), ("pass", None)]
+)
+def test_2171_nothing_else_is_reused(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    at_verified: str,
+    same: bool | None,
+) -> None:
+    gate, seen = _gate_2171(tmp_path, monkeypatch, at_verified=at_verified, same=same)
+    assert gate(_B) is False
+    if same is None:  # an unknown comparison is not reported as stale
+        assert seen["stale"] is None
+
+
+def test_2171_a_pass_at_the_head_needs_no_comparison(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gate, seen = _gate_2171(tmp_path, monkeypatch, at_head="pass", same=None)
+    assert gate(_B) is True
+    assert seen["sha_calls"] == 0
+
+
+def _tree_runner(*outs: tuple[int, str]) -> tuple[Any, list[list[str]]]:
+    calls: list[list[str]] = []
+    answers = list(outs)
+
+    def runner(argv: list[str], _cwd: str | None) -> pe.CmdResult:
+        calls.append(argv)
+        rc, out = answers[len(calls) - 1]
+        return pe.CmdResult(rc, out, "")
+
+    return runner, calls
+
+
+@pytest.mark.parametrize(
+    ("outs", "expected"),
+    [
+        (((0, _C + "\n"), (0, _C.upper())), True),
+        (((0, _C), (0, _D)), False),
+        (((1, _C), (0, _C)), None),
+        (((0, ""), (0, _C)), None),
+        (((0, _C), (0, "not-a-tree")), None),
+    ],
+)
+def test_2171_same_tree_is_three_valued(
+    outs: tuple[tuple[int, str], ...], expected: bool | None
+) -> None:
+    runner, calls = _tree_runner(*outs)
+    assert pe._same_tree("owner", "repo", _A, _B, runner) is expected
+    assert calls[0][:3] == ["gh", "api", f"/repos/owner/repo/git/commits/{_A}"]
+
+
+@pytest.mark.parametrize(("a", "b"), [("a" * 12, _B), (_A, "b" * 12), (_A, "z" * 40)])
+def test_2171_same_tree_needs_full_shas_before_any_request(a: str, b: str) -> None:
+    runner, calls = _tree_runner()
+    assert pe._same_tree("owner", "repo", a, b, runner) is None
+    assert calls == []
+
+
+def test_2171_same_tree_survives_a_raising_runner() -> None:
+    def runner(_argv: list[str], _cwd: str | None) -> pe.CmdResult:
+        raise RuntimeError("boom")
+
+    assert pe._same_tree("owner", "repo", _A, _B, runner) is None
+
+
+def _no_runner(_argv: list[str], _cwd: str | None) -> pe.CmdResult:
+    raise AssertionError("no request expected")
+
+
+@pytest.mark.parametrize(
+    ("verified", "base", "same", "expected"),
+    [
+        (None, None, False, None),
+        (_B, None, False, None),
+        (_A, _A, False, None),
+        (_A, None, True, None),
+        (_A, None, False, "different"),
+        (_A, None, None, "unknown"),
+    ],
+)
+def test_2171_stale_verification(  # noqa: PLR0913 - one row per covered case
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    verified: str | None,
+    base: str | None,
+    same: bool | None,
+    expected: str | None,
+) -> None:
+    monkeypatch.setattr(
+        "pfactory.tfactory_client.tfactory_verified_sha", lambda *_a, **_k: verified
+    )
+    monkeypatch.setattr(wb, "writeback_base", lambda _spec, _head: base)
+    monkeypatch.setattr(pe, "_same_tree", lambda *_a, **_k: same)
+    out = pe.stale_verification(tmp_path, "001-x", _B, "owner", "repo", _no_runner)
+    assert out == (
+        expected and {"verified_sha": _A, "head_sha": _B, "compared": expected}
+    )
+
+
+def test_2171_stale_verification_short_head_is_unknown(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        "pfactory.tfactory_client.tfactory_verified_sha", lambda *_a, **_k: _A
+    )
+    monkeypatch.setattr(wb, "writeback_base", lambda _spec, _head: None)
+    out = pe.stale_verification(tmp_path, "001-x", "b" * 12, "o", "r", _no_runner)
+    assert out is not None
+    assert out["compared"] == "unknown"
+
+
+def test_2171_stale_verification_never_raises(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def boom(*_a: object, **_k: object) -> str:
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr("pfactory.tfactory_client.tfactory_verified_sha", boom)
+    assert pe.stale_verification(tmp_path, "001-x", _B, "o", "r", _no_runner) is None
+
+
+@pytest.mark.parametrize(
+    ("located", "project", "expected"),
+    [
+        (_B, "p1", "/api/tasks/p1:001-x/handoff-tfactory"),
+        (_C, "p1", None),
+        (None, "p1", None),
+        (_B, None, None),
+        ("raise", "p1", None),
+    ],
+)
+def test_2171_reverify_only_when_aifactory_holds_the_head(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    located: str | None,
+    project: str | None,
+    expected: str | None,
+) -> None:
+    def locate(*_a: object) -> tuple[Path, str] | None:
+        if located == "raise":
+            raise RuntimeError("boom")
+        return (tmp_path, located) if located else None
+
+    monkeypatch.setattr("pfactory.tfactory_client._locate_build_commit", locate)
+    assert pe._reverify_path(tmp_path, "001-x", project, _B) == expected
+
+
+def _endgame_2171(  # noqa: PLR0913 - one knob per case
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    same: bool | None,
+    verdict: str = "pass",
+    qa: str | None = None,
+    heads: Any = None,
+    located: str = _B,
+) -> tuple[dict[str, object], list[object], list[str]]:
+    """Run the real endgame watcher against a head TFactory did not verify."""
+    spec = _contracted(tmp_path, monkeypatch, _deployment(system_gates=["ci-green"]))
+    merges: list[object] = []
+    blocks: list[str] = []
+    seq = iter(heads) if heads else None
+
+    def head(*_a: object) -> str:
+        return next(seq, _D) if seq else _B
+
+    def merge(*_a: object, **kw: object) -> bool:
+        merges.append(kw.get("match_head"))
+        return True
+
+    monkeypatch.setattr("server.services.qa_gate.check", lambda *_a: qa)
+    monkeypatch.setattr(pe, "merge_pr", merge)
+    monkeypatch.setattr(pe, "create_pr", lambda **_k: 42)
+    monkeypatch.setattr(pe, "_pr_title_body", lambda _d, _s: ("t", "b"))
+    monkeypatch.setattr(
+        pe, "write_verify_evidence", lambda _o, _r, _n, b, **_k: blocks.append(b)
+    )
+    monkeypatch.setattr(
+        "pfactory.tfactory_client.tfactory_verdict",
+        lambda _s, _i, *, head, vote: verdict if head == _A else None,  # noqa: ARG005
+    )
+    monkeypatch.setattr(
+        "pfactory.tfactory_client.tfactory_verified_sha", lambda *_a, **_k: _A
+    )
+    monkeypatch.setattr(
+        "pfactory.tfactory_client._locate_build_commit",
+        lambda *_a: (tmp_path, located),
+    )
+    monkeypatch.setattr(wb, "writeback_base", lambda _s, _h: None)
+    monkeypatch.setattr(pe, "_same_tree", lambda *_a, **_k: same)
+    monkeypatch.setattr(pe, "host_ci_green", lambda *_a, **_k: True)
+    monkeypatch.setattr(pe, "required_checks_green", lambda *_a, **_k: True)
+    monkeypatch.setattr(pe, "_pr_head", head)
+    real = pe.watch_and_finish
+
+    async def _watch(**kw: Any) -> dict[str, object]:
+        out: dict[str, object] = await real(**kw, poll_interval=0, max_minutes=1)
+        return out
+
+    monkeypatch.setattr(pe, "watch_and_finish", _watch)
+    result = asyncio.run(
+        pe.run_pr_endgame(
+            spec_dir=spec,
+            spec_id="001-x",
+            worktree=spec,
+            branch="aifactory/001-x",
+            base="main",
+            repo="owner/repo",
+            auto_merge=True,
+            review_tier="auto",
+            reviewer="aifactory",
+            review_fn=lambda: pe.ReviewState("approved"),
+            background=False,
+            trusted=None,
+            project_id="p1",
+        )
+    )
+    return result, merges, blocks
+
+
+@pytest.mark.parametrize(
+    ("qa", "located", "reverify"),
+    [
+        ("qa_stale", _B, "/api/tasks/p1:001-x/handoff-tfactory"),
+        ("qa_stale", _C, None),
+        (None, _B, "/api/tasks/p1:001-x/handoff-tfactory"),
+    ],
+)
+def test_2171_a_stale_head_ends_as_verification_stale(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    qa: str | None,
+    located: str,
+    reverify: str | None,
+) -> None:
+    result, merges, blocks = _endgame_2171(
+        tmp_path, monkeypatch, same=False, qa=qa, located=located
+    )
+    assert merges == []
+    assert result["merged"] is False
+    assert result["reason"] == "verification_stale"
+    assert (result["verified_sha"], result["head_sha"]) == (_A, _B)
+    assert result["reverify"] == reverify
+    assert result.get("detail") == (None if reverify else pe.REVERIFY_BLOCKED)
+    if qa is None:
+        assert any("Verification: stale (verified `aaaaaaaaaaaa`" in b for b in blocks)
+
+
+def test_2171_the_same_tree_reuses_a_pass_when_qa_is_green(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    result, merges, _ = _endgame_2171(tmp_path, monkeypatch, same=True)
+    assert merges == [_B]
+    assert result["merged"] is True
+
+
+@pytest.mark.parametrize(
+    ("same", "verdict", "qa"),
+    [(True, "pass", "qa_stale"), (True, "fail", None), (None, "pass", None)],
+)
+def test_2171_everything_else_still_holds_as_a_timeout(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    same: bool | None,
+    verdict: str,
+    qa: str | None,
+) -> None:
+    result, merges, blocks = _endgame_2171(
+        tmp_path, monkeypatch, same=same, verdict=verdict, qa=qa
+    )
+    assert merges == []
+    assert result["reason"] == "merge_gate_timeout"
+    assert "verified_sha" not in result
+    assert not any("Verification: stale" in b for b in blocks)
+
+
+def test_2171_the_reason_follows_the_current_head(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    result, merges, _ = _endgame_2171(tmp_path, monkeypatch, same=False, heads=[_B])
+    assert merges == []
+    assert (result["reason"], result["head_sha"]) == ("verification_stale", _D)
+
+
+def test_2171_a_handback_after_a_stale_poll_still_reaches_the_veto(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[int] = []
+
+    async def on_record(_spec: object) -> bool:
+        calls.append(1)
+        return len(calls) > 2  # the veto lets the first gate poll through
+
+    monkeypatch.setattr(hrs, "on_record", on_record)
+    result, merges, blocks = _endgame_2171(tmp_path, monkeypatch, same=False)
+    assert merges == []
+    assert result["merged"] is False
+    assert (result["reason"], result["head_sha"]) == ("verification_stale", _B)
+    assert len(calls) > 2
+    assert any("Verification: stale" in b for b in blocks)  # a poll ran before the veto
+
+
+_LINK = "/api/tasks/p1:001-x/handoff-tfactory"
+_ADOPTED = {"source_branch": "feat/x", "approved_head_sha": _C, "pr_number": 7}
+
+
+@pytest.mark.parametrize(
+    ("meta", "recorded", "branch_sha", "expected"),
+    [
+        (_ADOPTED, _B, _C, _LINK),  # the hand-over sends the recorded commit
+        (_ADOPTED, _C, _B, None),
+        (_ADOPTED, "", _B, _LINK),
+        (_ADOPTED, "", _C, None),  # it would push another commit than it reports
+        ({"pr_number": 7}, "", _B, None),  # the hand-over refuses this metadata
+    ],
+)
+def test_2171_reverify_follows_the_commit_the_handover_uses(  # noqa: PLR0913
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    meta: dict[str, object],
+    recorded: str,
+    branch_sha: str,
+    expected: str | None,
+) -> None:
+    (tmp_path / "task_metadata.json").write_text(json.dumps(meta))
+    tc = "pfactory.tfactory_client."
+    monkeypatch.setattr(tc + "_locate_build_commit", lambda *_a: (tmp_path, _B))
+    monkeypatch.setattr(tc + "_recorded_build_sha", lambda _i: recorded)
+    monkeypatch.setattr(tc + "_project_dir", lambda _s: tmp_path)
+    monkeypatch.setattr(tc + "_build_branch_commit", lambda *_a: branch_sha)
+    assert pe._reverify_path(tmp_path, "001-x", "p1", _B) == expected
+
+
+def _watch_2171(  # noqa: PLR0913 - one knob per case
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    release: threading.Event | None = None,
+    stale_fn: Any,
+    poll_interval: int = 0,
+    gate_ends_at: float | None = None,
+    pause_after_first: bool = False,
+) -> tuple[dict[str, Any], int, float]:
+    """The real watcher, gate held, on a clock only its sleeps and gate move."""
+    clock = [0.0]
+    gates: list[str] = []
+
+    async def sleep(seconds: float) -> None:
+        clock[0] += max(0.0, seconds)
+
+    def gate(head: str) -> bool:
+        gates.append(head)
+        if gate_ends_at is not None:
+            clock[0] = gate_ends_at
+        return False
+
+    monkeypatch.setattr(pe, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    monkeypatch.setattr(
+        pe,
+        "asyncio",
+        SimpleNamespace(
+            sleep=sleep, to_thread=asyncio.to_thread, wait_for=asyncio.wait_for
+        ),
+    )
+    monkeypatch.setattr(pe, "_pr_head", lambda *_a: _B)
+    monkeypatch.setattr(pe, "_paused", lambda _s: pause_after_first and bool(gates))
+
+    async def run() -> tuple[dict[str, Any], float]:
+        start = real_time.perf_counter()
+        out: dict[str, Any] = await pe.watch_and_finish(
+            owner="o",
+            repo="r",
+            pr=5,
+            auto_merge=True,
+            review_fn=lambda: pe.ReviewState("approved"),
+            merge_gate=gate,
+            stale_fn=stale_fn,
+            poll_interval=poll_interval,
+            max_minutes=1,
+        )
+        elapsed = real_time.perf_counter() - start
+        if release is not None:
+            release.set()  # or asyncio.run waits for the abandoned thread
+        return out, elapsed
+
+    result, elapsed = asyncio.run(run())
+    return result, len(gates), elapsed
+
+
+_STALE = {"verified_sha": _A, "head_sha": _B, "reverify": None}
+
+
+def test_2171_polling_leaves_time_for_the_stale_lookup(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    result, polls, _ = _watch_2171(
+        monkeypatch, stale_fn=lambda: dict(_STALE), poll_interval=30
+    )
+    assert (result["reason"], polls) == ("verification_stale", 2)
+
+
+def test_2171_no_time_left_gives_the_plain_timeout(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[int] = []
+    result, _, _ = _watch_2171(
+        monkeypatch, stale_fn=lambda: calls.append(1), gate_ends_at=61.0
+    )
+    assert (result["reason"], calls) == ("merge_gate_timeout", [])
+
+
+def test_2171_a_hanging_stale_lookup_is_cut_off(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(pe, "_STALE_MIN_SECONDS", 0.01)
+    monkeypatch.setattr(pe, "_STALE_MAX_SECONDS", 0.05)
+    release = threading.Event()
+
+    def hang() -> dict[str, object]:
+        release.wait(2)
+        return dict(_STALE)
+
+    result, _, elapsed = _watch_2171(monkeypatch, stale_fn=hang, release=release)
+    assert result["reason"] == "merge_gate_timeout"
+    assert elapsed < 1.5
+
+
+def test_2171_the_stale_lookup_has_a_small_lower_bound(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def slow() -> dict[str, object]:
+        real_time.sleep(0.05)
+        return dict(_STALE)
+
+    result, _, _ = _watch_2171(monkeypatch, stale_fn=slow, gate_ends_at=59.999)
+    assert result["reason"] == "verification_stale"
+
+
+def test_2171_a_paused_task_runs_no_stale_lookup(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[int] = []
+    result, _, _ = _watch_2171(
+        monkeypatch, stale_fn=lambda: calls.append(1), pause_after_first=True
+    )
+    assert (result["reason"], calls) == ("paused_timeout", [])

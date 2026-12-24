@@ -701,7 +701,7 @@ def test_pause_set_during_credential_setup_stops_the_merge(
         lambda: approval.merge_pull_request(tmp_path, "aifactory/001-x", spec_dir),
         "task is paused: needs_input",
     )
-    assert [argv[1:3] for argv in ran] == [["pr", "list"]]
+    assert [argv[1:3] for argv in ran if argv[0] != "git"] == [["pr", "list"]]
 
 
 # -- step 5: the recovery guide ------------------------------------------------
