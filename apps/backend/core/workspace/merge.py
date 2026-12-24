@@ -982,16 +982,57 @@ def _resolve_git_conflicts_with_ai(
                     {"file": file_path, "reason": reason, "severity": "high"}
                 )
 
-    def listed(ref: str, path: str) -> bool:
-        """True when ``ref`` has an entry at ``path``, or cannot be asked."""
+    def listed(ref: str, path: str) -> str:
+        """``ref``'s mode and id at ``path``: "" if none, "?" if it cannot be asked."""
         entry = subprocess.run(  # noqa: S603
-            ["git", "ls-tree", ref, "--", path],  # noqa: S607
+            ["git", "--literal-pathspecs", "ls-tree", ref, "--", path],  # noqa: S607
             cwd=project_dir,
             capture_output=True,
             text=True,
             check=False,
         )
-        return entry.returncode != 0 or bool(entry.stdout)
+        return "?" if entry.returncode != 0 else entry.stdout.split("\t")[0]
+
+    # #2411: deleted on one side and changed on the other is for the user. Decided
+    # here, before the delete and copy branches below can act on it.
+    # path_mappings pairs renames commit by commit, so a move made as a remove
+    # and a later add is only seen end to end.
+    moved = set()
+    if merge_base:
+        diff = subprocess.run(  # noqa: S603
+            ["git", *pins, "diff", "--no-ext-diff", "--no-textconv", "--name-status"]  # noqa: S607
+            + ["-M", "--diff-filter=R", merge_base, base_branch],
+            cwd=project_dir,
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        moved = {line.split("\t")[1] for line in diff.stdout.splitlines()}
+    for file_path, _ in changed_files:
+        if not merge_base or file_path in skipped:
+            continue
+        before = listed(merge_base, file_path)
+        if not before:
+            continue  # new in the task: there is nothing to have deleted
+        target = _apply_path_mapping(file_path, path_mappings)
+        ours = listed(base_branch, target)
+        theirs = listed(spec_branch, file_path)
+        if "?" in (before, ours, theirs):
+            reason = "git could not list it, so it was not applied"
+        elif not theirs and (
+            (ours != before or target != file_path) if ours else file_path in moved
+        ):
+            reason = "deleted by the task, changed on the base"
+        elif not ours and theirs and theirs != before:
+            how = "moved" if file_path in moved else "deleted"
+            reason = f"{how} on the base, changed by the task"
+        else:
+            continue
+        skipped.add(file_path)
+        print(error(f"    ✗ {file_path}: {reason}"))  # noqa: T201
+        remaining_conflicts.append(
+            {"file": file_path, "reason": reason, "severity": "high"}
+        )
 
     # Categorize conflicting files for processing
     files_needing_ai_merge: list[ParallelMergeTask] = []
