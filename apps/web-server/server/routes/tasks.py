@@ -24,7 +24,7 @@ from server.services.audit_service import (
     audit_task_action,
 )
 from server.services.originator import principal_attribution
-from server.services.question_guards import guard_task_status
+from server.services.question_guards import guard_task_status, scan_warning
 from server.specpath import safe_spec_component
 
 from ..database.engine import get_db
@@ -241,7 +241,13 @@ async def get_task(
     # did not, so the same task read one status on the board and another on the
     # page the board links to. Same derivation, same answer.
     await overlay_durable_status([task])
-    return task_to_dict(task)
+    result = task_to_dict(task)
+    try:
+        control = task_control.read_control(spec_dir)
+    except task_control.ControlUnreadableError:
+        control = None  # the task already reads as damaged; nothing to approve
+    result["scanHold"] = None if control is None else scan_warning(spec_dir, control)
+    return result
 
 
 _DB_DEP = Depends(get_db)

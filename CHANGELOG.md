@@ -12,6 +12,7 @@
 
 ### Fixed
 
+- A task held by the content scan can be approved on its task page: the page lists what the scan found and approves exactly that warning (`scanHold` on `GET /api/tasks/{id}`, `scan_digest` on approve-plan). Before, the board offered no approve button. With the default backend a build the scan stops now waits paused (`injection_scan`) instead of showing as completed or in plan review, so approve-plan without `scan_digest` answers 409 (#2447)
 - Both `answer_question` MCP tools tell an agent to pass on what a person said and not to answer by itself (#2454).
 - Stop now works on a task that waits in the build queue: it leaves the queue, goes back to `backlog` and never starts by itself. Before, `POST /api/tasks/{id}/stop` (and the MCP `stop_task` tools) answered 404 and the task started later. Deleting or archiving a queued task also removes it from the queue, and is refused if the queue cannot be read (503). Deleting or archiving a running task is now refused too: delete answers 409 and archive lists it in `errors`. Removing a project that has a queued task answers 409, as for a running one (#2434).
 - GitLab: a person's access is read from the exact user name and that user's own membership. Before, it came from the first hit of a search, which could be somebody else. Inactive, expired and unclear memberships count as no access (#2444).

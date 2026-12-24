@@ -181,7 +181,9 @@ Revert the commit. No data format changes: `scan_digest` is optional and
 
 ## Deviations
 
-None yet.
+- From the second plan review: a deeply nested verdict file (`RecursionError`)
+  counts as unreadable, in `scan_held` too, and an `injection_scan` pause with
+  no hold behind it shows the Recover text instead of only a disabled button.
 
 ## Evidence
 

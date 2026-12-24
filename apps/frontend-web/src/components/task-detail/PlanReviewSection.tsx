@@ -2,15 +2,62 @@
  * PlanReviewSection Component
  *
  * Displays a banner when a task is waiting for human approval of the implementation plan.
- * This is shown when status is 'human_review' and reviewReason is 'plan_review'.
+ * This is shown when status is 'human_review' and reviewReason is 'plan_review',
+ * and for any task the content scan holds (#2447).
  */
 
-import { useState } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { Button } from '../ui/button';
-import { Loader2, CheckCircle2, ClipboardCheck, FileText, Play, ExternalLink } from 'lucide-react';
+import { Loader2, CheckCircle2, ClipboardCheck, FileText, Play, ExternalLink, ShieldAlert } from 'lucide-react';
 import type { Task, ImplementationPlan } from '../../shared/types';
-import { post } from '../../lib/api-client';
+import { get, post } from '../../lib/api-client';
 import { getAuthToken } from '../../lib/auth';
+
+/** What the content scan found, as `GET /tasks/{id}` says it. The text is untrusted. */
+export interface ScanHold {
+  findings: { pattern: string; file: string }[];
+  digest: string | null;
+}
+
+/**
+ * The scan hold of a task, read fresh: the task list does not carry it, and a
+ * status event can arrive before the list is loaded again. 'unknown' until read.
+ * `reload` reads again and returns the answer, or undefined if the read failed.
+ */
+function useScanHold(task: Task) {
+  const key = `${task.id}|${task.status}|${task.reviewReason ?? ''}`;
+  const latest = useRef(key);
+  const [read, setRead] = useState<{ key: string; hold: ScanHold | null } | null>(null);
+  const [failedKey, setFailedKey] = useState<string | null>(null);
+
+  const reload = useCallback(async () => {
+    latest.current = key;
+    setFailedKey(null);
+    const response = await get<{ scanHold?: ScanHold | null }>(`/tasks/${task.id}`);
+    if (latest.current !== key) return undefined; // an older task or status
+    if (!response.success) {
+      setFailedKey(key);
+      return undefined;
+    }
+    const hold = response.data?.scanHold ?? null;
+    setRead({ key, hold });
+    return hold;
+  }, [task.id, key]);
+
+  useEffect(() => {
+    void reload();
+  }, [reload]);
+
+  const scanHold: ScanHold | null | 'unknown' = read?.key === key ? read.hold : 'unknown';
+  return { scanHold, readFailed: failedKey === key, reload };
+}
+
+/** Whether the task page shows the approval section. */
+function showsPlanReview(task: Task, scanHold: ScanHold | null | 'unknown'): boolean {
+  if (scanHold && scanHold !== 'unknown') return true;
+  const reason: string | undefined = task.reviewReason; // injection_scan is not a ReviewReason
+  return task.status === 'human_review' && (reason === 'plan_review' || reason === 'injection_scan');
+}
 
 interface PlanReviewSectionProps {
   task: Task;
@@ -18,9 +65,31 @@ interface PlanReviewSectionProps {
   plan?: ImplementationPlan | null;
   onApproved?: () => void;
   onResume?: () => void;
+  /** Rendered above the section, only when the section is shown. */
+  before?: ReactNode;
 }
 
-export function PlanReviewSection({ task, plan, onApproved, onResume }: PlanReviewSectionProps) {
+/** Renders nothing unless the task waits for plan approval or the scan holds it. */
+export function PlanReviewSection({ before, ...props }: PlanReviewSectionProps) {
+  const hold = useScanHold(props.task);
+  if (!showsPlanReview(props.task, hold.scanHold)) return null;
+  return (
+    <>
+      {before}
+      <PlanReviewCard key={props.task.id} {...props} {...hold} />
+    </>
+  );
+}
+
+function PlanReviewCard({
+  task,
+  plan,
+  onApproved,
+  onResume,
+  scanHold,
+  readFailed,
+  reload,
+}: Omit<PlanReviewSectionProps, 'before'> & ReturnType<typeof useScanHold>) {
   const [isApproving, setIsApproving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState(false);
@@ -28,6 +97,12 @@ export function PlanReviewSection({ task, plan, onApproved, onResume }: PlanRevi
 
   // Check if plan was already approved but coding didn't start
   const isAlreadyApproved = plan?.planStatus === 'approved';
+
+  const hold = scanHold === 'unknown' ? null : scanHold;
+  // The server takes an approval only in these states; elsewhere Recover comes first.
+  const reason: string | undefined = task.reviewReason;
+  const inReview = !reason || reason === 'plan_review' || reason === 'injection_scan';
+  const canApprove = scanHold !== 'unknown' && inReview && (hold ? hold.digest !== null : reason !== 'injection_scan');
 
   const handleViewPlanHtml = async () => {
     try {
@@ -88,9 +163,19 @@ export function PlanReviewSection({ task, plan, onApproved, onResume }: PlanRevi
     setError(null);
 
     try {
+      // No warning is shown: read again, so one written since is seen first.
+      if (!hold) {
+        const fresh = await reload();
+        if (fresh !== null) {
+          if (fresh) setError('The content scan now holds this task. Read the findings, then approve.');
+          return;
+        }
+      }
       console.log('[PlanReview] Calling approve-plan API...');
       const response = await post(`/tasks/${task.id}/approve-plan`, {
         auto_restart: true,
+        // Approves exactly the warning shown below; the server refuses a newer one.
+        ...(hold ? { scan_digest: hold.digest } : {}),
       });
       console.log('[PlanReview] API response:', response);
 
@@ -109,6 +194,7 @@ export function PlanReviewSection({ task, plan, onApproved, onResume }: PlanRevi
       } else {
         console.error('[PlanReview] API returned error:', response.error);
         setError(response.error || 'Failed to approve plan');
+        await reload(); // the warning may have changed: show the current one
       }
     } catch (err) {
       console.error('[PlanReview] Exception caught:', err);
@@ -181,11 +267,12 @@ export function PlanReviewSection({ task, plan, onApproved, onResume }: PlanRevi
         <ClipboardCheck className="h-5 w-5 text-yellow-600 dark:text-yellow-400 mt-0.5 shrink-0" />
         <div className="flex-1">
           <h3 className="font-semibold text-yellow-800 dark:text-yellow-200">
-            Plan Review Required
+            {hold ? 'Held by the Content Scan' : 'Plan Review Required'}
           </h3>
           <p className="text-sm text-yellow-700 dark:text-yellow-300 mt-1">
-            The implementation plan has been created and requires your approval before coding begins.
-            Review the plan in the Subtasks tab or check the implementation_plan.json file.
+            {hold
+              ? "The scan found likely prompt injection. It reads the task spec and the repository's top-level Markdown files: open the files listed here before you approve."
+              : 'The implementation plan has been created and requires your approval before coding begins. Review the plan in the Subtasks tab or check the implementation_plan.json file.'}
           </p>
         </div>
       </div>
@@ -196,6 +283,44 @@ export function PlanReviewSection({ task, plan, onApproved, onResume }: PlanRevi
           <FileText className="h-4 w-4" />
           <span>{task.subtasks.length} subtasks planned</span>
         </div>
+      )}
+
+      {hold && (
+        <div className="text-sm text-yellow-800 dark:text-yellow-200 pl-8">
+          {hold.findings.length > 0 ? (
+            <ul aria-label="Content scan findings" className="list-disc pl-4 space-y-1">
+              {/* Untrusted: rendered as plain text only. */}
+              {hold.findings.map((finding, index) => (
+                <li key={index} className="flex items-start gap-2 break-all">
+                  <ShieldAlert className="h-4 w-4 mt-0.5 shrink-0" />
+                  <span>{finding.pattern} in {finding.file || 'unknown file'}</span>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p>The scan result cannot be read, so what it found is not known.</p>
+          )}
+        </div>
+      )}
+
+      {readFailed && (
+        <div className="flex items-center gap-2 text-sm text-red-600 dark:text-red-400 pl-8">
+          <span>Could not read the content scan result. Approve stays off.</span>
+          <Button variant="outline" size="sm" onClick={() => void reload()}>
+            Retry
+          </Button>
+        </div>
+      )}
+
+      {scanHold === 'unknown' && !readFailed && (
+        <p className="text-sm text-yellow-700 dark:text-yellow-300 pl-8">
+          Checking the content scan. Approve stays off until its result is read.
+        </p>
+      )}
+      {scanHold !== 'unknown' && (!inReview || (!hold && reason === 'injection_scan')) && (
+        <p className="text-sm text-yellow-700 dark:text-yellow-300 pl-8">
+          This task cannot be approved in its current state. Recover it first (the recover API or the task_recover MCP tool), then approve here.
+        </p>
       )}
 
       {error && (
@@ -214,7 +339,7 @@ export function PlanReviewSection({ task, plan, onApproved, onResume }: PlanRevi
         </Button>
         <Button
           onClick={handleApprovePlan}
-          disabled={isApproving}
+          disabled={isApproving || !canApprove}
           className="bg-green-500 hover:bg-green-600 text-white"
         >
           {isApproving ? (
@@ -225,7 +350,7 @@ export function PlanReviewSection({ task, plan, onApproved, onResume }: PlanRevi
           ) : (
             <>
               <CheckCircle2 className="mr-2 h-4 w-4" />
-              Approve Plan & Continue
+              {hold ? 'Approve Despite the Warning' : 'Approve Plan & Continue'}
             </>
           )}
         </Button>

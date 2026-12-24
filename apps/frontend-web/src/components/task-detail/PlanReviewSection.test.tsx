@@ -1,6 +1,6 @@
 /** @vitest-environment jsdom */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import '@testing-library/jest-dom/vitest';
 import type { Task } from '../../shared/types';
 import { PlanReviewSection } from './PlanReviewSection';
@@ -19,8 +19,10 @@ describe('PlanReviewSection outcome after approval', () => {
     vi.mocked(fetch).mockResolvedValue(
       { ok: true, status: 200, json: async () => ({ success: true, ...body }) } as Response,
     );
-    render(<PlanReviewSection task={{ id: 'p:001-x', subtasks: [] } as unknown as Task} />);
-    fireEvent.click(screen.getByRole('button', { name: /approve plan/i }));
+    render(<PlanReviewSection task={{ id: 'p:001-x', status: 'human_review', reviewReason: 'plan_review', subtasks: [] } as unknown as Task} />);
+    const button = await screen.findByRole('button', { name: /approve plan/i });
+    await waitFor(() => expect(button).toBeEnabled()); // off until the scan result is read
+    fireEvent.click(button);
     expect(await screen.findByText(message)).toBeInTheDocument();
   });
 });
