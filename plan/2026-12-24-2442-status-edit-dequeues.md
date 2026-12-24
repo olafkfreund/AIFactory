@@ -203,6 +203,9 @@ Revert the commit. No data or schema change.
   malformed or replayed rejection keeps the place (code review, F3).
 - `test_merge_paused_guard.py`: the fake service got `is_running_anywhere`, which
   the abort route of #2449 calls.
+- `tests/test_kanban_corrupt_plan_write.py`, `tests/test_pfactory_routing.py` and
+  `tests/test_kubejob_delegation.py` no longer read the real queue store. CI also
+  runs the suite with a Postgres URL, where they got the new 503.
 
 ## Evidence
 
