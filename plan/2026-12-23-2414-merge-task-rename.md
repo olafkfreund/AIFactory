@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 2414
 tiers:
   1: "standard - local change to the changed-file list and one function, with regression tests for each rename case"
@@ -214,7 +214,13 @@ alone on a copy, makes a test fail. Default ruff is clean;
 
 ## Review triage
 
-Two checks of the trial fix, all four distinct defects confirmed and fixed:
-a task delete plus unrelated add hid a delete/change conflict; the old name was
-removed when the new one was not written (quoted name, folder to file); a
-case-only rename could lose the file on a case-blind disk.
+- agy-plan r1: 4 findings
+- agy-plan r1 F1 [blocker] On a case-blind disk a base file that differs only in case is overwritten => fixed (3b547a3d)
+- agy-plan r1 F2 [blocker] On a case-blind disk an unpaired case-only rename deletes the old file => fixed (3b547a3d)
+- agy-plan r1 F3 The base deleted old and added an unrelated new: a silent success => fixed (3b547a3d)
+- agy-plan r1 F4 Tests for these and for two ways a new name is not written are missing => fixed (3b547a3d)
+- agy-plan r2: 4 findings
+- agy-plan r2 F1 The same case-only rename on both sides is refused without need => fixed (18b15c6f03)
+- agy-plan r2 F2 Whether the old name stays depends on the order when the new one fails inside the loop => rejected: a link in the checkout refuses the whole merge before that loop (tried with a test), and a name git cannot list is a git failure that hits both names
+- agy-plan r2 F3 Done when leaves out O4 => fixed (18b15c6f03)
+- agy-plan r2 F4 O2 does not say that the base's own file at the new name is merged => fixed (18b15c6f03)
