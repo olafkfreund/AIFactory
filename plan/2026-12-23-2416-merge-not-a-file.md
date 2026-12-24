@@ -1,0 +1,141 @@
+---
+status: draft
+issue: 2416
+tiers:
+  1: "standard - a one-line check in three readers, with regression tests"
+reviewers:
+  - agy  # plan review, before approval
+  - agy  # diff review; Claude implements
+files:
+  - plan/2026-12-23-2416-merge-not-a-file.md
+  - apps/backend/merge/file_evolution/modification_tracker.py
+  - apps/backend/merge/timeline_git.py
+  - apps/backend/merge/timeline_tracker.py
+  - tests/test_cli_merge_not_a_file.py
+  - tests/test_cli_merge_submodule.py
+  - CHANGELOG.md
+dependencies: []
+---
+
+# Plan: a changed path that is not a file must not stop the smart merge (#2416)
+
+## Why
+
+`refresh_from_git` (`merge/file_evolution/modification_tracker.py`) reads each
+changed path from the task worktree after `current_file.exists()`. A folder
+exists too, so `read_text` raises `IsADirectoryError`. Only `CalledProcessError`
+is caught there.
+
+Reproduced with temporary repositories, on a changed submodule, a folder put
+where a file was, and a link repointed to a folder. `run.py --merge` prints
+`Smart merge error: [Errno 21] Is a directory` and runs a plain `git merge`.
+If the branches also conflict, the build is not merged. The same call serves
+the merge preview (`cli/workspace_commands.py`).
+
+Two more readers in the merge package have the same test.
+`capture_worktree_state` (`merge/timeline_tracker.py`) stops at the first
+folder and records none of the files after it.
+`get_worktree_file_content` (`merge/timeline_git.py`) raises.
+
+## Proposed outcome
+
+- **O1.** A changed submodule, link to a folder, or folder in place of a file
+  does not stop the smart merge.
+- **O2.** A changed submodule in a conflicting merge is still left for the user.
+- **O3.** Links merge as before.
+
+## Design
+
+Decided by the manager on the owner's pre-approval of 2026-12-23:
+
+- The three readers use `is_file()` instead of `exists()`. A path that is not a
+  regular file is recorded as deleted (refresh), skipped (timeline capture) or
+  empty (timeline read), as a missing path already is.
+- `is_file()` follows links. A link to a file reads the target's text, as today.
+  A link to a folder and a broken link count as no file.
+- Git does the writing from refs, so the recorded `""` never becomes file
+  content.
+- `baseline_capture.py` needs no change: `storage.read_file_content` already
+  catches the error and the path is skipped.
+- `core/workspace/merge.py` is not touched (#2411 is changing it).
+
+Known limits, checked, when the branches also conflict (the smart merge is now
+reached):
+
+- A folder in place of a file (`f/a.txt` is "under a file") and a link
+  repointed to another target (#2380) are refused, and nothing is written.
+  Before this change both ended unmerged too, through the plain `git merge`.
+  The same results were seen with the `merge.py` of the #2411 branch.
+- A submodule repinned by both sides is left to the user.
+- A submodule repinned only by the task is also left to the user, but the other
+  files are staged and the reason given is "a folder is in the way". The old pin
+  stays; no merge commit is pending, so the task branch keeps its pin. Before,
+  nothing was written. Fixing this is in `merge.py`: a follow-up.
+- New submodules and links, and a file turned into one, are merged and staged.
+
+Not changed: the by-ref branch of `refresh_from_git` reads git, not the
+worktree. For a folder, `git show head:path` returns a tree listing, recorded
+as the new text. It only feeds analysis; git writes the merge from refs.
+
+Rejected: catching `OSError` around the read, which would hide real read
+errors; reading the submodule pin, which nothing here uses.
+
+Documentation: `CHANGELOG.md`, Unreleased, Fixed. No guide or API text
+describes this behaviour.
+
+## Done when
+
+| Outcome | Proven by | When |
+|---|---|---|
+| O1 no smart merge error | `pytest tests/test_cli_merge_not_a_file.py` | pre-merge |
+| O2 submodule left for the user | `pytest tests/test_cli_merge_not_a_file.py -k submodule` | pre-merge |
+| O3 links as before | `pytest tests/test_cli_merge_not_a_file.py -k link` | pre-merge |
+
+## Steps
+
+1. In `apps/backend/merge`, change `exists()` to `is_file()` at
+   `file_evolution/modification_tracker.py:287` (with a comment saying why, and
+   the `else` comment "No file there any more"),
+   `timeline_tracker.py:573` and `timeline_git.py:266`.
+   Add `tests/test_cli_merge_not_a_file.py`: a folder in place of a file (with
+   and without a conflict), a real submodule repinned on both sides, links to a
+   file, to a folder and broken (with and without a conflict), the refresh
+   and timeline readers on a folder, and the refresh's text for a link to a
+   file. It imports the helpers of
+   `test_cli_merge_keeps_changes.py` and names `_isolated_git` in `__all__`.
+   In `tests/test_cli_merge_submodule.py` remove the four lines (comment and
+   `rmdir`) that worked around this bug. Add the `CHANGELOG.md` entry under
+   `## [Unreleased]`, `### Fixed`.
+   -> verify: `pytest tests/test_cli_merge*.py --asyncio-mode=auto` passes; the
+   new file gives 6 failed, 5 passed without the code change and 11 passed with
+   it.
+   Deps: none
+   Traps: the submodule test needs `-c protocol.file.allow=always`. The refresh
+   records only paths with a baseline, so its test captures baselines first.
+   Run tests with a temporary `HOME`.
+   Skills: none
+
+## Post-merge
+
+None.
+
+## Tests
+
+With `--asyncio-mode=auto`: `tests/test_cli_merge*.py`, `tests/test_merge*.py`,
+`tests/test_worktree_merge_dirty.py`, `apps/backend/merge/test_merge_policy.py`,
+and in `apps/web-server/tests`
+`test_control_plane_reads_the_pushed_work.py`,
+`test_no_worktree_head_as_branch.py` and
+`test_semantic_conflicts_read_the_pushed_work.py`. Ruff check and format.
+
+## Rollback
+
+Revert the one commit. No data or setting changes.
+
+## Deviations
+
+None yet.
+
+## Evidence
+
+## Review triage
