@@ -189,3 +189,8 @@ Trial run on a scratch copy, 2026-12-24.
 - `gen_autonomy_matrix.py --check`, ruff check and format: ok. mypy was not run.
 
 ## Review triage
+
+- agy-plan r1: 3 findings
+- agy-plan r1 F1 [blocker] high plan/2026-12-24-2457-org-context-all-providers.md:10-23,83-88,107-112,145-146: `apps/backend/providers/openai_compatible_agentic.py` (`OpenAICompatibleAgenticProvide => fixed (6c752c5de8)
+- agy-plan r1 F2 medium plan/2026-12-24-2457-org-context-all-providers.md:53-58: The design specifies keeping `_outbound_prompt_raw` as the caller's prompt in `BaseLLMProvider.__init_subc => fixed (6c752c5de8)
+- agy-plan r1 F3 low plan/2026-12-24-2457-org-context-all-providers.md:71-79,83-88: Small-context and CLI-limit edge cases to make explicit: (a) `build_org_context(..., max_bytes=16_000)` => fixed (6c752c5de8)
