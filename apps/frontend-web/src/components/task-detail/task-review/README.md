@@ -46,6 +46,10 @@ The component now intelligently hides the "Build Ready for Review" section and m
 
 This prevents users from attempting to merge when no actual coding work has been done yet. The `isCodingDoneAndHasLogs()` helper function determines this conditional behavior by checking both the coding phase completion status and the presence of log entries.
 
+**Abort merge:**
+
+The "Abort merge" button is shown when the merge preview reports `gitConflicts.mergeInProgress` (a merge is open in the project checkout) and no merge started from this view is running. It asks for confirmation first: abort also ends a merge open in the task's worktree, and discards the conflict resolutions, uncommitted "Stage only" changes and the work of a merge still running elsewhere.
+
 #### `MergePreviewSummary.tsx` (109 lines)
 Displays merge conflict preview information:
 - Conflict count and severity
