@@ -486,79 +486,112 @@ async def start_task(  # noqa: PLR0911 - refusals precede the writes they guard
     # as a marker on the spec and return early; the coder is never spawned.
     if str(_BACKEND_DIR) not in sys.path:
         sys.path.insert(0, str(_BACKEND_DIR))
+    route_to_tfactory = False
     try:
-        import json as _json
-
         from pfactory.metadata import load_pfactory_metadata
         from pfactory.routing import TFACTORY, routing_target
         from pfactory.taxonomy import classify_requirements
         from pfactory.tfactory_client import (
             build_handoff_payload,
             send_handoff,
+            write_handoff_record,
         )
 
         _req_file = spec_dir / "requirements.json"
         if _req_file.exists():
-            _req = _json.loads(_req_file.read_text())
+            _req = json.loads(_req_file.read_text())
             _classification = classify_requirements(_req)
-            if routing_target(_classification) == TFACTORY:
-                # Outbound transport (#337): POST the spec + pfactory:meta to
-                # TFactory. Graceful — when TFACTORY_BASE_URL is unset this is a
-                # no-op ("not_configured") and we still record the local marker.
-                _meta = load_pfactory_metadata(spec_dir, _req)
-                # RFC-0002 / #1750: the declared test profile comes only from the
-                # trusted verdict (signed record, or legacy files); hold sends {}.
-                _state, _contract = resolve_contract(spec_dir, await lookup(spec_dir))
-                _tf = _contract.get("tfactory") if isinstance(_contract, dict) else None
-                _tf = _tf if isinstance(_tf, dict) else {}
-                if _state == "hold":
-                    logger.warning(
-                        "[StartTask] %s trusted contract on hold; declared "
-                        "TFactory profile withheld",
-                        sanitize_log(task_id),
-                    )
-                _payload = build_handoff_payload(
-                    spec_id,
-                    _req,
-                    _classification,
-                    _meta,
-                    tfactory=_tf,
-                    spec_dir=spec_dir,  # #476: carry the mutation ledger as evidence
-                )
-                transport = await send_handoff(_payload)
-
-                marker = spec_dir / "TFACTORY_HANDOFF.md"
-                marker.write_text(
-                    "# Routed to TFactory\n\n"
-                    "This spec is test-generation work (`handoff:tfactory` / "
-                    "`type:testing`) and was routed to TFactory rather than the "
-                    "AIFactory coder.\n\n"
-                    f"- handoff: {_classification.handoff}\n"
-                    f"- types: {', '.join(_classification.types) or '(none)'}\n"
-                    f"- transport: sent={transport.get('sent')} "
-                    f"reason={transport.get('reason')}\n"
-                )
-                logger.info(
-                    f"[StartTask] {sanitize_log(task_id)} routed to TFactory "
-                    f"(coder not started); transport sent={sanitize_log(transport.get('sent'))} "
-                    f"reason={sanitize_log(transport.get('reason'))}"
-                )
-                return {
-                    "success": True,
-                    "task_id": task_id,
-                    "routed_to": "tfactory",
-                    "transport": transport,
-                    "message": (
-                        "Routed to TFactory for test generation; the AIFactory "
-                        "coder was not started."
-                    ),
-                }
-    except (json.JSONDecodeError, OSError, ImportError) as e:
+            route_to_tfactory = routing_target(_classification) == TFACTORY
+    except ImportError as e:
         logger.warning(
             "[StartTask] PFactory routing check failed for %s: %s",
             sanitize_log(task_id),
             sanitize_log(e),
         )
+    except (OSError, ValueError) as e:
+        # Unread labels may say TFactory: refuse rather than guess (#1081, #2470).
+        logger.warning(
+            "[StartTask] Cannot read requirements.json for %s: %s",
+            sanitize_log(task_id),
+            sanitize_log(e),
+        )
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=(
+                "requirements.json cannot be read, so it is unknown where this "
+                "task should run. Fix the file and start again."
+            ),
+        ) from None
+
+    # Outside the try: no error here may fall through to the coder (#2470).
+    if route_to_tfactory:
+        # Outbound transport (#337): POST the spec + pfactory:meta to
+        # TFactory. Graceful — when TFACTORY_BASE_URL is unset this is a
+        # no-op ("not_configured") and we still record the local marker.
+        _meta = load_pfactory_metadata(spec_dir, _req)
+        # RFC-0002 / #1750: the declared test profile comes only from the
+        # trusted verdict (signed record, or legacy files); hold sends {}.
+        _state, _contract = resolve_contract(spec_dir, await lookup(spec_dir))
+        _tf = _contract.get("tfactory") if isinstance(_contract, dict) else None
+        _tf = _tf if isinstance(_tf, dict) else {}
+        if _state == "hold":
+            logger.warning(
+                "[StartTask] %s trusted contract on hold; declared "
+                "TFactory profile withheld",
+                sanitize_log(task_id),
+            )
+        _payload = build_handoff_payload(
+            spec_id,
+            _req,
+            _classification,
+            _meta,
+            tfactory=_tf,
+            spec_dir=spec_dir,  # #476: carry the mutation ledger as evidence
+        )
+        transport = await send_handoff(_payload)
+
+        # The spec has been sent: a failed write must not fail the start.
+        try:
+            write_handoff_record(spec_dir, transport)
+        except OSError as e:
+            logger.warning(
+                "[StartTask] Failed to persist tfactory_handoff.json for %s: %s",
+                sanitize_log(task_id),
+                sanitize_log(e),
+            )
+        marker = spec_dir / "TFACTORY_HANDOFF.md"
+        try:
+            marker.write_text(
+                "# Routed to TFactory\n\n"
+                "This spec is test-generation work (`handoff:tfactory` / "
+                "`type:testing`) and was routed to TFactory rather than the "
+                "AIFactory coder.\n\n"
+                f"- handoff: {_classification.handoff}\n"
+                f"- types: {', '.join(_classification.types) or '(none)'}\n"
+                f"- transport: sent={transport.get('sent')} "
+                f"reason={transport.get('reason')}\n"
+            )
+        except OSError as e:
+            logger.warning(
+                "[StartTask] Failed to write TFACTORY_HANDOFF.md for %s: %s",
+                sanitize_log(task_id),
+                sanitize_log(e),
+            )
+        logger.info(
+            f"[StartTask] {sanitize_log(task_id)} routed to TFactory "
+            f"(coder not started); transport sent={sanitize_log(transport.get('sent'))} "
+            f"reason={sanitize_log(transport.get('reason'))}"
+        )
+        return {
+            "success": True,
+            "task_id": task_id,
+            "routed_to": "tfactory",
+            "transport": transport,
+            "message": (
+                "Routed to TFactory for test generation; the AIFactory "
+                "coder was not started."
+            ),
+        }
 
     # Fix 3: Check if a VALID implementation_plan.json exists - if not, run spec creation first
     # This handles the case where projects.py created the spec directory but spec_runner.py hasn't run yet
@@ -1956,6 +1989,7 @@ async def apply_task_correction(
     Confirm-first: ``confirm=false`` previews; ``confirm=true`` writes + runs.
     Part of the bidirectional AIFactory ↔ TFactory loop (#317).
     With APP_REQUIRE_CORRECTION_TRIAGE on, a request without ``triage`` is a 422.
+    A confirmed correction for a task that waits in the build queue is a 409.
     """
     *_, spec_dir = _resolve_task(task_id)
     if request.confirm:
@@ -1971,6 +2005,13 @@ async def apply_task_correction(
     # #2116: AIFACTORY_CORRECTION_BACKEND=kubejob runs it as a Job instead.
     use_job = False
     if request.confirm:
+        # #2472: the queued build would start next to the fixer in one worktree.
+        if await keeps_queued_place(task_id, "in_progress", get_agent_service()):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="The task waits in the build queue; nothing was changed. "
+                "Stop it, or send the correction after its build.",
+            )
         # An invalid flag or a failed dispatch raises BuildBackendUnavailableError,
         # which the app maps to 503; it never falls back to the in-pod fixer.
         use_job = correction_kubejob_enabled()

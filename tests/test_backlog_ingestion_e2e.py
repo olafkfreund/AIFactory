@@ -55,6 +55,9 @@ class _StubAgent:
     def __init__(self):
         self.started = []
 
+    async def is_queued_anywhere(self, task_id, strict=False):
+        return False
+
     async def start_task_execution(self, **kw):
         self.started.append(kw)
 
