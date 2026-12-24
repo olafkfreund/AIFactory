@@ -6,6 +6,7 @@
 
 ### Fixed
 
+- The image build stops when the rmux download, its checksum or its unpacking fails. Before, a wrong checksum printed an error and the archive was installed anyway (#2429).
 - A command-line merge with conflicts now takes over a submodule that only the task moved: the new commit is staged, the submodule's folder is not touched, and you are told to run `git submodule update`; if your submodule does not have that commit, the merge is not reported as a success and prints how to fetch it from the task worktree. A file that the task made a folder is now merged when the base neither changed nor renamed the file; if the new files cannot be written, the file stays. (#2419)
 - Sending a build to TFactory no longer overwrites commits pushed to its branch by someone else: the push now names the remote commit it expects (`--force-with-lease=<branch>:<sha>`), and `POST /api/tasks/{id}/handoff-tfactory` answers 409 when the branch is not where the task left it. This includes a task whose local branch was created again: delete the old branch on origin first. A failed push now stops the hand-over (502; `push_failed` on the automatic path), and a recorded build commit that origin holds is handed over without a push (#2421).
 - The image build tries the rmux and Antigravity downloads again after a temporary refusal (HTTP 429 or a temporary 5xx) instead of failing on the first one; a 404 still fails at once. (#2428)
