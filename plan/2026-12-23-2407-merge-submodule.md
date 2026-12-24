@@ -157,5 +157,9 @@ Revert the one commit. No data or setting changes.
 
 - agy-plan r1: 3 findings
 - agy-plan r1 F1 the five cases are not named and the -- before the path is missing => fixed (bc35770211)
-- agy-plan r1 F2 the pathspec flag and the mapped path are untested => fixed (tests/test_cli_merge_submodule.py)
+- agy-plan r1 F2 the pathspec flag and the mapped path are untested => rejected: the flag was dropped, and the mapped path stays untested, as the plan says
 - agy-plan r1 F3 a submodule change outside the conflict list can still be left out => rejected: a known limit in the plan
+- agy-diff r1: 3 findings
+- agy-diff r1 F1 git ls-tree expands wildcards, so a normal merge can be refused => rejected: measured on git 2.54, "*.txt" and "[a]*" match nothing; only a name starting with ":(" fails, and that ends as a reported conflict
+- agy-diff r1 F2 the plan's triage says untested cases were tested => fixed (plan/2026-12-23-2407-merge-submodule.md)
+- agy-diff r1 F3 a path that is not UTF-8 raises an error => rejected: it is caught and reported as a conflict, the safe side

@@ -9,8 +9,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).parent))
 
-from test_cli_merge_keeps_changes import (  # noqa: F401 - fixture
-    SPEC,
+from test_cli_merge_keeps_changes import (
     _commit,
     _git,
     _isolated_git,
@@ -20,6 +19,9 @@ from test_cli_merge_keeps_changes import (  # noqa: F401 - fixture
     _task,
     ws_merge,
 )
+
+# An autouse fixture: importing it is what applies it here.
+__all__ = ["_isolated_git"]
 
 
 def _set(root: Path, state: str) -> None:

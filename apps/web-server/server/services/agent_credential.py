@@ -472,6 +472,27 @@ class CredentialMixin:
             )
             return None
 
+        # #2401: a requested agent is never swapped for another model.
+        from phase_config import load_task_metadata  # noqa: PLC0415
+
+        from server.specpath import spec_dir_for  # noqa: PLC0415
+
+        metadata = load_task_metadata(spec_dir_for(project_path, spec_id))
+        agent = (metadata or {}).get("requestedAgent")
+        if agent:
+            reason = (
+                f"Model '{failed_model}' failed. Agent '{agent}' was requested, "
+                "so no fallback model is tried."
+            )
+            logger.warning("[AgentService] %s", sanitize_log(reason))
+            from ..websockets.events import broadcast_event  # noqa: PLC0415, TID252
+
+            await broadcast_event(
+                "task:log",
+                {"taskId": task_id, "type": "model_fallback", "message": reason},
+            )
+            return None
+
         # Build new command with sonnet model
         new_cmd = list(cmd)
         if "--model" in new_cmd:

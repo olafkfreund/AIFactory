@@ -139,6 +139,7 @@ class TaskMetadataConfig(TypedDict, total=False):
 
     isAutoProfile: bool
     phaseModels: PhaseModelConfig
+    requestedAgent: str  # #2401: from-issue's agent field
     phaseRoutes: dict[str, str]
     phaseThinking: PhaseThinkingConfig
     model: str

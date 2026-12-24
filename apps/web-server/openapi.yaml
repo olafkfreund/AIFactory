@@ -12579,6 +12579,18 @@ components:
           - type: 'null'
           title: Base Branch
           description: Base branch for the worktree
+        agent:
+          anyOf:
+          - type: string
+            enum:
+            - claude
+            - codex
+            - antigravity
+          - type: 'null'
+          title: Agent
+          description: 'Coding agent for this build''s planning, coding and QA-fix phases. Omitted: the
+            tier''s model, as before. codex and antigravity need AIFACTORY_RUNTIMES and a login, else
+            422 agent_unavailable.'
       type: object
       required:
       - project_id
