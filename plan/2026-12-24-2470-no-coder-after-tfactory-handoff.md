@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 2470
 tiers:
   1: "standard - error handling of one route, with a regression test for each path"
@@ -145,3 +145,6 @@ old code as any other record.
 ## Evidence
 
 ## Review triage
+
+- agy-plan r1: 1 finding
+- agy-plan r1 F1 low plan/2026-12-24-2470-no-coder-after-tfactory-handoff.md:94: "the three `never_starts_the_coder` tests" is not mapped to the four O2 error paths in Design (pre-send er => rejected: the test file covers each path by name; the plan names the file
