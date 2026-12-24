@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 2422
 intent: intent/2026-12-23-2422-delegation-waits-for-planning-job.md
 ---
