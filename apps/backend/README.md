@@ -55,6 +55,11 @@ python run.py --spec 001
 | `--list-worktrees` | List all worktrees |
 | `--help` | Show all options |
 
+`--merge` does not choose between a delete and a change. A file that one side
+(the task or the base branch) deleted and the other changed or moved is listed
+as a remaining conflict, the base branch keeps its version, and the merge is
+not reported as a success.
+
 ## Configuration
 
 Optional `.env` settings:
