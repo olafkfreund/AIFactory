@@ -175,14 +175,18 @@ the key.
 
 ## Evidence
 
-Trial run on a copy of the draft branch, 2026-12-24. No cluster.
-
-- New tests on the old code: 19 failed, 5 passed. With the fix: 24 passed.
-- With the fix but parking left to the shared park alone (the first trial): the
-  fresh and queued cases of `test_the_job_plan_does_not_set_the_status` failed.
-- The new file and 23 related test files: 467 passed.
-- Each guard removed alone made at least one of the 24 tests fail.
-- `ruff check` and `format --check`: clean on the changed files.
+- 1 red: `pytest tests/test_kubejob_planning_only.py` on dev without this change → 21 failed, 5 passed
+- 1: `pytest tests/test_kubejob_planning_only.py` → 26 passed
+- 2 red: the same file on the trial before the second plan review → 4 failed, 22 passed
+- 2: `pytest tests/` files that name the kubejob, delegation, task control or overlay code → 1291 passed, 1 skipped
+- 2: the same selection in `apps/web-server/tests` → 836 passed
+- 3: apps/web-server/server/routes/task_service.py
+- 4: docs/docs/concepts/delegation.md
+- O1: `pytest tests/test_kubejob_planning_only.py` → 26 passed
+- O2: `pytest tests/test_kubejob_planning_only.py -k test_a_planning_job_is_not_completed` → 2 passed
+- O3: `pytest tests/test_kubejob_planning_only.py -k test_the_done_row` → passed
+- O4: `pytest tests/test_kubejob_planning_only.py -k test_a_build_after` → passed
+- O5: `pytest tests/test_kubejob_planning_only.py -k "job_plan or moved_on"` → passed
 
 ## Review triage
 
