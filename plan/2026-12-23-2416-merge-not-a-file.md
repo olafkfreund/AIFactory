@@ -168,15 +168,19 @@ Revert the one commit. No data or setting changes.
 
 ## Deviations
 
-None yet.
+- Step 2: the check also refuses a link where the base renamed the file, even
+  if the base did not edit it: the route would write the link's target into the
+  renamed file. A path that is new since the merge base is looked up under its
+  own name, not through the renames, and "git could not list it" is checked for
+  such a path too. Found by the code review; three test cases added.
 
 ## Evidence
 
-- 1 red: `pytest tests/test_cli_merge_not_a_file.py tests/test_cli_merge_submodule.py` on the old code → 14 failed, 13 passed
-- 1: `pytest tests/test_cli_merge*.py tests/test_merge*.py tests/test_worktree_merge_dirty.py apps/backend/merge/test_merge_policy.py` → 446 passed
+- 1 red: `pytest tests/test_cli_merge_not_a_file.py tests/test_cli_merge_submodule.py` on the old code → 16 failed, 14 passed
+- 1: `pytest tests/test_cli_merge*.py tests/test_merge*.py tests/test_worktree_merge_dirty.py apps/backend/merge/test_merge_policy.py` → 449 passed
 - 1: `pytest` on the three web-server merge files → 13 passed
-- 2 red: `pytest tests/test_cli_merge_not_a_file.py -k both_sides` with step 1 only → 4 failed, 4 passed
-- 2: `pytest tests/test_cli_merge_not_a_file.py` → 19 passed
+- 2 red: `pytest tests/test_cli_merge_not_a_file.py -k both_sides` with step 1 only → 4 failed, 4 passed; `-k "renamed or unrelated"` before the review fix → 3 failed
+- 2: `pytest tests/test_cli_merge_not_a_file.py` → 22 passed
 - 2: `cq_ratchet.py` with ruff and with mypy → no regression
 - O1: `pytest tests/test_cli_merge_not_a_file.py` → passed, red on the old code
 - O2: `pytest tests/test_cli_merge_not_a_file.py -k submodule` → passed

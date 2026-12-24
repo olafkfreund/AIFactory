@@ -215,3 +215,50 @@ def test_a_link_changed_on_both_sides_is_left_for_the_user(
     assert reason in capsys.readouterr().out
     assert _git(repo, "ls-files", "-s", "--", "l") == kept
     assert (repo / "l").is_symlink() is (linker == "base")
+
+
+@pytest.mark.parametrize("target", ["d", "app.txt"], ids=["to-directory", "to-file"])
+def test_a_link_in_place_of_a_file_the_base_renamed_is_left_for_the_user(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    target: str,
+) -> None:
+    text = "one\ntwo\nthree\n"
+    repo = _repo(tmp_path, **{"d/x.txt": "x\n", "l": text})
+    build = _task(repo, **{"app.txt": "task\n"})
+    (build / "l").unlink()
+    (build / "l").symlink_to(target)
+    _git(build, "commit", "-qam", "link")
+    _git(repo, "mv", "l", "l2")
+    _git(repo, "commit", "-qm", "rename")
+    _commit(repo, "base", **{"app.txt": "base\n"})
+    _stub_ai(monkeypatch)
+
+    assert _merge(repo, "existing") is False
+
+    assert "l: a symbolic link changed on both sides" in capsys.readouterr().out
+    assert (repo / "l2").read_text() == text
+    assert not (repo / "l").exists()
+
+
+def test_a_new_link_is_not_mapped_through_an_unrelated_rename(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    repo = _repo(tmp_path)
+    build = _task(repo, **{"app.txt": "task\n"})
+    (build / "l").symlink_to("app.txt")
+    _git(build, "add", "--", "l")
+    _git(build, "commit", "-qm", "link")
+    _commit(repo, "base", **{"app.txt": "base\n", "l": "one\ntwo\nthree\n"})
+    _git(repo, "mv", "l", "l2")
+    _git(repo, "commit", "-qm", "rename")
+    _stub_ai(monkeypatch)
+
+    _merge(repo, "existing")
+
+    assert "symbolic link changed on both sides" not in capsys.readouterr().out
+    assert (repo / "l").is_symlink()
+    assert (repo / "l2").read_text() == "one\ntwo\nthree\n"

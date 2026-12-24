@@ -1020,14 +1020,20 @@ def _resolve_git_conflicts_with_ai(
         if not merge_base or file_path in skipped:
             continue
         before = file_at(merge_base, file_path)
-        target = _apply_path_mapping(file_path, path_mappings)
+        # A path new since the merge base has no earlier name to map.
+        target = _apply_path_mapping(file_path, path_mappings) if before else file_path
         ours = file_at(base_branch, target)
         theirs = file_at(spec_branch, file_path)
-        if before and "?" in (before, ours, theirs):
+        link = "120000" in (ours[:6], theirs[:6])
+        if "?" in (before, ours, theirs):
             reason = "git could not list it, so it was not applied"
-        elif ours and theirs and before not in (ours, theirs) and ours != theirs:
-            if "120000" not in (ours[:6], theirs[:6]):
-                continue
+        elif (
+            link
+            and ours
+            and theirs
+            and ours != theirs
+            and (before not in (ours, theirs) or target != file_path)
+        ):
             # Merged as text, a link would become a file that holds its target.
             reason = "a symbolic link changed on both sides, not merged"
         elif not before:
