@@ -1,0 +1,79 @@
+---
+status: draft
+issue: 2464
+tiers:
+  1: "light — two conditions in one file, with tests in an existing test file"
+reviewers:
+  - agy (diff)
+files:
+  - plan/2026-12-24-2464-pack-once-per-session.md
+  - apps/backend/providers/__init__.py
+  - tests/test_org_context_providers.py
+  - CHANGELOG.md
+dependencies: []
+---
+
+# Plan: the org context pack once for each Codex session (#2464)
+
+Decided by the manager on the owner's pre-approval of 2026-12-23.
+
+## Why
+
+`BaseLLMProvider` puts the org context pack in front of every `query()` (#2457).
+The Codex provider keeps one session open, so a second message carries the pack
+again. And a pack with a NUL byte cannot be a command-line argument, so Copilot
+and OpenCode would not start.
+
+## Proposed outcome
+
+- **O1.** A Codex session gets the pack with its first prompt only.
+- **O2.** A pack with a NUL byte is left out of a command-line prompt, with a
+  warning.
+
+## Design
+
+O1: `_with_org_context` returns the prompt unchanged while `_thread_id` is set.
+Codex sets it with the first answer and clears it when the session ends. If the
+first answer fails, no thread is set and the next prompt carries the pack again,
+which is right. O2: the check that leaves out a pack that is too long also
+leaves out one with a NUL byte. Rejected: removing NUL bytes from the pack; that
+would change the shared builder.
+
+Risk: a very long Codex session can drop its first message; the pack goes with it.
+
+## Done when
+
+| Outcome | Proven by | When |
+|---|---|---|
+| O1 once for each session | `test_codex_gets_the_pack_once_per_session` | pre-merge |
+| O2 NUL byte left out | `test_pack_with_a_nul_byte_is_left_out` | pre-merge |
+
+## Steps
+
+1. `apps/backend/providers/__init__.py`: both conditions, and `_thread_id = None`
+   on the base class; `tests/test_org_context_providers.py`: the two tests;
+   `CHANGELOG.md`: one line.
+   → verify by `pytest tests/test_org_context_providers.py`
+   Deps: none
+   Traps: at most six returns in a function; the check runs after the scrub.
+   Skills: none
+
+## Post-merge
+
+1. Nothing. The setting is off by default.
+
+## Tests
+
+`pytest tests/test_org_context_providers.py` and the provider tests.
+
+## Rollback
+
+Revert the commit.
+
+## Deviations
+
+None yet.
+
+## Evidence
+
+## Review triage
