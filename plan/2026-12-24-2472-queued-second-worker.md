@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 2472
 spec: spec/2026-12-24-2472-queued-second-worker.md
 tiers:
@@ -118,3 +118,6 @@ Revert the commit. No data or schema changes.
 ## Evidence
 
 ## Review triage
+
+- agy-plan r1: 1 finding
+- agy-plan r1 F1 low [apps/web-server/tests/test_correction_job_backend.py]: `test_route_dispatch_failure_propagates_without_fallback` calls `execution.apply_task_correction(..., confirm= => rejected: the tried change already stubs that call
