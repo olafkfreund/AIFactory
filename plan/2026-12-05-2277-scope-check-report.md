@@ -200,6 +200,11 @@ Review output approves nothing.
 
 - Step 7: `docs/docs/environment-reference.md` lost its row in the same commit as step 6.
 
+- Step 6: the generated autonomy matrix names a line number in `pr_endgame.py`, which moved.
+  Regenerated with `scripts/gen_autonomy_matrix.py`; nothing else in it changed. More files:
+  - docs/docs/compliance/autonomy-matrix.md
+  - docs/static/compliance/autonomy-matrix.json
+
 ## Evidence
 
 - 6 red: the three changed test files on the branch before step 6 → 40 failed, 141 passed
