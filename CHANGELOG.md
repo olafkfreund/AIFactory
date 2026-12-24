@@ -12,6 +12,7 @@
 
 ### Fixed
 
+- A merge that is open only in a task's worktree now shows the "Abort merge" button. The merge preview reports it as `gitConflicts.worktreeMergeInProgress`. Abort now answers `409` and changes nothing while the task runs, or when a rebase, cherry-pick or revert is open. The button is hidden in those last cases. An abort that fails in one checkout is now reported as a failure, also when the other checkout was aborted (#2449).
 - The org context pack is sent once for each Codex session, not with every message. For models that take the prompt on the command line, a pack with a NUL byte is left out with a warning; it would stop the process from starting (#2464).
 - `AIFACTORY_ORG_CONTEXT` reaches the build, spec, correction and PR review Jobs. Before, only sessions in the web pod got the org context pack (#2462).
 - With `AIFACTORY_ORG_CONTEXT` on, every provider now gets the org context pack. Before, only Claude sessions did. Other providers get it in front of the prompt, still marked as reference material; Ollama and OpenAI-compatible endpoints get a smaller pack, and Copilot and OpenCode get none when the prompt would no longer fit on the command line. With the setting off nothing changes (#2457).

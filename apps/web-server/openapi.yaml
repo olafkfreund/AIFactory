@@ -4931,7 +4931,9 @@ paths:
 
         unmerged/conflicted state. It runs `git merge --abort` in both the
 
-        worktree and the main project to ensure a clean state.'
+        worktree and the main project to ensure a clean state. It refuses (409)
+
+        while the task runs, or when a rebase, cherry-pick or revert is open.'
       operationId: abort_worktree_merge_api_tasks__task_id__worktree_abort_merge_post
       parameters:
       - name: task_id

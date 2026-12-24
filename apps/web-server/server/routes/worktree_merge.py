@@ -336,6 +336,10 @@ async def get_worktree_merge_preview(  # noqa: PLR0911 - #1832 pins guard
     # This is different from the merge-tree dry run above - this means a real merge
     # is in progress with unresolved conflict markers in files
     merge_in_progress = _git_path(project_path, "MERGE_HEAD").exists()
+    # Kept apart: only the project checkout's merge can be resolved (#2449).
+    merge, other = _git_state(worktree_path)
+    worktree_merge_in_progress = merge and other is None
+    abort_merge_blocked = _abort_refusal(project_path, worktree_path) is not None
 
     # Get commit counts
     try:
@@ -513,6 +517,8 @@ async def get_worktree_merge_preview(  # noqa: PLR0911 - #1832 pins guard
             "baseBranch": base_branch,
             "specBranch": worktree_branch,
             "mergeInProgress": merge_in_progress,
+            "worktreeMergeInProgress": worktree_merge_in_progress,
+            "abortMergeBlocked": abort_merge_blocked,
         },
         "uncommittedChanges": {
             "hasChanges": len(uncommitted_files) > 0,
@@ -1811,6 +1817,44 @@ def _clean_conflict_markers(content: str) -> str:
     return cleaned
 
 
+_OTHER_OPERATIONS = {
+    "rebase-merge": "rebase",
+    "rebase-apply": "rebase",
+    "CHERRY_PICK_HEAD": "cherry-pick",
+    "REVERT_HEAD": "revert",
+}
+
+
+def _git_state(repo: Path) -> tuple[bool, str | None]:
+    """Is a merge open in *repo*, and which other git operation is?"""
+    # A missing or leftover folder has no .git; git there answers for the project.
+    if not (repo / ".git").exists():
+        return False, None
+    try:
+        merge = _git_path(repo, "MERGE_HEAD").exists()
+        found = (n for s, n in _OTHER_OPERATIONS.items() if _git_path(repo, s).exists())
+        return merge, next(found, None)
+    except subprocess.CalledProcessError:  # a broken .git pointer
+        return False, None
+
+
+def _abort_refusal(project: Path, worktree: Path) -> str | None:
+    """Why abort-merge must not run: something else than a plain merge is open."""
+    places = [
+        (*_git_state(project), "project checkout"),
+        (*_git_state(worktree), "task worktree"),
+    ]
+    no_merge = not any(merge for merge, _, _ in places)
+    for merge, other, where in places:
+        # Elsewhere it only blocks when there is no merge to abort at all.
+        if other and (merge or no_merge):
+            return (
+                f"a {other} is open in the {where}; "
+                "this aborts only a merge. Finish it by hand."
+            )
+    return None
+
+
 @router.post("/{task_id}/worktree/abort-merge")
 @honest_status
 async def abort_worktree_merge(
@@ -1821,7 +1865,8 @@ async def abort_worktree_merge(
 
     This resets the git state when a merge has left the repository in an
     unmerged/conflicted state. It runs `git merge --abort` in both the
-    worktree and the main project to ensure a clean state.
+    worktree and the main project to ensure a clean state. It refuses (409)
+    while the task runs, or when a rebase, cherry-pick or revert is open.
     """
 
     logger = logging.getLogger(__name__)
@@ -1868,6 +1913,14 @@ async def abort_worktree_merge(
         return {"success": False, "error": f"Task {task_id} not found"}
 
     worktree_path = project_path / ".aifactory" / "worktrees" / "tasks" / spec_id
+
+    # A build may own the open merge (#2449).
+    from server.services.agent_service import get_agent_service  # noqa: PLC0415
+
+    if await get_agent_service().is_running_anywhere(task_id):
+        return {"success": False, "error": "Task is running; stop it first"}
+    if refusal := _abort_refusal(project_path, worktree_path):
+        return {"success": False, "error": refusal}
 
     aborted_locations = []
     errors = []
@@ -1933,6 +1986,13 @@ async def abort_worktree_merge(
                 f"Main project: {client_error(logger, 'could not abort the merge', e)}"
             )
 
+    if errors:
+        # One checkout can fail after the other was aborted (#2449): say both.
+        failed = "; ".join(errors)
+        if aborted_locations:
+            failed += f" (merge aborted in: {', '.join(aborted_locations)})"
+        data = {"abortedIn": aborted_locations}
+        return {"success": False, "error": failed, "data": data}
     if aborted_locations:
         return {
             "success": True,
@@ -1941,8 +2001,6 @@ async def abort_worktree_merge(
                 "message": f"Merge aborted in: {', '.join(aborted_locations)}",
             },
         }
-    elif errors:
-        return {"success": False, "error": "; ".join(errors)}
     else:
         return {
             "success": True,
