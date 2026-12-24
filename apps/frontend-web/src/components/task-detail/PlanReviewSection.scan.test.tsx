@@ -117,6 +117,7 @@ describe('a content scan hold on the task page', () => {
 
     expect(await screen.findByRole('button', { name: 'Retry' })).toBeInTheDocument();
     expect(posts()).toHaveLength(0);
+    expect(approve()).toBeDisabled();
   });
 
   it('posts nothing when the task changes during the read before the press', async () => {

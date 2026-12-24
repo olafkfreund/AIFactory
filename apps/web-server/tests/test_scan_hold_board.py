@@ -172,7 +172,11 @@ PENDING = {"phases": [{"subtasks": [{"id": "1", "status": "pending"}]}]}
 
 
 async def _exit(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, stopped: bool = False
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    stopped: bool = False,
+    refusal: Exception | None = None,
 ) -> tuple[AgentService, dict[str, AsyncMock]]:
     """Run the monitor over a clean exit; what it restarted, announced and freed."""
     process = MagicMock(returncode=0, pid=1)
@@ -192,9 +196,13 @@ async def _exit(
             "_free_durable_slot_on_exit",
         )
     }
+    spies["start_task_execution"].side_effect = refusal
     for name, spy in spies.items():
         monkeypatch.setattr(service, name, spy)
-    await service._monitor_process(f"p:{SPEC}", process, tmp_path / "repo", SPEC)
+    # With a command and an environment, as in production, or it never auto-continues.
+    await service._monitor_process(
+        f"p:{SPEC}", process, tmp_path / "repo", SPEC, ["run.py"], {"A": "1"}
+    )
     return service, spies
 
 
@@ -295,10 +303,11 @@ async def test_a_held_build_with_an_unreadable_control_is_not_completed(
 
     caplog.set_level("INFO")
 
-    _service, spies = await _exit(tmp_path, monkeypatch)
+    refusal = task_control.ControlUnreadableError("unreadable")  # as the real start
+    _, spies = await _exit(tmp_path, monkeypatch, refusal=refusal)
 
     assert "status=failed" not in caplog.text  # the monitor did not crash on it
     assert control.read_text() == "not json"
-    spies["start_task_execution"].assert_not_awaited()
+    spies["start_task_execution"].assert_awaited_once()
     spies["_emit_progress"].assert_not_awaited()
     spies["_safe_emit_task_status"].assert_not_awaited()

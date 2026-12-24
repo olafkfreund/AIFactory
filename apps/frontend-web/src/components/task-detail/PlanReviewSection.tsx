@@ -102,7 +102,7 @@ function PlanReviewCard({
   // The server takes an approval only in these states; elsewhere Recover comes first.
   const reason: string | undefined = task.reviewReason;
   const inReview = !reason || reason === 'plan_review' || reason === 'injection_scan';
-  const canApprove = scanHold !== 'unknown' && inReview && (hold ? hold.digest !== null : reason !== 'injection_scan');
+  const canApprove = scanHold !== 'unknown' && !readFailed && inReview && (hold ? hold.digest !== null : reason !== 'injection_scan');
 
   const handleViewPlanHtml = async () => {
     try {
