@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 2479
 spec: spec/2026-12-23-2479-tfactory-answers.md
 tiers:
