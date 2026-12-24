@@ -144,6 +144,16 @@ old code as any other record.
 
 ## Evidence
 
+- 1 red: `pytest --asyncio-mode=auto tests/test_start_task_tfactory_route.py` in apps/web-server with the code of dev → 8 failed, 3 passed
+- 1: a0b97eb1
+- 1: `pytest` over the files that use start_task or TFactory → 1211 passed, 1 skipped in apps/web-server/tests; 672 passed in tests/
+- 2: CHANGELOG.md
+- 2: guides/PFACTORY_TAG_TAXONOMY.md
+- O1: `pytest tests/test_start_task_tfactory_route.py` → 11 passed
+- O2: `pytest tests/test_start_task_tfactory_route.py` → 11 passed
+- O3: `pytest tests/test_start_task_tfactory_route.py` → 11 passed
+- O4: `pytest tests/test_start_task_tfactory_route.py` → 11 passed
+
 ## Review triage
 
 - agy-plan r1: 1 finding
