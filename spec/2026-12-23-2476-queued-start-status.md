@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 2476
 intent: intent/2026-12-23-2476-queued-start-status.md
 ---
