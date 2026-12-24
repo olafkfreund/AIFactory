@@ -190,3 +190,4 @@ None yet.
 - agy-plan r1 F2 medium plan/2026-12-23-2434-stop-queued-task.md:94-103: A queued task can still start after `delete_task` (204) or `archive_tasks` (200) answers success. Both routes call => fixed (20534396ea)
 - agy-plan r1 F3 low plan/2026-12-23-2434-stop-queued-task.md:98-103: When `remove_queued` raises on a store outage in `archive_tasks`, appending to `errors` and falling through to `apps/ => fixed (20534396ea)
 - agy-plan r1 F4 low plan/2026-12-23-2434-stop-queued-task.md:56-75: Importing `safe_spec_component` in `agent_queue.py` to call `spec_dir_for(path, safe_spec_component(spec))` is redunda => fixed (20534396ea)
+- agy-plan r2: 0 findings
