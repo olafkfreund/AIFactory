@@ -1,5 +1,5 @@
 ---
-status: approved
+status: draft
 issue: 2277
 intent: intent/2026-12-05-2277-scope-check-report.md
 ---
@@ -8,13 +8,19 @@ intent: intent/2026-12-05-2277-scope-check-report.md
 
 ## Design
 
+Decided by the manager on the owner's pre-approval of 2026-12-23: the check reports only (no `block`
+policy), vendored folders are read from the measured commit, and every reading error is recorded as
+"could not be measured". The review findings behind this are in the issue comment of 2026-12-05.
+
 Three parts: a pure checker, a thin git-and-record wrapper, and a few lines at the two places that
 open a pull request.
 
 ### 1. Pure checker: `apps/backend/artifact_scope.py` (new)
 
 A port of Factory's `scripts/artifact_scope.py` (Factory#3950). Standard library only, no I/O
-except the `.hub-sha` lookup Factory already does under `head`.
+except the `.hub-sha` lookup Factory does under `head`.
+`dependency_paths` and `findings_for_scope` take an optional `pinned` set of folders. When it is
+given, the checkout is not read. This is the one change to Factory's rules code.
 
 - Factory's module imports five names from its approval checker, which AIFactory does not have.
   They are inlined, with the private helpers they need: `STAGES`, `Finding`, `split_frontmatter`
@@ -36,16 +42,18 @@ except the `.hub-sha` lookup Factory already does under `head`.
     dependencies and errors. `files` is `None` (not checked) only when there are no subtask
     entries and the plan text declares no `files:`. Entries are not normalised (`./a.py` is a
     `bad-scope-entry`): report mode is there to count exactly this.
-  - `scope_policy(env=None) -> str`, modelled on `drift_policy()` in
-    `apps/backend/trusted_plan.py:645`: reads `AIFACTORY_SCOPE_POLICY`, strips and lower-cases it,
-    returns it if it is `report` or `block`, otherwise `report`. There is no `off` value.
+  - A plan with no top-level `files:` but with a `## Deviations` file list declares no scope
+    ("scope not declared"), whatever the subtasks list. Factory drops such a list (`parse_scope`
+    returns `files = None`), so checking the subtask files alone would report the very paths the
+    deviation names. This is a limit. Hub follow-up: `scripts/artifact_scope.py` should report a
+    deviation list under a plan without `files:`.
 
 ### 2. Wrapper: `apps/web-server/server/services/scope_check.py` (new)
 
 One measuring function, called at the two places that are about to open a pull request, each of
 which already knows the commit it will publish:
 
-`check(spec_dir, spec_id, base, worktree, head, *, plan_path, approved_head, runner) -> dict`
+`check(spec_dir, spec_id, base, worktree, head, *, read_provenance, runner) -> dict`
 
 `head` is the commit `create_pr` will push: the `expected_head` SHA both callers resolve with
 `resolve_task_head` (which already picks between a stale `origin/<branch>` and a local branch that
@@ -57,41 +65,35 @@ would not describe the published commit.
 It never raises. It returns, and writes to `task_metadata.json` under the key `scopeCheck`:
 
 ```json
-{"policy": "report", "head": "<sha or ref>", "declared": true, "measured": true,
- "dependencies_checked": false, "plan_ref": "none", "blocked": false,
- "findings": [{"rule": "out-of-plan", "path": "src/other.py"}]}
+{"head": "<sha or null>", "declared": true, "measured": true, "dependencies_checked": false,
+ "plan_ref": "none", "reason": "", "findings": [{"rule": "out-of-plan", "path": "src/other.py"}]}
 ```
 
-Steps:
+`reason` is empty when measured, `scope not declared`, or `could not be measured: <cause>`. The
+cause is a fixed phrase or an exception type name, never a path or a message.
 
-1. Read `spec_dir/implementation_plan.json` (missing or invalid: treated as `{}`).
-2. Read the plan text when `plan_path` is given: `git show <ref>:<plan_path>`, where `<ref>` is
-   `approved_head` when it is a 40-hex string (`plan_ref: "approved"`), otherwise `head`
-   (`plan_ref: "head"`). A failed or unparseable read means no plan text (`plan_ref: "none"`).
-3. `scope = declared_scope(plan, plan_text)`. When `scope.files is None`: `declared: false`, no
-   diff is run.
-4. Changed paths: `git diff --no-ext-diff --no-textconv --name-status -M -z origin/<base>...<head>`
-   through `changed_paths`. When the dependency rule applies, each changed path under
-   `.github/workflows/` or `.github/actions/` gets one more
-   `git diff --no-ext-diff --no-textconv origin/<base>...<head> -- <path>` for the `diffs` mapping
-   `dependency_paths` requires. Any failed git call, timeout or decoding error:
-   `measured: false`.
-5. `findings_for_scope(scope, changed, diffs, worktree, slug,
-   check_dependencies=plan_text is not None)`. `slug` is the stem of `plan_path`, or `spec_id`.
-6. `blocked` is computed last, after any error has been caught: true when the policy is `block`
-   and either a scope is declared and there is a finding or the diff was not measured, or the
-   check itself raised at any step (fail closed, as the path-risk floor does).
-7. The result is written with the existing atomic writer (`core.file_utils.write_json_atomic`)
-   and only when `task_metadata.json` already holds an object.
-8. One log line with the spec id (through `sanitize_log`), the policy and the counts per rule. No
-   path goes to the log: a caught error is logged by its type name only, without a traceback,
-   because a timeout message carries the command line.
+Steps, all inside one error boundary:
+
+1. `read_provenance()` returns the plan path and the approved head from `requirements.json`.
+2. Read `implementation_plan.json`. Missing means `{}`. Unreadable or invalid is an error.
+3. When there is a plan path and a commit (the 40-hex approved head, else `head`):
+   `git show <ref>:<plan_path>`. A failed read or missing frontmatter is an error. There is no
+   fallback to the subtask lists.
+4. `scope = declared_scope(plan, plan_text)`. No scope: stop, no diff.
+5. Changed paths: `git diff --name-status -M -z origin/<base>...<head>`. When the dependency rule
+   applies, `git ls-tree -r -z --name-only --full-tree <head>` gives the folders that hold
+   `.hub-sha`, and each changed workflow or action file gets one more diff.
+6. `findings_for_scope(..., pinned=<those folders>)`.
+7. Write the record with `write_json_atomic`, only when `task_metadata.json` holds an object.
+8. One log line: spec id, declared, measured, reason, counts per rule. No path, no traceback.
 
 `plan_path` and `approved_head` come from `requirements.json` → `provenance`. `plan_path` is the
 `plan` entry of `source_artifacts`, validated by the existing `_ARTIFACT_PATH` rule;
 `_artifact_lines` in `pr_endgame.py` is split so the validated paths are available as a mapping.
 A small `run_scope_check(spec_dir, spec_id, base, worktree, head, runner)` in `pr_endgame.py`
-reads the provenance and calls `scope_check.check`, so both callers pass the same inputs.
+calls `scope_check.check`, so both callers pass the same inputs. It returns `None` and does
+nothing for a paused task (#2385). It never raises. With the default runner each git call gets a
+10 s limit instead of 120 s.
 
 ### 3. Call sites
 
@@ -99,31 +101,26 @@ Measurement happens only where a PR is about to be created or observed, never in
 `gather_pr_context`: that function also runs for dry-run sweeps and for tasks whose PR is already
 open, and a second measurement would overwrite the record behind a published PR.
 
-- `run_pr_endgame` (`pr_endgame.py:2346`): calls `run_scope_check` with `expected_head` once,
-  before the adopted-PR branch. For an adopted PR
-  the result is only recorded. Otherwise, just before `create_pr`: when `blocked`, log and return
-  `{"ok": False, "reason": "out_of_scope", "findings": <count>}`; else append `scope_note` to the
-  body.
+- `run_pr_endgame`: calls `run_scope_check` with `expected_head` once, before the adopted-PR
+  branch. Just before `create_pr` it appends `scope_note` to the body.
 - `merger.py` (sweep): after the head is resolved and after the `dry_run` return, calls
-  `pe.run_scope_check` with `head_sha`; `raise _SkipTask("out_of_scope")` when `blocked`, else
-  appends `scope_note` to its own body. The merger returns `already_open` before this point when
-  the endgame has opened the PR, so one PR gets one measurement.
-- `scope_note(result) -> str` in `scope_check.py`: empty when there are no findings; otherwise a
-  `**Scope check (<policy>)**` section listing at most 50 findings as `` - <rule>: `<path>` ``,
-  with backticks and control characters removed from the path and a `… and N more` line.
+  `pe.run_scope_check` with `head_sha` and appends `scope_note` to its own body. The merger returns
+  `already_open` before this point when the endgame has opened the PR.
+- `scope_note(result) -> str`: one line "Could not be measured: <cause>. Not blocking." for an
+  unmeasured result; else empty when there are no findings; else a `**Scope check (report)**`
+  section with at most 50 findings, backticks and control characters removed from each path.
 - `gather_pr_context` and `completion_orchestration.py` are not changed.
-- `docs/docs/environment-reference.md`: one row for `AIFACTORY_SCOPE_POLICY`.
+- `CHANGELOG.md`: one entry under `## [Unreleased]`. No new setting.
 
 ### Decisions carried from the intent
 
 1. The check runs once, before the PR, over the whole diff against the base. Not per subtask.
-2. `block` only withholds the PR and records `blocked: true`. It does not mark the task failed and
-   does not hand back to the planner. Handing back is an owner decision and a follow-up.
+2. Report only. No PR is withheld and no task fails. Blocking is a later decision.
 3. Declared scope is the subtask union plus the plan's `files:` and deviation `files:`.
 4. Without a readable `plan/<slug>.md` the dependency rule is not applied, and that is recorded.
 5. The plan is read at the approved commit when the task has one, else at the build's head, and
    the choice is recorded in `plan_ref`.
-6. The default stays `report`.
+6. There is no policy setting.
 
 ## Alternatives rejected
 
@@ -144,46 +141,40 @@ open, and a second measurement would overwrite the record behind a published PR.
   wave. A separate module keeps the shared diff to a few lines.
 - Record in `requirements.json` provenance: that block is copied from a signed contract.
   `task_metadata.json` is where the path-risk floor already records its advisory result.
-- An `off` policy value: the default already fails nothing, so there is nothing to switch off.
+- Keeping an opt-in `block` value: nobody may use it before the numbers are read.
 - Normalise subtask paths (`./`, trailing `/`): it would hide the planner's real output from the
   measurement.
-- Fail the task in `block` mode: needs a new task state and a decision the owner has not made.
+- Fail the task on a finding: needs a new task state and a decision the owner has not made.
 
 ## Risks
 
 - False positives from the planner's lists (directories, `./` prefixes, files the build generates,
-  build bookkeeping committed to the branch). Expected, and the reason the default is `report`.
+  build bookkeeping committed to the branch). Expected, and the reason the check only reports.
   The PR body section is the visible cost: a noisy list on every auto-PR until scope quality
   improves.
 - A plan read from the build's own head (`plan_ref: "head"`) can be widened by the build. It is
-  recorded, not prevented. It must be settled before `block` is the default.
+  recorded, not prevented. It must be settled before any blocking.
 - Deviation sections widen scope and are not covered by any digest in AIFactory.
-- When no head SHA was resolved the check is not measured, so under `block` such a PR is
-  withheld. Both callers resolve a SHA in the normal case.
+- When no head SHA was resolved the check is not measured.
 - The endgame and a merger sweep can run for the same task at the same moment and both measure.
   There is no lock. Each record names the head it measured, and two measurements of one head are
   equal, so the last write is still a true record.
-- An adopted PR is recorded but never blocked: AIFactory did not open it and cannot withhold it.
-- `.hub-sha` lookups read the working tree of the task worktree, not the measured commit. On the kubejob path a
-  vendored directory added by the build itself is not seen as vendored.
-- Extra git calls once per PR opened: one `diff`, at most one `show`, and one `diff` per changed
-  workflow file.
-- `block` mode has unit tests only. Nobody should set it before the report data is read.
+- For an adopted PR the measured commit is the local checked head, which the build handoff pushed.
+  The check does not ask the host for the PR head.
+- A task paused after the check has started is still recorded.
+- Extra git calls once per PR opened: one `diff`, at most one `show` and one `ls-tree`, and one
+  `diff` per changed workflow file. The 10 s limit is per call, not for the whole check.
 - The formatter here uses line length 88 and Factory uses 100, so the port is not byte-identical
   and later Factory fixes must be ported by hand.
 
 ## Verification
 
-- `apps/backend/.venv/bin/pytest tests/test_artifact_scope.py -q`: Factory's cases pass (all but
-  the one digest test, which tests the approval checker), plus the scope-union mapping and the
-  policy resolver (unset, typo, `block`, mixed case).
-- `apps/backend/.venv/bin/pytest apps/web-server/tests/test_scope_check.py -q`: report mode returns
-  findings, records `scopeCheck` and does not block; `block` sets `blocked`; an undeclared scope
-  runs no diff; a failed diff or a raising runner is `measured: false` and blocks only under
-  `block`; the diff is taken against the head it was given; the PR-body note escapes paths and
-  caps the list; `run_pr_endgame` still calls `create_pr` in report mode with findings, returns
-  `out_of_scope` with the count without calling it when blocked, and lets an adopted PR through;
-  the merger skips when blocked, adds the note in report mode, and writes nothing on a dry run.
+- `tests/test_artifact_scope.py`: Factory's cases (all but the digest test), the scope union, the
+  given `pinned` folders, and the Deviations-without-`files:` rule.
+- `apps/web-server/tests/test_scope_check.py`: findings are recorded; each reading error is "could
+  not be measured" and escapes nothing; vendored folders come from the commit (a real git
+  repository in a temporary folder); a paused task is not measured; the git limit; the PR body.
+- `apps/web-server/tests/test_merger.py`: the note in the body, nothing on a dry run.
 - The existing PR-endgame and merger tests still pass:
   `apps/backend/.venv/bin/pytest apps/web-server/tests/test_pr_endgame.py
   apps/web-server/tests/test_pr_endgame_path_risk_floor.py apps/web-server/tests/test_merger.py -q`.
