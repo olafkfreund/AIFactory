@@ -173,14 +173,19 @@ Revert the one commit. No data or setting changes.
   renamed file. A path that is new since the merge base is looked up under its
   own name, not through the renames, and "git could not list it" is checked for
   such a path too. Found by the code review; three test cases added.
+- Step 2: one lookup, `mapped()`, now gives the base's name of a path in all six
+  places of `_resolve_git_conflicts_with_ai`, and never renames a file the task
+  added. Before, a new file of the task could be merged into an unrelated file
+  that the base had renamed from the same name, and overwrite it. Found by the
+  second code review; reproduced; two test cases added.
 
 ## Evidence
 
 - 1 red: `pytest tests/test_cli_merge_not_a_file.py tests/test_cli_merge_submodule.py` on the old code → 16 failed, 14 passed
-- 1: `pytest tests/test_cli_merge*.py tests/test_merge*.py tests/test_worktree_merge_dirty.py apps/backend/merge/test_merge_policy.py` → 449 passed
+- 1: `pytest tests/test_cli_merge*.py tests/test_merge*.py tests/test_worktree_merge_dirty.py apps/backend/merge/test_merge_policy.py` → 451 passed
 - 1: `pytest` on the three web-server merge files → 13 passed
 - 2 red: `pytest tests/test_cli_merge_not_a_file.py -k both_sides` with step 1 only → 4 failed, 4 passed; `-k "renamed or unrelated"` before the review fix → 3 failed
-- 2: `pytest tests/test_cli_merge_not_a_file.py` → 22 passed
+- 2: `pytest tests/test_cli_merge_not_a_file.py` → 24 passed
 - 2: `cq_ratchet.py` with ruff and with mypy → no regression
 - O1: `pytest tests/test_cli_merge_not_a_file.py` → passed, red on the old code
 - O2: `pytest tests/test_cli_merge_not_a_file.py -k submodule` → passed

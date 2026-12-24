@@ -257,8 +257,30 @@ def test_a_new_link_is_not_mapped_through_an_unrelated_rename(
     _git(repo, "commit", "-qm", "rename")
     _stub_ai(monkeypatch)
 
-    _merge(repo, "existing")
+    assert _merge(repo, "existing") is True
 
     assert "symbolic link changed on both sides" not in capsys.readouterr().out
     assert (repo / "l").is_symlink()
     assert (repo / "l2").read_text() == "one\ntwo\nthree\n"
+
+
+@pytest.mark.parametrize("dirty", [False, True], ids=["clean", "renamed-file-edited"])
+def test_a_new_file_never_lands_in_a_file_the_base_renamed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, dirty: bool
+) -> None:
+    text = "one\ntwo\nthree\n"
+    repo = _repo(tmp_path)
+    _task(repo, **{"l": "task\n"})
+    _commit(repo, "add", **{"l": text})
+    _git(repo, "mv", "l", "l2")
+    _git(repo, "commit", "-qm", "rename")
+    _commit(repo, "another", **{"l": "base\n"})
+    if dirty:
+        text += "local\n"
+        (repo / "l2").write_text(text)
+    _stub_ai(monkeypatch)
+
+    _merge(repo, "existing")
+
+    assert (repo / "l2").read_text() == text
+    assert _git(repo, "diff", "--cached", "--name-only").split() in ([], ["l"])
