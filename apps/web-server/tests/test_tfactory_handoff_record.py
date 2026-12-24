@@ -36,6 +36,7 @@ def _route(tmp_path: Path, _spec_dir: Path, result: dict[str, Any], send=None) -
     ):
         out = asyncio.run(execution.handoff_to_tfactory(f"p:{SPEC}", _access={}))
     assert out["sent"] is result["sent"]
+    assert "last_sent_project_id" not in out
 
 
 @pytest.fixture

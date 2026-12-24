@@ -309,7 +309,7 @@ def test_handoff_marker_is_atomically_replaced(
         ("replace", operations[0][1], marker),
     ]
     assert operations[0][1].parent == tmp_path
-    assert not list(tmp_path.glob("*.tmp"))
+    assert not list(tmp_path.glob("*.tmp*"))
 
 
 @pytest.mark.parametrize("verdict,expected", [("flag", "pass"), ("reject", "fail")])
