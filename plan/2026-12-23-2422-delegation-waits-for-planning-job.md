@@ -254,3 +254,6 @@ the old code; press **Start** on such a task.
 - agy-plan r1 F6 low apps/web-server/server/routes/projects.py:1966-1977: `archive_tasks` accepts bare `spec_id` strings (without `project_id:`) in `request.taskIds`. Plan Step 3 says to  => fixed (2c9b915a8b)
 - agy-plan r1 F7 low apps/web-server/server/routes/execution.py:1003-1007 & apps/web-server/server/services/agent_kubejob.py:1249-1267: `POST /api/tasks/{task_id}/stop` checks `is_running => fixed (2c9b915a8b)
 - agy-plan r1 F8 low plan/2026-12-23-2422-delegation-waits-for-planning-job.md:88-97,120,162: Three small spec/plan details to tighten before implementation: (1) `Done when` for O2 omits  => fixed (2c9b915a8b)
+- agy-plan r2: 2 findings
+- agy-plan r2 F1 low plan/2026-12-23-2422-delegation-waits-for-planning-job.md:155 & apps/web-server/server/routes/projects.py:1954-1988: Step 3 still says "`routes/projects.py`, `archive => fixed (54b6d96f9e)
+- agy-plan r2 F2 low plan/2026-12-23-2422-delegation-waits-for-planning-job.md:134-137 & apps/web-server/server/services/agent_kubejob.py:552-553: Step 2 still writes `continue_delegation => fixed (54b6d96f9e)
