@@ -743,6 +743,16 @@ async def test_answer_handed_to_tfactory_is_sent_once(app: QuestionApp) -> None:
     assert app.start.await_count == 2
 
 
+async def test_a_refused_start_does_not_deliver_the_answer(app: QuestionApp) -> None:
+    qid = app.ask()
+    app.start.side_effect = [HTTPException(409, "no spec text"), _handover(sent=True)]
+    response = app.answer(qid, {"answer": "UTC"})
+    assert response.json()["question"]["delivery"] == "inboxed"
+
+    result = await question_answers.advance_delivery(app.spec, TASK_ID, qid)
+    assert result["delivery"] == "launched"
+
+
 def _send(app: QuestionApp, *, sent: bool) -> None:
     write_handoff_record(app.spec, {"sent": sent})
 
