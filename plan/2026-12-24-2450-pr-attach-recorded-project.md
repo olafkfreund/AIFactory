@@ -187,3 +187,5 @@ None yet.
 - agy-plan r1 F1 medium plan/2026-12-24-2450-pr-attach-recorded-project.md:27-30,61-74: Outcome O2 requires that without a recorded project nothing changes ("`TFACTORY_PROJECT_ID`, else t => fixed (d4ab37ef55)
 - agy-plan r1 F2 low plan/2026-12-24-2450-pr-attach-recorded-project.md:45-47 (vs apps/backend/pfactory/tfactory_client.py:1244-1246,1581-1591): The plan rejects `.` and `..` on read in ` => fixed (d4ab37ef55)
 - agy-plan r1 F3 low plan/2026-12-24-2450-pr-attach-recorded-project.md:37-53 (vs apps/backend/pfactory/tfactory_client.py:1272-1275,1581-1591 and apps/web-server/server/routes/execution. => fixed (d4ab37ef55)
+- agy-diff r1: 1 finding
+- agy-diff r1 F1 low [plan/2026-12-24-2450-pr-attach-recorded-project.md]: The plan's `## Tests` section requires `ruff format --check` and `ruff check` on the three Python files, and Ste => fixed (e9efdaf36a)
