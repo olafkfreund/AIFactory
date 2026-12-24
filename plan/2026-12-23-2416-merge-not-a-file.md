@@ -172,6 +172,17 @@ None yet.
 
 ## Evidence
 
+- 1 red: `pytest tests/test_cli_merge_not_a_file.py tests/test_cli_merge_submodule.py` on the old code → 14 failed, 13 passed
+- 1: `pytest tests/test_cli_merge*.py tests/test_merge*.py tests/test_worktree_merge_dirty.py apps/backend/merge/test_merge_policy.py` → 446 passed
+- 1: `pytest` on the three web-server merge files → 13 passed
+- 2 red: `pytest tests/test_cli_merge_not_a_file.py -k both_sides` with step 1 only → 4 failed, 4 passed
+- 2: `pytest tests/test_cli_merge_not_a_file.py` → 19 passed
+- 2: `cq_ratchet.py` with ruff and with mypy → no regression
+- O1: `pytest tests/test_cli_merge_not_a_file.py` → passed, red on the old code
+- O2: `pytest tests/test_cli_merge_not_a_file.py -k submodule` → passed
+- O3: `pytest tests/test_cli_merge_not_a_file.py -k merged_as_a_link` → passed
+- O4: `pytest tests/test_cli_merge_not_a_file.py -k both_sides` → passed
+
 ## Review triage
 
 - agy-plan r1: 4 findings
