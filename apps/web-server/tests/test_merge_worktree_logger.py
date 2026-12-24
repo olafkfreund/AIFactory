@@ -10,6 +10,7 @@ import json
 import subprocess
 from pathlib import Path
 
+import pytest
 from fastapi.responses import JSONResponse
 from server.project_registry import save_projects
 from server.services.http_verdict import REFUSED_STATUS
@@ -63,8 +64,9 @@ def test_merge_worktree_does_not_nameerror_on_blocker(tmp_path: Path) -> None:
     assert (project_path / ".aifactory-status").read_text() == "x"
 
 
+@pytest.mark.parametrize("offered", [True, False])
 def test_2171_a_stale_head_is_a_409_with_a_reverify_link(
-    tmp_path: Path, monkeypatch
+    offered: bool, tmp_path: Path, monkeypatch
 ) -> None:
     from server.routes import worktree_merge
     from server.services import pr_endgame
@@ -78,7 +80,7 @@ def test_2171_a_stale_head_is_a_409_with_a_reverify_link(
     _git(["checkout", "-q", "-b", f"aifactory/{spec_id}"], worktree_path)
     save_projects({project_id: {"path": str(project_path), "name": project_id}})
     shas = {"verified_sha": "a" * 40, "head_sha": "b" * 40}
-    link = f"/api/tasks/{project_id}:{spec_id}/handoff-tfactory"
+    link = f"/api/tasks/{project_id}:{spec_id}/handoff-tfactory" if offered else None
 
     def fake(*_a: object, stale: dict[str, str], **_k: object) -> tuple[bool, str]:
         stale.update(shas)
@@ -95,3 +97,4 @@ def test_2171_a_stale_head_is_a_409_with_a_reverify_link(
     assert body["reason"] == "verification_stale"
     assert {k: body[k] for k in shas} == shas
     assert body["reverify"] == link
+    assert (pr_endgame.REVERIFY_BLOCKED in body["error"]) is not offered

@@ -9,8 +9,9 @@ from pathlib import Path
 import pytest
 
 _WEB_SERVER = Path(__file__).resolve().parents[1]
-if str(_WEB_SERVER) not in sys.path:
-    sys.path.insert(0, str(_WEB_SERVER))
+for _p in (str(_WEB_SERVER), str(_WEB_SERVER.parent / "backend")):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
 
 from server.services import approval  # noqa: E402
 
@@ -131,3 +132,28 @@ def test_2171_stale_head_passes_the_repo_and_never_raises(tmp_path, monkeypatch)
 
     monkeypatch.setattr(pr_endgame, "stale_verification", boom)
     assert approval._stale_head(tmp_path, spec, _B) is None
+
+
+@pytest.mark.parametrize(
+    "meta",
+    [{}, {"delegateToCopilot": True}],
+    ids=["no-tfactory", "delegated-never-verified"],
+)
+def test_2171_a_never_verified_task_merges_as_before(
+    with_head, meta, tmp_path, monkeypatch
+):
+    """Real staleness check: no TFactory result, so nothing to be stale against."""
+    monkeypatch.delenv("AIFACTORY_AGENT_COMMIT_TRAILERS", raising=False)
+    (tmp_path / "task_metadata.json").write_text(json.dumps(meta))
+    assert approval.merge_pull_request(tmp_path, "b", spec_dir=tmp_path)[0]
+    assert with_head == [["pr", "merge", "7", "--squash", "--match-head-commit", _B]]
+
+
+def test_2171_a_verified_task_without_a_pr_head_is_not_merged(
+    argv, tmp_path, monkeypatch
+):
+    monkeypatch.setattr(
+        "pfactory.tfactory_client.tfactory_verified_sha", lambda *_a, **_k: "a" * 40
+    )
+    ok, detail = approval.merge_pull_request(tmp_path, "b", spec_dir=tmp_path)
+    assert (ok, "could not confirm" in detail, argv) == (False, True, [])

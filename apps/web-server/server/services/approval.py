@@ -180,7 +180,8 @@ def merge_pull_request(
     if state == "CLOSED":
         return False, f"pull request #{number} is closed; reopen it to merge"
 
-    found_stale = _stale_head(project_path, spec_dir, head) if head else None
+    # No head from GitHub is an unknown comparison for a verified task.
+    found_stale = _stale_head(project_path, spec_dir, head or "")
     if found_stale and found_stale.pop("compared") != "different":
         return False, (
             f"could not confirm that pull request #{number} head carries the "

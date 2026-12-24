@@ -19,7 +19,10 @@ import asyncio
 import json
 import logging
 import sys
+import threading
+import time as real_time
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -1373,6 +1376,7 @@ def test_2171_a_stale_head_ends_as_verification_stale(
     assert result["reason"] == "verification_stale"
     assert (result["verified_sha"], result["head_sha"]) == (_A, _B)
     assert result["reverify"] == reverify
+    assert result.get("detail") == (None if reverify else pe.REVERIFY_BLOCKED)
     if qa is None:
         assert any("Verification: stale (verified `aaaaaaaaaaaa`" in b for b in blocks)
 
@@ -1429,3 +1433,148 @@ def test_2171_a_handback_after_a_stale_poll_still_reaches_the_veto(
     assert (result["reason"], result["head_sha"]) == ("verification_stale", _B)
     assert len(calls) > 2
     assert any("Verification: stale" in b for b in blocks)  # a poll ran before the veto
+
+
+_LINK = "/api/tasks/p1:001-x/handoff-tfactory"
+_ADOPTED = {"source_branch": "feat/x", "approved_head_sha": _C, "pr_number": 7}
+
+
+@pytest.mark.parametrize(
+    ("meta", "recorded", "branch_sha", "expected"),
+    [
+        (_ADOPTED, _B, _C, _LINK),  # the hand-over sends the recorded commit
+        (_ADOPTED, _C, _B, None),
+        (_ADOPTED, "", _B, _LINK),
+        (_ADOPTED, "", _C, None),  # it would push another commit than it reports
+        ({"pr_number": 7}, "", _B, None),  # the hand-over refuses this metadata
+    ],
+)
+def test_2171_reverify_follows_the_commit_the_handover_uses(  # noqa: PLR0913
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    meta: dict[str, object],
+    recorded: str,
+    branch_sha: str,
+    expected: str | None,
+) -> None:
+    (tmp_path / "task_metadata.json").write_text(json.dumps(meta))
+    tc = "pfactory.tfactory_client."
+    monkeypatch.setattr(tc + "_locate_build_commit", lambda *_a: (tmp_path, _B))
+    monkeypatch.setattr(tc + "_recorded_build_sha", lambda _i: recorded)
+    monkeypatch.setattr(tc + "_project_dir", lambda _s: tmp_path)
+    monkeypatch.setattr(tc + "_build_branch_commit", lambda *_a: branch_sha)
+    assert pe._reverify_path(tmp_path, "001-x", "p1", _B) == expected
+
+
+def _watch_2171(  # noqa: PLR0913 - one knob per case
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    release: threading.Event | None = None,
+    stale_fn: Any,
+    poll_interval: int = 0,
+    gate_ends_at: float | None = None,
+    pause_after_first: bool = False,
+) -> tuple[dict[str, Any], int, float]:
+    """The real watcher, gate held, on a clock only its sleeps and gate move."""
+    clock = [0.0]
+    gates: list[str] = []
+
+    async def sleep(seconds: float) -> None:
+        clock[0] += max(0.0, seconds)
+
+    def gate(head: str) -> bool:
+        gates.append(head)
+        if gate_ends_at is not None:
+            clock[0] = gate_ends_at
+        return False
+
+    monkeypatch.setattr(pe, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    monkeypatch.setattr(
+        pe,
+        "asyncio",
+        SimpleNamespace(
+            sleep=sleep, to_thread=asyncio.to_thread, wait_for=asyncio.wait_for
+        ),
+    )
+    monkeypatch.setattr(pe, "_pr_head", lambda *_a: _B)
+    monkeypatch.setattr(pe, "_paused", lambda _s: pause_after_first and bool(gates))
+
+    async def run() -> tuple[dict[str, Any], float]:
+        start = real_time.perf_counter()
+        out: dict[str, Any] = await pe.watch_and_finish(
+            owner="o",
+            repo="r",
+            pr=5,
+            auto_merge=True,
+            review_fn=lambda: pe.ReviewState("approved"),
+            merge_gate=gate,
+            stale_fn=stale_fn,
+            poll_interval=poll_interval,
+            max_minutes=1,
+        )
+        elapsed = real_time.perf_counter() - start
+        if release is not None:
+            release.set()  # or asyncio.run waits for the abandoned thread
+        return out, elapsed
+
+    result, elapsed = asyncio.run(run())
+    return result, len(gates), elapsed
+
+
+_STALE = {"verified_sha": _A, "head_sha": _B, "reverify": None}
+
+
+def test_2171_polling_leaves_time_for_the_stale_lookup(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    result, polls, _ = _watch_2171(
+        monkeypatch, stale_fn=lambda: dict(_STALE), poll_interval=30
+    )
+    assert (result["reason"], polls) == ("verification_stale", 2)
+
+
+def test_2171_no_time_left_gives_the_plain_timeout(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[int] = []
+    result, _, _ = _watch_2171(
+        monkeypatch, stale_fn=lambda: calls.append(1), gate_ends_at=61.0
+    )
+    assert (result["reason"], calls) == ("merge_gate_timeout", [])
+
+
+def test_2171_a_hanging_stale_lookup_is_cut_off(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(pe, "_STALE_MIN_SECONDS", 0.01)
+    monkeypatch.setattr(pe, "_STALE_MAX_SECONDS", 0.05)
+    release = threading.Event()
+
+    def hang() -> dict[str, object]:
+        release.wait(2)
+        return dict(_STALE)
+
+    result, _, elapsed = _watch_2171(monkeypatch, stale_fn=hang, release=release)
+    assert result["reason"] == "merge_gate_timeout"
+    assert elapsed < 1.5
+
+
+def test_2171_the_stale_lookup_has_a_small_lower_bound(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def slow() -> dict[str, object]:
+        real_time.sleep(0.05)
+        return dict(_STALE)
+
+    result, _, _ = _watch_2171(monkeypatch, stale_fn=slow, gate_ends_at=59.999)
+    assert result["reason"] == "verification_stale"
+
+
+def test_2171_a_paused_task_runs_no_stale_lookup(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[int] = []
+    result, _, _ = _watch_2171(
+        monkeypatch, stale_fn=lambda: calls.append(1), pause_after_first=True
+    )
+    assert (result["reason"], calls) == ("paused_timeout", [])

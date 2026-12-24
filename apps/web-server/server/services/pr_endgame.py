@@ -585,6 +585,14 @@ _EVIDENCE_LINE = (
 )
 _HEAD_SHA = re.compile(r"[0-9a-fA-F]{7,40}")
 _FULL_SHA = re.compile(r"[0-9a-fA-F]{40}")
+# #2171: the time the stale lookup gets at the watcher's final timeout.
+_STALE_MIN_SECONDS = 1.0
+_STALE_MAX_SECONDS = 20.0
+REVERIFY_BLOCKED = (
+    "the task branch AIFactory would hand to TFactory and the pull request head "
+    "are not the same commit; update the task branch from the pull request, or "
+    "push it, then re-verify"
+)
 _ARTIFACT_PATH = re.compile(r"(intent|spec|plan)/[A-Za-z0-9][A-Za-z0-9._-]{0,200}\.md")
 
 
@@ -1342,16 +1350,15 @@ def stale_verification(  # noqa: PLR0913 - one question, its inputs injected
 def _reverify_path(
     spec_dir: Path, spec_id: str, project_id: str | None, head: str
 ) -> str | None:
-    """The re-handoff route, only when AIFactory holds ``head`` as its build.
+    """The re-handoff route, only when following it would verify ``head``.
 
-    The handoff force-pushes the local build commit, so it must not be offered
-    for a head AIFactory does not hold (#2171).
+    ``head`` is the pull request head on the remote. The handoff force-pushes
+    the local build commit, so any other commit gets no link (#2171).
     """
     try:
-        from pfactory.tfactory_client import _locate_build_commit  # noqa: PLC0415
+        from pfactory.tfactory_client import handover_commit  # noqa: PLC0415
 
-        located = _locate_build_commit(Path(spec_dir), spec_id)
-        if project_id and located and located[1] == head:
+        if project_id and head and handover_commit(Path(spec_dir), spec_id) == head:
             return f"/api/tasks/{project_id}:{spec_id}/handoff-tfactory"
     except Exception:  # noqa: BLE001 - no link is the safe answer
         return None
@@ -1877,10 +1884,16 @@ async def watch_and_finish(  # noqa: PLR0911, PLR0915 - merge-gate human-stop (#
     polls = max(1, (max_minutes * 60) // max(1, poll_interval))
     # #1766: a slow gate or GitHub must not stretch the stop past max_minutes.
     deadline = time.monotonic() + max_minutes * 60
+    # #2171: polling stops early enough to leave the stale lookup its time.
+    stop = deadline - (_STALE_MAX_SECONDS if stale_fn is not None else 0)
     for _ in range(polls):
-        if time.monotonic() >= deadline:
+        if time.monotonic() >= stop:
             break
-        await asyncio.sleep(poll_interval)
+        await asyncio.sleep(
+            poll_interval
+            if stale_fn is None
+            else min(poll_interval, stop - time.monotonic())
+        )
         if _paused(spec_dir):  # no verdict, fixer, push or merge while paused
             logger.info("[pr-endgame] pr=%d task is paused; waiting", pr)
             paused = True
@@ -2073,11 +2086,17 @@ async def watch_and_finish(  # noqa: PLR0911, PLR0915 - merge-gate human-stop (#
             }
         # else: pending (or approved-but-not-by-Copilot when require_copilot) → keep waiting
 
-    stale = (
-        await asyncio.to_thread(stale_fn)
-        if gate_held and not paused and stale_fn is not None
-        else None
-    )
+    stale = None
+    if gate_held and not paused and stale_fn is not None:
+        left = deadline - time.monotonic()
+        if left > 0:
+            try:
+                stale = await asyncio.wait_for(
+                    asyncio.to_thread(stale_fn),
+                    min(max(left, _STALE_MIN_SECONDS), _STALE_MAX_SECONDS),
+                )
+            except TimeoutError:
+                logger.info("[pr-endgame] pr=%d stale lookup ran out of time", pr)
     if stale:
         logger.info(
             "[pr-endgame] pr=%d TFactory verified %s but the head is %s; "
@@ -2818,10 +2837,11 @@ async def run_pr_endgame(  # noqa: PLR0911, PLR0912, PLR0915 - existing state ma
             )
             if not found or found.pop("compared") != "different":
                 return None  # unknown is not reported as stale
-            return {
-                **found,
-                "reverify": _reverify_path(spec_dir, spec_id, project_id, head),
-            }
+            link = _reverify_path(spec_dir, spec_id, project_id, head)
+            if project_id and link is None:
+                found["detail"] = REVERIFY_BLOCKED
+                logger.info("[pr-endgame] pr=%d: %s", pr, REVERIFY_BLOCKED)
+            return {**found, "reverify": link}
         except Exception:  # noqa: BLE001 - the reason is best-effort
             return None
 

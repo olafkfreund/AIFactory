@@ -368,6 +368,41 @@ def _locate_build_commit(spec_dir: Path, spec_id: str) -> tuple[Path, str] | Non
     return None
 
 
+def handover_commit(spec_dir: Path, spec_id: str) -> str | None:
+    """The commit a hand-over of this task would verify, or None (#2171).
+
+    Mirrors ``build_ingest_payload``: an adopted task uses the recorded build
+    commit, else its source branch, which must agree with the build branch.
+    """
+    try:
+        meta = json.loads((Path(spec_dir) / "task_metadata.json").read_text())
+    except (OSError, ValueError):
+        meta = None
+    meta = meta if isinstance(meta, dict) else {}
+    branch = None
+    if meta.get("approved_head_sha") or meta.get("pr_number"):
+        branch = meta.get("source_branch")
+        if not branch:
+            return None  # the hand-over refuses incomplete adopted metadata
+    if branch and (recorded := _recorded_build_sha(spec_id)):
+        return recorded
+    located = _locate_build_commit(spec_dir, spec_id)
+    if not located:
+        return None
+    if branch:
+        pushed = next(
+            (
+                sha
+                for repo in (_project_dir(spec_dir), _build_worktree(spec_dir, spec_id))
+                if repo.is_dir() and (sha := _build_branch_commit(repo, branch))
+            ),
+            None,
+        )
+        if pushed != located[1]:
+            return None
+    return located[1]
+
+
 def _git_info_and_push(  # noqa: PLR0911 - explicit push failure outcomes
     spec_dir: Path, spec_id: str, adopted: dict[str, Any] | None = None
 ) -> tuple[str | None, str | None]:
