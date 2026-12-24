@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 2422
 spec: spec/2026-12-23-2422-delegation-waits-for-planning-job.md
 tiers:
