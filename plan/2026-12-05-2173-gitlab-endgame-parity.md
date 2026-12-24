@@ -1,31 +1,26 @@
 ---
-status: approved
+status: draft
 issue: 2173
 spec: spec/2026-12-05-2173-gitlab-endgame-parity.md
-coders:
-  1: claude # wave rule: Fable-only team; tests first, independent of the code steps
-  2: claude # wave rule: Fable-only team
-  3: claude # wave rule: Fable-only team
-  4: claude # wave rule: Fable-only team
-  5: claude # wave rule: Fable-only team; independent (other repository, own check)
-  6: claude # wave rule: Fable-only team
 tiers:
-  1: "standard — new test file with fakes, plus one parametrize edit"
-  2: "heavy — changes the merge gate builder every auto-merge passes through"
-  3: "heavy — refactors the watcher that marks adopted GitHub PRs ready"
-  4: "heavy — security: new host path that must never merge and never run gh"
-  5: "heavy — security: who counts as a project member for approvals"
-  6: "light — byte copy of the hub file plus a pin bump, checked by the drift script"
+  1: "standard — new test file with fakes, plus one parametrize edit (done)"
+  2: "heavy — changes the merge gate builder every auto-merge passes through (done)"
+  3: "heavy — refactors the watcher that marks adopted GitHub PRs ready (done)"
+  4: "heavy — security: new host path that must never merge and never run gh (done)"
+  5: "heavy — security and concurrency: what may be marked ready"
+  6: "light — changelog entry and one guide section"
 reviewers:
-  - codex (plan) # other provider reads the plan against the code before approval
-  - codex (diff) # other provider than the implementer checks the diff against this plan
+  - agy (plan) # other provider reads the revised plan against the code before approval
+  - agy (diff) # other provider than the implementer checks the diff against this plan
 files:
   - apps/web-server/server/services/pr_endgame.py
   - apps/web-server/server/services/completion_orchestration.py # adopted GitLab head in the QA preflight
   - apps/web-server/tests/test_gitlab_pr_endgame.py
   - apps/web-server/tests/test_fleet_provider_propagation.py
-  - apps/backend/runners/github/** # step 6 only: byte copy of the hub tree
-  - .github/workflows/factory-github-drift.yml # step 6 only: HUB_SHA
+  - apps/web-server/tests/test_pause_publish_guard.py # new _finish_adopted_pr signature
+  - apps/web-server/tests/test_pr_endgame.py # new _finish_adopted_pr signature
+  - CHANGELOG.md
+  - guides/pr-endgame.md
   - intent/2026-12-05-2173-gitlab-endgame-parity.md
   - spec/2026-12-05-2173-gitlab-endgame-parity.md
   - plan/2026-12-05-2173-gitlab-endgame-parity.md
@@ -36,6 +31,11 @@ dependencies: []
 
 Line numbers are for `origin/dev` at `34e19b4b`. Re-locate by symbol name if
 the file has moved; other teams edit `pr_endgame.py` in this wave.
+
+Revision of 2026-12-24: steps 1-4 are implemented on this branch and merged
+with `origin/dev` (the merge keeps dev's pause check and head re-read in
+`_github_ready`). Steps 5 and 6 are new. The earlier steps 5 and 6 (hub
+provider change and re-vendor) are removed and are a follow-up. Decided by the manager on the owner's pre-approval of 2026-12-23.
 
 ## Approved decisions (copied from the spec)
 
@@ -73,14 +73,30 @@ the file has moved; other teams edit `pr_endgame.py` in this wave.
   exactly one open MR matches the source branch, the base and the same
   project and it is a draft; an unreadable head returns `head_unavailable`; an `expected_head`
   mismatch returns `head_mismatch`. `on_pr_opened` and the Copilot request
-  are not called. `send_pr_attach` gets `gitlab:<path>`.
+  are not called. `send_pr_attach` gets `gitlab:<path>`. Every line of the
+  new MR description that starts with `/` gets a zero-width space (GitLab
+  would run it as a quick action), and the read-back of a new or recovered
+  MR must show the base as `target_branch`, the branch as `source_branch`
+  and a draft, else `create_pr_error`.
 - D5a. The completion preflight (`completion_orchestration.py:369-389`,
   `_check_gate`) reads an adopted GitLab MR head through a new
   `pr_endgame.gitlab_mr_head(project_id, repo, iid)` instead of `_pr_head`
   (`gh`). `qa_gate.check` is unchanged; an unreadable head still skips the
   endgame.
-- D6. Exact-member `check_permissions` goes into the Factory hub first, then is
-  re-vendored with a `HUB_SHA` bump once it is on hub `main`.
+- D6. No GitLab approval by comment: this change reads no notes and calls no
+  `check_permissions`. No vendored file changes, so the vendored provider stays
+  equal to the pinned hub commit. The exact-member fix is a follow-up (hub
+  first) and must land before anything reads a comment approval. Decided by the manager on the owner's pre-approval of 2026-12-23.
+- D7. `ready(head)` (replaces the ready part of D3): read the MR; unreadable
+  -> none (look again); refuse unless it is open (`state`) and `sha`,
+  `source_branch` and `target_branch` are the verified head, the branch and the
+  base; then, directly before the publish, paused -> none, nothing posted; post
+  `/ready`; read again; true only when the MR is still open with the same three
+  values and is not a draft; changed or unreadable -> `/draft`, false. Decided by the manager on the owner's pre-approval of 2026-12-23.
+- D8. A paused task opens no MR (`reason: "paused"`, as the GitHub path
+  returns). The gate does not call `_same_tree` (`gh`, #2171) for a non-GitHub
+  host, so a head other than the verified commit holds. The report-only scope
+  check (#2277) does not run for GitLab (follow-up). Decided by the manager on the owner's pre-approval of 2026-12-23.
 - Out of scope (list as follow-ups in the PR): TFactory GitLab checkout and
   verdict posting (`specs.py:177`); PFactory `/approve` MR notes
   (`plan/stage_policy.py`); the hub provider's MR-before-issue behaviour in
@@ -90,20 +106,13 @@ the file has moved; other teams edit `pr_endgame.py` in this wave.
 
 ## Common commands
 
+Run from the worktree root, with a temporary `HOME` (the suite writes to
+`~/.aifactory`):
+
 ```
-WT=/tmp/claude-1000/-mnt-code-Source-home-GitHub-Factory/a8afbb2b-e30d-47c2-84f4-408a17c77957/scratchpad/teams/AIFactory-2173/wt
-cd "$WT" || exit 1
+export HOME=$(mktemp -d)
 PYTEST="apps/backend/.venv/bin/python -m pytest -q -o asyncio_mode=auto -p no:cacheprovider"
 ```
-
-Run pytest from the worktree root, with `-o asyncio_mode=auto` (CI does the
-same, `.github/workflows/ci.yml:225`); without it async tests fail with "async
-def functions are not natively supported". `apps/backend/.venv` is a symlink
-to the main clone's venv (already created; recreate with `ln -sfn
-/mnt/code/Source-home/GitHub/AIFactory/apps/backend/.venv
-apps/backend/.venv` if missing). Baseline measured on 2026-12-05:
-`test_fleet_provider_propagation.py`, `test_w2_approved_branch_handoff.py` and
-`test_pr_verify_evidence.py` -> 32 passed.
 
 Traps that apply to every step: never skip the pre-commit hook; never
 `git stash`; guard every `cd`; commit trailers exactly as the wave rules give
@@ -473,105 +482,48 @@ them; keep the diff to this plan's `files:`.
      `git remote get-url` and returns `None` (`tf_writeback.py:16` matches
      github.com remotes only), so no `gh` runs. Leave it.
 
-5. Factory hub (separate repository and PR):
-   `shared/factory-github/providers/gitlab_provider.py:781-799`
-   (`check_permissions`) and a test in `tests/` (pattern:
-   `tests/test_provider_comments.py:140` `_gitlab()` with a fake HTTP client;
-   `tests/test_bitbucket_provider.py:110-125` shows `check_permissions` tests).
-   - Work in a Factory worktree under the scratchpad, never in
-     `/mnt/code/Source-home/GitHub/Factory` itself:
-     `git -C /mnt/code/Source-home/GitHub/Factory fetch -q origin main && git -C /mnt/code/Source-home/GitHub/Factory worktree add -b fix/<factory-issue>-gitlab-exact-member <scratchpad>/teams/AIFactory-2173/factory-wt origin/main`.
-   - Factory's artifact gate and scope check are required checks. Open a
-     Factory issue ("GitLab check_permissions: exact member lookup
-     (AIFactory#2173)", part of #3864) and write Factory's own
-     intent/spec/plan there under the same approve-unseen rule, using
-     `python3 -I scripts/check_artifact_approvals.py --approve <file>`; the
-     Factory plan needs `## Evidence` (with a `red` line) and
-     `## Review triage`.
-   - New body:
-     ```python
-     if not username:
-         return "none"
-     async with self._client() as client:
-         users = await client.get("/api/v4/users", params={"username": username})
-         if users.status_code != 200:
-             return "none"
-         wanted = username.lower()
-         user_id = next(
-             (u.get("id") for u in users.json()
-              if str(u.get("username", "")).lower() == wanted),
-             None,
-         )
-         if user_id is None:
-             return "none"
-         resp = await client.get(
-             f"/api/v4/projects/{self._project_id}/members/all/{user_id}"
-         )
-         if resp.status_code != 200:
-             return "none"
-         member = resp.json()
-         if member.get("state", "active") != "active":
-             return "none"
-         access_level = member.get("access_level", 0)
-         # existing >=40 / >=30 / >=10 mapping, unchanged
-     return "none"
-     ```
-   - Tests: `/users` returns `[{"id": 9, "username": "annabel"}]` for `ann`
-     -> `none` and NO members request is made; exact match with
-     `access_level` 30 -> `write`; member `state: "blocked"` -> `none`;
-     members 404 -> `none`; empty username -> `none` with no request.
-   → verify by `python3 -m pytest tests/<new test file> tests/test_provider_comments.py -q`
-   in the Factory worktree (red before the change for the `ann`/`annabel`
-   case, green after) and `python3 scripts/check_factory_github_drift.py --self-test`.
-   Push, open the Factory PR against `main`, link it from the AIFactory PR.
-   Do not merge it.
-   Deps: none (independent of steps 1-4)
-   Traps: the other services' vendored copies stay on their own pins, so this
-   PR does not turn their drift checks red; do not re-vendor them here. The
-   Factory checkout at `/mnt/code/Source-home/GitHub/Factory` is another
-   session's working directory: no checkout, stash or prune there. The fake
-   HTTP client in `test_provider_comments.py` pops pages in call order; check
-   that it returns a `status_code` before relying on it, and write a small
-   fake if it does not.
+5. `apps/web-server/server/services/pr_endgame.py`, tests first in
+   `apps/web-server/tests/test_gitlab_pr_endgame.py`.
+   - `_run_gitlab_endgame`: after the client check, `if adopted_pr is None and
+     _paused(spec_dir): return {"ok": False, "reason": "paused"}`.
+   - Replace its `ready()` with D7, using two small local helpers `read_mr()`
+     (dict or none) and `unchanged(mr, verified)`.
+   - `_build_merge_gate.fetch()`: look up `tfactory_verified_sha` only when
+     `verdict is None and evidence_host is None`.
+   - Tests: target, source or head changed before `/ready`; target or source
+     changed during `/ready`; read-back fails; a closed or merged MR; one
+     failed read before `/ready` is retried; a pause set during that read holds
+     `/ready` until lifted; a pipeline of another commit is recorded as not
+     green; paused adopted MR; paused new MR; another verified commit (the runner stays empty); no verdict (only
+     the MR is read). `FakeGitLab` gains `on_ready`, `lose_read_back`, `gets`.
+   → verify by the Tests command below; the new cases fail before the change,
+   except the comment-approval and pipeline-commit guards.
+   Deps: 4
+   Traps: GitHub must not change: `_github_ready` and the `evidence_host is
+   None` branches stay as they are. `_paused` is at the top of the module.
 
-6. `apps/backend/runners/github/**` and
-   `.github/workflows/factory-github-drift.yml:38` (`HUB_SHA`): re-vendor,
-   ONLY after the step 5 PR is merged to hub `main` by the coordinator.
-   - `git -C <factory-wt> fetch -q origin main`;
-     `NEW=$(git -C <factory-wt> rev-parse origin/main)`. Materialize the
-     canonical tree AT `$NEW` (the worktree itself is on the PR branch and may
-     be stale):
-     `mkdir -p <scratchpad>/teams/AIFactory-2173/hub && git -C <factory-wt> archive "$NEW" shared/factory-github scripts/check_factory_github_drift.py scripts/gate_evidence.py | tar -x -C <scratchpad>/teams/AIFactory-2173/hub`.
-     Copy EVERY file that differs between that
-     `hub/shared/factory-github/` and `apps/backend/runners/github/` (other
-     teams may have changed the hub tree in this wave), byte for byte; set
-     `HUB_SHA: "$NEW"`.
-   → verify by
-   `python3 <scratchpad>/teams/AIFactory-2173/hub/scripts/check_factory_github_drift.py --canonical <scratchpad>/teams/AIFactory-2173/hub/shared/factory-github --service apps/backend/runners/github`
-   (exit 0) and `.github/scripts/assert-hub-pin-on-main.sh "$NEW" HUB_SHA`
-   (needs `GH_TOKEN`; exit 0).
-   Deps: 5, and the Factory PR merged (owner/coordinator action)
-   Traps: `HUB_SHA` must be a commit on hub `main`: a branch commit fails the
-   "pinned hub SHA must be on hub main" job, and a squash merge changes the
-   SHA, so never pin the PR branch head. If the hub PR is not merged when
-   steps 1-5 are verified, do NOT wait and do NOT edit the vendored copy:
-   record a deviation, open the AIFactory PR without step 6 (its drift check
-   stays green because no vendored file changed), and report `needs_owner`:
-   "merge Factory PR <n>, then re-vendor `apps/backend/runners/github` and
-   bump `HUB_SHA` (plan step 6)". PR #2283 bumps a different pin
-   (`verification-core-drift.yml`); no conflict is expected in
-   `factory-github-drift.yml`.
+6. `CHANGELOG.md` (`## [Unreleased]`, `### Added`) and `guides/pr-endgame.md`
+   (new section `## GitLab projects`): what the GitLab endgame does, that it
+   never merges and reads no comment approvals, and its two limits (branch
+   already on the remote; TFactory cannot verify GitLab yet).
+   → verify by reading both against D1-D8.
+   Deps: 5
 
 ## Post-merge
 
-1. No deploy step belongs to this plan. After the AIFactory PR and the hub PR
-   are merged, the first real GitLab task shows the draft MR, the evidence
-   note and (until the TFactory follow-up) `factory:needs-human` on the issue.
-   No cluster action by this team.
-2. Open follow-up issues if they do not exist: TFactory GitLab checkout and
-   verdict posting; PFactory `/approve` MR notes using the exact-member
-   lookup; hub provider MR-before-issue fallthrough; branch push for
-   co-mounted GitLab builds with a GitLab-safe credential environment.
+1. No deploy step. The first real GitLab task shows the draft MR, the evidence
+   note and (until the TFactory follow-up) `factory:needs-human`.
+2. The PR says "Part of #2173", not "Closes": the issue also names the hub
+   exact-member fix and TFactory checkout.
+3. Follow-up issues, if they do not exist:
+   - Factory hub: exact-member `check_permissions` in
+     `shared/factory-github/providers/gitlab_provider.py`, then re-vendor into
+     AIFactory with a `HUB_SHA` bump (the earlier steps 5 and 6). Blocks any
+     approval by MR note.
+   - TFactory GitLab checkout and verdict posting.
+   - PFactory `/approve` MR notes.
+   - Hub provider MR-before-issue fallthrough.
+   - Branch push and scope check for co-mounted GitLab builds.
 
 ## Tests
 
@@ -588,16 +540,23 @@ $PYTEST apps/web-server/tests/test_gitlab_pr_endgame.py \
   apps/web-server/tests/test_copilot_review_request.py
 ```
 
-Expected: all pass. `test_w2_approved_branch_handoff.py` has no diff. In CI:
-`factory-github drift` green; the web-server pytest job green.
+Also, in `apps/web-server/tests/`: `test_pause_publish_guard.py`,
+`test_qa_gate.py`, `test_pr_endgame_merge_gate.py`, `test_scope_check.py`,
+`test_merge_paused_guard.py`, `test_completion_*.py`.
+
+Expected: all pass. In CI: `factory-github drift` and the web-server pytest
+job green.
 
 ## Rollback
 
-Revert the AIFactory PR: GitLab tasks return to `provider_not_github`; no
-data or schema changes. The hub change and the re-vendor revert
-independently (revert the hub PR, then re-pin).
+Revert the AIFactory PR: GitLab tasks return to `provider_not_github`. No data
+or schema changes, no vendored change.
 
 ## Draft review
+
+The review below is of the first draft (2026-12-05), before the revision. Its
+step numbers are the old ones (F6 is about the removed re-vendor step), and its
+"re-approved" notes are about that draft. All three documents are draft now.
 
 Codex plan review (`codex exec --sandbox read-only`, 2026-12-05), round 1:
 NOT READY, 6 findings, all checked against the code by the designer.
@@ -644,21 +603,6 @@ the notes API (no live GitLab was used; recorded as a spec risk).
 
 ## Deviations
 
-None yet.
-
 ## Evidence
 
-Filled during implementation.
-
 ## Review triage
-
-Filled after the diff review.
-
-## Deviations
-
-- Diff review round 1 (Codex): (1) GitLab runs `/quick actions` found in a new
-  MR description, so issue text could retarget the MR. Step 4 now prefixes every
-  line that starts with `/` with a zero-width space in the GitLab body, and
-  (2) the new MR's read-back must show `target_branch == base`,
-  `source_branch == branch` and a draft, else `create_pr_error`; this also
-  covers a recovered MR whose detail response is no longer a draft.
