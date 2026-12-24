@@ -7,11 +7,11 @@
   "merge": {
     "commitResolved": "Suas alterações e as da tarefa foram mescladas nestes arquivos, mas sem commit: {{files}}. Faça o commit e depois mescle novamente.",
     "abort": {
-      "notice": "Há um merge em andamento na cópia de trabalho do projeto.",
+      "notice": "Há um merge em andamento na cópia de trabalho do projeto ou no worktree desta tarefa.",
       "button": "Abortar merge",
       "aborting": "Abortando...",
       "title": "Abortar o merge em andamento?",
-      "description": "Isso aborta o merge em andamento na cópia de trabalho do projeto e qualquer merge em andamento no worktree desta tarefa. As resoluções de conflitos e os resultados de merge sem commit são descartados. O merge na cópia do projeto pode ser de outra tarefa ou seu. As alterações preparadas com \"Stage only\" que ainda não têm commit também são perdidas. O merge pode ainda estar em execução (outra aba, sessão ou tarefa): abortar descarta o trabalho dele. Os commits são mantidos.",
+      "description": "Isso aborta qualquer merge em andamento na cópia de trabalho do projeto e no worktree desta tarefa. As resoluções de conflitos e os resultados de merge sem commit são descartados. O merge na cópia do projeto pode ser de outra tarefa ou seu. Em uma cópia de trabalho com um merge em andamento, tudo o que está preparado e ainda sem commit (com git add ou \"Stage only\") também é perdido, e os arquivos recém-adicionados são excluídos. O merge pode ainda estar em execução (outra aba, sessão ou tarefa): abortar descarta o trabalho dele. Os commits são mantidos.",
       "cancel": "Cancelar",
       "confirm": "Abortar e descartar"
     }

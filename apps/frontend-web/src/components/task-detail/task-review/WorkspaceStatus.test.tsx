@@ -57,6 +57,45 @@ test('no button when no merge is open', () => {
   expect(abortButton()).toBeNull();
 });
 
+test('offers to abort a merge open only in the task worktree', () => {
+  renderStatus(false, {
+    mergePreview: {
+      files: [],
+      conflicts: [],
+      summary: {},
+      gitConflicts: { mergeInProgress: false, worktreeMergeInProgress: true },
+    } as never,
+  });
+  expect(abortButton()).not.toBeNull();
+});
+
+test('no button when the server would refuse the abort', () => {
+  renderStatus(true, {
+    mergePreview: {
+      files: [],
+      conflicts: [],
+      summary: {},
+      gitConflicts: { mergeInProgress: true, abortMergeBlocked: true },
+    } as never,
+  });
+  expect(abortButton()).toBeNull();
+});
+
+test('shows why an abort failed', () => {
+  renderStatus(true, { workspaceError: 'Main project: error: not uptodate' });
+  expect(screen.getByText('Main project: error: not uptodate')).toBeInTheDocument();
+});
+
+test.each([
+  ['en', en, 'newly added files are deleted'],
+  ['fr', fr, 'fichiers nouvellement ajoutés sont supprimés'],
+  ['pt-BR', ptBR, 'arquivos recém-adicionados são excluídos'],
+])('%s abort text covers a worktree merge', (_locale, locale, added) => {
+  expect(locale.merge.abort.notice).toContain('worktree');
+  expect(locale.merge.abort.description).toContain('worktree');
+  expect(locale.merge.abort.description).toContain(added);
+});
+
 // The work to merge and the error draw the progress block, where the button was before #2397.
 test.each([{ isMerging: true }, { mergeStep: 'merging' }])('no button while a merge is running %o', (running) => {
   renderStatus(true, {
