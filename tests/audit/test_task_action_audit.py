@@ -33,6 +33,12 @@ pytestmark = pytest.mark.audit
 USER = {"id": "u-1", "org_id": "o-1"}
 
 
+@pytest.fixture(autouse=True)
+def _nothing_queued(monkeypatch):
+    """apply-correction reads the build queue (#2472): not a real queue store."""
+    monkeypatch.setattr(execution, "keeps_queued_place", AsyncMock(return_value=False))
+
+
 @pytest.fixture
 def rows(monkeypatch):
     """Capture every row the background audit sink would write."""

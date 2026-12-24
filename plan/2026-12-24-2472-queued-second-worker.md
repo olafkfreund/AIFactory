@@ -115,6 +115,9 @@ Revert the commit. No data or schema changes.
 
 ## Deviations
 
+- `tests/audit/test_task_action_audit.py` is changed too: it calls apply-correction,
+  which now reads the build queue, and CI also runs it with a database address.
+
 ## Evidence
 
 ## Review triage
