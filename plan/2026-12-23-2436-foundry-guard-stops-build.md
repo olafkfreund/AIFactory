@@ -97,3 +97,5 @@ None yet.
 ## Review triage
 
 - agy-plan r1: 0 findings
+- agy-diff r1: 1 finding
+- agy-diff r1 F1 low [plan/2026-12-23-2436-foundry-guard-stops-build.md:71-75] vs [plan/2026-12-23-2436-foundry-guard-stops-build.md:85-91]: `## Tests` requires running four test files wi => fixed (9f71aded40)
