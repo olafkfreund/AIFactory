@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 2471
 spec: spec/2026-12-24-2471-scan-warning-named.md
 tiers:
@@ -168,3 +168,6 @@ None yet.
 ## Evidence
 
 ## Review triage
+
+- agy-plan r1: 1 finding
+- agy-plan r1 F1 two sentences beside the corrected one in delegation.md go stale => fixed (docs/docs/concepts/delegation.md)
