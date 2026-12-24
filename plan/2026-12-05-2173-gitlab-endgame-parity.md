@@ -603,7 +603,23 @@ the notes API (no live GitLab was used; recorded as a spec risk).
 
 ## Deviations
 
+- The GitLab watcher's nested helpers (head, pipeline, notes, ready, label) became
+  the class `_GitLabMR` in the same file, and an unused parameter was removed. The
+  strict lint limits functions to 50 statements. Behaviour is the same.
+
 ## Evidence
+
+- 1: apps/web-server/tests/test_gitlab_pr_endgame.py
+- 2 red: `pytest tests/test_gitlab_pr_endgame.py` with the code of origin/dev → 36 failed, 1 passed
+- 2: `pytest -n 4` on the files of `## Tests` → 822 passed, 1 skipped
+- 3 red: `pytest tests/test_gitlab_pr_endgame.py` with the code of origin/dev → 36 failed, 1 passed
+- 3: `pytest -n 4` on the files of `## Tests` → 822 passed, 1 skipped
+- 4 red: `pytest tests/test_gitlab_pr_endgame.py` with the code of origin/dev → 36 failed, 1 passed
+- 4: `pytest -n 4` on the files of `## Tests` → 822 passed, 1 skipped
+- 5 red: `pytest tests/test_gitlab_pr_endgame.py` with the code of steps 1 to 4 → 13 failed, 24 passed
+- 5: `pytest -n 4` on the files of `## Tests` → 822 passed, 1 skipped
+- 6: CHANGELOG.md
+- 6: guides/pr-endgame.md
 
 ## Review triage
 
