@@ -415,9 +415,11 @@ def test_a_task_built_before_the_hold_is_released_by_recover_then_approval(
     monkeypatch.setattr(execution, "emit_task_status", AsyncMock())
     with pytest.raises(AssertionError, match="not awaiting plan review"):
         _approve(tmp_path, monkeypatch)
+    monkeypatch.setattr(execution, "get_agent_service", AgentService)
     client = _client(tmp_path, monkeypatch, execution)
     recovered = client.post(f"{URL}/recover", json={"autoRestart": False})
     assert recovered.status_code == 200, recovered.text
+    assert question_guards.held_reason(spec_dir, {}) == "injection_scan"
 
     _approve(tmp_path, monkeypatch)
 
@@ -467,12 +469,13 @@ async def test_a_resuming_answer_does_not_hide_a_scan_warning(tmp_path, monkeypa
     delegation_runner._require_not_paused(spec_dir)  # the answer itself may resume
 
 
-def test_a_clean_scan_of_another_tree_keeps_an_unreadable_verdict(tmp_path):
+@pytest.mark.parametrize("content", ["not json", ""])
+def test_a_clean_scan_of_another_tree_keeps_an_unreadable_verdict(tmp_path, content):
     spec_dir = _delegated(tmp_path)
     (spec_dir / "spec.md").write_text("# x\n")
     verdict = spec_dir / "injection_scan.json"
-    verdict.write_text("not json")
+    verdict.write_text(content)
     repo = spec_dir.parents[2]
     assert not agent_kubejob._pause_confirmed(spec_dir, repo, SPEC, "injection_scan")
-    assert verdict.read_text() == "not json"
+    assert verdict.read_text() == content
     assert question_guards.held_reason(spec_dir, {}) == "injection_scan"

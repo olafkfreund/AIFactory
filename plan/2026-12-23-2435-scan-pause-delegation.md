@@ -132,20 +132,21 @@ the old code. No data change.
 
 ## Deviations
 
-None yet.
+- After the code review an empty verdict file is kept as well, with a test. The
+  new test file therefore has 30 tests, not the 27 the frontmatter names.
 
 ## Evidence
 
-- 1 red: `pytest tests/test_scan_pause_delegation.py tests/test_pause_copilot_guard.py` with the code of dev → 28 failed, 23 passed
+- 1 red: `pytest tests/test_scan_pause_delegation.py tests/test_pause_copilot_guard.py` with the code of dev → 31 failed, 21 passed
 - 1: 6bee619e74
-- 1: `pytest tests/test_scan_pause_delegation.py tests/test_pause_copilot_guard.py` → 51 passed
-- 1: `pytest` on the related test files of apps/web-server → 1566 passed, 1 skipped
+- 1: `pytest tests/test_scan_pause_delegation.py tests/test_pause_copilot_guard.py` → 52 passed
+- 1: `pytest` on the related test files of apps/web-server → 1567 passed, 1 skipped
 - 1: `pytest` on the five root test files about content scans → 139 passed
 - 2: docs/docs/concepts/delegation.md
-- O1: `pytest tests/test_scan_pause_delegation.py` → passed, in the 51 above
-- O2: `pytest tests/test_scan_pause_delegation.py tests/test_pause_copilot_guard.py` → 51 passed
-- O3: `pytest tests/test_scan_pause_delegation.py` → passed, in the 51 above
-- O4: `pytest tests/test_scan_pause_delegation.py` → passed, in the 51 above
+- O1: `pytest tests/test_scan_pause_delegation.py` → passed, in the 52 above
+- O2: `pytest tests/test_scan_pause_delegation.py tests/test_pause_copilot_guard.py` → 52 passed
+- O3: `pytest tests/test_scan_pause_delegation.py` → passed, in the 52 above
+- O4: `pytest tests/test_scan_pause_delegation.py` → passed, in the 52 above
 
 ## Review triage
 

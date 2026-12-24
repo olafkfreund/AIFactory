@@ -110,11 +110,11 @@ def _pause_confirmed(
             wt = project_path / ".aifactory" / "worktrees" / "builds" / spec_id
             tree = wt if wt.is_dir() else project_path
             verdict = spec_dir / "injection_scan.json"
-            old = verdict.read_bytes() if verdict.is_file() else b""
+            old = verdict.read_bytes() if verdict.is_file() else None
             blocks = run_scan_gate(spec_dir, tree).blocks
             # This tree may differ from the Job's: never clear a warning, nor a
             # verdict nobody can read (#2435).
-            if not blocks and old:
+            if not blocks and old is not None:
                 verdict.write_bytes(old)
             return blocks and not approved
     except Exception:  # noqa: BLE001
