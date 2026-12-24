@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 2442
 spec: spec/2026-12-24-2442-status-edit-dequeues.md
 tiers:
