@@ -162,6 +162,18 @@ are ignored by the old code.
 
 ## Evidence
 
+- 1 red: `pytest` over the four test files of steps 1 and 2 in apps/web-server with the code of dev → 22 failed, 79 passed
+- 1: 52369327
+- 1: `pytest --asyncio-mode=auto tests` in apps/web-server → 2787 passed, 1 skipped
+- 1: `pytest` over the files in tests/ about start, recover, Auto-Fix, import and delegation, and tests/audit, with an unreachable DATABASE_URL → 1741 passed, 4 skipped, 2 failed (test_security_event_coverage, which fail on dev too)
+- 2 red: `pytest` over the four test files of steps 1 and 2 in apps/web-server with the code of dev → 22 failed, 79 passed
+- 2: 52369327
+- 2: `pytest pfactory/test_*.py` in apps/backend → 101 passed
+- 3: CHANGELOG.md
+- 3: guides/PFACTORY_TAG_TAXONOMY.md
+- O1: `pytest --asyncio-mode=auto tests/test_tfactory_never_coder.py tests/test_start_task_tfactory_route.py tests/test_questions_api.py` → 75 passed
+- O2: `pytest --asyncio-mode=auto tests/test_tfactory_never_coder.py tests/test_start_task_tfactory_route.py tests/test_questions_api.py` → 75 passed
+
 ## Review triage
 
 - agy-plan r1: 7 findings
