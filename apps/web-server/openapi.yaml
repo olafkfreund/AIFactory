@@ -14783,6 +14783,11 @@ components:
           - type: 'null'
           title: Review Reason
           description: Reason for human review (e.g., 'plan_review')
+        queued:
+          type: boolean
+          title: Queued
+          description: The build waits in the build queue for a free slot
+          default: false
         review_detail:
           anyOf:
           - type: string

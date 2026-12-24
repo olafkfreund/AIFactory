@@ -212,7 +212,7 @@ function TaskDetailModalContent({ open, task, onOpenChange, onSwitchToTerminals,
   // Event Handlers
   const handleStartStop = async () => {
     try {
-      if (state.isRunning && !state.isStuck) await stopTask(task.id);
+      if (task.queued || (state.isRunning && !state.isStuck)) await stopTask(task.id);
       else {
         await startTask(task.id);
         onOpenChange(false);
@@ -324,6 +324,14 @@ function TaskDetailModalContent({ open, task, onOpenChange, onSwitchToTerminals,
   // Render primary action button based on state
   const renderPrimaryAction = () => {
     if (task.status === 'human_review' && task.reviewReason === 'approval_rejected') return null;
+    if (task.queued) {
+      return (
+        <Button variant="destructive" onClick={handleStartStop}>
+          <Square className="mr-2 h-4 w-4" />
+          Stop Task
+        </Button>
+      );
+    }
     if (state.isStuck) {
       return (
         <Button
@@ -428,6 +436,11 @@ function TaskDetailModalContent({ open, task, onOpenChange, onSwitchToTerminals,
                       <Badge variant="outline" className="text-xs font-mono">
                         {task.specId}
                       </Badge>
+                      {task.queued && (
+                        <Badge variant="secondary" className="text-xs">
+                          {t('tasks:agentInbox.queued')}
+                        </Badge>
+                      )}
                       {state.isStuck ? (
                         <Badge variant="warning" className="text-xs flex items-center gap-1 animate-pulse">
                           <AlertTriangle className="h-3 w-3" />
