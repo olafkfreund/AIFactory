@@ -197,3 +197,6 @@ Two checks of the draft and trial fix, 2026-12-24:
 - agy-plan r1 F1 low plan/2026-12-24-2467-handoff-record-keep-project.md:74-77: `_recorded_tfactory_project` is specified as "reads `tfactory_project_id` when `sent` is true, else `last_s => fixed (f75a7d10)
 - agy-plan r1 F2 low plan/2026-12-24-2467-handoff-record-keep-project.md:69-70,80: `write_handoff_record(spec_dir, result)` must build a copy (e.g. `dict(result)`) rather than mutating `r => rejected: the tried fix already builds a new dict, and the tests check the returned result
 - agy-plan r1 F3 info plan/2026-12-24-2467-handoff-record-keep-project.md:117: `apps/backend/pfactory/test_tfactory_verdict.py:1-12` does not `import tempfile`, so patching `tempfile.mkst => rejected: the tried fix already adds that import
+- agy-diff r1: 2 findings
+- agy-diff r1 F1 low apps/web-server/tests/test_tfactory_handoff_record.py:55-70: Plan outcome O1 states that a repeat refused at the push or failing during payload build writes nothing a => fixed (5cda3e04)
+- agy-diff r1 F2 info apps/backend/pfactory/test_tfactory_verdict.py:310: `assert not list(tmp_path.glob(".tmp"))` no longer matches the temp-file naming used by `core.file_utils.atomic_w => fixed (5cda3e04)
