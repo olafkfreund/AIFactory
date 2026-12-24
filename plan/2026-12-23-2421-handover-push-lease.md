@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 2421
 spec: spec/2026-12-23-2421-handover-push-lease.md
 tiers:
@@ -173,3 +173,10 @@ None yet.
 ## Evidence
 
 ## Review triage
+
+- agy-plan r1: 5 findings
+- agy-plan r1 F1 [blocker] The fetch by branch name can take in a foreign commit => fixed (e78c395fb3)
+- agy-plan r1 F2 [blocker] A branch deleted between read and push still looks sent => fixed (e78c395fb3)
+- agy-plan r1 F3 Builds of a separate job are refused when the branch is checked out or diverged => fixed (e78c395fb3)
+- agy-plan r1 F4 The tests are not named per outcome => fixed (e78c395fb3)
+- agy-plan r1 F5 The fetch does not name the authenticated URL => fixed (e78c395fb3)
