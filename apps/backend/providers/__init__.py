@@ -141,6 +141,8 @@ class BaseLLMProvider(ABC):
     _org_context_in_system_prompt = False
     # Cap on the pack's file bytes; None keeps the pack's own limit.
     _org_context_max_bytes: int | None = None
+    # Set while an open session still holds the earlier prompts (Codex).
+    _thread_id: str | None = None
     # True where the CLI takes the prompt as one command-line argument.
     _prompt_in_argv = False
 
@@ -196,10 +198,13 @@ class BaseLLMProvider(ABC):
             if (
                 full != prompt
                 and self._prompt_in_argv
-                and len(outbound.encode()) > _MAX_ARGV_PROMPT_BYTES
+                and (
+                    len(outbound.encode()) > _MAX_ARGV_PROMPT_BYTES
+                    or "\0" in outbound  # ends a command-line argument
+                )
             ):
                 logger.warning(
-                    "Org context left out: with it the prompt would not fit on "
+                    "Org context left out: with it the prompt cannot go on "
                     "the %s command line",
                     type(self).__name__,
                 )
@@ -217,7 +222,11 @@ class BaseLLMProvider(ABC):
         These providers have no system prompt, so the pack leads the prompt.
         It keeps its own header: reference material, not instructions.
         """
-        if self._org_context_dir is None or self._org_context_in_system_prompt:
+        if (
+            self._org_context_dir is None
+            or self._org_context_in_system_prompt
+            or self._thread_id  # this session's first prompt carried the pack
+        ):
             return prompt
         from core.client import should_use_org_context  # noqa: PLC0415
 

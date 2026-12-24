@@ -428,6 +428,10 @@ export interface GitConflictInfo {
   // Whether there's an active git merge in progress with conflict markers
   // (MERGE_HEAD exists and files have <<<<<<< markers)
   mergeInProgress?: boolean;
+  // The same, in the task's own worktree
+  worktreeMergeInProgress?: boolean;
+  // Abort would be refused: a rebase, cherry-pick or revert is open
+  abortMergeBlocked?: boolean;
 }
 
 // Summary statistics from merge preview/execution
