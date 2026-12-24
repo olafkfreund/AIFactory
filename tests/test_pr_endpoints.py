@@ -611,10 +611,19 @@ class TestPostPRComment:
 class TestMergePR:
     """Tests for merging PRs."""
 
+    @pytest.fixture(autouse=True)
+    def head_branch(self):
+        """The route reads the head branch first (#2385)."""
+        with patch(
+            "server.routes.github.run_gh_command",
+            return_value={"success": True, "output": '{"headRefName": "feature/x"}'},
+        ):
+            yield
+
     def test_merge_squash_success(self, client, project_dir):
         """Merges PR with squash method."""
         with patch(
-            "server.services.pr_data_service._run_gh",
+            "server.services.pr_data_service.run_gh_command",
             return_value={"success": True, "output": "Merged"},
         ) as mock_gh:
             resp = client.post(
@@ -635,7 +644,7 @@ class TestMergePR:
     def test_merge_rebase_method(self, client, project_dir):
         """Merges PR with rebase method."""
         with patch(
-            "server.services.pr_data_service._run_gh",
+            "server.services.pr_data_service.run_gh_command",
             return_value={"success": True, "output": "Merged"},
         ) as mock_gh:
             resp = client.post(
@@ -650,7 +659,7 @@ class TestMergePR:
     def test_merge_default_method_squash(self, client, project_dir):
         """Defaults to squash when no method specified."""
         with patch(
-            "server.services.pr_data_service._run_gh",
+            "server.services.pr_data_service.run_gh_command",
             return_value={"success": True, "output": "Merged"},
         ):
             resp = client.post(
@@ -675,7 +684,7 @@ class TestMergePR:
     def test_merge_gh_failure(self, client, project_dir):
         """Returns 500 when gh merge fails."""
         with patch(
-            "server.services.pr_data_service._run_gh",
+            "server.services.pr_data_service.run_gh_command",
             return_value={"success": False, "error": "Merge conflict"},
         ):
             resp = client.post(

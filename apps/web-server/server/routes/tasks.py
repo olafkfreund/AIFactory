@@ -53,6 +53,7 @@ from .pr import CreatePRFromTaskOptions, create_pr_from_task  # noqa: F401
 from .pr import router as pr_router
 from .project_authz import (
     accessible_project_ids,
+    guarded_by,
     require_project_role,
     require_task_access,
 )
@@ -116,16 +117,17 @@ from .task_service import (  # noqa: F401
     load_spec_metadata,
     map_backend_status_to_frontend,
     overlay_durable_status,
-    project_repo,
     reject_if_plan_unreadable,
     spec_to_task,
     sync_worktree_to_main_spec,
+    task_repo,
     task_to_dict,
     validate_done_status,
 )
 
 
 @router.get("", response_model=TaskList)
+@guarded_by(accessible_project_ids, require_project_role)
 async def list_tasks(
     project_id: str | None = Query(None, description="Filter by project ID"),
     status: TaskStatus | None = Query(None, description="Filter by status"),
@@ -164,13 +166,12 @@ async def list_tasks(
     tenant = resolve_tenant(request) if multi_tenant_enabled() else None
     for pid in project_ids:
         project_path = Path(projects[pid]["path"])
-        repo = project_repo(projects[pid])  # W5 (#218): target repo on every task
         spec_dirs = get_spec_dirs(project_path)
         if tenant is not None:
             spec_dirs = [d for d in spec_dirs if spec_tenant(d) == tenant]
         for spec_dir in spec_dirs:
             task = spec_to_task(pid, spec_dir)
-            task.repo = repo
+            task.repo = task_repo(spec_dir, projects[pid])  # W5 (#218), #2364
             all_tasks.append(task)
             priority_ranks[task.id] = _pfactory_priority_rank(spec_dir)
 
@@ -247,6 +248,7 @@ _DB_DEP = Depends(get_db)
 
 
 @router.post("", response_model=Task, status_code=status.HTTP_201_CREATED)
+@guarded_by(require_project_role)
 async def create_task(
     task: TaskCreate,
     request: Request = None,  # noqa: RUF013 — FastAPI injects; None lets direct callers omit

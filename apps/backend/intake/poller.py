@@ -52,6 +52,10 @@ class TerminalIntakeError(Exception):
     """A non-retryable routing failure — apply ``factory:failed`` + comment."""
 
 
+class ProjectMissingError(ValueError):
+    """The watched repo's project no longer exists; raised by ``fetch_issues``."""
+
+
 @dataclass
 class IntakeIssue:
     """Minimal provider-agnostic issue view the poller reasons over."""
@@ -245,8 +249,20 @@ def _maybe_self_heal(cfg: RepoConfig, issue: IntakeIssue, deps: PollerDeps) -> s
     return "requeued"
 
 
-def poll_once(repos: Sequence[RepoConfig], deps: PollerDeps) -> dict[str, int]:
-    """Run one polling pass over all repos. Returns outcome counts. Never raises."""
+def poll_once(
+    repos: Sequence[RepoConfig],
+    deps: PollerDeps,
+    *,
+    project_found: dict[int, bool] | None = None,
+) -> dict[str, int]:
+    """Run one polling pass over all repos. Returns outcome counts. Never raises.
+
+    ``project_found`` is filled by position in ``repos``: False when the project
+    is missing (left to the caller to log, #2390), True after a successful fetch,
+    no entry after any other fetch error.
+    """
+    if project_found is None:
+        project_found = {}
     counts: dict[str, int] = {
         "routed": 0,
         "requeued": 0,
@@ -256,13 +272,18 @@ def poll_once(repos: Sequence[RepoConfig], deps: PollerDeps) -> dict[str, int]:
         "transient": 0,
         "fetch-errors": 0,
     }
-    for cfg in repos:
+    for index, cfg in enumerate(repos):
         try:
             issues = deps.fetch_issues(cfg)
+        except ProjectMissingError:
+            project_found[index] = False
+            counts["fetch-errors"] += 1
+            continue
         except Exception:  # noqa: BLE001 — one bad repo never kills the pass
             logger.exception("intake fetch failed for %s", cfg.repo)
             counts["fetch-errors"] += 1
             continue
+        project_found[index] = True
         for issue in issues:
             try:
                 outcome = process_issue(cfg, issue, deps)

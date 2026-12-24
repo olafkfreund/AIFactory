@@ -10,16 +10,13 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import ClassVar
 
-from factory_common.secrets import redact
+from factory_common.secrets import SECRET_PATTERNS, redact
 
 MAX_BYTES = 64 * 1024 * 1024
 MIN_SECRET_LENGTH = 8
 _SECRET_NAMES = ("TOKEN", "KEY", "SECRET", "PASSWORD")
-_PRIVATE_KEY = re.compile(
-    r"-----BEGIN (?P<type>(?:RSA |EC |OPENSSH |DSA |PGP )?PRIVATE KEY)-----"
-    r".*?-----END (?P=type)-----",
-    re.DOTALL,
-)
+# The hub's rule; no private-key pattern of our own.
+_PRIVATE_KEY = next(p.regex for p in SECRET_PATTERNS if p.name == "private-key-block")
 # #2054: Anthropic-style keys; the hub secrets table does not cover them yet.
 _ANTHROPIC_KEY = re.compile(r"sk-ant-[A-Za-z0-9_-]{10,}")
 _LOCK = threading.RLock()
@@ -31,13 +28,24 @@ class _State:
     tools: ClassVar[dict[str, str]] = {}
 
 
+def _mask_spans(text: str, secrets: list[str]) -> str:
+    """Mask keys and secret values, every match read from the original text.
+
+    Masking one first can damage what another has to match.
+    """
+    patterns = [_PRIVATE_KEY, _ANTHROPIC_KEY]
+    patterns += [re.compile(re.escape(secret)) for secret in secrets]
+    out, end = [], 0
+    for start, stop in sorted(m.span() for p in patterns for m in p.finditer(text)):
+        if start >= end:
+            out += [text[end:start], "***REDACTED***"]
+        end = max(end, stop)
+    return "".join(out) + text[end:]
+
+
 def _clean(value: object, secrets: list[str]) -> object:
     if isinstance(value, str):
-        value = _PRIVATE_KEY.sub("***REDACTED***", value)
-        value = _ANTHROPIC_KEY.sub("***REDACTED***", value)
-        for secret in secrets:
-            value = value.replace(secret, "***REDACTED***")
-        return redact(value)
+        return redact(_mask_spans(value, secrets))
     if value is None or isinstance(value, bool | int):
         return value
     if isinstance(value, float):

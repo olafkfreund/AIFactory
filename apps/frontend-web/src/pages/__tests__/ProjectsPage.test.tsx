@@ -42,4 +42,16 @@ describe('ProjectsPage', () => {
     expect(props.onOpen).toHaveBeenCalledExactlyOnceWith(project);
     expect(props.onAdd).toHaveBeenCalledOnce();
   });
+
+  it('shows the caller\'s role next to the project name', () => {
+    render(<ProjectsPage {...props} projects={[{ ...project, role: 'viewer' }]} />);
+    expect(screen.getByText('Viewer')).toBeInTheDocument();
+  });
+
+  it('shows no role when the server sent none', () => {
+    render(<ProjectsPage {...props} />);
+    for (const label of ['Owner', 'Admin', 'Member', 'Viewer']) {
+      expect(screen.queryByText(label)).toBeNull();
+    }
+  });
 });

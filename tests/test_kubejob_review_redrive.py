@@ -130,7 +130,8 @@ async def test_review_redrive_reaches_kubejob_build(
 
     control = json.loads((main_spec / "task_control.json").read_text())
     assert control["status"] == "human_review"
-    assert "stalled" in control["reviewReason"].lower()
+    assert control["reviewReason"] == "review_stalled"
+    assert "stalled" in control["reviewDetail"].lower()
 
 
 async def test_review_redrive_noop_when_backend_not_kubejob(

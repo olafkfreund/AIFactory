@@ -238,6 +238,7 @@ def record_answer(
             auth=identity.auth,
             answered_at=datetime.now(UTC).strftime(ASKED_AT_FORMAT),
         )
+        task_control.read_control(spec_dir)  # refuse before the answer is saved
         if rejected:
             task_control.write_control(
                 spec_dir,
@@ -396,6 +397,22 @@ def _blocks_launch(record: dict[str, Any]) -> bool:
     )
 
 
+class PausedAfterPlanningError(HTTPException):
+    """A delegated run paused again after its planner ran with the answers."""
+
+
+def answers_resuming(spec_dir: Path) -> bool:
+    """True while a claimed delivery restarts the task and no question blocks."""
+    try:
+        records = list(list_records(spec_dir, strict=True))
+    except (HTTPException, OSError, ValueError, RecursionError):
+        return False
+    return not any(map(_blocks_launch, records)) and any(
+        "_launch_claimed_at" in record and record.get("delivery") == "inboxed"
+        for record in records
+    )
+
+
 def _finish_delivery(
     spec_dir: Path, claim: dict[str, Any], batch: list[dict[str, Any]]
 ) -> None:
@@ -517,11 +534,16 @@ async def _admit_delivery(
         _save(directory, claim)
     try:
         result = await _start(task_id, claim["answered_by"], raw_request, access)
+    except task_control.ControlUnreadableError:
+        raise
+    except PausedAfterPlanningError:
+        # The answers were used. Left claimed, they would block the next answer.
+        result = {"success": True, "status": "delegated"}
     except Exception:  # noqa: BLE001 - durable answers survive every start failure
         logger.warning("Question resume failed for %s", sanitize_log(task_id))
         result = {}
     if result.get("success") and (
-        result.get("status") == "queued"
+        result.get("status") in ("queued", "delegated")
         or result.get("message") == "Task execution started"
     ):
         _finish_delivery(spec_dir, claim, batch)
@@ -564,6 +586,8 @@ async def advance_delivery(
                 batch = _prepare_delivery(spec_dir, qid)
                 if batch:
                     await _admit_delivery(spec_dir, task_id, batch, raw_request, access)
+    except task_control.ControlUnreadableError:
+        raise
     except Exception:  # noqa: BLE001 - leave the last durable state for retry
         logger.warning("Question delivery deferred for %s", sanitize_log(qid))
     return read_record(spec_dir, qid)

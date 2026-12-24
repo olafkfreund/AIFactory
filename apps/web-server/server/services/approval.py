@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from server.services.gh import run_gh_command
+from server.services.question_guards import require_unpaused
 from server.services.task_status import write_status
 from server.specpath import spec_dir_for
 
@@ -149,7 +150,7 @@ def _stale_head(project_path: Path, spec_dir: Path, head: str) -> dict[str, str]
 def merge_pull_request(
     project_path: Path,
     branch: str,
-    spec_dir: Path | None = None,
+    spec_dir: Path,
     *,
     stale: dict[str, str] | None = None,
 ) -> tuple[bool, str]:
@@ -164,20 +165,22 @@ def merge_pull_request(
     ``spec_dir`` is the canonical spec dir; its agent trailers become the squash body.
     A head TFactory did not verify is refused (its SHAs go into ``stale``), as is
     one that cannot be compared; the merge is bound to the head looked up here (#2171).
+    Raises 409 when a PR exists and the task is paused.
     """
     found = _open_pr(project_path, branch)
     if found is None:
         return False, ""
     number, state, head = found
+    body = trailer_block(spec_dir)
+    # After the lookup and the trailer read, so a pause written meanwhile counts.
+    require_unpaused(spec_dir)
 
     if state == "MERGED":
         return True, f"pull request #{number} was already merged"
     if state == "CLOSED":
         return False, f"pull request #{number} is closed; reopen it to merge"
 
-    found_stale = (
-        _stale_head(project_path, Path(spec_dir), head) if head and spec_dir else None
-    )
+    found_stale = _stale_head(project_path, spec_dir, head) if head else None
     if found_stale and found_stale.pop("compared") != "different":
         return False, (
             f"could not confirm that pull request #{number} head carries the "
@@ -194,9 +197,13 @@ def merge_pull_request(
     argv = ["pr", "merge", str(number), "--squash"]
     if head:
         argv += ["--match-head-commit", head]
-    if body := trailer_block(spec_dir):
+    if body:
         argv += ["--body", body]
-    merged = run_gh_command(argv, cwd=str(project_path))
+    merged = run_gh_command(
+        argv,
+        cwd=str(project_path),
+        before_run=lambda: require_unpaused(spec_dir),
+    )
     if merged.get("success"):
         return True, f"merged pull request #{number}"
     # The gh stderr is LOGGED, not returned: it can carry command lines, paths

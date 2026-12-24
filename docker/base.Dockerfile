@@ -1,10 +1,14 @@
 # AIFactory's Wolfi package layers, published before the main Dockerfile consumes them.
 # The OpenSSL 4 floors address CVE-2026-107494 and CVE-2026-124709.
+# The upstream /etc/apk/world pins exact versions (glibc-2.44=2.44-r25), which
+# `apk upgrade` honours. Each refresh drops the constraints first (#2355).
 FROM cgr.dev/chainguard/python:latest-dev@sha256:b73b9e61fa9e0c6ec59c68ee2db1a08a4a61b969dbe03a39c309033749ef7f78 AS py-build
 LABEL org.opencontainers.image.source="https://github.com/olafkfreund/AIFactory"
 USER root
 ARG SECURITY_REFRESH=0
 RUN echo "security refresh: ${SECURITY_REFRESH}" \
+ && sed -i -E 's/[=<>~].*$//' /etc/apk/world \
+ && apk upgrade --no-cache \
  && apk add --no-cache build-base cmake xmlsec-dev xmlsec-openssl \
         libxml2-dev libxslt-dev pkgconf openssl-dev libtool \
         "openssl-4.0-libcrypto>=4.0.4-r0" "openssl-4.0-libssl>=4.0.4-r0"
@@ -14,6 +18,7 @@ LABEL org.opencontainers.image.source="https://github.com/olafkfreund/AIFactory"
 USER root
 ARG SECURITY_REFRESH=0
 RUN echo "security refresh: ${SECURITY_REFRESH}" \
+ && sed -i -E 's/[=<>~].*$//' /etc/apk/world \
  && apk upgrade --no-cache
 # System packages from Wolfi APK index. Build tools come bundled in :latest-dev.
 #   git           — worktree operations
@@ -100,6 +105,7 @@ LABEL org.opencontainers.image.source="https://github.com/olafkfreund/AIFactory"
 USER root
 ARG SECURITY_REFRESH=0
 RUN echo "security refresh: ${SECURITY_REFRESH}" \
+ && sed -i -E 's/[=<>~].*$//' /etc/apk/world \
  && apk upgrade --no-cache
 RUN apk add --no-cache "py3-pip-wheel>=26.2.2-r1" "uv>=0.13.6-r1" \
         "openssl-4.0-libcrypto>=4.0.4-r0" "openssl-4.0-libssl>=4.0.4-r0" \

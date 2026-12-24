@@ -10,6 +10,11 @@ issue Factory#161):
   `scan()` / `contains_secret()`.
 - `factory_common.http` — the Cloudflare-friendly typed `urllib` JSON client.
 - `factory_common.logsafe` — the CWE-117 log-value sanitizer (`sanitize_log()`).
+- `factory_common.url_safety` — `assert_safe_outbound_url()`, the SSRF guard for
+  URLs a service fetches on a caller's behalf.
+- `factory_common.org_context` — `build_org_context()`, the bounded, redacted org
+  context prompt section (CONTRIBUTING, CODEOWNERS, agent files, templates, ADRs)
+  with a digest.
 
 ## Why a second copy
 

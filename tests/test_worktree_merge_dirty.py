@@ -1,11 +1,9 @@
-"""Regression for #485: `--merge` must not abort with a bogus 'Merge conflict'
-when the base working tree is dirty on a tracked file (e.g. .gitignore).
+"""`--merge` with a dirty base working tree (#485, #2380).
 
 The smart-merge step rewrites .gitignore in the base working tree before the
-git merge, leaving it uncommitted. `git merge` then aborts with "Your local
-changes to .gitignore would be overwritten by merge". merge_worktree now stashes
-uncommitted base-tree changes before the merge (the worktree branch is the
-source of truth) and drops the stash on success.
+git merge. #485 stashed and dropped that edit, which also dropped the user's own
+work (#2380). The merge is now refused and the file is kept; committing it is
+enough to continue.
 """
 
 import json
@@ -22,7 +20,7 @@ def _git(cwd, *args):
     return subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True)
 
 
-def test_merge_succeeds_with_dirty_gitignore_in_base(temp_git_repo: Path):
+def test_merge_refuses_and_keeps_dirty_gitignore_in_base(temp_git_repo: Path):
     # Base main: commit a tracked .gitignore.
     (temp_git_repo / ".gitignore").write_text("*.log\n")
     _git(temp_git_repo, "add", ".gitignore")
@@ -44,15 +42,14 @@ def test_merge_succeeds_with_dirty_gitignore_in_base(temp_git_repo: Path):
         "base should be dirty"
     )
 
-    # Before the fix this returned False ("Merge conflict! Aborting").
-    ok = mgr.merge_worktree("001-feature", delete_after=False, no_commit=False)
-    assert ok is True, "merge should succeed despite the dirty .gitignore"
+    assert mgr.merge_worktree("001-feature", delete_after=True) is False
 
-    # The worktree branch's content landed on base.
-    assert (temp_git_repo / "main.go").exists(), "main.go should be merged into base"
-    # Tree is clean after the merge (stash was dropped, not left dangling).
-    stashes = _git(temp_git_repo, "stash", "list").stdout
-    assert "aifactory pre-merge" not in stashes, "pre-merge stash should be dropped"
+    assert (
+        temp_git_repo / ".gitignore"
+    ).read_text() == "*.log\n# touched by smart-merge\n"
+    assert not (temp_git_repo / "main.go").exists(), "nothing was merged"
+    assert _git(temp_git_repo, "stash", "list").stdout == ""
+    assert wt.exists()
 
 
 def _merge_with_spec(repo: Path):

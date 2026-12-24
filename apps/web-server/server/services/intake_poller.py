@@ -21,6 +21,7 @@ import json
 import logging
 import os
 import sys
+from collections.abc import Sequence
 from pathlib import Path
 
 # Backend seams (intake.poller, providers) — mirror execution.py's path shim.
@@ -28,10 +29,12 @@ _BACKEND_DIR = Path(__file__).resolve().parents[3] / "backend"
 if str(_BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(_BACKEND_DIR))
 
+from factory_common.logsafe import sanitize_log  # noqa: E402
 from intake import processed_store  # noqa: E402
 from intake.poller import (  # noqa: E402
     IntakeIssue,
     PollerDeps,
+    ProjectMissingError,
     RepoConfig,
     TerminalIntakeError,
     poll_once,
@@ -39,6 +42,8 @@ from intake.poller import (  # noqa: E402
 from pfactory.tiers import Tier  # noqa: E402
 from repo_ref import parse_repo_ref, qualify_repo  # noqa: E402
 from runners.github.providers.protocol import as_issue_int  # noqa: E402
+
+from server.project_registry import ProjectNotFoundError  # noqa: E402
 
 logger = logging.getLogger(__name__)
 
@@ -48,7 +53,55 @@ __all__ = [
     "interval_s",
     "build_deps",
     "poller_loop",
+    "intake_health",
+    "is_watched",
 ]
+
+
+class _WatchState:
+    """Which watched repos (by position) have no project. Only the loop writes it."""
+
+    def __init__(self) -> None:
+        self.reset(())
+
+    def reset(self, repos: Sequence[RepoConfig]) -> None:
+        self.repos = repos
+        self.missing: set[int] = set()
+
+    def update(self, found: dict[int, bool]) -> None:
+        """Take in one completed pass; log only what changed since the last one."""
+        for index, exists in found.items():
+            if exists == (index not in self.missing):
+                continue
+            cfg = self.repos[index]
+            if exists:
+                self.missing.discard(index)
+                logger.info("intake project for %s is back", sanitize_log(cfg.repo))
+            else:
+                self.missing.add(index)
+                logger.warning(
+                    "intake project %s for %s does not exist; its issues are not "
+                    "picked up until AIFACTORY_INTAKE_REPOS is corrected",
+                    sanitize_log(cfg.project_id),
+                    sanitize_log(cfg.repo),
+                )
+
+
+_watch_state = _WatchState()
+
+
+def intake_health() -> dict[str, bool | int]:
+    """Counts only: ``/api/health`` is public, so no repo or project is named."""
+    return {
+        "enabled": poller_enabled(),
+        "watched": len(_watch_state.repos),
+        "missing_projects": len(_watch_state.missing),
+    }
+
+
+def is_watched(project_id: str) -> bool:
+    """Whether the running poller watches a repo for this project."""
+    return any(cfg.project_id == project_id for cfg in _watch_state.repos)
 
 
 def poller_enabled() -> bool:
@@ -137,7 +190,10 @@ def _provider_for(cfg: RepoConfig):
     # The reference's OWN qualification wins; cfg.provider only fills a gap.
     # Reversing this would let the field's "github" default silently override an
     # explicit gitlab: reference, which is the whole bug.
-    return _get_project_provider(cfg.project_id, repo_ref=_declared_ref(cfg))
+    try:
+        return _get_project_provider(cfg.project_id, repo_ref=_declared_ref(cfg))
+    except ProjectNotFoundError as exc:
+        raise ProjectMissingError(str(exc)) from exc
 
 
 def _declared_ref(cfg: RepoConfig) -> str:
@@ -428,6 +484,7 @@ async def poller_loop(
     stop = stop or asyncio.Event()
     deps = deps or build_deps()
     repos = repos if repos is not None else load_repo_configs()
+    _watch_state.reset(repos)
     poll_interval = interval if interval is not None else interval_s()
     # #868: a single poll must not be able to wedge the loop forever. poll_once
     # runs blocking provider/HTTP work (``_fetch_issues`` has no hard timeout of
@@ -449,10 +506,14 @@ async def poller_loop(
     tick = 0
     while not stop.is_set():
         tick += 1
+        # One dict per pass: an abandoned pass keeps writing to one nobody reads.
+        project_found: dict[int, bool] = {}
         try:
             counts = await asyncio.wait_for(
-                asyncio.to_thread(poll_once, repos, deps), timeout=poll_timeout
+                asyncio.to_thread(poll_once, repos, deps, project_found=project_found),
+                timeout=poll_timeout,
             )
+            _watch_state.update(project_found)
             if counts.get("routed") or counts.get("failed") or counts.get("requeued"):
                 logger.info("intake poll: %s", counts)
             elif tick % heartbeat_every == 0:

@@ -35,6 +35,10 @@ In **Project Settings → General**, toggle **"Delegate coding to Copilot for ne
 
 The "Delegated to Copilot ↗" badge appears on the task detail panel once a task is delegated. It links to Copilot's resulting PR once one is opened (within ~5 minutes); until then it links to the originating issue.
 
+### With review before coding
+
+A delegated task that requires plan review is delegated when the plan is approved, the same way **Start** does it. Nothing is built locally, also not by **Recover** or right after spec creation. A delegation that was declined or is finished is not handed over again: Approve, Start and Recover run it on the local agent. A delegated task's spec creation stops before the build. If delegation is turned on only after spec creation has started, the task is built locally, and the task log says so. An existing plan is posted to the issue as it is; no planner runs. This holds for the **Approve** button and for the approve-plan API and MCP tools. Approve checks the git provider before it saves anything. If delegation fails later, the approval is kept, the task goes to **Backlog** and **Start** tries again.
+
 ## Provider differences
 
 The hybrid model is identical across providers — AIFactory's planner runs locally, posts the enriched comment, then hands off. The wiring differs slightly:
@@ -71,6 +75,8 @@ flowchart LR
 | `in_review` | Copilot opened a PR referencing the issue. AIFactory has linked `prNumber` + `prUrl` on the task. |
 | `merged` | PR was merged. The originating issue closes automatically per Copilot's commit message. |
 | `declined` | 24 hours elapsed with no matching PR. AIFactory surfaces a notice; you can re-run with the local agent. |
+
+A delegation that paused (for a question or a plan review) stays at `planning` in the Auto-Fix queue. Once the task is resumed and handed to the agent, the queue item moves to `delegated` and polling starts. A task that was never in the queue is not added to it.
 
 The 5-minute polling lag comes from piggybacking on the existing Auto-Fix poll. A webhook-driven receiver is on the roadmap.
 
@@ -116,7 +122,7 @@ Format lives in `apps/web-server/server/services/delegation_formatter.py`. If `i
 
 After 24 hours with no matching PR, the task transitions to `declined` and emits a notice. You have two options:
 
-1. **Retry with the local AIFactory agent** — uncheck "Delegate" on the same spec and re-trigger. AIFactory's planner output is preserved, so the local coder starts from a richer context than a fresh task.
+1. **Retry with the local AIFactory agent** — press Start. A task that is `declined` or `in_review` in the Auto-Fix queue runs on the local agent; it is not handed to Copilot again. AIFactory's planner output is preserved, so the local coder starts from a richer context than a fresh task.
 2. **Re-assign Copilot manually** — sometimes Copilot just needed a more concrete prompt. Click the issue link, add a comment, and re-assign `@copilot-swe-agent`.
 
 ### Where do I see Copilot credit usage?

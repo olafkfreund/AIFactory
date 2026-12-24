@@ -158,7 +158,7 @@ async def test_add_project_persists_cloned_from(tmp_path, monkeypatch):
     async def fake_load_projects():
         return {}
 
-    async def fake_save_projects(data):
+    async def fake_save_projects(data, **_kwargs):
         captured["projects"] = data
 
     async def fake_clone(**kwargs):

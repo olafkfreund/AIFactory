@@ -158,6 +158,40 @@ def _load_backend_env(path: Path, env: dict[str, str]) -> None:
                     env[key] = value.strip()
 
 
+def _exit_lifecycle(task_id: str, spec_dir: Path | None) -> tuple[str, str | None]:
+    """Map the control-plane status (task_control.json) to a lifecycle_state."""
+    if spec_dir is None:
+        return "done", None
+    try:
+        ctrl = task_control.read_control(spec_dir)
+        status = (ctrl.get("status") or "").lower()
+        reason = (ctrl.get("review_reason") or "").lower()
+        if status in ("failed",) or reason in ("errors", "invalid_plan"):
+            return "failed", reason or "build failed"
+        if status in ("human_review", "ai_review", "review_pending"):
+            return "review", None
+    except task_control.ControlUnreadableError as e:
+        # Never record success over a state nobody could read.
+        _log.error("[AgentService] Exit of %s: %s", sanitize_log(task_id), e.detail)
+        return "failed", "task control state unreadable"
+    except Exception:  # noqa: BLE001 - status read is best-effort
+        _log.debug(
+            "[AgentService] could not read control status for %s on exit",
+            sanitize_log(task_id),
+            exc_info=True,
+        )
+    return "done", None
+
+
+def _control_or_none(spec_dir: Path) -> dict[str, Any] | None:
+    """The pause state, or None (logged) when it cannot be read."""
+    try:
+        return task_control.read_control(spec_dir)
+    except task_control.ControlUnreadableError as e:
+        _log.error("[AgentService] Plan status not updated: %s", e.detail)
+        return None
+
+
 class AgentService(
     KubejobMixin,
     CredentialMixin,
@@ -419,29 +453,9 @@ class AgentService(
         if task_id in self.running_tasks:
             # Restart/continuation kept the slot — not terminal yet.
             return
-        # Map the control-plane status (task_control.json) to a lifecycle_state.
-        lifecycle = "done"
-        error: str | None = None
-        try:
-            if spec_dir is None:
-                spec_dir = self._spec_dirs.get(task_id)
-            if spec_dir is not None:
-                ctrl = task_control.read_control(spec_dir)
-                status = (ctrl.get("status") or "").lower()
-                reason = (ctrl.get("review_reason") or "").lower()
-                if status in ("failed",) or reason in ("errors", "invalid_plan"):
-                    lifecycle = "failed"
-                    error = reason or "build failed"
-                elif status in ("human_review", "ai_review", "review_pending"):
-                    lifecycle = "review"
-                elif status == "done":
-                    lifecycle = "done"
-        except Exception:  # noqa: BLE001 - status read is best-effort
-            _log.debug(
-                "[AgentService] could not read control status for %s on exit",
-                sanitize_log(task_id),
-                exc_info=True,
-            )
+        if spec_dir is None:
+            spec_dir = self._spec_dirs.get(task_id)
+        lifecycle, error = _exit_lifecycle(task_id, spec_dir)
         # Running-cost: a build that paused at review still spent real tokens, but
         # emit_terminal_completion only fires on terminal states (done/failed/
         # stuck), so a review-paused build's usage never reaches the cockpit. Emit
@@ -493,7 +507,7 @@ class AgentService(
         task_id: str,
         *,
         emit_events: bool = True,
-    ) -> None:
+    ) -> bool:
         """Update the status field in implementation_plan.json after task completion.
 
         Also emits WebSocket events so the frontend updates in real-time UNLESS
@@ -502,6 +516,9 @@ class AgentService(
         is the single canonical terminal emission. Mid-run callers
         (plan_review / human_review checkpoints) keep the default ``True`` so
         kanban gets subtask data immediately.
+
+        Returns False when the write was refused (unreadable pause state), so the
+        caller must not announce ``status``.
         """
 
         logger = logging.getLogger(__name__)
@@ -518,6 +535,13 @@ class AgentService(
         logger.info(
             f"[AgentService._update_plan_status] plan_file exists: {plan_file.exists()}"
         )
+        # Read before either branch below: an unreadable pause state gets no
+        # write and no announcement, plan or no plan.
+        spec_dir = plan_file.parent
+        control = _control_or_none(spec_dir)
+        if control is None:
+            return False
+
         if not plan_file.exists():
             # A TERMINAL status must not depend on an artifact the failure
             # prevented (#1430). Task status lives in the plan file, so a build
@@ -541,7 +565,7 @@ class AgentService(
                     "returning early (status=%s is not terminal)",
                     sanitize_log(status),
                 )
-                return
+                return True
             logger.warning(
                 "[AgentService._update_plan_status] plan_file does not exist; "
                 "recording terminal status=%s so the task does not stay running",
@@ -580,27 +604,26 @@ class AgentService(
         }
         phase_enum = phase_enum_map.get(status)
 
+        recorded = True  # False: refused, so the caller must not announce it
         try:
             plan = json.loads(plan_file.read_text())
 
             # Don't overwrite if user explicitly marked task as done via kanban.
             # Issue #259: the control store is the source of truth for this; fall
             # back to the plan file for pre-#259 specs (read_control migrates it).
-            spec_dir = plan_file.parent
-            control = task_control.read_control(spec_dir)
             control_status = control.get("status")
             if (
                 status == control_status == "human_review"
                 and control.get("reviewReason") == "needs_input"
                 and not control.get("_migratedFromPlan")
             ):
-                return
+                return True
             if control_status == "done" or plan.get("status") == "done":
                 logger.info(
                     "[AgentService._update_plan_status] Status is 'done' (user-set), skipping overwrite for %s",
                     sanitize_log(spec_id),
                 )
-                return
+                return True
 
             # Fix 2: Validate that the plan is not just a minimal status object
             # A valid plan should have phases and subtasks from spec creation
@@ -611,7 +634,7 @@ class AgentService(
                 )
                 if emit_events:
                     await self._safe_emit_task_status(task_id, "failed", "invalid_plan")
-                return
+                return True
 
             # Compute the control-plane status/reviewReason this checkpoint sets.
             new_review_reason: str | None = None
@@ -763,6 +786,9 @@ class AgentService(
                         "overallProgress": 100,
                     }
                 await self._safe_emit_task_update(task_id, update_payload)
+        except task_control.ControlUnreadableError as e:
+            logger.error("[AgentService] Plan status not updated: %s", e.detail)
+            recorded = False
         except Exception as e:
             logger.error(f"[AgentService] Failed to update plan status: {e}")
             # Still emit status event so frontend updates even if plan file write failed
@@ -782,6 +808,7 @@ class AgentService(
                         "[AgentService] Failed to emit fallback task:status for %s",
                         sanitize_log(task_id),
                     )
+        return recorded
 
     def _read_parallel_opts(
         self, project_path: Path, spec_id: str
@@ -939,7 +966,14 @@ class AgentService(
         # Mark queued + emit OUTSIDE the lock (I/O + WS fan-out): the task is
         # already safely parked in the queue, so releasing the lock first keeps
         # admissions snappy and avoids holding it across non-admission work.
-        await self._mark_task_queued(task_id, project_path, spec_id)
+        try:
+            await self._mark_task_queued(task_id, project_path, spec_id)
+        except task_control.ControlUnreadableError:
+            # Un-park, so it cannot start later once the file is repaired.
+            self._task_queue = deque(
+                q for q in self._task_queue if q.task_id != task_id
+            )
+            raise
         return None
 
     async def _start_task_execution_durable(  # noqa: PLR0913 - parity with start_task_execution
@@ -1017,7 +1051,11 @@ class AgentService(
                 raise
 
         # outcome == "queued": park + surface the queued status for the cockpit.
-        await self._mark_task_queued(task_id, project_path, spec_id)
+        try:
+            await self._mark_task_queued(task_id, project_path, spec_id)
+        except task_control.ControlUnreadableError:
+            await self._store().remove_queued(task_id)
+            raise
         return None
 
     async def _spawn_task_execution(

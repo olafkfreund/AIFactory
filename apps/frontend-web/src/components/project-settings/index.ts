@@ -12,7 +12,6 @@ export { ClaudeAuthSection } from './ClaudeAuthSection';
 export { GitHubIntegrationSection } from './GitHubIntegrationSection';
 export { MemoryBackendSection } from './MemoryBackendSection';
 export { AgentConfigSection } from './AgentConfigSection';
-export { NotificationsSection } from './NotificationsSection';
 
 // Utility components
 export { CollapsibleSection } from './CollapsibleSection';
