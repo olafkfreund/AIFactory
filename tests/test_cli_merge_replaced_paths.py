@@ -23,7 +23,6 @@ from test_cli_merge_keeps_changes import (
     _repo,
     _stub_ai,
     _task,
-    _write,
     snapshot,
     ws_merge,
 )
@@ -462,8 +461,8 @@ def test_a_path_that_changes_kind_is_not_taken_over_as_a_submodule(
     repo, build, _ = _submodule(tmp_path)
     _git(repo, "reset", "-q", "--hard", "HEAD~1")
     _git(repo / "sub", "checkout", "-q", "HEAD~1")
-    name = "sub"
     if change == "made-a-file":
+        name = "sub"
         _git(build, "rm", "-q", "-f", "sub")
         _commit(build, "file", sub="file\n")
     else:
