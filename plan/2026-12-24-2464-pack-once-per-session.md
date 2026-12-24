@@ -83,3 +83,7 @@ None yet.
 - O2: `pytest tests/test_org_context_providers.py` → 49 passed
 
 ## Review triage
+
+- agy-diff r1: 2 findings
+- agy-diff r1 F1 low [codex_agentic.py:421-423] vs [codex_agentic.py:431], [codex_agentic.py:459-475]: `CodexAgenticProvider._run_codex_mcp` stores `self._thread_id` from `structuredConte => rejected: the order in codex_agentic.py is older; a Codex thread id means the server holds the prompt
+- agy-diff r1 F2 low [test_org_context_providers.py:140-146]: `test_codex_gets_the_pack_once_per_session` toggles `provider._thread_id` directly rather than exercising `CodexAgenticProvid => rejected: mypy checks the attribute name on both classes
