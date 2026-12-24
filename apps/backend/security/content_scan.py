@@ -24,6 +24,7 @@ envelope for CFactory.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import os
@@ -113,6 +114,8 @@ class ScanResult:
     verdict: str  # "pass" | "flagged" | "skipped"
     mode: str  # "on" | "warn" | "off"
     matched: list[dict[str, str]] = field(default_factory=list)
+    # Hash of the matched files, so an approval of one warning is not another's.
+    content: str = ""
 
     @property
     def blocks(self) -> bool:
@@ -120,7 +123,8 @@ class ScanResult:
         return self.verdict == "flagged" and self.mode == "on"
 
     def to_dict(self) -> dict[str, Any]:
-        return {"verdict": self.verdict, "mode": self.mode, "matched": self.matched}
+        data = {"verdict": self.verdict, "mode": self.mode, "matched": self.matched}
+        return {**data, "content": self.content} if self.content else data
 
 
 def scan_mode(env: Mapping[str, str] | None = None) -> str:
@@ -167,14 +171,20 @@ def run_scan_gate(spec_dir: Path, project_dir: Path) -> ScanResult:
     else:
         try:
             matched: list[dict[str, str]] = []
+            content = hashlib.sha256()
             for path in _scan_targets(spec_dir, project_dir):
-                text = path.read_bytes()[:_MAX_FILE_BYTES].decode(
-                    "utf-8", errors="replace"
-                )
-                for name in scan_text(text):
-                    matched.append({"pattern": name, "file": path.name})
+                data = path.read_bytes()[:_MAX_FILE_BYTES]
+                names = scan_text(data.decode("utf-8", errors="replace"))
+                matched += [{"pattern": name, "file": path.name} for name in names]
+                if names:
+                    content.update(data)
             verdict = "flagged" if matched else "pass"
-            result = ScanResult(verdict=verdict, mode=mode, matched=matched)
+            result = ScanResult(
+                verdict=verdict,
+                mode=mode,
+                matched=matched,
+                content=content.hexdigest() if matched else "",
+            )
         except Exception:
             logger.exception("Injection scan crashed - failing closed (flagged)")
             result = ScanResult(

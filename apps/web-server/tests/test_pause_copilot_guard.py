@@ -25,7 +25,7 @@ from test_questions_api import app  # noqa: F401 - fixture
 from test_unreadable_control import SPEC, URL, _client, _delegated, _quiet, _spec
 
 REAL_START = execution.start_task  # the app fixture replaces it
-PAUSES = ["needs_input", "plan_review", "approval_rejected"]
+PAUSES = ["needs_input", "plan_review", "approval_rejected", "injection_scan"]
 
 
 def _pause(spec_dir: Path, reason: str) -> None:
