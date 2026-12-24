@@ -304,7 +304,8 @@ def test_handoff_marker_is_atomically_replaced(
     )
     marker = tmp_path / "tfactory_handoff.json"
     written = json.loads(marker.read_text())
-    assert written.pop("record_id")  # new on every write (#2474)
+    record_id = written.pop("record_id")  # new on every write (#2474)
+    assert record_id
     assert written == result
     assert operations == [
         ("mkstemp", operations[0][1], None),

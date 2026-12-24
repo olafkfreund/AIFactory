@@ -132,6 +132,7 @@ def test_recover_does_not_restart_the_coder(spec_dir: Path) -> None:
 def test_refused_auto_fix_leaves_no_queue_item() -> None:
     items: list[dict[str, Any]] = []
     item = {"issueNumber": 7, "repo": "o/r", "status": "building"}
+    refuse = MagicMock(side_effect=SpecRoutingError("refused"))
     with (
         patch.object(auto_fix_service, "get_queue", lambda _p: list(items)),
         patch.object(
@@ -145,7 +146,7 @@ def test_refused_auto_fix_leaves_no_queue_item() -> None:
         pytest.raises(SpecRoutingError),
         auto_fix_service._queued("p", item),
     ):
-        raise SpecRoutingError("refused")
+        refuse()
 
     assert items == []
 
