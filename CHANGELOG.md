@@ -1,5 +1,9 @@
 ## [Unreleased]
 
+### Added
+
+- A scope check, report only (#2277): before a pull request is opened, files and dependencies the build changed outside its plan are recorded under `scopeCheck` in `task_metadata.json` and listed in the PR body. It never withholds a pull request.
+
 ### Fixed
 
 - A command-line merge now applies a file the task renamed, as a delete plus an add, instead of failing with a git pathspec error. If the base changed, deleted or renamed the same file, the merge is not reported as a success and names the file to resolve. If both renamed it to the same name, the two are merged from the old file. The old file is kept when the new one could not be written. On a disk that ignores letter case, a merge where a new name differs only in case from another path is refused before anything is changed (#2414).
