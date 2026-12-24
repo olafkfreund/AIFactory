@@ -73,6 +73,9 @@ class ClaudeProvider(BaseLLMProvider):
                        legacy max_thinking_tokens behaviour.
     """
 
+    # core.client puts the org context pack in the system prompt already.
+    _org_context_in_system_prompt = True
+
     def __init__(
         self,
         project_dir: Path | None = None,

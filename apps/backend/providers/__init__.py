@@ -61,8 +61,10 @@ Usage::
 from __future__ import annotations
 
 import functools
+import logging
 from abc import ABC, abstractmethod
 from collections.abc import AsyncIterator
+from pathlib import Path
 from typing import Any
 
 from .types import (
@@ -110,6 +112,12 @@ def _env_scrub_outbound_default() -> bool:
 # ---------------------------------------------------------------------------
 
 
+logger = logging.getLogger(__name__)
+
+# Linux refuses one argument of 128 KiB or more.
+_MAX_ARGV_PROMPT_BYTES = 128_000
+
+
 class BaseLLMProvider(ABC):
     """
     Minimal interface every LLM provider adapter must satisfy.
@@ -124,7 +132,17 @@ class BaseLLMProvider(ABC):
 
     Outbound PII scrub (#1128): ``__init_subclass__`` wraps every
     subclass's ``query()`` so no adapter can send an unscrubbed prompt.
+    The same wrapper puts the org context pack in front of it (#2457).
     """
+
+    # Set by the factory: the checkout the org context pack is read from.
+    _org_context_dir: Path | str | None = None
+    # True where the pack already is in a system prompt (Claude, core.client).
+    _org_context_in_system_prompt = False
+    # Cap on the pack's file bytes; None keeps the pack's own limit.
+    _org_context_max_bytes: int | None = None
+    # True where the CLI takes the prompt as one command-line argument.
+    _prompt_in_argv = False
 
     def __init_subclass__(cls, **kwargs: Any) -> None:
         """Wrap the subclass's ``query()`` with the outbound PII scrub (#1128).
@@ -147,7 +165,7 @@ class BaseLLMProvider(ABC):
         - ``_outbound_prompt_raw`` — the prompt as the caller passed it,
           so audit rows can still show what the user typed.
         - ``_outbound_prompt_scrubbed`` — True only when redaction
-          actually changed the text.
+          actually changed the text that is sent, pack included.
 
         An adapter may pin the behaviour by setting ``_scrub_outbound``
         in ``__init__`` (``OpenAICompatibleProvider`` does, for its
@@ -172,12 +190,52 @@ class BaseLLMProvider(ABC):
             if enabled is None or scrub_outbound_required():
                 enabled = _env_scrub_outbound_default()
             self._outbound_prompt_raw = prompt
-            outbound = self._scrub_outbound_prompt(prompt) if enabled else prompt
-            self._outbound_prompt_scrubbed = outbound != prompt
+            full = self._with_org_context(prompt)
+            outbound = self._scrub_outbound_prompt(full) if enabled else full
+            # Measured after the scrub, which can make the text longer.
+            if (
+                full != prompt
+                and self._prompt_in_argv
+                and len(outbound.encode()) > _MAX_ARGV_PROMPT_BYTES
+            ):
+                logger.warning(
+                    "Org context left out: with it the prompt would not fit on "
+                    "the %s command line",
+                    type(self).__name__,
+                )
+                full = prompt
+                outbound = self._scrub_outbound_prompt(full) if enabled else full
+            self._outbound_prompt_scrubbed = outbound != full
             return await query(self, outbound, *args, **kwargs)
 
         _scrubbing_query.__outbound_scrub__ = True  # type: ignore[attr-defined]
         cls.query = _scrubbing_query  # type: ignore[method-assign]
+
+    def _with_org_context(self, prompt: str) -> str:
+        """*prompt* with the repository's org context pack in front (#2457).
+
+        These providers have no system prompt, so the pack leads the prompt.
+        It keeps its own header: reference material, not instructions.
+        """
+        if self._org_context_dir is None or self._org_context_in_system_prompt:
+            return prompt
+        from core.client import should_use_org_context  # noqa: PLC0415
+
+        if not should_use_org_context():
+            return prompt
+
+        from factory_common.org_context import build_org_context  # noqa: PLC0415
+
+        limit = self._org_context_max_bytes
+        repo = Path(self._org_context_dir)
+        pack = (
+            build_org_context(repo)
+            if limit is None
+            else build_org_context(repo, max_bytes=limit)
+        )
+        if not pack:
+            return prompt
+        return f"{pack.text}\n\n{prompt}"
 
     def _build_outbound_redactor(self) -> Any:
         """Construct a ``PiiRedactor`` for the pre-send scrub (#210, #320).
