@@ -282,3 +282,8 @@ All from the diff review:
 - agy-plan r2: 2 findings
 - agy-plan r2 F1 low plan/2026-12-23-2422-delegation-waits-for-planning-job.md:155 & apps/web-server/server/routes/projects.py:1954-1988: Step 3 still says "`routes/projects.py`, `archive => fixed (54b6d96f9e)
 - agy-plan r2 F2 low plan/2026-12-23-2422-delegation-waits-for-planning-job.md:134-137 & apps/web-server/server/services/agent_kubejob.py:552-553: Step 2 still writes `continue_delegation => fixed (54b6d96f9e)
+- agy-diff r1: 4 findings
+- agy-diff r1 F1 medium [agent_kubejob.py:1158-1187] & [build_backend.py:1762-1818]: `_expire_delegated_planners` can delete a Job and fail a durable row owned by a newer run. `job_still_ => fixed (8b97219a0a)
+- agy-diff r1 F2 medium [delegation_runner.py:371-416] & [test_kubejob_delegation.py:546-569]: A concurrent Start during a Job-end post assigns Copilot (and runs `mark_delegated` and even => fixed (8b97219a0a)
+- agy-diff r1 F3 low [delegation_runner.py:258-286]: `_plan_first` writes `delegation: {issue}` to `task_control.json` before awaiting `start_task_execution`. If a full build (`planningOn => rejected: the window is one admission check, and the person has just asked to delegate this very task
+- agy-diff r1 F4 low [delegation_runner.py:172-218]: When a task is paused in `task_control.json` by something other than `web_user` or `_kubejob_review_reason`, `continue_delegation` cal => fixed (8b97219a0a)
