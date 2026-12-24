@@ -15,6 +15,7 @@ import contextlib
 import json
 import logging
 import os
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -1170,7 +1171,10 @@ class KubejobMixin:
                 if not row["job_name"] or not planner_overdue(job_id):
                     continue
                 if not await self._build_backend().delete_running_job(
-                    job_id, row["job_name"], row["namespace"]
+                    job_id,
+                    row["job_name"],
+                    row["namespace"],
+                    partial(planner_overdue, job_id),
                 ):
                     continue  # ended, replaced or unreadable: the reaper decides
                 await self._store().mark_terminal(

@@ -107,7 +107,7 @@ import secrets
 import shutil
 import subprocess
 import time
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from datetime import UTC
 from http import HTTPStatus
 from pathlib import Path
@@ -1800,23 +1800,28 @@ class KubeJobBuildBackend:
                     await api.close()
 
     async def delete_running_job(
-        self, job_id: str, job_name: str, namespace: str, batch: Any = None
+        self,
+        job_id: str,
+        job_name: str,
+        namespace: str,
+        still_due: Callable[[], bool],
     ) -> bool:
         """Delete this task's Job if it was read now and has not ended (#2422).
 
         False when there was nothing to end. The delete names the uid that was
-        read, so a Job of a newer run with the same name stays.
+        read, and ``still_due`` is asked after the read, so a Job of a newer run
+        with the same name stays.
         """
         from core.job_dispatch import job_owner  # noqa: PLC0415
         from kubernetes_asyncio import client  # noqa: PLC0415
 
-        owns_client = batch is None
-        if owns_client:
-            batch = await self._batch_api()
+        batch = await self._batch_api()
         try:
             outcome, job = await self._read_job(batch, namespace, job_name)
             # An unreadable Job reads "running" with no object, so no owner.
             if job is None or outcome != "running" or job_owner(job) != job_id:
+                return False
+            if not still_due():
                 return False
             await batch.delete_namespaced_job(
                 job_name,
@@ -1832,10 +1837,9 @@ class KubeJobBuildBackend:
                 return False
             raise
         finally:
-            if owns_client:
-                api = getattr(batch, "api_client", None)
-                if api is not None:
-                    await api.close()
+            api = getattr(batch, "api_client", None)
+            if api is not None:
+                await api.close()
 
     async def job_gone(self, job_id: str, batch: Any = None) -> bool:
         """Return true only when the reconstructed Job lookup returns 404."""

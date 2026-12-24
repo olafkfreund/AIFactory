@@ -238,6 +238,24 @@ async def test_a_job_replaced_before_the_delete_is_left_alone(
     _posted(env, 0)
 
 
+async def test_a_newer_run_seen_while_reading_the_job_is_left_alone(
+    env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await env.delegate()
+    backend = _cluster(env, monkeypatch)
+    _dispatched(env, 9000)
+    job = backend.batch.read_namespaced_job.return_value
+
+    async def read(*_a: object, **_kw: object) -> object:
+        _dispatched(env, 1)  # a new planner started meanwhile
+        return job
+
+    backend.batch.read_namespaced_job.side_effect = read
+    await env.svc.reap_kubejob_builds()
+    backend.batch.delete_namespaced_job.assert_not_awaited()
+    backend._store.mark_terminal.assert_not_awaited()
+
+
 async def test_no_time_limit_after_a_failed_reaper_pass(
     env, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -411,6 +429,28 @@ async def test_a_queued_planner_that_cannot_start_still_posts(
         env.svc, "_start_build_unit", AsyncMock(side_effect=RuntimeError("no"))
     )
     await env.svc._drain_queue_durable()
+    _posted(env, 1)
+
+
+async def test_a_start_during_a_post_without_a_plan_starts_no_planner(env) -> None:
+    await env.delegate()  # the planner fails and writes no plan
+    posting = asyncio.Event()
+    go = asyncio.Event()
+
+    async def add(_issue: int, _body: str) -> None:
+        posting.set()
+        await go.wait()
+
+    env.p.add_comment.side_effect = add
+    first = asyncio.create_task(env.svc._on_kubejob_build_failed(TASK, "boom"))
+    await asyncio.wait_for(posting.wait(), 5)
+    second = asyncio.create_task(env.delegate())
+    await asyncio.sleep(0.05)
+    go.set()
+    result = await second
+    await first
+    assert result["status"] == "delegated"
+    assert "delegation" not in task_control.read_control(env.k.spec_dir)
     _posted(env, 1)
 
 

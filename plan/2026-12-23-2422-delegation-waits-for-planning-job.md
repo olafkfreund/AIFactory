@@ -241,13 +241,17 @@ the old code; press **Start** on such a task.
 
 ## Deviations
 
-All from the diff review:
+All from the two diff reviews:
 
 - Step 4: `job_still_running` and `delete_job` are one call, `delete_running_job`. It deletes the Job
   with the uid it has just read, and the run is marked failed only when that delete worked. The log
   stream and the console are closed after it, so a newer run keeps its own.
 - Step 2: instead of a lock around the duplicate check and the post, a second caller shares the
   running post (`_posting`), so the agent is not assigned twice either.
+- Step 4: the time limit is asked again after the Job was read, so a run that started meanwhile
+  is left alone.
+- Step 2: a Start during a running post waits for it before it looks for a plan, so it starts no
+  second planner.
 - Step 2: when the task was paused meanwhile, the task log names the pause.
 
 ## Evidence

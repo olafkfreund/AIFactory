@@ -336,6 +336,8 @@ async def _delegate(  # noqa: PLR0913 - mirrors run_delegation
     # ------------------------------------------------------------------
     _require_not_paused(spec_dir)  # before announcing planning
     if not planned:
+        if running := _posting.get(task_id):  # no second planner behind a post
+            return await asyncio.shield(running)
         await emit_task_status(task_id, "planning")
     # An existing plan needs no planner: no run, on either build backend (#2399).
     if not planned and not _has_subtasks(spec_dir):
