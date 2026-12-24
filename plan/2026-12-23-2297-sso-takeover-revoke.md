@@ -201,9 +201,23 @@ connections stay so; users create them again.
 
 ## Deviations
 
-None yet.
+- To stay within the lint limits, creating a new user moved to `_create_user` in
+  `provisioning.py`, and `auth.py` tests the public prefixes and non-API paths in
+  one condition. Behaviour is the same.
+- `tests/test_from_issue_agent.py` and `tests/test_spec_job_backend.py` each fail
+  one test when run after the OIDC tests. Plain dev does the same; alone they pass.
 
 ## Evidence
+
+- 1 red: `pytest tests/test_oidc_bind_revoke.py` on origin/dev → 10 failed, 3 passed
+- 1: `pytest tests/test_oidc_bind_revoke.py` → 13 passed
+- 2 red: `pytest tests/test_oidc_bind_revoke.py` on origin/dev → 10 failed, 3 passed
+- 2: `pytest tests` in apps/web-server → 2593 passed, 1 skipped
+- 3: `helm template x charts/aifactory --set oidc.enabled=true --set oidc.realmOmitsEmailVerified=true` → the configmap holds APP_OIDC_REALM_OMITS_EMAIL_VERIFIED
+- O1: `pytest tests/test_oidc_bind_revoke.py` → 13 passed
+- O2: `pytest tests/test_oidc_bind_revoke.py` → 13 passed
+- O3: `pytest tests/test_oidc_bind_revoke.py tests/audit/test_access_review.py` → 19 passed
+- O4: `pytest tests/test_oidc_bind_revoke.py` → 13 passed
 
 ## Review triage
 
