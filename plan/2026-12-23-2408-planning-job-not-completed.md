@@ -204,3 +204,6 @@ the key.
 - agy-plan r2 F2 An ended planning Job marks the planning phase of a newer run completed => fixed (30c24ba48d)
 - agy-plan r2 F3 A refused in-pod start already changes the control file => fixed (30c24ba48d)
 - agy-plan r2 F4 A planning status taken over from an old plan file is not parked or announced => fixed (30c24ba48d)
+- agy-diff r1: 2 findings
+- agy-diff r1 F1 A planning-only run in the pod is not recorded, and a full build in the pod does not clear the record => fixed (94251c152c)
+- agy-diff r1 F2 The Tests section names 24 tests => rejected: approved text; Evidence names the present number
