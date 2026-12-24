@@ -23,7 +23,7 @@ origin/dev.
 
 The root cause of all three: the drains start the build but never write the
 card's stored status, have nothing to write on failure, and the admitting side
-marks and announces `queued` without looking again.
+stores `queued` after a drain can already see the parked build.
 
 ## Proposed outcome
 
@@ -56,3 +56,5 @@ None. Settled by the manager on the owner's pre-approval of 2026-12-23:
 - A failed start moves the card to Human Review with review reason `errors`.
 - A delegated planning build that fails to start in the durable queue goes to
   Backlog, because `continue_delegation` decides what happens next.
+- After a reload, a delegated planner or a TFactory spec that failed to start
+  is in Backlog, not shown as failed.

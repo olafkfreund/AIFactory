@@ -10,77 +10,91 @@ intent: intent/2026-12-23-2476-queued-start-status.md
 
 Decided by the manager on the owner's pre-approval of 2026-12-23.
 
-`apps/web-server/server/services/agent_queue.py`:
+Store `queued` before any drain can see the parked build. Then nothing has to
+be checked or repaired afterwards.
 
-- `_settle_queued` replaces a stored control status only while it reads
-  `queued`. Anything written later (the build, a user, the #2474 refusal) wins.
-  One exception: a drain whose spawn failed also replaces `in_progress`,
-  because the durable row reads `running` before the spawn and the admitting
-  side may have stored `in_progress` from it. A task in `running_tasks` is left
-  alone.
-- A spec that `coder_allowed` refuses goes to `backlog`, whichever side shows
-  the failure (#2474).
-- After a successful start, both drains store `in_progress` and announce it.
-- After a failed start, both drains store `human_review` with review reason
-  `errors` and a fixed sentence, and announce it with the existing
-  `task:status` event. The exception text is not shown.
-- Durable queue, delegated planner (`stop_after_planning`): store `backlog`,
-  also from the admitting side. `continue_delegation` then runs as before.
-- `_mark_task_queued` looks again after marking. If the task runs here, or its
-  store row is `running`, it stores `in_progress` and announces it unless a
-  failure is already shown. If the row is `failed`, it shows the failure.
+- Memory queue: `start_task_execution` writes `queued` under the admission
+  lock, before it appends the entry. Unreadable control parks nothing.
+- Durable queue: `JobStateStore.admit` takes `on_park`. It runs for a queued
+  row inside the admission transaction, before the commit. No drain or stop on
+  any replica can see an uncommitted row. If `on_park` raises, the admission
+  rolls back.
+- After the commit, `_mark_task_queued` announces what the card reads now,
+  with its `reviewReason`. A drain may already have changed it. It writes
+  nothing.
+
+`apps/web-server/server/services/agent_queue.py`, the drains:
+
+- After a successful start: replace a stored `queued` with `in_progress` and
+  announce `in_progress`.
+- After a failed start: replace `queued` or `in_progress` with
+  `human_review`, review reason `errors` and a fixed sentence, and announce it
+  with the existing `task:status` event. No exception text. A task in
+  `running_tasks` is left alone.
+- A delegated planner, or a spec that `coder_allowed` refuses (#2474), goes to
+  `backlog` instead. Its durable row is marked `stuck`, not `failed`. `stuck`
+  is already a terminal state, and the board overlay does not map it, so a
+  reload keeps Backlog. `continue_delegation` then runs as before.
 
 `apps/web-server/server/routes/execution.py`, Recover with auto-restart: when
-the restart is parked and a drain has already stored `in_progress` or
-`human_review`, the answer and the event carry that instead of `queued`.
+the restart is parked, the answer and the event carry the stored status and its
+`reviewReason`.
 
-`apps/frontend-web/src/stores/task-store.ts`, `startTask`: it listens to
-`task:status` while Start is in flight. The answer `queued` is applied only if
-no other status for this task arrived meanwhile.
+`apps/frontend-web/src/stores/task-store.ts`: one helper, `watchStatus`, used
+by `startTask` and `recoverStuckTask`. It listens to `task:status` while the
+request is in flight. The answer `queued` is not applied if a different status
+for this task arrived meanwhile. Other answers are applied as before.
 
-No lock changes, no new start path, no new event type, no API shape change.
+No lock change, no new start path, no new event type, no API shape change.
 
 ## Alternatives rejected
 
-- Hold the admission lock while marking. It does not stop another replica's
-  drain, and the durable drain does not take that lock.
-- A new `task:start_failed` event. `task:status` with `errors` already files
-  the card as failed.
-- `task:error`. The page only logs it; no card shows it.
-- Drop the page's own `queued` handling. The status event may not arrive.
+Decided by the manager on the owner's pre-approval of 2026-12-23.
+
+- Mark after admission and look again (the first draft). A stop, pause or
+  finish between admission and the mark is overwritten with `queued`.
+- Check the row's identity before writing `queued`. The check and the write are
+  not atomic against a drain on another replica, so it still needs a look-again.
+- Write `queued` before `admit` and undo it when a slot is granted or the call
+  is refused. A refused duplicate start would overwrite a running build.
+- A special case in the board overlay for Backlog cards. The row state says it
+  with less code.
+- A new `task:start_failed` event, or `task:error` (the page only logs it).
 - A sequence number on status events. Much larger for the same result.
 
 ## Risks
 
-- A failed card may be started again with Start. That is wanted: the durable
-  row is marked `failed` first, so admission accepts exactly one new start. If
-  a Kubernetes dispatch raised after creating its Job, the existing Job guards
-  apply; the row was already marked `failed` before this change.
-- The sentence under the header appears once the task list is read again; the
-  event carries only the reason.
-- The control file is read and then written without a lock across replicas,
-  as other writers of this file do.
-- Between `mark_terminal` and the failure write, another replica could in
-  theory admit a new Start and have its `in_progress` overwritten. The write
-  follows the commit directly, so the gap is not closed.
+Each of these heals on the next status event or reload, or is unchanged.
+
+- `_mark_task_queued` reads the card and then publishes. A drain on another
+  replica can write and publish in between, and the page may get `queued`
+  last. It shows Queued until then.
+- Between `mark_terminal` and the failure write, another replica could admit a
+  new Start of the same task, and the failure could be written over its
+  `queued`. The write follows the commit directly. The gap is not closed.
+- If the admission commit fails after `on_park`, the card keeps a stored
+  `queued` with no queue row. The board takes the Queued badge from the queue
+  (#2448), so it shows Backlog.
+- `on_park` writes a small file while the admission lock of the database is
+  held.
+- A planner or TFactory row that failed to start now reads `stuck`, so a count
+  of `failed` rows does not include it.
+- The control file is read and then written without a lock across replicas, as
+  other writers of this file do.
+- A failed card may be started again with Start. That is wanted.
+- The sentence under the header appears once the task list is read again.
 - With the Kubernetes backend, Recover still answers `queued` for a Job it
-  dispatched, as before this change.
-- The from-issue routes announce `in_progress` even for a parked build, as
-  before this change.
-- The page guard covers the tab that pressed Start. Other tabs follow the
-  server events, which now end with the true status.
+  dispatched. The from-issue routes still announce `in_progress` for a parked
+  build. Both unchanged.
+- The page guard covers the tab that sent the request.
 
 ## Verification
 
-- O1: `test_failed_start_shows_on_the_card` (memory and durable),
-  `test_failed_planner_goes_to_backlog`,
-  `test_failure_keeps_a_status_the_start_already_set`,
-  `test_spawn_fails_after_the_recheck`,
-  `test_planner_that_failed_before_the_mark`,
-  `test_refused_tfactory_spec_goes_to_backlog`.
-- O2: `test_drain_that_beats_the_queued_mark`,
-  `test_memory_drain_during_the_queued_event`,
-  `test_a_stale_running_row_does_not_undo_a_shown_failure`,
-  `test_recover_does_not_say_queued_for_a_drained_build`,
-  `task-store.queued.test.ts`.
-- O3: `test_start_is_stored` and the stored-status assertions above.
+Server tests are in `apps/web-server/tests/test_queue_start_status.py`
+(21 tests), page tests in
+`apps/frontend-web/src/stores/task-store.queued.test.ts` (7 tests). The plan
+names them per outcome.
+
+`tests/test_status_edit_queued.py`: two tests of a refused Recover now expect
+the drain's own `in_progress`. `test_unreadable_control.py`: the durable mock
+runs `on_park` instead of expecting `remove_queued`.
