@@ -203,12 +203,21 @@ None yet.
 
 ## Evidence
 
-Trial run on a copy of current `dev`: the counts above. Removing any one guard
-alone makes at least one test fail: each caller, the approval record, each half
-of the question condition, a sub-router import of `tasks.py`, the recover
-order, the `queued` result of a parked restart, the strict flag, the 503,
-`in_progress`, `queued`, `drop_delegation`, and the order of checks in both
-writers.
+- 1 red: `pytest tests/test_status_edit_queued.py` with the code of dev → 62 failed, 11 passed
+- 1: 1f95252a
+- 1: `pytest tests/test_status_edit_queued.py tests/test_stop_queued_task.py` and the tests that call Start or Recover → 351 passed
+- 2: 1f95252a
+- 3 red: `pytest tests/test_status_edit_queued.py` with the code of dev → 62 failed, 11 passed
+- 3: 1f95252a
+- 4: CHANGELOG.md
+- O1: `pytest tests/test_status_edit_queued.py` → passed, 62 of its tests fail on dev
+- O2: `pytest tests/test_status_edit_queued.py` → passed
+- O3: `pytest tests/test_status_edit_queued.py` → passed
+- O4: `pytest tests/test_status_edit_queued.py` → passed
+- O5: `pytest tests/test_status_edit_queued.py` → passed
+- O6: `pytest tests/test_status_edit_queued.py` → passed
+- O1: `pytest` over 156 related files in tests/ → 2263 passed, 100 skipped
+- O1: `pytest --asyncio-mode=auto` over apps/web-server/tests, in two halves → 1181 passed, 1 skipped; 1533 passed, 2 failed in test_merge_paused_guard.py because its fake service lacked a method; with the fake completed that file and test_worktree_merge_abort.py → 103 passed
 
 ## Review triage
 
