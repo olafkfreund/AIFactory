@@ -202,6 +202,14 @@ None yet.
 
 ## Evidence
 
+- 1 red: `pytest tests/test_cli_merge_delete_conflict.py --asyncio-mode=auto` on the old code → 13 failed, 3 passed
+- 1: `pytest tests/test_cli_merge_delete_conflict.py --asyncio-mode=auto` → 16 passed
+- 1: the test files that touch merging or workspaces → 3589 passed, 44 skipped
+- 1: `scripts/cq_ratchet.py`, ruff and mypy → 0 regressed
+- O1: `pytest -k "task and delete"` in that file → passed
+- O2: `pytest -k "base_delete or delete_against_change"` in that file → passed
+- O3: `pytest -k test_delete_of_an_untouched_file_is_a_success` → passed
+
 ## Review triage
 
 - agy-plan r1: 4 findings
