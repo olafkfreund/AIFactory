@@ -579,6 +579,13 @@ async def start_auto_fix(project_id: str, issue_number: int) -> dict[str, Any]:
     task_id = f"{project_id}:{spec_id}"
     agent_service = get_agent_service()
 
+    # #2472: a queued task keeps its place, as on Start; no second worker.
+    if not created:
+        from ..routes.task_service import keeps_queued_place  # noqa: PLC0415
+
+        if await keeps_queued_place(task_id, "in_progress", agent_service):
+            return {"specId": spec_id, "taskId": task_id, "status": "queued"}
+
     with _queued(project_id, queue_item):
         if delegate:
             # Delegation flow (#94, #144): hand off to the shared runner so

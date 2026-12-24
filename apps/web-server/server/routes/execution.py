@@ -1956,6 +1956,7 @@ async def apply_task_correction(
     Confirm-first: ``confirm=false`` previews; ``confirm=true`` writes + runs.
     Part of the bidirectional AIFactory ↔ TFactory loop (#317).
     With APP_REQUIRE_CORRECTION_TRIAGE on, a request without ``triage`` is a 422.
+    A confirmed correction for a task that waits in the build queue is a 409.
     """
     *_, spec_dir = _resolve_task(task_id)
     if request.confirm:
@@ -1971,6 +1972,13 @@ async def apply_task_correction(
     # #2116: AIFACTORY_CORRECTION_BACKEND=kubejob runs it as a Job instead.
     use_job = False
     if request.confirm:
+        # #2472: the queued build would start next to the fixer in one worktree.
+        if await keeps_queued_place(task_id, "in_progress", get_agent_service()):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="The task waits in the build queue; nothing was changed. "
+                "Stop it, or send the correction after its build.",
+            )
         # An invalid flag or a failed dispatch raises BuildBackendUnavailableError,
         # which the app maps to 503; it never falls back to the in-pod fixer.
         use_job = correction_kubejob_enabled()
