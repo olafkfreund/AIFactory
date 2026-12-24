@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 2399
 spec: spec/2026-12-23-2399-delegated-approve.md
 tiers:         # every implementation step
@@ -222,3 +222,11 @@ Trial run on a copy of the branch, 2026-12-24, temporary `HOME`:
 - ratchet, strict lint and mypy gates were not run.
 
 ## Review triage
+
+- agy-plan r1: 6 findings
+- agy-plan r1 F1 a delegated task can be built locally and delegated in subprocess mode => fixed (e190584908)
+- agy-plan r1 F2 approve writes in_progress before the provider can fail => fixed (e190584908)
+- agy-plan r1 F3 the checks for the button and the closed delegation pass without the change => fixed (e190584908)
+- agy-plan r1 F4 a planner-only exit on a plan with a failed subtask still announces a failure => fixed (e190584908)
+- agy-plan r1 F5 the plan does not say how the monitor finds the project => fixed (e190584908)
+- agy-plan r1 F6 start_auto_fix delegates again over a declined item => rejected: it never builds as well, and #2400 put it out of scope
