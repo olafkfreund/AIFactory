@@ -267,3 +267,7 @@ Trial on a copy of dev with #2414, 2026-12-24:
 - agy-plan r1 F3 The skip and rollback paths of the replacement are not explicit => fixed (8bc622640a)
 - agy-plan r1 F4 dependencies is empty although #2414 goes first => rejected: the field names package dependencies; the order is in the text
 - agy-plan r1 F5 Not every outcome's test fails without the change => fixed (8bc622640a)
+- agy-plan r2: 3 findings
+- agy-plan r2 F1 The printed worktree path can be relative and then fails after -C => fixed (8bc62264)
+- agy-plan r2 F2 The chained fetch runs although the first update succeeded => fixed (8bc62264)
+- agy-plan r2 F3 --cacheinfo with commas splits a path that holds a comma => rejected: git splits at the first two commas only and takes the rest as the path
