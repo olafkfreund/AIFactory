@@ -43,13 +43,15 @@ hand. Its only caller is `_resolve_git_conflicts_with_ai` (`merge.py`).
   written. This includes a rename with an edit and a rename into a folder.
 - **O2.** If the base changed, deleted or renamed elsewhere the file the task
   renamed, the merge is not a success and names the real file. The base's
-  content is not removed or overwritten.
+  content is not removed. If the base has a file of its own at the new name, the
+  two are merged there, never copied over.
   The same holds for a task delete, plus an unrelated add, against a base
   rename to that name, and for a base that deleted the old file and put an
   unrelated file at the new name. The old name is kept when the new one is not
   written.
 - **O3.** If both renamed it to the same name, the two are merged with the old
-  file as the ancestor, and the old name is not reported.
+  file as the ancestor, and the old name is not reported. This also holds for a
+  rename that only changes letter case, on every disk.
 - **O4.** On a disk that ignores letter case, no file is lost or overwritten
   because of a name that differs only in case: the merge is refused before
   anything is written. On a disk that keeps case nothing changes.
@@ -85,8 +87,10 @@ Decided by the manager on the owner's pre-approval of 2026-12-23.
      checkout root; the code says so in a `shortcut:` comment.
    - If so, each new name of the task, and each folder on the way to it, is
      compared without case with: the paths on the base branch, the entries in
-     the checkout (untracked ones too), the names the task deletes and the
-     task's other new names.
+     the checkout (untracked ones too), and the task's
+     other new names. A name the task deletes needs no check of its own: if the
+     base still has it, it is among the base's paths; if not, there is no file
+     to lose. So the same case-only rename on both sides is merged.
    - One name that differs only in case refuses the whole merge. The message is
      fixed and names both paths: "this disk ignores letter case, so it takes
      these two paths for one: <new> and <other>. Nothing was changed."
@@ -148,7 +152,14 @@ Documentation: the `--merge` paragraph in `apps/backend/README.md` and
 
 ## Done when
 
-- O1 to O3 hold in the tests, and the existing command-line merge tests pass.
+`T` is `tests/test_cli_merge_task_rename.py`.
+
+| Outcome | Proven by | When |
+|---|---|---|
+| O1 a renamed file is applied | `T`: `test_a_rename_is_applied` | pre-merge |
+| O2 nothing of the base is lost | `T`: `test_the_base_work_is_never_lost`, `test_a_delete_and_an_unrelated_add_at_the_base_name_is_a_conflict`, `test_the_base_deleted_old_and_added_an_unrelated_file_at_the_new_name`, `test_the_old_name_stays_when_the_new_one_is_not_written` | pre-merge |
+| O3 the same rename on both sides is merged | `T`: `test_the_same_rename_on_both_sides_merges_from_the_old_file`, `test_the_same_case_only_rename_on_both_sides_is_merged` | pre-merge |
+| O4 letter case loses nothing | `T`: the `test_a_case_clash` tests | pre-merge |
 
 ## Steps
 
@@ -157,7 +168,7 @@ Documentation: the `--merge` paragraph in `apps/backend/README.md` and
 
 ## Tests
 
-`tests/test_cli_merge_task_rename.py` (new, 34 tests, temporary repositories):
+`tests/test_cli_merge_task_rename.py` (new, 35 tests, temporary repositories):
 
 - plain, edited and into-folder rename;
 - base edited, renamed elsewhere, deleted, deleted with a task edit;
@@ -169,11 +180,12 @@ Documentation: the `--merge` paragraph in `apps/backend/README.md` and
   locally, failed copy;
 - case: the disk check itself; refusal with nothing touched for a case-only
   rename, a folder, a base file and a base folder, each paired and unpaired;
-  a clash only in the checkout, only on the base, only with a deleted name and
-  between two new names; no clash still merges; a case-only rename is applied
+  a clash only in the checkout, only on the base and between two new names; a
+  deleted name that is gone on the base is no clash; the same case-only rename
+  on both sides is merged; no clash still merges; a case-only rename is applied
   when the disk keeps case.
 
-Red (on the old code, the new file and the followups fail: 33 failed, 28
+Red (on the old code, the new file and the followups fail: 34 failed, 28
 passed):
 `pytest --asyncio-mode=auto tests/test_cli_merge_task_rename.py tests/test_cli_merge_followups.py`
 
