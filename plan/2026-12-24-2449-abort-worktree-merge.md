@@ -236,6 +236,20 @@ Revert the commit. No data or settings change.
 
 ## Evidence
 
+- 1 red: `pytest apps/web-server/tests/test_worktree_merge_abort.py` with the code of dev → 13 failed, 3 passed
+- 1: b031c48e
+- 1: `pytest` on the web-server files about merges → 1650 passed, 1 skipped
+- 2: b031c48e
+- 2: `npx vitest run` → 500 passed, 6 skipped
+- 2: `npx tsc --noEmit -p .` → no errors
+- O1: `pytest apps/web-server/tests/test_worktree_merge_abort.py` → 16 passed
+- O2: `pytest apps/web-server/tests/test_worktree_merge_abort.py` → 16 passed
+- O3: `pytest apps/web-server/tests/test_worktree_merge_abort.py` → 16 passed
+- O4: `pytest apps/web-server/tests/test_worktree_merge_abort.py` → 16 passed
+- O5: `npx vitest run` → 500 passed, 6 skipped
+- O6: `pytest apps/web-server/tests/test_worktree_merge_abort.py` → 16 passed
+- O7: `pytest apps/web-server/tests/test_worktree_merge_abort.py` → 16 passed
+
 ## Review triage
 
 - agy-plan r1: 5 findings
