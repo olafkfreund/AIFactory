@@ -81,10 +81,10 @@ from .project_authz import (
     require_project_access,
     require_task_access,
 )
+from .task_service import keeps_queued_place
 from .tasks import (
     _resolve_task,
     get_next_spec_id,
-    keeps_queued_place,
     sync_worktree_to_main_spec,
 )
 
@@ -422,7 +422,7 @@ async def is_task_running(
 
 @router.post("/{task_id}/start")
 @audit_task_route(ACTION_TASK_START)
-async def start_task(
+async def start_task(  # noqa: PLR0911 - refusals precede the writes they guard
     task_id: str,
     request: StartTaskRequest,
     raw_request: Request,
@@ -1173,7 +1173,7 @@ def _plan_or_empty(plan_file: Path, task_id: str) -> dict[str, Any]:
 
 
 @router.post("/{task_id}/recover")
-async def recover_task(
+async def recover_task(  # noqa: PLR0912 - refusals precede the writes they guard
     task_id: str,
     request: RecoverTaskRequest = RecoverTaskRequest(),
     _access: dict = Depends(require_task_access("member")),
@@ -1299,7 +1299,7 @@ async def recover_task(
     # Auto-restart if requested
     if auto_restart:
         try:
-            proc = await agent_service.start_task_execution(
+            restarted = await agent_service.start_task_execution(
                 task_id=task_id,
                 project_path=project_path,
                 spec_id=spec_id,
@@ -1308,7 +1308,7 @@ async def recover_task(
             auto_restarted = True
             reset_status = "in_progress"
 
-            if proc is None:
+            if restarted is None:
                 # Parked: the queue wrote "queued". Do not write over it (#2442).
                 reset_status = "queued"
             else:

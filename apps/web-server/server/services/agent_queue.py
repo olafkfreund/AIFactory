@@ -103,7 +103,7 @@ class QueueMixin:
             return False
         try:
             state = await self._store().get_state(task_id)
-        except Exception:  # noqa: BLE001
+        except Exception:
             if strict:
                 raise
             _log.warning(
