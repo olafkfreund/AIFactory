@@ -1147,7 +1147,7 @@ async def _overlay_queued(tasks: list[Task]) -> None:
     if not waiting:
         return
     try:
-        from ..services.agent_service import get_agent_service
+        from server.services.agent_service import get_agent_service  # noqa: PLC0415
 
         queued = await get_agent_service().queued_task_ids()
     except Exception as e:  # noqa: BLE001 - a task list must not 500 on this
