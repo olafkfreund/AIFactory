@@ -103,6 +103,15 @@ None yet.
 
 ## Evidence
 
+- 1 red: `npx vitest run src/lib/__tests__/project-route.test.ts` before the change → 5 failed, 7 passed
+- 1: `npx vitest run src/lib/__tests__/project-route.test.ts` → 12 passed
+- 1: `npx vitest run` → 479 passed, 6 skipped
+- 1: `npm run lint` → 0 errors, 2009 warnings (limit 2039)
+- 2: CHANGELOG.md
+- O1: `npx vitest run src/lib/__tests__/project-route.test.ts` → 12 passed, the four "server-stored slug" cases included
+- O2: `npx vitest run src/lib/__tests__/project-route.test.ts` → 12 passed, "opens a project named constructor" included
+- O3: `npx vitest run src/lib/__tests__/project-route.test.ts` → 12 passed, "an old slug nobody holds" included
+
 ## Review triage
 
 - agy-plan r1: 4 findings
