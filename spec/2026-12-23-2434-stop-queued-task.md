@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 2434
 intent: intent/2026-12-23-2434-stop-queued-task.md
 ---
