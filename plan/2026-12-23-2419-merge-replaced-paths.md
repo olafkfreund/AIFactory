@@ -247,6 +247,9 @@ Revert the one commit. No data or setting changes.
 
 ## Deviations
 
+- Step 1: the tests run the printed command part by part as argument lists. The
+  security-sink check in CI refuses `shell=True`, in tests too.
+
 ## Evidence
 
 - 1 red: `pytest tests/test_cli_merge_replaced_paths.py tests/test_cli_merge_not_a_file.py` on origin/dev → 12 failed, 38 passed

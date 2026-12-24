@@ -3,6 +3,7 @@
 
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -42,6 +43,19 @@ def _printed_command(out: str) -> str:
     return re.sub(r"\x1b\[[0-9;]*m", "", out).split("run: ", 1)[1].split("\n")[0]
 
 
+def _run_printed(repo: Path, command: str, env: dict[str, str] | None = None) -> bool:
+    """Run the printed ``a && b || (c && d)`` as a shell would, without one."""
+
+    def ok(leg: str) -> bool:
+        argv = shlex.split(leg)
+        return subprocess.run(argv, cwd=repo, env=env, check=False).returncode == 0
+
+    return any(
+        all(ok(leg) for leg in part.removeprefix("(").removesuffix(")").split(" && "))
+        for part in command.split(" || ")
+    )
+
+
 def _run_as_the_user(repo: Path, command: str) -> None:
     # The test's remote is a local folder, which git's submodule clone refuses
     # by default. Allowed here only, in this one environment.
@@ -51,7 +65,7 @@ def _run_as_the_user(repo: Path, command: str) -> None:
         "GIT_CONFIG_KEY_0": "protocol.file.allow",
         "GIT_CONFIG_VALUE_0": "always",
     }
-    subprocess.run(command, shell=True, cwd=repo, env=env, check=True)
+    assert _run_printed(repo, command, env)
 
 
 def _moved_only_by_the_task(tmp_path: Path, name: str = "sub") -> tuple[Path, str]:
@@ -154,7 +168,7 @@ def test_the_printed_command_never_fetches_into_the_superproject(
     assert _merge(repo, "existing") is False
     command = _printed_command(capsys.readouterr().out)
     # The clone fails here: git refuses a local remote by default.
-    assert subprocess.run(command, shell=True, cwd=repo, check=False).returncode != 0
+    assert not _run_printed(repo, command)
 
     assert _git(repo, "for-each-ref", "refs/aifactory") == ""
 
