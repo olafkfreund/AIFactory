@@ -31,6 +31,9 @@ cannot run on a production install. Read from the code, not reproduced.
 - **O2.** A second run after a partial one finishes it without errors.
 - **O3.** A value that neither root opens is left unchanged and reported.
 - **O4.** The result says what was done for each table and file.
+- **O5.** The command needs no server secret and creates no file that was not
+  there.
+- **O6.** No error text or report holds a secret.
 
 ## Affected
 
@@ -51,3 +54,6 @@ None. Decided by the manager on the owner's pre-approval of 2026-12-23:
   warns about it; the operator re-wraps it.
 - The application is stopped during a rotation. The runbook says so; the
   command does not check it.
+- The command does not import the server settings.
+- The runbook also covers the CronJobs, the one-off pod, the `emptyDir` JSON
+  files and the Vault KV copy of the anchor keys.

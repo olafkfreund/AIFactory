@@ -13,6 +13,7 @@ files:
   - plan/2026-12-24-2451-kms-rotation-all-wrapped.md
   - apps/web-server/server/crypto/rotation.py
   - apps/web-server/server/crypto/__main__.py
+  - docs/docs/concepts/audit-anchor.md
   - tests/secrets/test_p2_rotation_all_places.py
   - guides/deployment/runbook.md
   - CHANGELOG.md
@@ -48,15 +49,27 @@ Decided by the manager on the owner's pre-approval of 2026-12-23:
 - Preflight: the new root encrypts and decrypts a probe before any write.
 - A database error is recorded per table and column and the run goes on. Batch
   counts are added after the commit. The engine uses `hide_parameters=True`.
+- Errors carry the exception type only (`_reason`), inside `rotate_root`. An
+  exception text can hold a whole file or row values. Only the preflight keeps
+  the full text: its probe is 32 zero bytes.
+- A JSON file is read again before the replace. If it changed, it is kept and
+  reported.
 - The CLI uses `create_async_engine` (asyncpg / aiosqlite) and
   `greenlet_spawn`; no psycopg.
 - The report counts `rotated`, `skipped` (plaintext) and `failed` per table and
   file. A file that is absent is listed with zeros.
-- `data_dir` is an optional argument of `rotate_root`; the CLI passes
-  `get_settings().PROJECTS_DATA_DIR`.
-- `LITELLM_MASTER_KEY_WRAPPED` is only warned about. The Vault KV copy of
-  anchor keys is left (nothing reads it).
+- `data_dir` is an optional argument of `rotate_root`.
+- The CLI never imports `server.config`: that writes token files, prints the
+  first-run banner and can fail without `APP_API_TOKEN`. It reads
+  `APP_PROJECTS_DATA_DIR`, default `Path.home() / ".aifactory"`, when it runs.
+  It does not read `.env`. `server.paths` is safe to import: it creates nothing.
+- `LITELLM_MASTER_KEY_WRAPPED` is only warned about.
+- The Vault KV copy of a tenant anchor key is read by auditors. The command
+  does not write it. The runbook has the operator write it from the database.
 - The application is stopped during a rotation (runbook). No migration.
+- Runbook pod: CronJobs suspended and drained first; same volumes; no probes;
+  only the label `app: kms-rotate`; new key from a Secret by reference. With the
+  chart's `emptyDir`, JSON files are copied out first or entered again.
 
 ## Done when
 
@@ -64,30 +77,38 @@ Decided by the manager on the owner's pre-approval of 2026-12-23:
 |---|---|---|
 | O1 Every root-wrapped value opens with the new root | `test_every_wrapped_column_moves_to_the_new_root`, `test_json_stores_move_to_the_new_root`, `test_rotation_list_matches_the_models`, `test_cli_rotates_database_and_data_dir`, `test_a_value_the_new_root_opens_is_still_wrapped_again`, `test_new_root_that_cannot_decrypt_changes_nothing`, `test_cli_uses_the_drivers_the_image_ships` | pre-merge |
 | O2 A second run finishes a partial one | `test_second_run_finishes_and_loses_nothing` | pre-merge |
-| O3 A value neither root opens is unchanged and reported | `test_value_neither_root_opens_is_left_as_it_is`, `test_value_changed_during_the_run_keeps_the_newer_value` | pre-merge |
+| O3 A value neither root opens is unchanged and reported | `test_value_neither_root_opens_is_left_as_it_is`, `test_value_changed_during_the_run_keeps_the_newer_value`, `test_json_store_written_during_the_run_keeps_the_newer_file` | pre-merge |
 | O4 The result names each table and file | the same tests (`report.places`, CLI output), `test_database_error_is_reported_and_the_rest_still_runs`, `test_batch_that_does_not_commit_is_not_counted` | pre-merge |
+| O5 No server secret needed, no new file | `test_cli_needs_no_server_settings_and_creates_no_file` (with and without `APP_REQUIRE_ENV_SECRETS`) | pre-merge |
+| O6 No secret in errors | `test_errors_carry_no_file_content_or_row_values`, `test_row_and_value_errors_carry_no_exception_text` | pre-merge |
 
 ## Steps
 
-1. One commit, test first:
-   - `tests/secrets/test_p2_rotation_all_places.py` (new): the tests above,
-     SQLite and two local Fernet keys. All fail before the change.
+1. One commit, test first. Tier heavy.
+   - `tests/secrets/test_p2_rotation_all_places.py` (new, 17 tests): the tests
+     above. SQLite, local Fernet keys, a temporary `HOME`.
    - `apps/web-server/server/crypto/rotation.py`: add `_WRAPPED_COLUMNS`,
-     `_rewrap`, `_rewrap_sealed`, `_rotate_column`, `_rotate_store`; add
-     `places` to `RotationReport`; add `data_dir` and `extra_profiles` to
-     `rotate_root`; add the preflight and the per-column error handling; drop the
-     `rotated_at` skip; correct the module docstring.
-   - `apps/web-server/server/crypto/__main__.py`: pass `data_dir`, print the
-     `LITELLM_MASTER_KEY_WRAPPED` warning, print failures as `place:row`,
-     run over the async driver (`_async_url`, `_rotate`), pass
-     `extra_profiles`, correct the docstring and help text.
-   - `guides/deployment/runbook.md`: section "Rotating the KMS root key",
-     with the one-off pod; fix the dead link to the old runbook.
+     `_reason`, `_rewrap`, `_rewrap_sealed`, `_rotate_column`, `_rotate_store`
+     (with the read-again check); add `places` to `RotationReport`; add
+     `data_dir` and `extra_profiles` to `rotate_root`; add the preflight and the
+     per-column error handling; drop the `rotated_at` skip; fix the docstring.
+   - `apps/web-server/server/crypto/__main__.py`: drop the `server.config`
+     import; read the data folder from the environment; pass `data_dir` and
+     `extra_profiles`; run over the async driver (`_async_url`, `_rotate`);
+     print the `LITELLM_MASTER_KEY_WRAPPED` warning and failures as
+     `place:row`; fix the docstring and help text.
+   - `guides/deployment/runbook.md`: section "Rotating the KMS root key" as in
+     Decisions; fix the dead link to the old runbook.
+   - `docs/docs/concepts/audit-anchor.md`: after a rotation, write the Vault
+     copy again.
    - `CHANGELOG.md`: one line under Unreleased, Fixed.
-   -> verify by `pytest tests/secrets -q`
+   red: `pytest tests/secrets/test_p2_rotation_all_places.py -q` (17 fail before
+   the change)
+   -> verify by `pytest tests/secrets -q` (26 pass, 6 cloud tests skip)
    Deps: none
-   Traps: never read these columns through the ORM models here; tests use no
-   real KMS and a temporary HOME.
+   Traps: never read these columns through the ORM models here. Never import
+   `server.config` from the CLI. Never put `repr(exc)` in the report. Tests use
+   no real KMS, database or `HOME`.
    Skills: none
 
 ## Post-merge
@@ -97,9 +118,9 @@ None. The command is run by an operator.
 ## Tests
 
 `pytest tests/secrets tests/audit tests/test_profile_token_at_rest.py -q`.
-Expected: all pass, cloud backends skip.
-`tests/audit/test_security_event_coverage.py` has two failures
-(`no such table: audit_logs`) that also occur on the base commit in this set.
+Expected: 158 pass, 6 skip, 2 fail. The 2 failures are
+`tests/audit/test_security_event_coverage.py` (`no such table: audit_logs`);
+they also fail on the base commit in this set.
 
 ## Rollback
 
@@ -114,8 +135,9 @@ None yet.
 
 - No run against a Postgres server: the asyncpg statements were only compiled.
   Before approval or merge, the owner may want one run on a throwaway Postgres.
-- The runbook pod: the `jq` filter was run on a sample deployment, not applied
-  to a cluster.
+- No cloud KMS or Vault was used.
+- The runbook was not run against a cluster, Vault or `psql`. Its `jq` filter
+  was run on a sample deployment. Its shell blocks were only syntax-checked.
 
 ## Evidence
 
