@@ -96,6 +96,16 @@ Revert the commit. Nothing is stored.
 
 ## Evidence
 
+- 1 red: `pytest tests/test_base_image_pins.py` with the old Dockerfile → 3 failed, 10 passed
+- 1: `pytest tests/test_base_image_pins.py tests/test_security_refresh.py tests/test_dockerignore_scope.py tests/test_deploy_trigger_covers_baked_files.py` → 22 passed
+- 1: `ruff check tests; ruff format --check tests; python3 security-lint/security_lint.py .` → clean
+- O1: `pytest tests/test_base_image_pins.py -k "wrong checksum"` → passed, failed before the fix
+- O2: `pytest tests/test_base_image_pins.py -k "failed download"` → passed, failed before the fix
+- O3: `pytest tests/test_base_image_pins.py -k rmux_step` → the case without a binary passed, before the fix too
+- O4: `pytest tests/test_base_image_pins.py -k rmux_step` → both good cases passed, before the fix too
+- O5: `pytest tests/test_base_image_pins.py -k "failed unpack"` → passed, failed before the fix
+
 ## Review triage
 
 - agy-plan r1: 0 findings
+- agy-diff r1: 0 findings
