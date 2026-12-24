@@ -298,7 +298,7 @@ def _answered_questions(spec_dir: Path) -> str:
     )
 
 
-def _spec_text(spec_dir: Path, req: dict) -> str:
+def _spec_text(spec_dir: Path, req: dict[str, Any]) -> str:
     """The spec TFactory ingests: spec.md, its criteria, then any answers."""
     spec_text = ""
     spec_md = spec_dir / "spec.md"

@@ -124,9 +124,17 @@ Revert the commit. No schema or stored data changes.
 
 ## Evidence
 
-In the trial copy, each guard was removed alone and a test failed: project,
-recorded project, spec text, format, read errors, the four refusal conditions,
-the route refusal, the metadata decode, answers alone, and each answer rule.
+- 1 red: `pytest pfactory/test_tfactory_answers.py` in apps/backend with the code of dev and a stub for the new name → 10 failed, 2 passed
+- 1 red: `pytest --asyncio-mode=auto tests/test_start_task_tfactory_route.py` in apps/web-server with the code of dev → 2 failed, 14 passed
+- 1: a2485bf1
+- 1: `pytest pfactory/test_*.py` in apps/backend → 113 passed
+- 1: `pytest --asyncio-mode=auto tests` in apps/web-server → 2801 passed, 1 skipped
+- 1: `pytest` over the files in tests/ that name handoff, tfactory, pfactory or start_task, with an unreachable DATABASE_URL → 1399 passed
+- 2: guides/PFACTORY_TAG_TAXONOMY.md
+- 2: CHANGELOG.md
+- O1: `pytest --asyncio-mode=auto tests/test_start_task_tfactory_route.py tests/test_questions_api.py` → 57 passed
+- O2: `pytest pfactory/test_tfactory_answers.py` → 12 passed
+- O3: `pytest pfactory/test_tfactory_answers.py` → 12 passed
 
 ## Review triage
 
