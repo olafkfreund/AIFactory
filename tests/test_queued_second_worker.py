@@ -107,6 +107,15 @@ async def test_apply_correction_on_a_queued_task_is_refused(
         await send(confirm=True)
 
     assert refused.value.status_code == 409
+
+    with monkeypatch.context() as broken:
+        broken.setattr(
+            service, "is_queued_anywhere", AsyncMock(side_effect=RuntimeError("down"))
+        )
+        with pytest.raises(HTTPException) as refused:
+            await send(confirm=True)
+    assert refused.value.status_code == 503
+
     fixer.assert_not_awaited()
     after = {p.name: p.read_bytes() for p in issue_spec.iterdir() if p.is_file()}
     assert after == before
@@ -114,9 +123,7 @@ async def test_apply_correction_on_a_queued_task_is_refused(
     assert spawned.count(TASK) == 1
 
 
-async def test_unreadable_queue_blocks_only_an_existing_task(
-    monkeypatch, issue_spec, factory
-):
+async def test_unreadable_queue_blocks_only_an_existing_task(monkeypatch, issue_spec):
     service, _ = _service(monkeypatch, None)
     service.is_queued_anywhere = AsyncMock(side_effect=RuntimeError("store down"))
     issue = SimpleNamespace(
