@@ -169,3 +169,8 @@ None yet.
 - agy-plan r1 F3 medium apps/web-server/server/crypto/rotation.py:158-161 (plan:42-43,56-63): `hide_parameters=True` is only planned on the CLI's engine. Direct callers of `rotate_root(sy => fixed (dd06c78eab)
 - agy-plan r1 F4 low apps/web-server/server/services/per_tenant_anchor_key.py:167-182 & docs/docs/concepts/audit-anchor.md:211-225 (spec:72-73, plan:50): The spec and plan state "The Vaul => fixed (dd06c78eab)
 - agy-plan r1 F5 low apps/web-server/server/paths.py:79-83 (plan:36-37,59-61): Concurrent-write protection differs between DB and JSON stores — DB updates use compare-and-swap on the old  => fixed (dd06c78eab)
+- agy-plan r2: 4 findings
+- agy-plan r2 F1 medium spec/2026-12-24-2451-kms-rotation-all-wrapped.md:45-46 & plan/2026-12-24-2451-kms-rotation-all-wrapped.md:62,65-66 (vs apps/web-server/server/config.py:300-304): A => fixed (7bc3035952)
+- agy-plan r2 F2 medium plan/2026-12-24-2451-kms-rotation-all-wrapped.md:49 (vs apps/web-server/server/paths.py:10,29-37 & spec/2026-12-24-2451-kms-rotation-all-wrapped.md:45-46): The pla => fixed (7bc3035952)
+- agy-plan r2 F3 low spec/2026-12-24-2451-kms-rotation-all-wrapped.md:68-70 & plan/2026-12-24-2451-kms-rotation-all-wrapped.md:74 (vs charts/aifactory/templates/networkpolicy.yaml:11-28 & => fixed (7bc3035952)
+- agy-plan r2 F4 low spec/2026-12-24-2451-kms-rotation-all-wrapped.md:76-78 & plan/2026-12-24-2451-kms-rotation-all-wrapped.md:70-71 (vs apps/web-server/server/services/per_tenant_anchor_ => fixed (7bc3035952)
