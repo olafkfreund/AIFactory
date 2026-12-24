@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 2419
 tiers:
   1: "standard - local change in merge.py with a real submodule, rollback tests and one mutation per guard"
