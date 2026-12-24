@@ -394,12 +394,9 @@ class TokenAuthMiddleware(BaseHTTPMiddleware):
         if path in self.PUBLIC_PATHS or _pod_route_exempt(path, request.method):
             return await call_next(request)
 
-        # Skip auth for public prefixes (static files + auth routes)
-        if path.startswith(self.PUBLIC_PREFIXES):
-            return await call_next(request)
-
-        # Skip auth for non-API paths (SPA routes handled by static files)
-        if not path.startswith("/api"):
+        # Skip auth for public prefixes (static files + auth routes) and for
+        # non-API paths (SPA routes handled by static files)
+        if path.startswith(self.PUBLIC_PREFIXES) or not path.startswith("/api"):
             return await call_next(request)
 
         # --- Authenticate API routes ---
