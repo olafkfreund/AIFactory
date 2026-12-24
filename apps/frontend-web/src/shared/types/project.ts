@@ -2,18 +2,47 @@
  * Project-related types
  */
 
+export type ProjectRole = 'owner' | 'admin' | 'member' | 'viewer';
+
 export interface Project {
   id: string;
   name: string;
   /** Shared project slug (backend phase 1); absent on older backends */
   slug?: string;
   path: string;
+  /** Caller's effective role; only the project list sends it */
+  role?: ProjectRole | null;
   autoBuildPath: string;
   settings: ProjectSettings;
   createdAt: Date;
   updatedAt: Date;
   /** Set when the backend created a new directory for this project */
   createdDirectory?: boolean;
+}
+
+export type RepositoryRole = 'service' | 'lib' | 'docs' | 'infra';
+export type RepositoryProvider = 'github' | 'gitlab' | 'azure_devops';
+export type RepositoryStatus = 'ok' | 'conflict' | 'unresolved';
+
+export interface ProjectRepository {
+  id: string;
+  provider: RepositoryProvider | 'unresolved';
+  instance: string;
+  namespace: string;
+  defaultBranch: string | null;
+  role: RepositoryRole | 'primary';
+  primary: boolean;
+  status: RepositoryStatus;
+}
+
+export interface UpdateProjectRepositoryBody {
+  role?: RepositoryRole;
+  default_branch?: string;
+  provider?: RepositoryProvider;
+}
+
+export interface AddProjectRepositoryBody extends UpdateProjectRepositoryBody {
+  url: string;
 }
 
 export interface ProjectSettings {

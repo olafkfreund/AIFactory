@@ -33,6 +33,7 @@ from .agent_service import (
     TaskProgress,
     is_failed_build,
 )
+from .task_log_writer import TaskLogWriter
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from .agent_service import AgentService
@@ -170,7 +171,7 @@ async def monitor_process(
                                 )
 
                                 # Update plan status to human_review
-                                await service._update_plan_status(
+                                written = await service._update_plan_status(
                                     project_path,
                                     detected_spec_id,
                                     "human_review",
@@ -178,15 +179,16 @@ async def monitor_process(
                                 )
 
                                 # Emit PLAN_REVIEW phase (maps to "human_review" status) — plan_review always scales to 20%
-                                await service._emit_progress(
-                                    TaskProgress(
-                                        task_id=task_id,
-                                        phase=TaskPhase.PLAN_REVIEW,
-                                        message="Spec created - waiting for human approval",
-                                        percentage=100,
-                                    ),
-                                    previous_phase=TaskPhase.SPEC_CREATION,  # Enable status event emission
-                                )
+                                if written:
+                                    await service._emit_progress(
+                                        TaskProgress(
+                                            task_id=task_id,
+                                            phase=TaskPhase.PLAN_REVIEW,
+                                            message="Spec created - waiting for human approval",
+                                            percentage=100,
+                                        ),
+                                        previous_phase=TaskPhase.SPEC_CREATION,  # Enable status event emission
+                                    )
 
                                 # Mark phase as emitted
                                 service._task_current_phases[task_id] = (
@@ -293,7 +295,7 @@ async def monitor_process(
                     )
                     spawn(
                         service._monitor_process(
-                            task_id, new_proc, project_path, spec_id, cmd=None, env=None
+                            task_id, new_proc, project_path, spec_id, cmd=cmd, env=None
                         )
                     )
                     logger.info(
@@ -333,7 +335,7 @@ async def monitor_process(
                                 )
 
                                 # Update plan status to human_review
-                                await service._update_plan_status(
+                                written = await service._update_plan_status(
                                     project_path,
                                     detected_spec_id,
                                     "human_review",
@@ -353,15 +355,16 @@ async def monitor_process(
                                 service._task_subtask_states.pop(task_id, None)
 
                                 # Emit PLAN_REVIEW phase (maps to "human_review" status) — plan_review always scales to 20%
-                                await service._emit_progress(
-                                    TaskProgress(
-                                        task_id=task_id,
-                                        phase=TaskPhase.PLAN_REVIEW,
-                                        message="Spec created - waiting for human approval",
-                                        percentage=100,
-                                    ),
-                                    previous_phase=TaskPhase.SPEC_CREATION,  # Enable status event emission
-                                )
+                                if written:
+                                    await service._emit_progress(
+                                        TaskProgress(
+                                            task_id=task_id,
+                                            phase=TaskPhase.PLAN_REVIEW,
+                                            message="Spec created - waiting for human approval",
+                                            percentage=100,
+                                        ),
+                                        previous_phase=TaskPhase.SPEC_CREATION,  # Enable status event emission
+                                    )
 
                                 logger.info(
                                     f"[AgentService] Spec {detected_spec_id} transitioned to PLAN_REVIEW phase"
@@ -387,6 +390,66 @@ async def monitor_process(
                         service._task_rate_limits.pop(task_id, None)
                         service._task_subtask_states.pop(task_id, None)
 
+                        # A delegated task is delegated, not built (#2399).
+                        from server.project_registry import (  # noqa: PLC0415
+                            load_projects,
+                        )
+
+                        from .delegation_runner import (  # noqa: PLC0415
+                            delegation_issue,
+                            park_and_announce,
+                            run_delegation,
+                        )
+
+                        project_id = task_id.split(":", 1)[0]
+                        issue = delegation_issue(
+                            project_id,
+                            load_projects().get(project_id, {}),
+                            detected_spec_dir,
+                        )
+                        # What this process did was fixed when it started. A
+                        # job (no cmd) and --no-build stop after the spec;
+                        # anything else has built it already, so never both.
+                        stopped = cmd is None or "--no-build" in cmd
+                        if issue is None:
+                            note = "Not delegated: the task is built here."
+                        elif not stopped:
+                            note = (
+                                "Delegation was turned on after spec creation "
+                                "started: the task is built here, not delegated."
+                            )
+                        elif return_code != 0:
+                            note = (
+                                "Spec creation failed: not delegated and not "
+                                "built. Press Start to retry."
+                            )
+                        else:
+                            note = f"Delegating issue #{issue}: nothing is built here."
+                        TaskLogWriter(detected_spec_dir, project_id).add_entry(
+                            detected_spec_id, TaskPhase.PLANNING, "info", note
+                        )
+                        if issue is not None and stopped:
+                            if return_code == 0:
+                                from .auto_fix_service import (  # noqa: PLC0415
+                                    _provider_for,
+                                )
+
+                                try:
+                                    await run_delegation(
+                                        project_id=project_id,
+                                        project_path=project_path,
+                                        spec_id=detected_spec_id,
+                                        issue_number=issue,
+                                        provider=_provider_for(project_id),
+                                    )
+                                    return
+                                except Exception:  # Start retries
+                                    logger.exception(
+                                        "[AgentService] Delegation failed for %s",
+                                        sanitize_log(detected_spec_id),
+                                    )
+                            await park_and_announce(task_id, detected_spec_dir)
+                            return
                         # Auto-start task execution
                         try:
                             _par, _wrk = service._read_parallel_opts(
@@ -461,18 +524,22 @@ async def monitor_process(
                             del service._task_log_writers[task_id]
 
                         if needs_input:
-                            task_control.write_control(
-                                spec_dir,
-                                status="human_review",
-                                review_reason="needs_input",
-                                updated_by="needs_input_pause",
-                            )
-                            await service._safe_emit_task_status(
-                                task_id, "human_review", "needs_input"
-                            )
-                            question_pause.on_question_open(task_id)
+                            try:
+                                task_control.write_control(
+                                    spec_dir,
+                                    status="human_review",
+                                    review_reason="needs_input",
+                                    updated_by="needs_input_pause",
+                                )
+                            except task_control.ControlUnreadableError as e:
+                                logger.error("needs_input not recorded: %s", e.detail)
+                            else:
+                                await service._safe_emit_task_status(
+                                    task_id, "human_review", "needs_input"
+                                )
+                                question_pause.on_question_open(task_id)
                         else:
-                            await service._update_plan_status(
+                            written = await service._update_plan_status(
                                 project_path, spec_id, "human_review", task_id
                             )
 
@@ -509,16 +576,17 @@ async def monitor_process(
                             emit_message = "Plan created - waiting for human approval"
                             emit_overall = None  # Let scale_progress handle it (20%)
 
-                        await service._emit_progress(
-                            TaskProgress(
-                                task_id=task_id,
-                                phase=emit_phase,
-                                message=emit_message,
-                                percentage=100,
-                                overall_progress=emit_overall,
-                            ),
-                            previous_phase=actual_phase,  # Enable status event emission
-                        )
+                        if written:
+                            await service._emit_progress(
+                                TaskProgress(
+                                    task_id=task_id,
+                                    phase=emit_phase,
+                                    message=emit_message,
+                                    percentage=100,
+                                    overall_progress=emit_overall,
+                                ),
+                                previous_phase=actual_phase,  # Enable status event emission
+                            )
 
                         logger.info(
                             "[AgentService] Task %s transitioned to %s phase (was %s)",
@@ -618,7 +686,7 @@ async def monitor_process(
                             new_proc,
                             project_path,
                             spec_id,
-                            cmd=None,  # Prevent second retry
+                            cmd=cmd,  # Tells what was run
                             env=None,  # Prevent second retry
                         )
                     )
@@ -693,7 +761,18 @@ async def monitor_process(
 
         # Auto-continuation: if process exited successfully but subtasks remain,
         # restart execution instead of marking as completed (max 10 continuation rounds)
-        if return_code == 0 and spec_id and project_path and cmd and env:
+        # A planner-only run (delegation) is not a build: restarting it would
+        # build here what goes to Copilot, and "completed" would hand off nothing.
+        planned_only = return_code == 0 and "--stop-after-planning" in (cmd or ())
+
+        if (
+            return_code == 0
+            and spec_id
+            and project_path
+            and cmd
+            and env
+            and not planned_only
+        ):
             plan_file = spec_dir_for(project_path, spec_id) / "implementation_plan.json"
             if plan_file.exists():
                 try:
@@ -802,7 +881,19 @@ async def monitor_process(
         # emission. Letting _update_plan_status also emit produced the
         # 5-event flurry + phase:N/A blip — kept the file write here,
         # moved the WebSocket events to the explicit _emit_progress.
-        if spec_id and project_path:
+        written = not planned_only  # False: do not broadcast the status
+        if planned_only and spec_id and project_path:
+            # No terminal event follows, so report the planner's spend here.
+            from .completion import emit_usage_snapshot  # noqa: PLC0415
+
+            emit_usage_snapshot(
+                spec_dir_for(project_path, spec_id),
+                task_id=task_id,
+                project_id=task_id.split(":", 1)[0],
+                spec_id=spec_id,
+                status="backlog",
+            )
+        if written and spec_id and project_path:
             status = "completed" if build_succeeded else "failed"
             logger.info(
                 "[AgentService._monitor_process] About to call _update_plan_status: spec_id=%s, status=%s, task_id=%s, project_path=%s",
@@ -811,7 +902,7 @@ async def monitor_process(
                 sanitize_log(task_id),
                 sanitize_log(project_path),
             )
-            await service._update_plan_status(
+            written = await service._update_plan_status(
                 project_path, spec_id, status, task_id, emit_events=False
             )
             logger.info(
@@ -829,17 +920,18 @@ async def monitor_process(
         # frontend lands in human_review + "errors" (needs attention)
         # rather than human_review + "completed".
         if build_succeeded:
-            await service._emit_progress(
-                TaskProgress(
-                    task_id=task_id,
-                    phase=TaskPhase.COMPLETED,
-                    message="Task completed successfully",
-                    percentage=100,
-                    overall_progress=100,
-                ),
-                previous_phase=actual_phase,  # Enable status event emission
-            )
-            if _notif_user_id:
+            if written:
+                await service._emit_progress(
+                    TaskProgress(
+                        task_id=task_id,
+                        phase=TaskPhase.COMPLETED,
+                        message="Task completed successfully",
+                        percentage=100,
+                        overall_progress=100,
+                    ),
+                    previous_phase=actual_phase,  # Enable status event emission
+                )
+            if _notif_user_id and written:  # a refused completion is no success
                 try:
                     from .notification_service import notification_service
 
@@ -872,15 +964,17 @@ async def monitor_process(
                     sanitize_log(task_id),
                     sanitize_log(return_code),
                 )
-            await service._emit_progress(
-                TaskProgress(
-                    task_id=task_id,
-                    phase=TaskPhase.FAILED,
-                    message=fail_message,
-                ),
-                previous_phase=actual_phase,  # Enable status event emission
-            )
-            if _notif_user_id:
+            if written:
+                await service._emit_progress(
+                    TaskProgress(
+                        task_id=task_id,
+                        phase=TaskPhase.FAILED,
+                        message=fail_message,
+                    ),
+                    previous_phase=actual_phase,  # Enable status event emission
+                )
+            # A planner-only exit 0 is not a build, so not a failed one.
+            if _notif_user_id and not planned_only:
                 try:
                     from .notification_service import notification_service
 
@@ -932,9 +1026,10 @@ async def monitor_process(
     except Exception as e:
         # #1771: record the terminal status like a failed exit does, or the
         # board shows in_progress forever. Never let this skip the cleanup.
+        written = True
         if spec_id and project_path:
             try:
-                await service._update_plan_status(
+                written = await service._update_plan_status(
                     project_path, spec_id, "failed", task_id, emit_events=False
                 )
             except Exception:
@@ -956,10 +1051,11 @@ async def monitor_process(
         service._task_rate_limits.pop(task_id, None)
         service._task_subtask_states.pop(task_id, None)
         service._spec_dirs.pop(task_id, None)
-        await service._emit_progress(
-            TaskProgress(
-                task_id=task_id,
-                phase=TaskPhase.FAILED,
-                message=f"Task monitoring error: {e}",
+        if written:
+            await service._emit_progress(
+                TaskProgress(
+                    task_id=task_id,
+                    phase=TaskPhase.FAILED,
+                    message=f"Task monitoring error: {e}",
+                )
             )
-        )

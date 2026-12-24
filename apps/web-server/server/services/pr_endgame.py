@@ -28,12 +28,13 @@ import time
 import urllib.parse
 from collections.abc import Awaitable, Callable, Iterable, Mapping
 from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 from factory_common.logsafe import sanitize_log
 
-from server.services import github_app, project_settings_store
+from server.services import github_app, project_settings_store, scope_check
 from server.services.build_backend import task_repo_dir
 from server.services.task_branch import resolve_task_branch
 from server.utils.subprocess_env import (
@@ -46,6 +47,10 @@ from server.utils.subprocess_env import (
 # subprocess_env above puts apps/backend on sys.path.
 # isort: split
 from core.commit_trailers import trailer_block, trailers_enabled
+from fastapi import HTTPException
+
+from server.error_ref import client_error
+from server.services.question_guards import require_unpaused
 
 logger = logging.getLogger(__name__)
 
@@ -78,9 +83,14 @@ Runner = Callable[[list[str], "str | None"], CmdResult]
 
 
 def _default_runner(
-    argv: list[str], cwd: str | None = None, timeout: int = 120
+    argv: list[str],
+    cwd: str | None = None,
+    timeout: float = 120,
+    before_run: Callable[[], None] | None = None,
 ) -> CmdResult:
     with project_github_env(cwd, child_env()) as env:
+        if before_run is not None:
+            before_run()
         p = subprocess.run(
             argv,
             cwd=cwd,
@@ -90,6 +100,29 @@ def _default_runner(
             env=env,
         )
     return CmdResult(p.returncode, p.stdout.strip(), p.stderr.strip())
+
+
+def pause_checked(spec_dir: Path, runner: Runner = _default_runner) -> Runner:
+    """A runner that refuses (409) to run while the task is paused (#2385)."""
+    check = partial(require_unpaused, spec_dir)
+    if runner is _default_runner:
+        return partial(_default_runner, before_run=check)
+
+    def run(argv: list[str], cwd: str | None = None) -> CmdResult:
+        check()
+        return runner(argv, cwd)
+
+    return run
+
+
+def _paused(spec_dir: Path | None) -> bool:
+    if spec_dir is None:
+        return False
+    try:
+        require_unpaused(spec_dir)
+    except HTTPException:
+        return True
+    return False
 
 
 def push_with_lfs(
@@ -104,8 +137,8 @@ def push_with_lfs(
 
     def run(argv: list[str], timeout: int) -> tuple[int, str, str]:
         r = (
-            _default_runner(argv, cwd, timeout)
-            if runner is _default_runner
+            cast(Callable[..., CmdResult], runner)(argv, cwd, timeout)
+            if getattr(runner, "func", runner) is _default_runner
             else runner(argv, cwd)
         )
         return r.rc, r.out, r.err
@@ -552,6 +585,15 @@ _EVIDENCE_LINE = (
     "a pass cannot lift a red floor."
 )
 _HEAD_SHA = re.compile(r"[0-9a-fA-F]{7,40}")
+_FULL_SHA = re.compile(r"[0-9a-fA-F]{40}")
+# #2171: the time the stale lookup gets at the watcher's final timeout.
+_STALE_MIN_SECONDS = 1.0
+_STALE_MAX_SECONDS = 20.0
+REVERIFY_BLOCKED = (
+    "the task branch AIFactory would hand to TFactory and the pull request head "
+    "are not the same commit; update the task branch from the pull request, or "
+    "push it, then re-verify"
+)
 _ARTIFACT_PATH = re.compile(r"(intent|spec|plan)/[A-Za-z0-9][A-Za-z0-9._-]{0,200}\.md")
 
 
@@ -590,6 +632,7 @@ def verify_evidence_block(
     *,
     head: str | None,
     allowed: bool,
+    stale: Mapping[str, object] | None = None,
 ) -> str:
     """The PR-body section recording the verify verdict, votes and floor (Factory#1963).
 
@@ -632,6 +675,16 @@ def verify_evidence_block(
             f"CI parity: {yn(signals.get('ci_parity'))}",
             f"- Merge gate: {'allowed' if allowed else 'held'}",
         ]
+        v, h = (stale or {}).get("verified_sha"), (stale or {}).get("head_sha")
+        if (
+            isinstance(v, str)
+            and _FULL_SHA.fullmatch(v)
+            and isinstance(h, str)
+            and _FULL_SHA.fullmatch(h)
+        ):
+            lines.append(
+                f"- Verification: stale (verified `{v[:12]}`, head `{h[:12]}`)"
+            )
     except Exception:  # noqa: BLE001 - a body section must never break the endgame
         logger.debug("[pr-endgame] verify evidence fell back", exc_info=True)
         lines = ["- Verdict: hold (TFactory, model-assisted)"]
@@ -942,6 +995,19 @@ def mark_pr_ready(
     return view.ok and view.out.strip() == "false"
 
 
+def mark_pr_draft(
+    owner: str, repo: str, pr: int, *, runner: Runner = _default_runner
+) -> bool:
+    """Convert a PR back to draft (#2178). Never raises: a failure is False."""
+    try:
+        return runner(
+            ["gh", "pr", "ready", str(pr), "--repo", f"{owner}/{repo}", "--undo"],
+            None,
+        ).ok
+    except Exception:  # noqa: BLE001 - the caller must still label needs-human
+        return False
+
+
 def _parse_pr_number(text: str) -> int | None:
     """Pull a PR number out of a gh URL like .../pull/123 (create or 'already exists')."""
     import re
@@ -1207,6 +1273,97 @@ def _pr_head(owner: str, repo: str, pr: int, runner: Runner) -> str | None:
         return (res.out.strip() or None) if res.ok else None
     except Exception:  # noqa: BLE001 - fail closed
         return None
+
+
+def _same_tree(  # noqa: PLR0913 - one read per commit, runner and cwd injected
+    owner: str, repo: str, a: str, b: str, runner: Runner, cwd: str | None = None
+) -> bool | None:
+    """Whether commits ``a`` and ``b`` have the same git tree (#2171).
+
+    True equal, False measured different, None unknown. Never raises.
+    """
+    try:
+        if not all(isinstance(x, str) and _FULL_SHA.fullmatch(x) for x in (a, b)):
+            return None
+        trees = []
+        for sha in (a, b):
+            res = runner(
+                [
+                    "gh",
+                    "api",
+                    f"/repos/{owner}/{repo}/git/commits/{sha}",
+                    "--jq",
+                    ".tree.sha",
+                ],
+                cwd,
+            )
+            tree = res.out.strip().lower() if res.ok else ""
+            if not _FULL_SHA.fullmatch(tree):
+                return None
+            trees.append(tree)
+        return trees[0] == trees[1]
+    except Exception:  # noqa: BLE001 - unknown, never equal
+        return None
+
+
+def stale_verification(  # noqa: PLR0913 - one question, its inputs injected
+    spec_dir: Path,
+    spec_id: str,
+    head: str,
+    owner: str,
+    repo: str,
+    runner: Runner = _default_runner,
+    cwd: str | None = None,
+) -> dict[str, str] | None:
+    """None when ``head`` is covered by TFactory's triaged result (#2171).
+
+    Covered: ``head`` is the verified commit, TFactory's test write-back on
+    it, or a commit with the same tree. Also None when no triaged result can
+    be read. Otherwise both SHAs and ``compared``: "different" (measured,
+    stale) or "unknown" (the trees could not be compared). Never raises.
+    """
+    try:
+        from pfactory.tfactory_client import (  # noqa: PLC0415
+            tfactory_verified_sha,
+        )
+
+        from server.services.tf_writeback import writeback_base  # noqa: PLC0415
+
+        verified = tfactory_verified_sha(spec_dir, spec_id)
+        if (
+            not verified
+            or verified == head
+            or writeback_base(spec_dir, head) == verified
+        ):
+            return None
+        same = _same_tree(owner, repo, verified, head, runner, cwd)
+        if same is True:
+            return None
+        return {
+            "verified_sha": verified,
+            "head_sha": head,
+            "compared": "different" if same is False else "unknown",
+        }
+    except Exception:  # noqa: BLE001 - nothing readable is not a measured stale
+        return None
+
+
+def _reverify_path(
+    spec_dir: Path, spec_id: str, project_id: str | None, head: str | None
+) -> str | None:
+    """The re-handoff route, only when following it would verify ``head``.
+
+    ``head`` is the pull request head on the remote. The handoff force-pushes
+    the local build commit, so any other commit gets no link (#2171).
+    """
+    try:
+        from pfactory.tfactory_client import handover_commit  # noqa: PLC0415
+
+        if project_id and head and handover_commit(Path(spec_dir), spec_id) == head:
+            return f"/api/tasks/{project_id}:{spec_id}/handoff-tfactory"
+    except Exception:  # noqa: BLE001 - no link is the safe answer
+        return None
+    return None
 
 
 _GREEN_CONCLUSIONS = frozenset({"success", "neutral", "skipped"})
@@ -1694,6 +1851,7 @@ async def watch_and_finish(  # noqa: PLR0911, PLR0915 - merge-gate human-stop (#
     merge_gate: Callable[[str], bool] | None = None,
     merge_body: str | None = None,
     spec_dir: Path | None = None,
+    stale_fn: Callable[[], Mapping[str, object] | None] | None = None,
 ) -> dict:
     """Poll the PR's reviews and merge only on a CLEAN Copilot approval.
 
@@ -1725,14 +1883,30 @@ async def watch_and_finish(  # noqa: PLR0911, PLR0915 - merge-gate human-stop (#
     fix_cycles = 0
     conflict_cycles = 0
     gate_held = False
+    paused = False
+    held: ReviewState | None = None  # its fix is committed but not pushed yet
+    publish = runner if spec_dir is None else pause_checked(spec_dir, runner)
     polls = max(1, (max_minutes * 60) // max(1, poll_interval))
     # #1766: a slow gate or GitHub must not stretch the stop past max_minutes.
     deadline = time.monotonic() + max_minutes * 60
+    # #2171: polling stops early enough to leave the stale lookup its time.
+    stop = deadline - (_STALE_MAX_SECONDS if stale_fn is not None else 0)
     for _ in range(polls):
-        if time.monotonic() >= deadline:
+        if time.monotonic() >= stop:
             break
-        await asyncio.sleep(poll_interval)
-        if review_fn is not None:
+        await asyncio.sleep(
+            poll_interval
+            if stale_fn is None
+            else min(poll_interval, stop - time.monotonic())
+        )
+        if _paused(spec_dir):  # no verdict, fixer, push or merge while paused
+            logger.info("[pr-endgame] pr=%d task is paused; waiting", pr)
+            paused = True
+            continue
+        paused = False
+        if held is not None:
+            rs = held  # push first: a newer verdict does not cover that fix
+        elif review_fn is not None:
             rs = await asyncio.to_thread(review_fn)
         else:
             rs = await asyncio.to_thread(
@@ -1753,7 +1927,14 @@ async def watch_and_finish(  # noqa: PLR0911, PLR0915 - merge-gate human-stop (#
                     fix_cycles,
                     max_fix_cycles,
                 )
-                ok = await asyncio.to_thread(fix_fn, rs.findings)
+                try:
+                    ok = await asyncio.to_thread(fix_fn, rs.findings)
+                except HTTPException:
+                    fix_cycles -= 1  # a pause does not use up a cycle
+                    held = rs
+                    paused = True
+                    continue
+                held = None
                 if not ok:
                     return {
                         "pr": pr,
@@ -1824,15 +2005,19 @@ async def watch_and_finish(  # noqa: PLR0911, PLR0915 - merge-gate human-stop (#
                 if match_head is None:
                     gate_held = True
                     continue
-            merged = await asyncio.to_thread(
-                merge_pr,
-                owner,
-                repo,
-                pr,
-                runner=runner,
-                match_head=match_head,
-                body=merge_body,
-            )
+            try:
+                merged = await asyncio.to_thread(
+                    merge_pr,
+                    owner,
+                    repo,
+                    pr,
+                    runner=publish,
+                    match_head=match_head,
+                    body=merge_body,
+                )
+            except HTTPException:
+                paused = True
+                continue
             # #543: an approved PR that won't merge is usually behind a true
             # line-level conflict. When a conflict_fixer is wired, rebase onto
             # base + resolve the conflicts, push, and RE-REVIEW (loop continues →
@@ -1860,13 +2045,17 @@ async def watch_and_finish(  # noqa: PLR0911, PLR0915 - merge-gate human-stop (#
                     runner=runner,
                 )
                 if cr.resolved:
-                    push = await asyncio.to_thread(
-                        push_with_lfs,
-                        ["git", "push", "--force-with-lease", "origin", "HEAD"],
-                        "HEAD",
-                        worktree,
-                        runner,
-                    )
+                    try:
+                        push = await asyncio.to_thread(
+                            push_with_lfs,
+                            ["git", "push", "--force-with-lease", "origin", "HEAD"],
+                            "HEAD",
+                            worktree,
+                            publish,
+                        )
+                    except HTTPException:
+                        paused = True
+                        continue
                     if push.ok:
                         continue  # re-review the rebased+resolved branch next poll
                     logger.warning(
@@ -1902,25 +2091,73 @@ async def watch_and_finish(  # noqa: PLR0911, PLR0915 - merge-gate human-stop (#
             }
         # else: pending (or approved-but-not-by-Copilot when require_copilot) → keep waiting
 
+    stale = None
+    if gate_held and not paused and stale_fn is not None:
+        left = deadline - time.monotonic()
+        if left > 0:
+            try:
+                stale = await asyncio.wait_for(
+                    asyncio.to_thread(stale_fn),
+                    min(max(left, _STALE_MIN_SECONDS), _STALE_MAX_SECONDS),
+                )
+            except TimeoutError:
+                logger.info("[pr-endgame] pr=%d stale lookup ran out of time", pr)
+    if stale:
+        logger.info(
+            "[pr-endgame] pr=%d TFactory verified %s but the head is %s; "
+            "handing to a human",
+            pr,
+            sanitize_log(stale.get("verified_sha")),
+            sanitize_log(stale.get("head_sha")),
+        )
     return {
         "pr": pr,
         "verdict": "pending",
         "merged": False,
-        "reason": "merge_gate_timeout"
+        "reason": "paused_timeout"
+        if paused
+        else "verification_stale"
+        if stale
+        else "merge_gate_timeout"
         if gate_held
         else "review_timeout (no Copilot approval)"
         if require_copilot
         else "review_timeout",
+        **(stale or {}),
     }
 
 
-def _artifact_lines(prov: object) -> list[str]:
+_SCOPE_GIT_TIMEOUT_S = 10
+_SCOPE_BUDGET_S = 30
+
+
+def _within_scope_budget(runner: Runner) -> Runner:
+    """*runner* under one deadline for all git calls of a scope check.
+
+    A call never starts after the deadline. The default runner is also cut off
+    at the deadline, so a hung git cannot hold the pull request back.
+    """
+    deadline = time.monotonic() + _SCOPE_BUDGET_S
+
+    def run(argv: list[str], cwd: str | None = None) -> CmdResult:
+        left = deadline - time.monotonic()
+        if left <= 0:
+            raise subprocess.TimeoutExpired(argv, _SCOPE_BUDGET_S)
+        if runner is _default_runner:
+            return _default_runner(argv, cwd, timeout=min(_SCOPE_GIT_TIMEOUT_S, left))
+        return runner(argv, cwd)
+
+    return run
+
+
+def _artifact_paths(prov: object) -> dict[str, str]:
+    """``{stage: path}`` for the first valid source artifact of each stage."""
     if not isinstance(prov, dict):
-        return []
+        return {}
     items = prov.get("source_artifacts")
     if not isinstance(items, list):
-        return []
-    lines = []
+        return {}
+    paths: dict[str, str] = {}
     for stage in ("intent", "spec", "plan"):
         for item in items:
             if not isinstance(item, dict) or item.get("stage") != stage:
@@ -1931,9 +2168,53 @@ def _artifact_lines(prov: object) -> list[str]:
                 and _ARTIFACT_PATH.fullmatch(path)
                 and path.startswith(f"{stage}/")
             ):
-                lines.append(f"- {stage}: `{path}`")
+                paths[stage] = path
                 break
-    return lines
+    return paths
+
+
+def _artifact_lines(prov: object) -> list[str]:
+    return [f"- {stage}: `{path}`" for stage, path in _artifact_paths(prov).items()]
+
+
+def run_scope_check(  # noqa: PLR0913 - one record per PR head
+    spec_dir: Path,
+    spec_id: str,
+    base: str,
+    worktree: Path,
+    head: str | None,
+    runner: Runner = _default_runner,
+) -> dict[str, Any] | None:
+    """Report the declared-scope check (#2277) for the commit about to be published.
+
+    ``None``, with nothing run or recorded, only for a paused task. Never raises:
+    an unexpected error gives an unmeasured result.
+    """
+
+    def provenance() -> tuple[str | None, object]:
+        try:
+            req = json.loads((spec_dir / "requirements.json").read_text())
+        except FileNotFoundError:
+            return None, None
+        prov = req.get("provenance") if isinstance(req, dict) else None
+        approved = prov.get("approved_head_sha") if isinstance(prov, dict) else None
+        return _artifact_paths(prov).get("plan"), approved
+
+    try:
+        if _paused(spec_dir):
+            return None
+        return scope_check.check(
+            spec_dir,
+            spec_id,
+            base,
+            worktree,
+            head,
+            read_provenance=provenance,
+            runner=_within_scope_budget(runner),
+        )
+    except Exception as exc:  # noqa: BLE001 - report only: never stop the pull request
+        logger.warning("[pr-endgame] scope check failed: %s", type(exc).__name__)
+        return scope_check.unmeasured(head, exc)
 
 
 def _pr_title_body(spec_dir: Path, spec_id: str) -> tuple[str, str]:
@@ -2198,6 +2479,7 @@ def _build_merge_gate(  # noqa: PLR0913 - one-shot builder for run_pr_endgame
             try:
                 from pfactory.tfactory_client import (  # noqa: PLC0415
                     tfactory_verdict,
+                    tfactory_verified_sha,
                 )
 
                 if evidence_host is None:
@@ -2207,6 +2489,26 @@ def _build_merge_gate(  # noqa: PLR0913 - one-shot builder for run_pr_endgame
 
                     verified = writeback_base(spec_dir, head) or head
                 verdict = tfactory_verdict(spec_dir, spec_id, head=verified, vote=vote)
+                source = (
+                    tfactory_verified_sha(spec_dir, spec_id)
+                    if verdict is None
+                    else None
+                )
+                if source and source != verified:
+                    same = _same_tree(owner, name, source, head, runner)
+                    if same is True:
+                        reused: dict[str, Any] = {}
+                        # A pass covers an identical tree; nothing else is reused (#2171).
+                        if (
+                            tfactory_verdict(
+                                spec_dir, spec_id, head=source, vote=reused
+                            )
+                            == "pass"
+                        ):
+                            verdict, verified = "pass", source
+                            vote.update(reused)
+                    elif same is False:
+                        state["stale"] = {"verified_sha": source, "head_sha": head}
             except ImportError:
                 verdict = None
             if evidence_host is not None:
@@ -2254,6 +2556,7 @@ def _build_merge_gate(  # noqa: PLR0913 - one-shot builder for run_pr_endgame
                     state["vote"],
                     head=state.get("verified", head),
                     allowed=ok,
+                    stale=state.get("stale"),
                 )
                 if block not in written and (
                     evidence_host[1](block)
@@ -2330,14 +2633,40 @@ async def _adopted_issue_label(
         logger.debug("[pr-endgame] adopted issue label skipped", exc_info=True)
 
 
+async def _github_ready(
+    spec_dir: Path, parts: tuple[str, str], pr: int, head: str, runner: Runner
+) -> bool | None:
+    """Mark the PR ready for ``head``; None: paused or moved, look again."""
+    # shortcut: GitHub cannot flip on an expected head, so a head change is only
+    # detected after the flip (the PR is briefly ready); use a conditional API
+    # when one exists.
+    try:
+        flipped = await asyncio.to_thread(
+            mark_pr_ready, *parts, pr, runner=pause_checked(spec_dir, runner)
+        )
+    except HTTPException as exc:
+        logger.info("[pr-endgame] pr=%d not marked ready: %s", pr, exc.detail)
+        return None
+    if not flipped:
+        return False
+    if head == await asyncio.to_thread(_pr_head, *parts, pr, runner):
+        return True
+    # The head moved during the flip: back to draft, then verify the new head.
+    drafted = await asyncio.to_thread(mark_pr_draft, *parts, pr, runner=runner)
+    return None if drafted else False
+
+
 async def _finish_adopted_pr(
     pr: int,
     gate: Callable[[str], bool],
     head: Callable[[], Awaitable[str | None]],
-    ready: Callable[[str], Awaitable[bool]],
+    ready: Callable[[str], Awaitable[bool | None]],
     label: Callable[[str], Awaitable[None]],
 ) -> dict[str, Any]:
-    """Wait for the verdict on the PR head, then mark it ready. Host-neutral."""
+    """Wait for the verdict on the PR head, then mark it ready. Host-neutral.
+
+    ``ready`` answers None when the head must be looked at again.
+    """
     await label("factory:verifying")
     for _ in range(max(1, (_MAX_POLL_MINUTES * 60) // _POLL_INTERVAL_SECONDS)):
         current = await head()
@@ -2345,10 +2674,12 @@ async def _finish_adopted_pr(
         if current and verified:
             if current != await head():
                 continue
-            if await ready(current):
+            done = await ready(current)
+            if done:
                 await label("factory:done")
                 return {"pr": pr, "ready": True, "merged": False}
-            break
+            if done is False:
+                break
         await asyncio.sleep(_POLL_INTERVAL_SECONDS)
     await label("factory:needs-human")
     return {
@@ -2776,6 +3107,10 @@ async def run_pr_endgame(  # noqa: PLR0911, PLR0912, PLR0915 - existing state ma
         return {"ok": False, "reason": "no_repo", "repo": repo}
     owner, name = parts
 
+    scope = await asyncio.to_thread(
+        run_scope_check, spec_dir, spec_id, base, worktree, expected_head, runner
+    )
+
     if adopted_pr:
         # The build handoff owns the leased push; PR endgame only observes origin.
         try:
@@ -2801,9 +3136,8 @@ async def run_pr_endgame(  # noqa: PLR0911, PLR0912, PLR0915 - existing state ma
             adopted_pr,
             gate,
             head=lambda: asyncio.to_thread(_pr_head, owner, name, adopted_pr, runner),
-            # shortcut: head may change after the last read; use a conditional API when available.
-            ready=lambda _head: asyncio.to_thread(
-                mark_pr_ready, owner, name, adopted_pr, runner=runner
+            ready=lambda current: _github_ready(
+                spec_dir, (owner, name), adopted_pr, current, runner
             ),
             label=lambda lbl: _adopted_issue_label(
                 spec_dir, project_id, f"{owner}/{name}", lbl
@@ -2826,6 +3160,9 @@ async def run_pr_endgame(  # noqa: PLR0911, PLR0912, PLR0915 - existing state ma
             f"{body}\n\n> {PATH_RISK_FLOOR_NOTE} "
             f"{_describe_tier(review_tier)} -> {_describe_tier(review_tier_floor)}."
         )
+    note = scope_check.scope_note(scope)
+    if note:
+        body = f"{body}\n\n{note}"
     try:
         pr = await asyncio.to_thread(
             lambda: create_pr(
@@ -2835,12 +3172,15 @@ async def run_pr_endgame(  # noqa: PLR0911, PLR0912, PLR0915 - existing state ma
                 title=title,
                 body=body,
                 expected_head=expected_head,
-                runner=runner,
+                runner=pause_checked(spec_dir, runner),
             )
         )
+    except HTTPException as exc:
+        logger.info("[pr-endgame] %s: no PR, %s", sanitize_log(spec_id), exc.detail)
+        return {"ok": False, "reason": "paused"}
     except Exception as exc:  # noqa: BLE001 — endgame must never break completion
-        logger.warning("[pr-endgame] create_pr error: %s", exc)
-        return {"ok": False, "reason": "create_pr_error", "error": str(exc)[:300]}
+        error = client_error(logger, "[pr-endgame] create_pr error", exc)
+        return {"ok": False, "reason": "create_pr_error", "error": error}
     if pr is None:
         return {"ok": False, "reason": "pr_not_created"}
 
@@ -2861,6 +3201,24 @@ async def run_pr_endgame(  # noqa: PLR0911, PLR0912, PLR0915 - existing state ma
         else None
     )
     merge_gate = _with_receipt_veto(merge_gate, spec_dir, asyncio.get_running_loop())
+
+    def _stale() -> dict[str, object] | None:
+        try:
+            head = _pr_head(owner, name, pr, runner)
+            found = (
+                stale_verification(spec_dir, spec_id, head, owner, name, runner)
+                if head
+                else None
+            )
+            if not found or found.pop("compared") != "different":
+                return None  # unknown is not reported as stale
+            link = _reverify_path(spec_dir, spec_id, project_id, head)
+            if project_id and link is None:
+                found["detail"] = REVERIFY_BLOCKED
+                logger.info("[pr-endgame] pr=%d: %s", pr, REVERIFY_BLOCKED)
+            return {**found, "reverify": link}
+        except Exception:  # noqa: BLE001 - the reason is best-effort
+            return None
 
     # Kick off the chosen reviewer now that the PR exists. Copilot is requested
     # via GitHub; the aifactory reviewer is triggered by the caller's
@@ -2901,6 +3259,7 @@ async def run_pr_endgame(  # noqa: PLR0911, PLR0912, PLR0915 - existing state ma
         merge_gate=merge_gate,
         merge_body=trailer_block(spec_dir) or None,
         spec_dir=spec_dir,
+        stale_fn=_stale if merge_gate is not None else None,
     )
     if background:
         # A strong reference, held until the watcher finishes. The event loop

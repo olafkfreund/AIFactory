@@ -3,5 +3,17 @@
     "openTerminal": "Open terminal",
     "openInbuilt": "Open in Inbuilt Terminal",
     "openExternal": "Open in External Terminal"
+  },
+  "merge": {
+    "commitResolved": "Your changes and the task's are merged in these files, but not committed: {{files}}. Commit them, then merge again.",
+    "abort": {
+      "notice": "A merge is open in the project checkout.",
+      "button": "Abort merge",
+      "aborting": "Aborting...",
+      "title": "Abort the open merge?",
+      "description": "This aborts the merge open in the project checkout, and any merge open in this task's worktree. Their conflict resolutions and uncommitted merge results are discarded. The merge in the project checkout may come from another task or from you. Changes staged with \"Stage only\" that you have not committed yet are lost too. The merge may still be running (another tab, session or task): aborting discards its work. Commits are kept.",
+      "cancel": "Cancel",
+      "confirm": "Abort and discard"
+    }
   }
 }

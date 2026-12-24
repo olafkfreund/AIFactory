@@ -19,6 +19,8 @@ export type TaskStatus =
 // - 'errors': Subtasks failed during execution
 // - 'qa_rejected': QA found issues that need fixing
 // - 'plan_review': Spec/plan created and awaiting approval before coding starts
+// - 'handback_refused': TFactory refused the pushed fix; reviewDetail says why (#2341)
+// - 'review_stalled': the peer review never started and was escalated; reviewDetail says why (#2343)
 export type ReviewReason =
   | 'completed'
   | 'errors'
@@ -29,7 +31,9 @@ export type ReviewReason =
   // Factory#2586: written by the merger once the task's PR state is known.
   | 'awaiting_merge'
   | 'pr_closed'
-  | 'no_work';
+  | 'no_work'
+  | 'handback_refused'
+  | 'review_stalled';
 
 export type SubtaskStatus = 'pending' | 'in_progress' | 'completed' | 'failed';
 
@@ -305,6 +309,7 @@ export interface Task {
   description: string;
   status: TaskStatus;
   reviewReason?: ReviewReason;  // Why task needs human review (only set when status is 'human_review')
+  reviewDetail?: string;  // One sentence explaining reviewReason, when the server sends one (#2341); display only
   contractHold?: string;  // Why the task contract was held (#1709); display only
   subtasks: Subtask[];
   qaReport?: QAReport;

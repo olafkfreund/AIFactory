@@ -14,6 +14,7 @@ import subprocess
 import sys
 from contextlib import nullcontext
 from pathlib import Path
+from typing import Any
 
 _WS = Path(__file__).resolve().parents[1]
 if str(_WS) not in sys.path:
@@ -22,7 +23,10 @@ if str(_WS) not in sys.path:
 import pytest  # noqa: E402
 from server.services import merger as mg  # noqa: E402
 from server.services.pr_endgame import CmdResult  # noqa: E402
-from server.services.task_control import read_control, write_control  # noqa: E402
+from server.services.task_control import (  # noqa: E402
+    read_control,
+    write_control,
+)
 
 
 class FakeRunner:
@@ -388,6 +392,45 @@ def test_process_spec_opens_pr_for_stranded_branch(tmp_path, monkeypatch):
         "unpushed": 3,
     }
     assert r.saw("pr create")
+
+
+def _scope(**kw: Any) -> dict[str, Any]:
+    return {"findings": [], **kw}
+
+
+def test_process_spec_scope_finding_is_listed_in_the_pr_body(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("AIFACTORY_AUTO_PR", "true")
+    finding = {"rule": "out-of-plan", "path": "a.py"}
+    monkeypatch.setattr(
+        mg.pe, "run_scope_check", lambda *_a: _scope(findings=[finding])
+    )
+    r = FakeRunner(_routes())
+    mg._process_spec(
+        "proj", tmp_path, _spec(tmp_path, "001-x"), dry_run=False, runner=r
+    )
+    create = next(c for c in r.calls if "create" in c and "pr" in c)
+    assert "**Scope check (report)**" in " ".join(create)
+
+
+def test_process_spec_no_scope_check_on_dry_run_or_open_pr(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("AIFACTORY_AUTO_PR", "true")
+
+    def boom(*_a: Any) -> None:
+        raise AssertionError("must not measure")
+
+    monkeypatch.setattr(mg.pe, "run_scope_check", boom)
+    spec = _spec(tmp_path, "001-x")
+    out = mg._process_spec(
+        "proj", tmp_path, spec, dry_run=True, runner=FakeRunner(_routes())
+    )
+    assert out["action"] == "would_open"
+    r = FakeRunner(_routes(**{"pr list": _prs((9, "OPEN", "2026-09-01"))}))
+    out = mg._process_spec("proj", tmp_path, spec, dry_run=False, runner=r)
+    assert out["action"] == "already_open"
 
 
 def test_process_spec_idempotent_when_pr_already_open(tmp_path, monkeypatch):
@@ -982,17 +1025,18 @@ def test_process_one_skips_paused_branch_with_work(
     assert (control.read_bytes(), control.stat().st_mtime_ns) == before
 
 
-def test_corrupt_control_still_honors_migrated_pause(tmp_path: Path) -> None:
+def test_corrupt_control_stops_the_merger(tmp_path: Path) -> None:
     spec_dir = _spec(tmp_path, "001-x")
     (spec_dir / "task_control.json").write_text("{")
     (spec_dir / "implementation_plan.json").write_text(
         json.dumps({"status": "human_review", "reviewReason": "needs_input"})
     )
     runner = FakeRunner(_routes())
-    result = mg._process_spec("proj", tmp_path, spec_dir, dry_run=False, runner=runner)
-    assert result["reason"] == "paused:needs_input"
+    out = mg._process_spec("proj", tmp_path, spec_dir, dry_run=False, runner=runner)
+    assert out["reason"] == "paused:unreadable"
     assert not runner.calls
     assert mg._sync_status(spec_dir, {"action": "opened"}) is False
+    assert (spec_dir / "task_control.json").read_text() == "{"
 
 
 def _sweep_env(tmp_path, monkeypatch, pr_list: CmdResult):

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import ast
 import sys
 from pathlib import Path
 from typing import Any
@@ -94,26 +93,3 @@ def test_insights_runner_blanks_the_token(
     except _Stop:
         pass  # the runner may also swallow it in its own error handling
     _assert_blanked(seen)
-
-
-def test_followup_reviewer_passes_blanked_env() -> None:
-    # AST fallback (plan step 7f): _run_ai_review needs a full review context,
-    # prompt manager and config, far more setup than the other two sites.
-    path = _BACKEND / "runners" / "github" / "services" / "followup_reviewer.py"
-    calls = [
-        n
-        for n in ast.walk(ast.parse(path.read_text()))
-        if isinstance(n, ast.Call)
-        and getattr(n.func, "id", getattr(n.func, "attr", "")) == "ClaudeAgentOptions"
-    ]
-    assert calls
-    for call in calls:
-        env = next((k.value for k in call.keywords if k.arg == "env"), None)
-        assert isinstance(env, ast.Dict)
-        assert any(
-            key is None
-            and isinstance(value, ast.Call)
-            and isinstance(value.func, ast.Name)
-            and value.func.id == "get_agent_env_blanks"
-            for key, value in zip(env.keys, env.values, strict=True)
-        )

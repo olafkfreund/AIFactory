@@ -32,12 +32,12 @@ from server.services.completion import (
 )
 from server.services.task_branch import recorded_branch
 from server.services.task_status import PLAN_UNREADABLE, read_plan
-from server.specpath import safe_spec_component
+from server.specpath import safe_spec_component, spec_dir_for
 
 logger = logging.getLogger(__name__)
 
 
-from server.project_registry import load_projects, resolve_project_path
+from server.project_registry import load_projects, project_repo, resolve_project_path
 
 from ..services import task_control
 from .task_models import (
@@ -184,10 +184,14 @@ def get_worktree_spec_dir(project_path: Path, spec_id: str) -> Path | None:
     return None
 
 
-def sync_worktree_to_main_spec(project_path: Path, spec_id: str) -> bool:
+def sync_worktree_to_main_spec(
+    project_path: Path, spec_id: str, *, replace_damaged: bool = False
+) -> bool:
     """Sync implementation_plan.json from worktree to main spec if worktree has newer data.
 
-    Returns True if sync was performed, False otherwise.
+    Returns True if sync was performed, False otherwise. A damaged main plan is
+    left as it is unless ``replace_damaged`` (Recover) asks for a good worktree
+    plan to take its place.
     """
     try:
         spec_id = safe_spec_component(spec_id)
@@ -207,9 +211,18 @@ def sync_worktree_to_main_spec(project_path: Path, spec_id: str) -> bool:
 
     try:
         worktree_plan = json.loads(worktree_plan_file.read_text())
-        main_plan = {}
+        main_plan: dict[str, Any] = {}
         if main_plan_file.exists():
-            main_plan = json.loads(main_plan_file.read_text())
+            # For Recover a damaged main plan counts as no progress; otherwise
+            # the parse error leaves it untouched.
+            damage = (OSError, ValueError, RecursionError) if replace_damaged else ()
+            with contextlib.suppress(*damage):
+                main_plan = json.loads(main_plan_file.read_text())
+            if replace_damaged and not isinstance(main_plan, dict):
+                main_plan = {}
+        # count_completed needs objects; anything else is left for read_plan.
+        if not (isinstance(worktree_plan, dict) and isinstance(main_plan, dict)):
+            worktree_plan, main_plan = {}, {}  # nothing to compare, so no sync
 
         # Count completed subtasks in each plan
         def count_completed(plan: dict) -> int:
@@ -240,7 +253,7 @@ def sync_worktree_to_main_spec(project_path: Path, spec_id: str) -> bool:
             return True
 
         return False
-    except (json.JSONDecodeError, OSError) as e:
+    except (OSError, ValueError, RecursionError) as e:
         logging.getLogger(__name__).warning(
             f"[WorktreeSync] Failed to sync {sanitize_log(spec_id)}: {sanitize_log(e)}"
         )
@@ -498,6 +511,39 @@ def _coerce_subtask_status(raw: object) -> str:
     return _SUBTASK_STATUS_SYNONYMS.get(s, "pending")
 
 
+# The request never reached a decision about the fix: credentials or task are wrong.
+_HANDBACK_REJECTED_STATUSES = frozenset({401, 403, 404})
+
+
+def _aware_time(value: object) -> datetime | None:
+    """An ISO time with a timezone, else None (a hand-edited file must not raise)."""
+    if not isinstance(value, str):
+        return None
+    try:
+        parsed = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo is not None else None
+
+
+def _refused_handback(spec_dir: Path) -> tuple[datetime, str] | None:
+    """When TFactory refused the task's fix: (time, one sentence), else None."""
+    try:
+        record = json.loads((spec_dir / "handback_refused.json").read_text())
+    except (OSError, ValueError):
+        return None
+    refused_at = _aware_time(record.get("at")) if isinstance(record, dict) else None
+    if refused_at is None:
+        return None
+    status = record.get("status")
+    what = (
+        "rejected the handback"
+        if status in _HANDBACK_REJECTED_STATUSES
+        else "refused the fix"
+    )
+    return refused_at, f"TFactory {what} ({status}): {record.get('reason')}"
+
+
 def load_spec_metadata(spec_dir: Path) -> dict:
     """Load metadata for a spec from its files."""
     metadata = {
@@ -511,6 +557,7 @@ def load_spec_metadata(spec_dir: Path) -> dict:
         "archivedAt": None,
         "archivedInVersion": None,
         "reviewReason": None,
+        "reviewDetail": None,
         "github_issue": None,
         "originator": None,
         "agent_identity": None,
@@ -900,38 +947,44 @@ def load_spec_metadata(spec_dir: Path) -> dict:
     # When the store is absent it falls back (read-time) to any status/
     # reviewReason still living in implementation_plan.json, so pre-#259 specs
     # behave exactly as before.
-    control = task_control.read_control(spec_dir)
+    try:
+        control = task_control.read_control(spec_dir)
+    except task_control.ControlUnreadableError as exc:
+        # Stay listed, and return before the handback override replaces this.
+        # A plan already listed as ``plan_unreadable`` (#1069) keeps that status.
+        if not (metadata["status"] == PLAN_UNREADABLE and "plan file" in exc.detail):
+            metadata["status"] = "human_review"
+            metadata["reviewReason"] = "errors"
+        metadata["reviewDetail"] = (
+            f"{exc.detail[0].upper()}{exc.detail[1:]}. See "
+            "guides/operations/damaged-task-control.md."
+        )
+        return metadata
     if control.get("status"):
         metadata["status"] = control["status"]
         # reviewReason is owned alongside status: take the store's value
         # (which may be absent, meaning "no review reason").
         metadata["reviewReason"] = control.get("reviewReason")
+        metadata["reviewDetail"] = control.get("reviewDetail")
+
+    # A fix TFactory refused (#2341). The build writes a control status at
+    # every checkpoint, so the refusal is shown when it is NEWER than the
+    # control state; a control decision made after it still wins.
+    refusal = _refused_handback(spec_dir)
+    if refusal is not None:
+        refused_at, detail = refusal
+        control_at = _aware_time(control.get("updatedAt"))
+        if not control.get("status") or control_at is None or refused_at > control_at:
+            metadata["status"] = "human_review"
+            metadata["reviewReason"] = "handback_refused"
+            metadata["reviewDetail"] = detail
 
     return metadata
 
 
-def project_repo(project_data: dict) -> str | None:
-    """Best-effort target repo (owner/name) for a project (W5, Factory #218).
-
-    Surfaced on every task so all four portals can show which repo a task runs
-    against. Reads the project's git settings, falling back to parsing a clone
-    URL. Returns ``None`` when no repo is configured.
-    """
-    settings = project_data.get("settings") or {}
-    for key in ("githubRepo", "gitRepo", "github_repo"):
-        value = settings.get(key)
-        if value and "/" in str(value):
-            return str(value)
-    org, name = settings.get("gitOrg"), settings.get("gitProject")
-    if org and name:
-        return f"{org}/{name}"
-    git_url = project_data.get("gitUrl") or project_data.get("git_url")
-    if git_url:
-        # git@github.com:owner/name.git  or  https://host/owner/name(.git)
-        match = re.search(r"[:/]([^/:]+/[^/]+?)(?:\.git)?/?$", str(git_url))
-        if match:
-            return match.group(1)
-    return None
+def task_repo(spec_dir: Path, project_data: dict) -> str | None:
+    """A task row's repo, by the same rule as its completion event (#2364)."""
+    return project_repo(project_data, read_issue_repo(spec_dir))
 
 
 def _iso_from_timestamp(ts: float) -> str:
@@ -1056,6 +1109,7 @@ def spec_to_task(project_id: str, spec_dir: Path) -> Task:
         branch_name=metadata["branch_name"],
         metadata=task_metadata,
         review_reason=metadata.get("reviewReason"),
+        review_detail=metadata.get("reviewDetail"),
         github_issue=metadata.get("github_issue"),
         originator=metadata["originator"],
         agent_identity=metadata["agent_identity"],
@@ -1072,6 +1126,15 @@ _DURABLE_STATUS_OVERLAY: dict[str, tuple[TaskStatus, str | None]] = {
     "done": ("human_review", "completed"),
     "failed": ("human_review", "errors"),
 }
+
+
+def _only_planned(task: Task) -> bool:
+    """The finished Job only planned (#2408), so the task is not completed."""
+    try:
+        spec_dir = spec_dir_for(resolve_project_path(task.project_id), task.spec_id)
+        return bool(task_control.read_control(spec_dir).get("planningOnly"))
+    except Exception:  # noqa: BLE001 - the overlay never raises
+        return False
 
 
 async def overlay_durable_status(tasks: list[Task]) -> None:
@@ -1113,7 +1176,7 @@ async def overlay_durable_status(tasks: list[Task]) -> None:
             if isinstance(lifecycle, str)
             else None
         )
-        if mapped is None:
+        if mapped is None or (lifecycle == "done" and _only_planned(task)):
             continue
         task.status, reason = mapped
         if reason is not None:
@@ -1307,20 +1370,17 @@ def task_to_dict(task: Task) -> dict:
                 # Load archive metadata from plan file
                 plan_file = spec_dir / "implementation_plan.json"
                 if plan_file.exists():
-                    # ponytail: display-only enrichment -- a malformed plan file
-                    # just leaves the archive metadata fields unset
-                    with contextlib.suppress(json.JSONDecodeError):
-                        plan = json.loads(plan_file.read_text())
-                        if "archivedAt" in plan:
-                            archive_metadata["archivedAt"] = plan["archivedAt"]
-                        if "archivedInVersion" in plan:
-                            archive_metadata["archivedInVersion"] = plan[
-                                "archivedInVersion"
-                            ]
-                        if isinstance(plan, dict) and isinstance(
-                            plan.get("contractHold"), str
-                        ):
-                            hold_note = plan["contractHold"]
+                    # ponytail: display-only enrichment -- a damaged plan file
+                    # reads as {} and leaves the archive metadata fields unset
+                    plan, _ = read_plan(plan_file)
+                    if "archivedAt" in plan:
+                        archive_metadata["archivedAt"] = plan["archivedAt"]
+                    if "archivedInVersion" in plan:
+                        archive_metadata["archivedInVersion"] = plan[
+                            "archivedInVersion"
+                        ]
+                    if isinstance(plan.get("contractHold"), str):
+                        hold_note = plan["contractHold"]
 
     result = {
         "id": task.id,
@@ -1366,6 +1426,7 @@ def task_to_dict(task: Task) -> dict:
         "worktreePath": task.worktree_path,
         "branchName": task.branch_name,
         "reviewReason": task.review_reason,
+        "reviewDetail": task.review_detail,
         "specsPath": specs_path,  # Path to spec directory for Files tab
     }
 

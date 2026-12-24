@@ -58,6 +58,7 @@ export function isTaskFailed(task: Task): boolean {
     task.reviewReason === 'qa_rejected' ||
     task.reviewReason === 'no_work' ||
     task.reviewReason === 'pr_closed' ||
+    task.reviewReason === 'handback_refused' || // #2341: TFactory refused the fix
     task.executionProgress?.phase === 'failed'
   );
 }
@@ -379,11 +380,16 @@ export const TaskCard = memo(function TaskCard({
 
   const reason = useMemo(() => {
     if (isStuck) return t('labels.stuck');
-    if (isIncomplete) return t('labels.incomplete');
+    if (isIncomplete) {
+      // #2370: a stalled review says so next to "Incomplete", which keeps Resume.
+      return task.reviewReason === 'review_stalled' && reviewReasonInfo
+        ? `${t('labels.incomplete')} · ${reviewReasonInfo.label}`
+        : t('labels.incomplete');
+    }
     if (reviewReasonInfo) return reviewReasonInfo.label;
     if (executionPhase === 'failed') return EXECUTION_PHASE_LABELS.failed;
     return undefined;
-  }, [isStuck, isIncomplete, reviewReasonInfo, executionPhase, t]);
+  }, [isStuck, isIncomplete, task.reviewReason, reviewReasonInfo, executionPhase, t]);
 
   const badges = useMemo(() => {
     const list: string[] = [];

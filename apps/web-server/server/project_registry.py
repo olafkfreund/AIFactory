@@ -41,6 +41,10 @@ from . import project_store
 from .config import get_settings
 
 
+class ProjectNotFoundError(ValueError):
+    """The project id is not an active project in the registry."""
+
+
 def get_projects_file() -> Path:
     """Get path to the projects data file."""
     settings = get_settings()
@@ -143,7 +147,12 @@ def resolve_project_id(project_id: str) -> str | None:
     return None
 
 
-def save_projects(projects: dict[str, dict[str, Any]]) -> None:
+def save_projects(
+    projects: dict[str, dict[str, Any]],
+    *,
+    strict_repo_claim: bool = False,
+    authorized: dict[str, project_store.ProjectScope] | None = None,
+) -> None:
     """Upsert the entries changed since :func:`load_projects` returned them.
 
     Stamps ``org_id=DEFAULT_ORG_ID`` on any entry that lacks one so that
@@ -153,8 +162,48 @@ def save_projects(projects: dict[str, dict[str, Any]]) -> None:
     (see ``project_authz``: ``org_id is None`` -> 403). Never removes a
     project: use ``project_store.archive_project``.
     """
-    project_store.save_projects(projects)
+    project_store.save_projects(
+        projects, strict_repo_claim=strict_repo_claim, authorized=authorized
+    )
 
 
-async def asave_projects(projects: dict[str, dict[str, Any]]) -> None:
-    await project_store.asave_projects(projects)
+async def asave_projects(
+    projects: dict[str, dict[str, Any]],
+    *,
+    strict_repo_claim: bool = False,
+    authorized: dict[str, project_store.ProjectScope] | None = None,
+) -> None:
+    await project_store.asave_projects(
+        projects, strict_repo_claim=strict_repo_claim, authorized=authorized
+    )
+
+
+# a record on any other host (self-hosted, unknown) cannot be named without its
+# host, which the reported value does not carry
+_PUBLIC_HOSTS = {
+    "github": "github.com",
+    "gitlab": "gitlab.com",
+    "azure_devops": "dev.azure.com",
+}
+
+
+def project_repo(
+    project_data: dict[str, Any], issue_repo: str | None = None
+) -> str | None:
+    """The repo a task may report: ``owner/name`` or ``provider:path`` (#2364).
+
+    CFactory decides from it who may see a work item, so only the project's
+    repository records count: ``ok``, on the provider's public host. A task's
+    ``issue_repo`` is client input and is taken only when it is one of them,
+    else the primary. Settings and clone URL are free text and are never read.
+    """
+    usable = {}
+    for r in project_data.get("repositories") or []:
+        if r["status"] == "ok" and _PUBLIC_HOSTS.get(r["provider"]) == r["instance"]:
+            prefix = "" if r["provider"] == "github" else f"{r['provider']}:"
+            usable[f"{prefix}{r['namespace']}"] = r["primary"]
+    wanted = (issue_repo or "").casefold().removeprefix("github:")
+    return next(
+        (name for name in usable if name.casefold() == wanted),
+        next((name for name, primary in usable.items() if primary), None),
+    )

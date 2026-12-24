@@ -300,7 +300,7 @@ def correction_calls(rows, monkeypatch, tmp_path):
 
     async def _apply(*_a, **kw):
         calls.append(kw)
-        return {"success": True, "confirm": True}
+        return {"success": True, "confirm": True, "started": True}
 
     async def _receipt(_spec_dir: Path) -> None:
         pass
@@ -402,6 +402,25 @@ def test_proxy_apply_correction_with_triage_reaches_route(
     assert r.status_code == 200, r.text
     assert [c["triage"] for c in correction_calls] == [triage]
     assert [row["action"] for row in rows] == ["mcp.task.apply_correction"]
+
+
+def test_proxy_apply_correction_duplicate_writes_no_row(
+    rows: list[dict], correction_calls: list[dict], mcp_client, monkeypatch
+) -> None:
+    """#2342: a replayed handback started nothing, so it is not an action."""
+
+    async def _duplicate(*_a: object, **_k: object) -> dict:
+        return {"success": True, "confirm": True, "started": False, "duplicate": True}
+
+    monkeypatch.setattr(execution, "apply_correction", _duplicate)
+    _flag(monkeypatch, True)
+    r = mcp_client.post(
+        _PROXY_URL,
+        json={"fix_request_md": "# fix", "confirm": True, "triage": {"v": 1}},
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["duplicate"] is True
+    assert rows == []
 
 
 def test_proxy_apply_correction_without_triage_is_422(

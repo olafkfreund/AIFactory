@@ -31,6 +31,24 @@ describe('merge review visibility', () => {
     expect(showsMergeReview('approval_rejected')).toBe(false);
     expect(showsMergeReview('completed')).toBe(true);
   });
+
+  // #2341: TFactory did not accept the fix, so there is nothing to merge.
+  it('hides merge actions and shows a destructive badge for a refused handback', () => {
+    expect(showsMergeReview('handback_refused')).toBe(false);
+    expect(reviewReasonBadge('handback_refused')).toMatchObject({
+      label: 'TFactory refused',
+      variant: 'destructive',
+    });
+  });
+
+  // #2343: a stalled peer review is a state to look at, not a merge to review.
+  it('hides merge actions and shows a warning badge for a stalled review', () => {
+    expect(showsMergeReview('review_stalled')).toBe(false);
+    expect(reviewReasonBadge('review_stalled')).toMatchObject({
+      label: 'Review stalled',
+      variant: 'warning',
+    });
+  });
 });
 
 describe('REVIEW_REASON_BADGES', () => {

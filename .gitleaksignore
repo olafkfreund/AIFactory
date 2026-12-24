@@ -14,3 +14,5 @@
 # header in a scrubber test, and a base64 dummy the scrubber must redact.
 01e850302b219d0a7a6736e57ba6cd0ed4d30824:tests/postgres/test_investigation_backend.py:private-key:299
 01e850302b219d0a7a6736e57ba6cd0ed4d30824:tests/test_investigation_scrub.py:generic-api-key:54
+# #2351: fake PEM fixture in an early commit of the transcript test (now built at runtime)
+4849c26d0be07e4d5b1d129b09c985c7be06a3be:apps/backend/task_logger/test_transcript.py:private-key:138

@@ -28,6 +28,7 @@ from pathlib import Path
 from typing import Any
 
 from factory_common.logsafe import sanitize_log
+from fastapi import HTTPException
 
 from server.background import spawn
 from server.services.review_redrive_service import (
@@ -36,7 +37,7 @@ from server.services.review_redrive_service import (
 )
 
 from . import project_settings_store
-from .task_control import write_control
+from .task_control import ControlUnreadableError, write_control
 from .trusted_contract import handoff_contract
 from .trusted_contract_store import lookup
 
@@ -126,12 +127,15 @@ async def run_terminal_completion(
             sanitize_log(marker["branch"]),
             sanitize_log(marker["reason"]),
         )
-        write_control(
-            spec_dir,
-            status="human_review",
-            review_reason="branch_push_failed",
-            updated_by="web_server",
-        )
+        try:
+            write_control(
+                spec_dir,
+                status="human_review",
+                review_reason="branch_push_failed",
+                updated_by="web_server",
+            )
+        except ControlUnreadableError as e:
+            logger.error("[AgentService] push failure not recorded: %s", e.detail)
         is_completed = False
         terminal_status = "human_review"
 
@@ -528,20 +532,25 @@ async def run_terminal_completion(
                                                 "completed": True,
                                             }
 
-                                        _aio.run(
-                                            apply_correction(
-                                                spec_dir,
-                                                md,
-                                                confirm=True,
-                                                fixer_fn=_fixer_to_completion,
-                                                correlation_key=f"pr-{prn}",
+                                        # A commit a pause held back is only pushed.
+                                        if not _pr_box.pop("unpushed", False):
+                                            _aio.run(
+                                                apply_correction(
+                                                    spec_dir,
+                                                    md,
+                                                    confirm=True,
+                                                    fixer_fn=_fixer_to_completion,
+                                                    correlation_key=f"pr-{prn}",
+                                                )
                                             )
-                                        )
+                                        _pr_box["unpushed"] = True
                                         push = pr_endgame.push_with_lfs(
                                             ["git", "push", "origin", "HEAD"],
                                             "HEAD",
                                             str(_wt),
+                                            pr_endgame.pause_checked(spec_dir),
                                         )
+                                        del _pr_box["unpushed"]
                                         if not push.ok:
                                             logger.warning(
                                                 "[pr-endgame] fix push failed: %s",
@@ -582,6 +591,8 @@ async def run_terminal_completion(
                                                 if _now and _now != _before:
                                                     break
                                         return True
+                                    except HTTPException:
+                                        raise  # paused: the watcher waits
                                     except Exception:  # noqa: BLE001
                                         logger.debug(
                                             "PR endgame fix_fn failed", exc_info=True
@@ -686,6 +697,8 @@ async def run_terminal_completion(
                                 project_id=_proj_id or None,
                                 adopted_pr=ctx.get("adopted_pr"),
                             )
+                            if endgame.get("reason") == "paused":
+                                _endgame_marker.unlink(missing_ok=True)
                             logger.info(
                                 f"[AgentService] PR endgame for {sanitize_log(spec_id)} "
                                 f"(reviewer={sanitize_log(_reviewer)}): {sanitize_log(endgame)}"

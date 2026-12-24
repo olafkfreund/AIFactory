@@ -287,6 +287,8 @@ def get_changed_files_from_branch(
             "--no-ext-diff",
             "--no-textconv",
             "--name-status",
+            # A rename is a delete plus an add: R lines name two paths (#2414).
+            "--no-renames",
             f"{base_branch}...{spec_branch}",
         ],
         cwd=project_dir,

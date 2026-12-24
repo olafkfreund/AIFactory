@@ -79,7 +79,7 @@ FROM docker.io/node:24-bookworm-slim@sha256:2fe369e969550cde8e867afc3fe370b26014
 # py-build: compiles the Python venv (#1842). Compilers and -dev headers stay
 # here; only the finished venv is copied into `runtime`.
 # ---------------------------------------------------------------------------
-FROM ghcr.io/olafkfreund/aifactory-base:py-build-20261203-21e729a-47162493715-1@sha256:e3c282281c9407509d61049624246e2f095da819a8b546e67e294005baf75f2d AS py-build
+FROM ghcr.io/olafkfreund/aifactory-base:py-build-20261220-d442d94-50585970756-1@sha256:5e66d4cb58308b43a1e5d94fce2646fa3b576d7750e7a3830d96c0ff3ea1fdab AS py-build
 
 USER root
 
@@ -136,7 +136,7 @@ RUN set -e; pip=/home/projects/MagesticAI/.venv/bin/pip; cd /tmp; \
     grep -vxFf run.names build.names | xargs -r $pip uninstall -y; \
     $pip uninstall -y pip
 
-FROM ghcr.io/olafkfreund/aifactory-base:runtime-20261203-21e729a-47162493715-1@sha256:58a83e192c7edd491e6fd19590bb8e41755db2e5323766bf5b089b26ee9fc77c AS runtime
+FROM ghcr.io/olafkfreund/aifactory-base:runtime-20261220-d442d94-50585970756-1@sha256:15cad63ff954c05adc50371b0dee0a15c0481f0d8bd2771987cf7eb14401e275 AS runtime
 
 USER root
 
@@ -149,8 +149,8 @@ USER root
 COPY --from=node-runtime /usr/local/bin/node /usr/local/bin/node
 # Keep the original npm and its vulnerable bundled dependencies out of lower layers.
 # The compatibility helper verifies the original tar callers before migrating them.
-# The bundled brace-expansion and undici versions also fail the Trivy gate
-# (Factory#1710, #1634). Drop each override once npm bundles its fixed version.
+# The bundled brace-expansion, undici and http-cache-semantics (CVE-2026-93750)
+# versions also fail the Trivy gate (Factory#1710, #1634, #2361). Drop each override once npm bundles its fixed version.
 RUN --mount=type=bind,from=node-runtime,source=/usr/local/lib/node_modules/npm,target=/tmp/npm-original \
     --mount=type=bind,source=docker/npm-tar-compat.cjs,target=/tmp/npm-tar-compat.cjs \
     set -eu; \
@@ -162,7 +162,7 @@ RUN --mount=type=bind,from=node-runtime,source=/usr/local/lib/node_modules/npm,t
     ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm; \
     ln -s ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx; \
     npm install -g npm@11.19.1; \
-    for p in brace-expansion@5.0.12 undici@6.29.1; do \
+    for p in brace-expansion@5.0.12 undici@6.29.1 http-cache-semantics@4.3.0; do \
         dest="$root/node_modules/${p%@*}"; \
         npm pack "$p" --ignore-scripts --pack-destination "$work" >/dev/null; \
         rm -rf "$dest"; \
@@ -176,7 +176,7 @@ RUN --mount=type=bind,from=node-runtime,source=/usr/local/lib/node_modules/npm,t
     rm -rf "$root/node_modules/tar"; \
     mkdir "$root/node_modules/tar"; \
     tar xzf "$work/tar-8.0.2.tgz" -C "$root/node_modules/tar" --strip-components=1; \
-    for p in brace-expansion@5.0.12 undici@6.29.1 tar@8.0.2; do \
+    for p in brace-expansion@5.0.12 undici@6.29.1 http-cache-semantics@4.3.0 tar@8.0.2; do \
         node -e "require('node:assert/strict').equal(require(process.argv[1]).version, process.argv[2])" \
             "$root/node_modules/${p%@*}/package.json" "${p#*@}"; \
     done; \
@@ -227,7 +227,8 @@ ARG RMUX_VERSION=0.3.1
 # SHA-256 of rmux-v0.3.1-x86_64-unknown-linux-gnu.tar.gz from upstream
 # SHA256SUMS file.  Bump together with RMUX_VERSION on upgrades.
 ARG RMUX_SHA256_AMD64=511d3caceea4fcbc1458877a192efffcde5ceb1455f040f1a79c63ab00804cf8
-RUN if [ "$WITH_RMUX" = "true" ]; then \
+RUN set -eu; \
+    if [ "$WITH_RMUX" = "true" ]; then \
       arch="$(uname -m)"; \
       case "$arch" in \
         x86_64) \
@@ -239,7 +240,7 @@ RUN if [ "$WITH_RMUX" = "true" ]; then \
           exit 1 \
           ;; \
       esac; \
-      curl -fsSL "https://github.com/Helvesec/rmux/releases/download/v${RMUX_VERSION}/rmux-v${RMUX_VERSION}-${target}.tar.gz" \
+      curl -fsSL --retry 5 --retry-max-time 300 "https://github.com/Helvesec/rmux/releases/download/v${RMUX_VERSION}/rmux-v${RMUX_VERSION}-${target}.tar.gz" \
            -o /tmp/rmux.tar.gz; \
       echo "${sha}  /tmp/rmux.tar.gz" | sha256sum -c -; \
       mkdir -p /tmp/rmux-extract; \
@@ -309,9 +310,9 @@ RUN mkdir -p /home/nonroot/.npm-global \
 # that needs it. The `antigravity` symlink is asserted through gemini, which it
 # points at.
 RUN npm install -g \
-        @anthropic-ai/claude-code@2.1.325 \
-        @openai/codex@0.170.0 \
-        @google/gemini-cli@0.69.0 \
+        @anthropic-ai/claude-code@2.1.353 \
+        @openai/codex@0.179.0 \
+        @google/gemini-cli@0.74.1 \
  && node /home/nonroot/.npm-global/lib/node_modules/@anthropic-ai/claude-code/install.cjs \
  && /home/nonroot/.npm-global/bin/claude --version \
  && /home/nonroot/.npm-global/bin/codex --version \
@@ -345,7 +346,7 @@ ARG ANTIGRAVITY_VERSION=1.1.16-6607970839166976
 ARG ANTIGRAVITY_SHA256=7742953b7835b457e9102f1357a493913657dfd147435584f609d58356ec085a
 RUN set -eu; \
     url="https://storage.googleapis.com/antigravity-public/antigravity-cli/${ANTIGRAVITY_VERSION}/linux-x64/cli_linux_x64.tar.gz"; \
-    curl -fsSL -o /tmp/antigravity.tgz "$url"; \
+    curl -fsSL --retry 5 --retry-max-time 300 -o /tmp/antigravity.tgz "$url"; \
     echo "${ANTIGRAVITY_SHA256}  /tmp/antigravity.tgz" | sha256sum -c -; \
     tar xzf /tmp/antigravity.tgz -C /tmp antigravity; \
     install -m 0755 /tmp/antigravity /home/nonroot/.npm-global/bin/agy; \
@@ -469,7 +470,7 @@ CMD ["/home/projects/MagesticAI/.venv/bin/python", "-m", "server.main"]
 # ---------------------------------------------------------------------------
 # Stdlib-only model gateway: one file, no venv, no app code. Built with
 # ``--target gateway``; its base is refreshed by the weekly base workflow.
-FROM ghcr.io/olafkfreund/aifactory-base:gateway-20261203-21e729a-47162493715-1@sha256:43e26c7e7622431bc44704f02e96dbc630eac27b48fa5d93731f33c281d9a08b AS gateway
+FROM ghcr.io/olafkfreund/aifactory-base:gateway-20261220-d442d94-50585970756-1@sha256:40b7516195fcfcadbdf1625644760f9e087b55cb5055c71895cad7293ba86ba0 AS gateway
 
 USER root
 
@@ -499,7 +500,7 @@ ENTRYPOINT ["python", "/app/gateway.py"]
 # Only the ``:vX-nix`` tag is built from this stage (CI passes target=runtime
 # for the default + rmux images, target=build-runtime here). The default
 # bank-pilot / rmux images are byte-for-byte unchanged — no nix, no size bump.
-FROM ghcr.io/olafkfreund/aifactory-base:build-runtime-20261203-21e729a-47162493715-1@sha256:09b2d16ef27549f41a0d8a6e313c59cb52d310202db7a990d77ca878eac8bb0f AS build-runtime
+FROM ghcr.io/olafkfreund/aifactory-base:build-runtime-20261220-d442d94-50585970756-1@sha256:3afa100e49e6cee2d8c4ca23f7e6cb2d5623a6e1d34944bd6883bdcd26449bc7 AS build-runtime
 
 USER root
 

@@ -1,5 +1,31 @@
 ## [Unreleased]
 
+### Added
+
+- A scope check, report only (#2277): before a pull request is opened, files and dependencies the build changed outside its plan are recorded under `scopeCheck` in `task_metadata.json` and listed in the PR body. It never withholds a pull request.
+
+### Fixed
+
+- The image build stops when the rmux download, its checksum or its unpacking fails. Before, a wrong checksum printed an error and the archive was installed anyway (#2429).
+- A command-line merge with conflicts now takes over a submodule that only the task moved: the new commit is staged, the submodule's folder is not touched, and you are told to run `git submodule update`; if your submodule does not have that commit, the merge is not reported as a success and prints how to fetch it from the task worktree. A file that the task made a folder is now merged when the base neither changed nor renamed the file; if the new files cannot be written, the file stays. (#2419)
+- Sending a build to TFactory no longer overwrites commits pushed to its branch by someone else: the push now names the remote commit it expects (`--force-with-lease=<branch>:<sha>`), and `POST /api/tasks/{id}/handoff-tfactory` answers 409 when the branch is not where the task left it. This includes a task whose local branch was created again: delete the old branch on origin first. A failed push now stops the hand-over (502; `push_failed` on the automatic path), and a recorded build commit that origin holds is handed over without a push (#2421).
+- The image build tries the rmux and Antigravity downloads again after a temporary refusal (HTTP 429 or a temporary 5xx) instead of failing on the first one; a 404 still fails at once. (#2428)
+- A command-line merge now applies a file the task renamed, as a delete plus an add, instead of failing with a git pathspec error. If the base changed, deleted or renamed the same file, the merge is not reported as a success and names the file to resolve. If both renamed it to the same name, the two are merged from the old file. The old file is kept when the new one could not be written. On a disk that ignores letter case, a merge where a new name differs only in case from another path is refused before anything is changed (#2414).
+- With the `kubejob` build backend, a planning-only Job is no longer recorded as a completed build: no completion event and no pull request or TFactory hand-over, the task goes to `backlog` (also when the Job ended while the portal was down), and the planner's usage is still reported. (#2408)
+- A merge is blocked when the pull request head is not the tree TFactory verified: the manual merge answers 409 and merges only the head it checked, and the automatic path reports `verification_stale`. An identical tree reuses the pass. The re-verify link is offered only when the hand-over would verify the pull request's present head (#2171).
+- A command-line merge no longer gives up on the smart merge when a task changed a submodule, a link to a folder, or put a folder where a file was. A symbolic link that both sides changed is now left for the user; it could be replaced by a text file while the merge reported success. A file the task added is never merged into another file the base had renamed from the same name. (#2416)
+- Approving a delegated task now hands it to the provider's agent instead of building it locally, Recover and the start after spec creation no longer build a delegated task either, and a planner-only run is no longer continued or completed as a local build. (#2399)
+- Task rows had an empty `repo`: rows and completion events now report it from the project's repository records only. Settings, clone URLs and an issue repository that is not one of those records are no longer reported; self-hosted instances report none. (#2364)
+
+## 3.21.12 - 2026-11-25
+
+Merged to `dev` since 3.21.11.
+
+### Changed
+
+- QA gate follow-ups for #2233: surface branch push failures, fetch before the QA gate and pin the pushed head. (#2243)
+- Test cleanup: import pr_endgame one way in test_qa_gate (CodeQL note on #2240). (#2241)
+
 ## 3.21.11 - 2026-11-25
 
 Merged to `dev` since 3.21.10.

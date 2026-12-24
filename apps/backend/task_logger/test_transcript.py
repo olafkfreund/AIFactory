@@ -112,3 +112,44 @@ def test_anthropic_style_key_is_redacted(tmp_path):
         "tool_start", "Bash", {"cmd": "echo sk-ant-api03-AbC_dEf-123456789"}
     )
     assert "sk-ant-" not in transcript.written_files()[0].read_text()
+
+
+def test_uppercase_scheme_url_credential_is_redacted(tmp_path):
+    transcript.start(tmp_path)
+    url = "HTTPS://bot:not-a-real-pass@example.invalid/r.git"
+    transcript.tool_start("Bash", {"cmd": url}, "id-1")
+    assert "not-a-real-pass" not in transcript.written_files()[0].read_text()
+
+
+def test_cut_and_armored_private_keys_are_redacted(tmp_path):
+    begin, end = "-----BEGIN ", "-----END "
+    cut = f"{begin}RSA PRIVATE KEY-----\nfakebody"
+    armor = (
+        f"{begin}PGP PRIVATE KEY BLOCK-----\nfakebody\n{end}PGP PRIVATE KEY BLOCK-----"
+    )
+    glued = "sk-ant-" + "q" * 12 + cut
+    transcript.start(tmp_path)
+    transcript.tool_start("Read", {"cut": cut, "armor": armor, "glued": glued}, "id-1")
+    assert "fakebody" not in transcript.written_files()[0].read_text()
+
+
+def test_value_masking_cannot_unmask_a_private_key(tmp_path, monkeypatch):
+    monkeypatch.setenv("CUSTOM_KEY_FOR_TEST", "PRIVATE KEY")
+    begin, end = "-----BEGIN ", "-----END "
+    pem = f"{begin}RSA PRIVATE KEY-----\nfakebody\n{end}RSA PRIVATE KEY-----"
+    transcript.start(tmp_path)
+    transcript.tool_start("Read", {"pem": pem}, "id-1")
+    assert "fakebody" not in transcript.written_files()[0].read_text()
+
+
+def test_a_masked_value_holding_an_armored_key_is_masked_whole(tmp_path, monkeypatch):
+    begin, end = "-----BEGIN ", "-----END "
+    value = (
+        f"before-not-real\n{begin}PGP PRIVATE KEY BLOCK-----\nfakebody\n"
+        f"{end}PGP PRIVATE KEY BLOCK-----\nafter-not-real"
+    )
+    monkeypatch.setenv("CUSTOM_KEY_FOR_TEST", value)
+    transcript.start(tmp_path)
+    transcript.tool_start("Read", {"text": value}, "id-1")
+    written = transcript.written_files()[0].read_text()
+    assert "not-real" not in written and "fakebody" not in written

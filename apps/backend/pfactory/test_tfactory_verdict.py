@@ -216,7 +216,7 @@ def test_poster_project_id_only_on_json_success(
     class Response:
         status_code = 200 if success else 409
         is_success = success
-        text = "x" * 2001
+        text = "x" * (tc._MAX_BODY_CHARS + 1)
 
         def json(self) -> object:
             if isinstance(body, Exception):
@@ -238,7 +238,7 @@ def test_poster_project_id_only_on_json_success(
 
     monkeypatch.setattr(httpx, "AsyncClient", Client)
     result = asyncio.run(tc._httpx_poster("http://tf", {}, {}))
-    assert result["body"] == "x" * 2000
+    assert result["body"] == "x" * tc._MAX_BODY_CHARS
     assert result.get("workspace_project_id") == expected
 
 
@@ -455,3 +455,25 @@ def test_all_not_run_holds_and_still_reports_the_count() -> None:
     )
     assert out is None
     assert vote["not_run_excluded"] == 2
+
+
+def _raising(_url: str, _headers: dict[str, str]) -> tuple[int, object]:
+    raise RuntimeError("boom")
+
+
+@pytest.mark.parametrize(
+    ("getter", "expected"),
+    [
+        (lambda *_: _task(sha="a" * 40), "a" * 40),
+        (lambda *_: _task(sha="abc"), None),
+        (lambda *_: _task(sha=None), None),
+        (lambda *_: _task(status="running", sha="a" * 40), None),
+        (lambda *_: _task(project="other", sha="a" * 40), None),
+        (_raising, None),
+    ],
+)
+def test_verified_sha_only_for_a_triaged_full_sha(
+    getter: Any, expected: str | None
+) -> None:
+    """#2171: fail closed on anything but a confirmed, triaged, 40-hex commit."""
+    assert tc.tfactory_verified_sha(Path("spec"), "048-feat", getter=getter) == expected

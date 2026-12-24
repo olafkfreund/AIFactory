@@ -519,7 +519,8 @@ async def run_parallel_coding_phase(
     actual knowledge-graph WRITE is funnelled through ``memory_lock`` so the
     embedded LadybugDB never sees concurrent writers.
     """
-    from core.worktree import WorktreeManager  # local import: heavy git module
+    # local import: heavy git module
+    from core.worktree import WorktreeManager, commit_artifact_gitignore
 
     plan_path = spec_dir / "implementation_plan.json"
     base_branch = _task_branch(project_dir)
@@ -530,6 +531,9 @@ async def run_parallel_coding_phase(
     # One manager for the phase; `git worktree add` is serialized via this lock
     # so concurrent subtasks don't race the repo during the (fast) setup step.
     wt_mgr = WorktreeManager(project_dir, base_branch=base_branch)
+    # #2380: a child branch carries the same block, and git will not merge over
+    # the uncommitted copy.
+    await asyncio.to_thread(commit_artifact_gitignore, project_dir)
     create_lock = asyncio.Lock()
     plan_lock = asyncio.Lock()
     memory_lock = asyncio.Lock()
@@ -724,6 +728,7 @@ async def run_parallel_coding_phase(
                             "cache_creation_input_tokens": _usage_payload.get(
                                 "cache_creation_tokens", 0
                             ),
+                            "context_tokens": _usage_payload.get("context_tokens", 0),
                         },
                         cost_usd=_usage_payload.get("cost_usd", 0.0),
                     )

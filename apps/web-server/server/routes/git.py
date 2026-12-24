@@ -21,7 +21,13 @@ from pydantic import BaseModel, Field
 from server.database.engine import get_db
 from server.error_ref import client_error
 from server.pty.access import project_id_for_path
-from server.routes.project_authz import authorize_host_path, require_project_access
+from server.routes.project_authz import (
+    authorize_host_path,
+    guarded_by,
+    project_guard,
+    project_guard_for,
+    require_project_access,
+)
 from server.services.http_verdict import honest_status
 from server.specpath import browse_roots, within_roots
 from server.utils.subprocess_env import child_env, merge_driver_pins, project_github_env
@@ -64,10 +70,12 @@ async def _authorize_git_path(request: Request, path: str, role: str) -> None:
             await require_project_access(role)._authorize(pid, request, db)
 
 
+@project_guard_for("path")
 async def _git_query_path_viewer(request: Request, path: str = Query(...)) -> None:
     await _authorize_git_path(request, _confined(path), "viewer")
 
 
+@project_guard
 async def _git_body_path_member(request: Request) -> None:
     with contextlib.suppress(ValueError, UnicodeDecodeError):
         body = await request.json()
@@ -173,6 +181,7 @@ class InitGitRequest(BaseModel):
 
 
 @router.post("/init", dependencies=[Depends(_git_body_path_member)])
+@guarded_by(_git_body_path_member)
 @honest_status
 async def initialize_git(request: InitGitRequest):
     """Initialize a new git repository with an initial commit (if needed)."""

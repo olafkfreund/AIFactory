@@ -263,7 +263,7 @@ class TimelineGitHelper:
             / spec_name
             / file_path
         )
-        if worktree_path.exists():
+        if worktree_path.is_file():
             try:
                 return worktree_path.read_text(encoding="utf-8")
             except UnicodeDecodeError:
