@@ -29,6 +29,7 @@ from factory_common.logsafe import sanitize_log
 from fastapi import HTTPException, Request
 
 from . import inbox_service, task_control
+from .tfactory_route import tfactory_route
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -323,9 +324,33 @@ def _attempt(spec_dir: Path) -> str | None:
     return attempt
 
 
+def _handoff_record(spec_dir: Path) -> dict[str, Any]:
+    try:
+        record = json.loads((spec_dir / "tfactory_handoff.json").read_text())
+    except (OSError, ValueError):
+        return {}
+    return record if isinstance(record, dict) else {}
+
+
+def _handed_over_since(spec_dir: Path, claim: dict[str, Any]) -> bool:
+    """True when a TFactory spec was sent after this claim: never send it twice."""
+    record = _handoff_record(spec_dir)
+    # Each write has its own id; a record without one says nothing about when.
+    seen = (None, claim.get("_launch_previous_handoff"))
+    if record.get("sent") is not True or record.get("record_id") in seen:
+        return False
+    try:
+        # "Send to TFactory" writes the same file for coder specs.
+        return tfactory_route(spec_dir) is not None
+    except (OSError, ValueError):
+        return False
+
+
 async def _admitted(task_id: str, spec_dir: Path, claim: dict[str, Any]) -> bool:
     from server.services.agent_service import get_agent_service  # noqa: PLC0415
 
+    if _handed_over_since(spec_dir, claim):
+        return True
     agent = get_agent_service()
     attempt = _attempt(spec_dir)
     changed = attempt != claim.get("_launch_previous_attempt")
@@ -530,6 +555,7 @@ async def _admit_delivery(
         _retire_launched_answers(spec_dir, records)
         claim["_launch_claimed_at"] = time.time()
         claim["_launch_previous_attempt"] = _attempt(spec_dir)
+        claim["_launch_previous_handoff"] = _handoff_record(spec_dir).get("record_id")
         claim["_launch_answer_ids"] = [record["answer_id"] for record in batch]
         _save(directory, claim)
     try:
@@ -542,10 +568,19 @@ async def _admit_delivery(
     except Exception:  # noqa: BLE001 - durable answers survive every start failure
         logger.warning("Question resume failed for %s", sanitize_log(task_id))
         result = {}
-    if result.get("success") and (
-        # "planning"/"started": a delegated task, its Job queued or dispatched.
-        result.get("status") in ("queued", "delegated", "planning", "started")
-        or result.get("message") == "Task execution started"
+    # The start can fail after the hand-over was sent (#2474).
+    if _handed_over_since(spec_dir, claim) or (
+        result.get("success")
+        and (
+            # "planning"/"started": a delegated task, its Job queued or dispatched.
+            result.get("status") in ("queued", "delegated", "planning", "started")
+            or result.get("message") == "Task execution started"
+            # Handed over instead of built (#2474). A failed send stays retryable.
+            or (
+                result.get("routed_to") == "tfactory"
+                and result.get("transport", {}).get("sent") is True
+            )
+        )
     ):
         _finish_delivery(spec_dir, claim, batch)
     elif _attempt(spec_dir) == claim["_launch_previous_attempt"]:
@@ -554,6 +589,7 @@ async def _admit_delivery(
                 _restore_pause(spec_dir)
             claim.pop("_launch_claimed_at")
             claim.pop("_launch_previous_attempt")
+            claim.pop("_launch_previous_handoff", None)
             claim.pop("_launch_answer_ids")
             _save(directory, claim)
 

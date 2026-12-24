@@ -29,6 +29,7 @@ import os
 import re
 import subprocess
 import time
+import uuid
 from collections.abc import Awaitable, Callable, Iterable
 from datetime import UTC, datetime
 from pathlib import Path
@@ -1604,12 +1605,14 @@ def _recorded_tfactory_project(spec_dir: Path) -> str | None:
 
 def write_handoff_record(spec_dir: Path, result: dict[str, Any]) -> None:
     """Record a hand-over's outcome. A failed one keeps the project of the last
-    one that worked (#2467). Raises ``OSError``."""
+    one that worked (#2467). ``record_id`` tells one write from the next (#2474).
+    Raises ``OSError``."""
     if not spec_dir.is_dir():  # the write would recreate a deleted task
         raise FileNotFoundError(spec_dir)
     kept = None if result.get("sent") else _recorded_tfactory_project(spec_dir)
     if kept:
         result = {**result, "last_sent_project_id": kept}
+    result = {**result, "record_id": uuid.uuid4().hex}
     write_json_atomic(spec_dir / "tfactory_handoff.json", result, ensure_ascii=True)
 
 

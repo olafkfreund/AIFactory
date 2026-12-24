@@ -41,6 +41,7 @@ from .agent_worktree_sync import WorktreeSyncMixin
 from .build_backend import GatedTaskRefusedError, subprocess_gate_refusal
 from .question_guards import APPROVAL_PENDING, approval_blocked
 from .spec_job_backend import SpecJobProcess
+from .tfactory_route import refuse_tfactory_spec
 
 # subprocess_env adds apps/backend to sys.path before this import.
 # isort: split
@@ -876,6 +877,8 @@ class AgentService(
 
         See ``_spawn_task_execution`` for the full argument semantics.
         """
+        # Every coder start passes here; queued builds were admitted here (#2474).
+        refuse_tfactory_spec(spec_dir_for(project_path, spec_id))
         # Per-task guard stays OUTSIDE the admission lock so a duplicate start of
         # the same running task still fast-fails with 409 regardless of the cap.
         if task_id in self.running_tasks:

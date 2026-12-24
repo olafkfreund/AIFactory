@@ -50,6 +50,7 @@ def _record(spec_dir: Path) -> dict[str, Any]:
     record: dict[str, Any] = json.loads(
         (spec_dir / "tfactory_handoff.json").read_text()
     )
+    record.pop("record_id", None)  # new on every write (#2474)
     return record
 
 

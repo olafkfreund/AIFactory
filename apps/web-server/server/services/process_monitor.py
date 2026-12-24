@@ -36,6 +36,7 @@ from .agent_service import (
 )
 from .question_guards import scan_held
 from .task_log_writer import TaskLogWriter
+from .tfactory_route import SpecRoutingError
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from .agent_service import AgentService
@@ -474,7 +475,13 @@ async def monitor_process(
                             )
                             # Fall back to human_review status so user can start manually
                             await service._update_plan_status(
-                                project_path, detected_spec_id, "completed", task_id
+                                project_path,
+                                detected_spec_id,
+                                # Refused by routing: nothing ran (#2474).
+                                "backlog"
+                                if isinstance(exec_err, SpecRoutingError)
+                                else "completed",
+                                task_id,
                             )
                         return  # Exit early
             except Exception as e:

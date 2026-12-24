@@ -15,6 +15,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from fastapi import HTTPException
 from server.routes import execution
+from server.services.agent_service import AgentService
 
 SENT = {"sent": True, "status": 200, "tfactory_project_id": "tf-proj"}
 
@@ -39,13 +40,17 @@ def spec_dir(tmp_path):
     return spec
 
 
-def _start(spec_dir: Path, send: AsyncMock) -> tuple[Any, MagicMock]:
+def _start(
+    spec_dir: Path, send: AsyncMock, admission: AsyncMock | None = None
+) -> tuple[Any, MagicMock]:
     """Run Start. Returns (response or raised exception, agent service mock)."""
     svc = MagicMock()
     svc.stop_stale_spec_creation = AsyncMock()
     svc.is_running_anywhere = AsyncMock(return_value=False)
     svc.is_queued_anywhere = AsyncMock(return_value=False)  # no real queue store
-    svc.start_task_execution = AsyncMock(return_value=SimpleNamespace(pid=1))
+    svc.start_task_execution = admission or AsyncMock(
+        return_value=SimpleNamespace(pid=1)
+    )
     projects = {"p": {"path": str(spec_dir.parents[2])}}
     with (
         patch.object(execution, "load_projects", return_value=projects),
@@ -67,7 +72,9 @@ def _start(spec_dir: Path, send: AsyncMock) -> tuple[Any, MagicMock]:
 
 
 def _record(spec_dir: Path) -> Any:
-    return json.loads((spec_dir / "tfactory_handoff.json").read_text())
+    record = json.loads((spec_dir / "tfactory_handoff.json").read_text())
+    record.pop("record_id", None)  # new on every write (#2474)
+    return record
 
 
 def test_start_records_the_handover(spec_dir):
@@ -137,14 +144,37 @@ def test_unreadable_labels_refuse_the_start(spec_dir, content):
     assert isinstance(result, HTTPException) and result.status_code == 409
 
 
-def test_without_the_backend_client_the_coder_starts(spec_dir, monkeypatch):
-    # Kept behaviour: nothing can be sent, so the import failure only warns.
+@pytest.mark.parametrize("planned", [True, False])
+def test_without_the_backend_client_nothing_runs_on_a_tfactory_spec(
+    spec_dir, monkeypatch, planned
+):
+    # Without a plan file Start runs the spec creation, which goes on to the
+    # coder by itself and never asks admission (#2474).
     import pfactory.tfactory_client  # noqa: F401, PLC0415 - _start patches it
 
     monkeypatch.setitem(sys.modules, "pfactory.tfactory_client", None)
+    if not planned:
+        (spec_dir / "implementation_plan.json").unlink()
 
-    _, svc = _start(spec_dir, AsyncMock(return_value=SENT))
+    result, svc = _start(spec_dir, AsyncMock(return_value=SENT))
 
+    assert isinstance(result, HTTPException)
+    assert result.status_code == 503  # noqa: PLR2004
+    svc.start_task_execution.assert_not_called()
+    svc.start_spec_creation.assert_not_called()
+
+
+def test_without_the_backend_client_a_coder_spec_starts(spec_dir, monkeypatch):
+    import pfactory.tfactory_client  # noqa: F401, PLC0415 - _start patches it
+
+    monkeypatch.setitem(sys.modules, "pfactory.tfactory_client", None)
+    (spec_dir / "requirements.json").write_text(
+        json.dumps({"githubIssue": {"labels": ["handoff:aifactory"]}})
+    )
+
+    result, svc = _start(spec_dir, AsyncMock(return_value=SENT))
+
+    assert not isinstance(result, HTTPException)
     svc.start_task_execution.assert_awaited_once()
 
 
