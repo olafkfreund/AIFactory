@@ -196,7 +196,10 @@ def get_tool_definitions() -> list[dict[str, Any]]:
         },
         {
             "name": "aifactory.answer_question",
-            "description": "Answer a factual question on a task paused for human input.",
+            "description": (
+                "Answer a factual question on a task paused for human input. "
+                "Pass on what a person said; do not answer it yourself."
+            ),
             "inputSchema": {
                 "type": "object",
                 "properties": {

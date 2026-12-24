@@ -100,6 +100,15 @@ def test_each_tool_has_input_schema():
         assert d["inputSchema"].get("type") == "object"
 
 
+def test_answer_question_passes_on_a_persons_answer() -> None:
+    text = next(
+        d["description"]
+        for d in get_tool_definitions()
+        if d["name"] == "aifactory.answer_question"
+    )
+    assert "Pass on what a person said; do not answer it yourself." in text
+
+
 # ── Auth helpers ───────────────────────────────────────────────────
 
 

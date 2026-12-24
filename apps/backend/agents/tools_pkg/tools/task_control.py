@@ -1013,7 +1013,8 @@ def create_task_control_tools() -> list[Any]:
 
     @tool(
         "answer_question",
-        "Answer a factual question on a task paused for human input.",
+        "Answer a factual question on a task paused for human input. "
+        "Pass on what a person said; do not answer it yourself.",
         {
             "type": "object",
             "properties": {
