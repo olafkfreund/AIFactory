@@ -226,3 +226,6 @@ Revert the commit. The field is additive and nothing is stored.
 - agy-plan r1 F6 low plan/2026-12-24-2448-queued-task-stop.md:72-85: (the tsc claim was refuted by running tsc) => fixed (4fab41d9)
 - agy-plan r1 F7 low apps/frontend-web/src/components/KanbanBoard.tsx:55-71, apps/frontend-web/src/stores/task-store.ts:242-292: (only the store part held; KanbanBoard is not imported anywhere) => fixed (4fab41d9)
 - agy-plan r2: 0 findings
+- agy-diff r1: 2 findings
+- agy-diff r1 F1 a started build flips the card to Start, because the first phase clears the flag but not the status => fixed (300df2d9)
+- agy-diff r1 F2 the failed Stop test passes on the old code => rejected: it guards the rollback in the new code, and removing that rollback fails it
