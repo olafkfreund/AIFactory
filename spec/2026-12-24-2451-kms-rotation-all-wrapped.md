@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 2451
 intent: intent/2026-12-24-2451-kms-rotation-all-wrapped.md
 ---
