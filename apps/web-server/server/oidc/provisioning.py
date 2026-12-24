@@ -224,6 +224,37 @@ async def _bind_by_email(
     return existing, had_password
 
 
+async def _create_user(db: AsyncSession, userinfo: dict[str, Any], role: str) -> User:
+    """JIT-provision a genuine new user.
+
+    An unverified address would claim the account of the email's real owner (#2297).
+    """
+    sub, email = userinfo["sub"], userinfo["email"]
+    verified = userinfo.get("email_verified")
+    if verified is not True and not (
+        verified is None and _realm_omits_email_verified()
+    ):
+        raise OIDCBindRefused("email not verified")
+    user = User(
+        email=email,
+        name=userinfo.get("name") or email.split("@")[0],
+        password_hash="",  # OIDC users have no local password
+        role=role,
+        is_active=True,
+        oidc_sub=sub,
+    )
+    db.add(user)
+    await db.commit()
+    await db.refresh(user)
+    logger.info(
+        "OIDC JIT-provisioned new user: %s (sub=%s role=%s)",
+        email,
+        sub,
+        role,
+    )
+    return user
+
+
 async def jit_provision_user(
     db: AsyncSession,
     userinfo: dict,
@@ -254,30 +285,7 @@ async def jit_provision_user(
         user, revoked = await _bind_by_email(db, userinfo)
 
     if user is None:
-        # Genuine new user — JIT-provision. An unverified address would claim
-        # the account of the email's real owner (#2297).
-        verified = userinfo.get("email_verified")
-        if verified is not True and not (
-            verified is None and _realm_omits_email_verified()
-        ):
-            raise OIDCBindRefused("email not verified")
-        user = User(
-            email=email,
-            name=name,
-            password_hash="",  # OIDC users have no local password
-            role=role,
-            is_active=True,
-            oidc_sub=sub,
-        )
-        db.add(user)
-        await db.commit()
-        await db.refresh(user)
-        logger.info(
-            "OIDC JIT-provisioned new user: %s (sub=%s role=%s)",
-            email,
-            sub,
-            role,
-        )
+        user = await _create_user(db, userinfo, role)
 
     # Ensure OrganizationMember row exists with the current role.
     org = await _get_or_create_default_org(db, user)

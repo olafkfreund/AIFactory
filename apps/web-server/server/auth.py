@@ -214,7 +214,7 @@ def _try_decode_jwt(token: str) -> dict | None:
 
 
 # Open sockets whose credential could predate an SSO bind, so the bind can close
-# them (#2297). Per process: the chart runs one replica.
+# them (#2297). Per process: other replicas are not reached.
 _bindable_sockets: WeakKeyDictionary[WebSocket, str] = WeakKeyDictionary()
 
 
@@ -225,7 +225,7 @@ async def close_sockets_from_before_bind(user_id: str) -> None:
                 await websocket.close(code=4401, reason="Session ended; sign in again")
 
 
-async def predates_sso_bind(payload: dict) -> bool:
+async def predates_sso_bind(payload: dict[str, Any]) -> bool:
     """True for an access token issued before its account was bound to SSO (#2297).
 
     Whoever registered the account may still hold one, so it stops at the bind
