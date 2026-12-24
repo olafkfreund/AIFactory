@@ -187,6 +187,20 @@ Revert the commit. No data format changes: `scan_digest` is optional and
 
 ## Evidence
 
+- 1 red: `pytest tests/test_scan_hold_board.py` in `apps/web-server` with the code of dev → 29 failed, 5 passed (the five guard behaviour that stays)
+- 1: 0d326f0e
+- 1: `pytest --asyncio-mode=auto tests` in `apps/web-server` → 2700 passed, 1 skipped; dev: 2666 passed, 1 skipped
+- 1: `pytest` on the 16 root test files that name the changed code → 424 passed
+- 2 red: `npx vitest run src/components/task-detail/PlanReviewSection.scan.test.tsx` with the page of dev → 15 failed
+- 2: 0d326f0e
+- 2: `npx vitest run` → 494 passed, 6 skipped
+- 2: `npx tsc --noEmit -p .` → no errors
+- 2: `npm run lint` → 0 errors, 2013 warnings (limit 2039)
+- 3: docs/docs/concepts/delegation.md
+- O1: `npx vitest run` and `pytest tests/test_scan_hold_board.py` → all passed, 34 in the server file
+- O2: `npx vitest run` and `pytest tests/test_scan_hold_board.py` → all passed, 34 in the server file
+- O3: `npx vitest run` and `pytest tests/test_scan_hold_board.py` → all passed, 34 in the server file
+
 ## Review triage
 
 - agy-plan r1: 5 findings
