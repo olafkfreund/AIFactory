@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 2429
 spec: spec/2026-12-23-2429-rmux-checksum-stops-build.md
 tiers:
@@ -97,3 +97,5 @@ Revert the commit. Nothing is stored.
 ## Evidence
 
 ## Review triage
+
+- agy-plan r1: 0 findings
