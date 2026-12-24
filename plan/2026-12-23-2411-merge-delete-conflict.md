@@ -87,7 +87,10 @@ similar new file as one rename, the changed-file list holds `old<TAB>new`. The
 check does not match it, and the merge reports a `pathspec` error instead of
 saying which side did what. It is not a success and the base edit is kept. The
 AI route cannot apply any task rename today, so this goes to a follow-up issue
-(to be filed by the manager).
+(#2414).
+
+A file that the base moved in two commits and the task edited stops too, where
+plain git would merge it into the new name. The reason says it was moved.
 
 ## Done when
 
@@ -100,8 +103,10 @@ AI route cannot apply any task rename today, so this goes to a follow-up issue
 ## Steps
 
 1. Three edits and one new test file.
-   - `apps/backend/core/workspace/merge.py`, `listed()` (about line 985): return
-     `str` instead of `bool`:
+   - `apps/backend/core/workspace/merge.py`, `listed()` (about line 985): call
+     `git --literal-pathspecs ls-tree`, so a name starting with `:(` can be asked
+     too (git reads other names literally already), and return `str` instead of
+     `bool`:
 
      ```python
      def listed(ref: str, path: str) -> str:
@@ -146,7 +151,8 @@ AI route cannot apply any task rename today, so this goes to a follow-up issue
          ):
              reason = "deleted by the task, changed on the base"
          elif not ours and theirs and theirs != before:
-             reason = "deleted on the base, changed by the task"
+             how = "moved" if file_path in moved else "deleted"
+             reason = f"{how} on the base, changed by the task"
          else:
              continue
          skipped.add(file_path)
@@ -168,7 +174,7 @@ AI route cannot apply any task rename today, so this goes to a follow-up issue
    - `tests/test_cli_merge_delete_conflict.py`: new, reusing the temporary
      repository helpers of `tests/test_cli_merge_keeps_changes.py`. It covers
      both directions (plain and lock file), the base rename and two-commit move
-     cases, a mode-only change, a failed listing and the three plain deletes.
+     cases (task deletes, task edits), a file name starting with `:(`, a mode-only change, a failed listing and the three plain deletes.
 
    Verify by the commands under Tests.
    Deps: none
