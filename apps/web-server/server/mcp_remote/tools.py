@@ -253,7 +253,7 @@ def get_tool_definitions() -> list[dict[str, Any]]:
         },
         {
             "name": "aifactory.stop_task",
-            "description": "Stop a running task. Requires mcp:write scope.",
+            "description": "Stop a running or queued task. Requires mcp:write scope.",
             "inputSchema": {
                 "type": "object",
                 "properties": {"task_id": {"type": "string"}},

@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 from server import project_store
@@ -387,7 +388,10 @@ def test_project_archive_rejects_scope_changes(api, change, monkeypatch):  # noq
 
     monkeypatch.setattr(
         "server.services.agent_service.get_agent_service",
-        lambda: SimpleNamespace(get_running_task_ids=change_before_archive),
+        lambda: SimpleNamespace(
+            get_running_task_ids=change_before_archive,
+            admitted_task_ids=AsyncMock(return_value=set()),
+        ),
     )
     response = client.delete(base, headers=headers)
     assert (response.status_code, response.json()) == (
