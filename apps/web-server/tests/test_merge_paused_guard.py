@@ -222,7 +222,7 @@ def test_pr_merge_refuses_task_paused_during_pr_lookup(
 ) -> None:
     spec_dir = _task(repo)
 
-    def open_pr(*_a: Any) -> tuple[int, str]:
+    def open_pr(*_a: Any) -> tuple[int, str, None]:
         _pause(spec_dir, reason)
         return 7, state, None
 

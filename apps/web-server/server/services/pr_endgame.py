@@ -1348,7 +1348,7 @@ def stale_verification(  # noqa: PLR0913 - one question, its inputs injected
 
 
 def _reverify_path(
-    spec_dir: Path, spec_id: str, project_id: str | None, head: str
+    spec_dir: Path, spec_id: str, project_id: str | None, head: str | None
 ) -> str | None:
     """The re-handoff route, only when following it would verify ``head``.
 
