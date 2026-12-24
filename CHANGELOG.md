@@ -2,6 +2,7 @@
 
 ### Fixed
 
+- Approving a delegated task now hands it to the provider's agent instead of building it locally, Recover and the start after spec creation no longer build a delegated task either, and a planner-only run is no longer continued or completed as a local build. (#2399)
 - Task rows had an empty `repo`: rows and completion events now report it from the project's repository records only. Settings, clone URLs and an issue repository that is not one of those records are no longer reported; self-hosted instances report none. (#2364)
 
 ## 3.21.12 - 2026-11-25

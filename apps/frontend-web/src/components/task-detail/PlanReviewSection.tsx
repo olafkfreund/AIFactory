@@ -24,6 +24,7 @@ export function PlanReviewSection({ task, plan, onApproved, onResume }: PlanRevi
   const [isApproving, setIsApproving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState(false);
+  const [outcome, setOutcome] = useState<'assigned' | 'unassigned' | 'notStarted' | null>(null);
 
   // Check if plan was already approved but coding didn't start
   const isAlreadyApproved = plan?.planStatus === 'approved';
@@ -95,6 +96,14 @@ export function PlanReviewSection({ task, plan, onApproved, onResume }: PlanRevi
 
       if (response.success) {
         console.log('[PlanReview] Plan approved successfully!');
+        // The server body is the result itself (api-client passes it through).
+        const body = response as {
+          autoRestarted?: boolean;
+          delegated?: boolean;
+          copilotAssigned?: boolean;
+        };
+        if (body.delegated) setOutcome(body.copilotAssigned ? 'assigned' : 'unassigned');
+        else setOutcome(body.autoRestarted === false ? 'notStarted' : null);
         setSuccess(true);
         onApproved?.();
       } else {
@@ -115,7 +124,15 @@ export function PlanReviewSection({ task, plan, onApproved, onResume }: PlanRevi
       <div className="p-4 border-l-4 border-green-500 bg-green-50 dark:bg-green-900/20 rounded-r-lg">
         <div className="flex items-center gap-2 text-green-700 dark:text-green-300">
           <CheckCircle2 className="h-5 w-5" />
-          <span className="font-medium">Plan approved! Coding phase starting...</span>
+          <span className="font-medium">
+            {outcome === 'assigned'
+              ? 'Plan approved! Delegated to the provider agent.'
+              : outcome === 'unassigned'
+                ? 'Plan approved, but no agent was assigned. Check the issue.'
+                : outcome === 'notStarted'
+                  ? 'Plan approved, but coding did not start. Press Start.'
+                  : 'Plan approved! Coding phase starting...'}
+          </span>
         </div>
       </div>
     );
