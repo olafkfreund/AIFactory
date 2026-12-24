@@ -24,7 +24,8 @@ removing (archiving) a project refuses running tasks only.
 - **O2.** Stop never claims a stop that did not happen, also when the queue
   starts the task at the same moment or the store cannot be read.
 - **O3.** A task that is neither queued nor running still answers 404.
-- **O4.** Deleting or archiving a queued task also takes it out of the queue.
+- **O4.** Deleting or archiving a queued task also takes it out of the queue. A
+  task that is running by then is refused, and nothing is deleted or archived.
 - **O5.** A project with a queued task cannot be removed, as with a running one.
 
 ## Affected users and systems
@@ -46,5 +47,5 @@ None. Decided by the manager on the owner's pre-approval of 2026-12-23:
 - Delete and archive are part of this change.
 - Project removal answers 409 for a queued task; it does not dequeue by itself.
 - Moving a queued card to another column is not: it is a status edit, not a stop.
-  The card still starts later, so it needs a follow-up issue.
+  The card still starts later. That is follow-up issue #2442.
 - The web UI gets no new button for queued tasks in this change.
