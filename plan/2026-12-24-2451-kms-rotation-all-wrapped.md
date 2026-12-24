@@ -163,14 +163,14 @@ None yet.
 
 - 1 red: `pytest tests/secrets/test_p2_rotation_all_places.py` with the code of dev → 18 failed
 - 1: 1484b644bc
-- 1: `pytest tests/secrets` → 27 passed, 6 skipped
+- 1: `pytest tests/secrets` → 28 passed, 6 skipped
 - 1: `pytest tests/secrets tests/audit tests/test_profile_token_at_rest.py` → 159 passed, 6 skipped, 2 failed; the 2 are the ones the plan names
-- O1: `pytest tests/secrets/test_p2_rotation_all_places.py` → 18 passed
-- O2: `pytest tests/secrets/test_p2_rotation_all_places.py` → 18 passed
-- O3: `pytest tests/secrets/test_p2_rotation_all_places.py` → 18 passed
-- O4: `pytest tests/secrets/test_p2_rotation_all_places.py` → 18 passed
-- O5: `pytest tests/secrets/test_p2_rotation_all_places.py` → 18 passed
-- O6: `pytest tests/secrets/test_p2_rotation_all_places.py` → 18 passed
+- O1: `pytest tests/secrets/test_p2_rotation_all_places.py` → 19 passed
+- O2: `pytest tests/secrets/test_p2_rotation_all_places.py` → 19 passed
+- O3: `pytest tests/secrets/test_p2_rotation_all_places.py` → 19 passed
+- O4: `pytest tests/secrets/test_p2_rotation_all_places.py` → 19 passed
+- O5: `pytest tests/secrets/test_p2_rotation_all_places.py` → 19 passed
+- O6: `pytest tests/secrets/test_p2_rotation_all_places.py` → 19 passed
 
 ## Review triage
 
@@ -185,3 +185,6 @@ None yet.
 - agy-plan r2 F2 medium plan/2026-12-24-2451-kms-rotation-all-wrapped.md:49 (vs apps/web-server/server/paths.py:10,29-37 & spec/2026-12-24-2451-kms-rotation-all-wrapped.md:45-46): The pla => fixed (7bc3035952)
 - agy-plan r2 F3 low spec/2026-12-24-2451-kms-rotation-all-wrapped.md:68-70 & plan/2026-12-24-2451-kms-rotation-all-wrapped.md:74 (vs charts/aifactory/templates/networkpolicy.yaml:11-28 & => fixed (7bc3035952)
 - agy-plan r2 F4 low spec/2026-12-24-2451-kms-rotation-all-wrapped.md:76-78 & plan/2026-12-24-2451-kms-rotation-all-wrapped.md:70-71 (vs apps/web-server/server/services/per_tenant_anchor_ => fixed (7bc3035952)
+- agy-diff r1: 2 findings
+- agy-diff r1 F1 low [apps/web-server/server/crypto/rotation.py:194] & [apps/web-server/server/crypto/__main__.py:197-202]: `batch_size` is not validated to be `>= 1`. If a caller passes  => fixed (cfb947a746)
+- agy-diff r1 F2 low [guides/deployment/runbook.md:185-194]: Step 6 scales `deployment/<name>` back up and immediately instructs copying the rotated JSON files into `deployment/<name> -c  => fixed (cfb947a746)
