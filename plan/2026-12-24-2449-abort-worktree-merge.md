@@ -38,12 +38,13 @@ Reproduced on `337757f6` with a conflicted merge open only in the task worktree:
 - `POST .../worktree/abort-merge`: already works. It answers
   `abortedIn: ["worktree"]`.
 
-Two further gaps in the same route, also reproduced:
+More gaps in the same route:
 
 - With a cherry-pick open it answers `success`, "No active merge found to abort".
 - With a merge open inside a `git rebase -r`, it aborts that merge.
-
-It also does not ask whether the task's build runs.
+- It does not ask whether the task's build runs.
+- With a merge open in both checkouts, one abort can fail and the other work.
+  The route then answers `success` and drops git's error.
 
 ## Proposed outcome
 
@@ -51,24 +52,55 @@ It also does not ask whether the task's build runs.
 - **O2.** Abort ends the merge where it is open and leaves the other checkout alone.
 - **O3.** Abort answers 409 and changes nothing while the task runs.
 - **O4.** Abort answers 409 and changes nothing when a rebase, cherry-pick or
-  revert is in the way.
+  revert is in the way. The button is hidden then.
 - **O5.** The dialog and notice are true for a worktree merge, in en, fr, pt-BR.
+- **O6.** A failed abort is a failure on the page, also when the other checkout
+  was aborted.
+- **O7.** A missing or broken worktree folder never makes the preview or the
+  abort raise.
 
 ## Design
 
-- The preview gets one new field, `gitConflicts.worktreeMergeInProgress`.
-- `mergeInProgress` keeps its meaning. `unifiedMerge` (`useTaskDetail.ts`, line
-  509) reads it to call `resolve-git-merge`, which acts on the project checkout
-  only. Widening it would send a worktree merge there. That alternative is
-  rejected.
-- The same button, dialog and route are used. No second route or button.
-- The route refuses before it aborts anything:
-  - the task runs (`is_running_anywhere`, which reads an unreadable job store as
-    running);
-  - a location with an open merge also has a rebase, cherry-pick or revert;
-  - no merge is open anywhere and one of those is open.
-- A rebase in one location does not block aborting a merge in the other. That
-  location is not touched.
+One helper, `_git_state(repo)`, answers two questions for one checkout: is a
+merge open, and is a rebase, cherry-pick or revert open. It holds all guards:
+
+- A folder without `.git` answers "nothing open". This covers a missing folder
+  and a leftover folder, where git would answer for the project.
+- A broken `.git` pointer makes git fail. It also answers "nothing open".
+
+`_abort_refusal(project, worktree)` is built on that helper. It refuses when:
+
+- a checkout with an open merge also has a rebase, cherry-pick or revert;
+- no merge is open anywhere and one of those is open.
+
+A rebase in one checkout does not block aborting a merge in the other. That
+checkout is not touched.
+
+The preview gets two new fields:
+
+- `gitConflicts.worktreeMergeInProgress`: a merge is open in the task worktree,
+  and no other operation is open there.
+- `gitConflicts.abortMergeBlocked`: `_abort_refusal` gives a reason. The page
+  then hides the button. This also covers a project merge inside a rebase.
+
+`mergeInProgress` keeps its meaning. `unifiedMerge` (`useTaskDetail.ts`) reads
+it to call `resolve-git-merge`, which acts on the project checkout only.
+Widening it would send a worktree merge there. That alternative is rejected.
+
+The route refuses before it aborts anything: first when the task runs
+(`is_running_anywhere`, which reads an unreadable job store as running), then by
+`_abort_refusal`.
+
+If any abort fails, the route answers 409 with `success: false`.
+`data.abortedIn` names what was aborted. `error` names the checkout that failed,
+with git's message, and repeats what was aborted. The page already shows
+`error`: `apiRequest` reads it, `abortMerge` stores it, `WorkspaceStatus`
+renders it.
+
+A broken worktree pointer cannot be checked by the route. The route still aborts
+the project merge and answers 409, naming the worktree.
+
+The same button, dialog and route are used. No second route or button.
 
 What abort discards (tried with git in a throwaway repository):
 
@@ -78,22 +110,35 @@ What abort discards (tried with git in a throwaway repository):
 - Kept: commits, untracked files, and unstaged edits to files the merge did not
   change.
 - If a file the merge changed cleanly also has unstaged edits, git refuses the
-  abort. The route reports git's error and nothing is lost.
+  abort. That checkout keeps everything. The route reports git's error. The
+  other checkout may already be aborted, and the answer says so.
 
-The existing confirmation stays. It already says that conflict resolutions and
-uncommitted merge results are discarded. It names staged changes only for
-"Stage only", so that sentence now covers anything staged, including `git add`,
-and says that newly added files are deleted.
+The dialog and notice say that the merge may be in the project checkout or in
+this task's worktree. They say that anything staged is lost, including
+`git add`, and that newly added files are deleted.
 
 Decided by the manager on the owner's pre-approval of 2026-12-23:
+
+- F1. If one checkout's abort works and the other fails, the answer is
+  `success: false`. `abortedIn` still names what was aborted. The error names the
+  failed checkout with git's message. The page shows it.
+- F2. The guards for a missing folder, a folder without `.git` and a broken
+  `.git` pointer sit in the one helper that preview and refusal both use.
+- F3. The button and the route agree about rebase, cherry-pick and revert,
+  through that one helper. `worktreeMergeInProgress` is false when the merge is
+  inside another operation there. The one exception is a running build: the
+  button shows, and the route answers 409 with the reason.
+- F4. A test checks the worktree wording in en, fr and pt-BR.
+- F5. The API script runs from the repository root. The change stays small and
+  keeps away from the lines #2442 changes in `worktree_merge.py`.
+
+Also decided:
 
 - A separate preview field, not a wider `mergeInProgress`.
 - The status route is not changed. The button reads the preview.
 - The running-build check covers this task only. A build of another task that
   uses the project checkout is not detected. The dialog already warns that the
   project merge may still be running.
-- The check sits in the route, not in the preview. The button can show while the
-  task runs; a click then shows "Task is running; stop it first".
 - Refusals are not translated, like the route's other errors.
 - Abort stays allowed while the task is paused for a person, as today
   (`test_merge_paused_guard.py` expects 200). A paused build is not running, so
@@ -101,61 +146,73 @@ Decided by the manager on the owner's pre-approval of 2026-12-23:
 
 ## Done when
 
+Python tests are in `test_worktree_merge_abort.py`. Page tests are in
+`WorkspaceStatus.test.tsx`.
+
 | Outcome | Proven by | When |
 |---|---|---|
 | O1 button for a worktree merge | `test_worktree_merge_is_reported_and_aborted`, `offers to abort a merge open only in the task worktree` | pre-merge |
-| O2 each location on its own | `test_worktree_merge_is_reported_and_aborted`, `test_project_merge_leaves_the_worktree_alone`, `test_rebase_elsewhere_does_not_block`, `test_leftover_folder_does_not_answer_for_the_project` | pre-merge |
+| O2 each checkout on its own | `test_worktree_merge_is_reported_and_aborted`, `test_project_merge_leaves_the_worktree_alone`, `test_rebase_elsewhere_does_not_block` | pre-merge |
 | O3 refused while running | `test_running_build_is_refused` | pre-merge |
-| O4 refused beside another operation | `test_cherry_pick_is_refused`, `test_revert_in_the_project_is_refused`, `test_apply_rebase_is_refused`, `test_merge_inside_a_rebase_is_refused` | pre-merge |
-| O5 text | the existing locale tests in `WorkspaceStatus.test.tsx` and a read of the three strings | pre-merge |
+| O4 refused and hidden | `test_cherry_pick_is_refused`, `test_revert_in_the_project_is_refused`, `test_apply_rebase_is_refused`, `test_merge_inside_a_rebase_is_refused`, `test_merge_beside_a_blocked_one_offers_no_button`, `no button when the server would refuse the abort` | pre-merge |
+| O5 text | `%s abort text covers a worktree merge` (en, fr, pt-BR) | pre-merge |
+| O6 failure shown | `test_one_failed_abort_is_reported`, `shows why an abort failed` | pre-merge |
+| O7 broken folders | `test_unusable_worktree_does_not_break_the_preview`, `test_unusable_worktree_does_not_break_the_abort` (three cases each) | pre-merge |
 
 ## Steps
 
 1. `apps/web-server`:
-   - `server/routes/worktree_merge.py`, `get_worktree_merge_preview`: after line
-     338 set `worktree_merge_in_progress = _worktree_merge_open(worktree_path)`;
-     after `"mergeInProgress"` add `"worktreeMergeInProgress"`.
-   - Same file, just above the `abort-merge` decorator: add
-     `_worktree_merge_open(worktree)` (false without `worktree/.git`, so a
-     leftover folder never answers for the project; false when git fails) and
-     `_abort_refusal(project, worktree)`. It checks `rebase-merge`,
-     `rebase-apply`, `CHERRY_PICK_HEAD` and `REVERT_HEAD` through `_git_path` in
-     both locations, by the rules in Design.
-   - `abort_worktree_merge`: after `worktree_path` is set, refuse with
-     `{"success": False, "error": ...}` (`honest_status` makes it 409): first the
+   - `server/routes/worktree_merge.py`: just above the `abort-merge` decorator
+     add `_OTHER_OPERATIONS` (`rebase-merge`, `rebase-apply`,
+     `CHERRY_PICK_HEAD`, `REVERT_HEAD`), `_git_state(repo)` and
+     `_abort_refusal(project, worktree)`, by the rules in Design.
+   - Same file, `get_worktree_merge_preview`: after `merge_in_progress` set the
+     two new values and add them to `gitConflicts`.
+   - Same file, `abort_worktree_merge`: after `worktree_path` is set, refuse with
+     `{"success": False, "error": ...}` (`honest_status` makes it 409). First the
      running check (lazy import of `get_agent_service`, argument `task_id`), then
-     `_abort_refusal`. Add one docstring sentence about the refusals.
-   - New `tests/test_worktree_merge_abort.py` with the nine tests named above,
-     reusing the helpers of `test_merge_paused_guard`.
-   - Regenerate `openapi.yaml` with
-     `APP_DISABLE_AUTH=true python scripts/generate-openapi-spec.py` and a
-     temporary `HOME`. Only the description may change.
+     `_abort_refusal`. Answer errors before success. Add one docstring sentence
+     about the refusals.
+   - New `tests/test_worktree_merge_abort.py`, reusing the helpers of
+     `test_merge_paused_guard`.
+   - From the repository root, with a temporary `HOME`, regenerate the API file:
+     `APP_DISABLE_AUTH=true python scripts/generate-openapi-spec.py`. Only the
+     abort-merge description may change.
    - `CHANGELOG.md`: one entry under `[Unreleased]` / `Fixed`.
+   red: `cd apps/web-server && pytest tests/test_worktree_merge_abort.py` with
+   the test file only: 13 of 16 fail.
    Verify: `pytest tests/test_worktree_merge_abort.py
-   tests/test_merge_linked_checkout.py tests/test_merge_paused_guard.py`, then
-   `ruff check` and `ruff format --check` on the two Python files.
+   tests/test_merge_linked_checkout.py tests/test_merge_paused_guard.py
+   tests/test_no_worktree_head_as_branch.py
+   tests/test_route_refusals_are_not_http_200.py
+   tests/test_semantic_conflicts_read_the_pushed_work.py
+   tests/test_worktree_branch_as_truth.py`: 154 pass. Then `ruff check` and
+   `ruff format --check` on the two Python files.
    Deps: none
    Traps: run tests with a temporary `HOME`. #2442 also edits this file, in
    `merge_worktree`; keep the change out of that function.
    Skills: none
 2. `apps/frontend-web/src`:
-   - `shared/types/task.ts`: add `worktreeMergeInProgress?: boolean` beside
-     `mergeInProgress`.
-   - `WorkspaceStatus.tsx` (line 224): `showAbortMerge` accepts either flag.
-   - The three `taskReview.json`: `merge.abort.notice` says the merge is in the
-     project checkout or this task's worktree; the first sentence of
-     `merge.abort.description` says abort ends any merge open in either. Its
-     "Stage only" sentence covers anything staged and newly added files.
-   - `WorkspaceStatus.test.tsx`: add the worktree-only test.
-   - `task-review/README.md`: the "Abort merge" paragraph names the new flag and
-     the refusals.
+   - `shared/types/task.ts`: add `worktreeMergeInProgress?: boolean` and
+     `abortMergeBlocked?: boolean` beside `mergeInProgress`.
+   - `WorkspaceStatus.tsx`: `showAbortMerge` accepts either merge flag and is
+     false when `abortMergeBlocked` is set.
+   - The three `taskReview.json`: change `merge.abort.notice` and
+     `merge.abort.description`, as in Design.
+   - `WorkspaceStatus.test.tsx`: add the tests named above.
+   - `task-review/README.md`: the "Abort merge" paragraph names both flags, the
+     refusals and the partial failure.
+   red: `NODE_ENV=test npx vitest run
+   src/components/task-detail/task-review/WorkspaceStatus.test.tsx` with the
+   test file only: 5 of 13 fail. `shows why an abort failed` passes on the old
+   code too, because the page already shows `error`.
    Verify: `NODE_ENV=test npx vitest run
    src/components/task-detail/task-review/WorkspaceStatus.test.tsx
-   src/shared/i18n`, `npx tsc --noEmit -p .` and `npx eslint` on the two `.tsx`
-   files.
-   Deps: none
-   Traps: `npm ci --ignore-scripts --no-audit --no-fund` at the repo root of the
-   task worktree.
+   src/shared/i18n` (15 pass), `npx tsc --noEmit -p .` and `npx eslint` on the
+   two `.tsx` files (no errors).
+   Deps: 1
+   Traps: run `npm ci --ignore-scripts --no-audit --no-fund` at the repo root of
+   the task worktree.
    Skills: none
 
 ## Post-merge
@@ -164,9 +221,12 @@ None.
 
 ## Tests
 
-The commands in the steps pass. On this host `test_pr_endgame_merge_gate.py`,
-`test_trusted_contract_merge.py` and `test_merge_decision_reaches_the_merge.py`
-fail the same way with and without the change. Not tried in a browser.
+The commands in the steps pass in a trial copy. Each guard was removed alone in
+another copy, and a test failed each time. Not tried in a browser.
+
+On this host `test_pr_endgame_merge_gate.py`, `test_trusted_contract_merge.py`
+and `test_merge_decision_reaches_the_merge.py` failed the same way with and
+without the first trial change. They were not run again.
 
 ## Rollback
 
