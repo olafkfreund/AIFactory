@@ -2,8 +2,8 @@
 status: draft
 issue: 2448
 tiers:
-  1: "standard — a read-only queue flag on the task payload, with a regression test"
-  2: "standard — card, dialog and store, with a regression test"
+  1: "standard — a read-only queue flag on the task payload, with regression tests"
+  2: "standard — card, dialog and store, with regression tests"
   3: "light — changelog and lifecycle guide"
 reviewers:
   - agy   # plan review
@@ -16,6 +16,7 @@ files:
   - apps/web-server/openapi.yaml
   - apps/web-server/openapi-optin.yaml
   - tests/test_task_queued_flag.py
+  - apps/web-server/tests/test_overlay_durable_status.py
   - apps/frontend-web/src/shared/types/task.ts
   - apps/frontend-web/src/stores/task-store.ts
   - apps/frontend-web/src/components/TaskCard.tsx
@@ -49,7 +50,11 @@ The browser cannot tell that a task waits in the build queue.
 - **O2.** The card, the detail dialog and Mission Control show "Queued" and offer Stop, not
   Start. No new column.
 - **O3.** After Stop the card stays in Backlog, loses "Queued" and offers Start.
-- **O4.** A task queued while the page is open stays in Backlog.
+- **O4.** A task queued while the page is open, or parked by Start, stays in
+  Backlog with "Queued", without a reload.
+- **O5.** A queued retry shows nothing of the last run. It is not in the Failed
+  list, Code or QA.
+- **O6.** A task that is not in Backlog is never `queued`.
 
 ## Design
 
@@ -59,12 +64,26 @@ The browser cannot tell that a task waits in the build queue.
   warning and leaves `false`; the list still loads.
 - The control status `queued` was rejected as the signal: a queue drain can
   start a build and leave that status in place.
+Decided by the manager on the owner's pre-approval of 2026-12-23:
+
 - The flag is set inside `overlay_durable_status`, which all three task reads
   already call (`/api/tasks`, `/api/tasks/{id}`, `/api/projects/{id}/tasks`).
   Other responses keep the default `false`.
+- The queue is read after the durable status. Only a task still in `backlog`
+  can be `queued`. A list with no Backlog task reads no queue.
+- One queue read for a whole list. A failed read logs one warning.
+- A queued task carries no `executionProgress` (`task_to_dict`). This is the
+  rule `GET /{task_id}/status` already has. No view gets its own guard.
+- The durable status loop is not skipped when the queue read fails. It was
+  there before this change.
 - The store turns a `queued` status event into `backlog` plus `queued: true`.
   Any other status, or a progress event with a phase other than `idle`, clears
   the flag. The server event is unchanged.
+- A `queued` status event also drops the old `reviewReason`. Without this, a
+  retry after `errors` stays in the Failed list until a reload.
+- Plan subtasks from the last run do not move a queued card.
+- `startTask` reads the answer `status: "queued"` and marks the card queued. It
+  does not depend on the live event.
 - Existing labels only: `tasks:agentInbox.queued` (en, fr, pt-BR),
   `actions.stop` on the card, "Stop Task" in the dialog. The visible button
   text is its accessible name.
@@ -73,11 +92,14 @@ The browser cannot tell that a task waits in the build queue.
 - A refused or failed move, Stop or Start puts the flag back. A failed Start of
   a queued task does not write `backlog`, which would take it out of the queue.
 - A move of a queued card to In Progress is accepted by the server, which keeps
-  the task queued. The card stays in Backlog with "Queued".
+  the task queued. The card stays in Backlog with "Queued". If the server
+  answers `in_progress`, the flag was stale and the card moves.
 - Known limit: a queue drain sends no event of its own. Until the build reports
   a phase (or the page reloads), its card can still say "Queued" and offer Stop.
   Stop then stops the running build. A follow-up issue should make the drain
   announce the start; it is not part of this change.
+- Known limit: if the server cannot write the `queued` control status when it
+  parks a task, a reload shows the old column and no "Queued".
 - `TaskActions.tsx`, named in the issue, is exported but not rendered anywhere.
   It is not changed.
 
@@ -85,20 +107,28 @@ The browser cannot tell that a task waits in the build queue.
 
 | Outcome | Proven by | When |
 |---|---|---|
-| O1 payload flag | `test_queued_task_says_so_until_stopped` (memory and durable), `test_unreadable_queue_does_not_fail_the_read` | pre-merge |
+| O1 payload flag, model and dict | `test_queued_task_says_so_until_stopped` (memory and durable) | pre-merge |
+| O1 one read, never breaks the list | `test_unreadable_queue_does_not_fail_the_read`, `test_one_queue_read_and_one_warning_for_a_list` | pre-merge |
 | O2 the three views | "card shows Queued and Stop", "dialog shows Queued and Stop Task", "Mission Control shows Queued and Stop, not Start" | pre-merge |
 | O3 after Stop | "card shows Queued and Stop", "card follows the queued flag: Stop while queued, Start after" | pre-merge |
-| O4 live event | "the queued status event keeps the card in Backlog" |
-| The flag survives a failure or a kept-place move | "a failed Stop leaves the task queued", "a refused or kept-place move does not lose the flag", "a failed Start leaves the task queued and writes no backlog" | pre-merge |
+| O4 live event and parked Start | "the queued status event keeps the card in Backlog", "a parked Start shows the card as queued in Backlog, off the Failed list" | pre-merge |
+| O5 queued retry | `test_queued_retry_carries_no_old_progress`, the parked Start test, "old plan subtasks do not move a queued card" | pre-merge |
+| O6 Backlog only | `test_a_task_the_drain_started_is_not_queued` | pre-merge |
+| The flag survives a failure or a kept-place move | "a failed Stop leaves the task queued", "a refused or kept-place move does not lose the flag", "a failed Start leaves the task queued and writes no backlog", "a move the server did not keep in place clears the flag" | pre-merge |
 
 ## Steps
 
 1. Payload flag, with `tests/test_task_queued_flag.py`.
    - `task_models.py`, `Task`: `queued: bool = Field(False, ...)`.
    - `agent_queue.py`: `queued_task_ids()` beside `admitted_task_ids()`.
-   - `task_service.py`: `_overlay_queued(tasks)`, called in
-     `overlay_durable_status` before the `store_enabled()` return;
-     `"queued": task.queued` in `task_to_dict`.
+   - `task_service.py`: the old body of `overlay_durable_status` becomes
+     `_overlay_lifecycle`. `overlay_durable_status` calls it, then
+     `_overlay_queued(tasks)`, which looks only at `backlog` tasks and returns
+     early when there are none.
+   - `task_service.py`, `task_to_dict`: add `"queued": task.queued`; send no
+     `executionProgress` for a queued task.
+   - `test_overlay_durable_status.py`: the fake service gets an async
+     `queued_task_ids`.
    - Regenerate both OpenAPI files:
      `APP_DISABLE_AUTH=true python scripts/generate-openapi-spec.py`, then the
      same with `--opt-in`.
@@ -109,10 +139,12 @@ The browser cannot tell that a task waits in the build queue.
    Skills: none
 2. Web UI, with `components/TaskCard.queued.test.tsx`.
    - `shared/types/task.ts`: `queued?: boolean`.
-   - `stores/task-store.ts`: `updateTaskStatus` handles `queued`;
-     `updateExecutionProgress` clears the flag; `stopTask`, `startTask` and
-     `persistTaskStatus` restore it on failure; a queued card does not move to
-     In Progress.
+   - `stores/task-store.ts`: `updateTaskStatus` handles `queued` and drops the
+     old `reviewReason`; `updateExecutionProgress` clears the flag;
+     `updateTaskFromPlan` keeps the status of a queued card; `stopTask`,
+     `startTask` and `persistTaskStatus` restore the flag on failure; a queued
+     card does not move to In Progress; `startTask` handles the answer
+     `queued`; `persistTaskStatus` handles the answer `in_progress`.
    - `TaskCard.tsx`: add `queued` to `taskCardPropsAreEqual`; "Queued" as the
      status text; a Stop action before the stuck, incomplete and failed
      branches; `handleStartStop` stops a queued task.
@@ -137,10 +169,21 @@ The browser cannot tell that a task waits in the build queue.
 
 ## Tests
 
+Python, 6 tests in the new file, 107 passed with the related files, also with
+`DATABASE_URL=postgresql+asyncpg://nobody@127.0.0.1:1/none`:
+
 `pytest tests/test_task_queued_flag.py tests/test_stop_queued_task.py
 tests/test_status_edit_queued.py
-apps/web-server/tests/test_overlay_durable_status.py`, and the three frontend
-commands in step 2.
+apps/web-server/tests/test_overlay_durable_status.py`
+
+Web, in `apps/frontend-web` with `NODE_ENV=test`: `npx vitest run` (511 passed,
+6 skipped; 11 in the new file), `npx tsc --noEmit -p .`, `npm run lint` (no
+errors).
+
+red: `pytest tests/test_task_queued_flag.py` on the old code: 6 failed.
+
+red: `npx vitest run src/components/TaskCard.queued.test.tsx` on the old code:
+10 failed, 1 passed.
 
 ## Rollback
 
@@ -149,5 +192,15 @@ Revert the commit. The field is additive and nothing is stored.
 ## Deviations
 
 ## Evidence
+
+Trial copy of the worktree head with the fix applied.
+
+- Each guard was removed alone on a second copy, and at least one test failed.
+  One line survived: `task.queued` in the dependency list of the card's action
+  memo. `handleStartStop` in the same list already changes with it. The lint
+  rule wants it.
+- `apps/web-server/tests` files that concern the change fail in the same places
+  with and without the fix, both when run together and with an unreachable
+  database.
 
 ## Review triage
