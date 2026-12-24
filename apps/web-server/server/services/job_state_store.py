@@ -29,7 +29,7 @@ from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import func, select, text
+from sqlalchemy import delete, func, select, text
 
 SERVICE = "aifactory"
 KIND = "build"
@@ -568,13 +568,18 @@ class JobStateStore:
         when a queued row was removed (the stop-a-queued-task path)."""
         from ..database.models import JobState
 
-        async with self._session_factory() as session:
-            async with session.begin():
-                row = await session.get(JobState, job_id)
-                if row is None or row.lifecycle_state != "queued":
-                    return False
-                await session.delete(row)
-                return True
+        # One conditional statement: a drain promoting the row at the same
+        # moment must not have its running row deleted (#2434).
+        async with self._session_factory() as session, session.begin():
+            deleted = await session.execute(
+                delete(JobState)
+                .where(
+                    JobState.job_id == job_id,
+                    JobState.lifecycle_state == "queued",
+                )
+                .returning(JobState.job_id)
+            )
+            return deleted.first() is not None
 
     async def is_running(self, job_id: str) -> bool:
         return await self._has_state(job_id, "running")

@@ -4298,7 +4298,7 @@ paths:
       tags:
       - Task Execution
       summary: Stop Task
-      description: Stop a running task.
+      description: Stop a running task, or take a queued one out of the queue.
       operationId: stop_task_api_tasks__task_id__stop_post
       parameters:
       - name: task_id
