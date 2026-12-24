@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 2421
 intent: intent/2026-12-23-2421-handover-push-lease.md
 ---
