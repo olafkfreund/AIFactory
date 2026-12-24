@@ -2,7 +2,7 @@
 status: draft
 issue: 2419
 tiers:
-  1: "standard - local change in one function and one helper, with a real submodule and rollback tests"
+  1: "standard - local change in merge.py with a real submodule, rollback tests and one mutation per guard"
   2: "light - two documentation entries"
 reviewers:
   - agy  # plan review, before approval
@@ -12,6 +12,7 @@ files:
   - apps/backend/core/workspace/merge.py
   - tests/test_cli_merge_replaced_paths.py
   - tests/test_cli_merge_not_a_file.py
+  - tests/test_cli_merge_task_rename.py
   - apps/backend/README.md
   - CHANGELOG.md
 dependencies: []
@@ -21,74 +22,118 @@ dependencies: []
 
 ## Why
 
-Both cases need a conflict in another file, so that the merge goes through
+Both cases need a conflict in another file. Then the merge goes through
 `_resolve_git_conflicts_with_ai` (`apps/backend/core/workspace/merge.py`).
-Reproduced on dev (6a431611) with temporary repositories.
 
-1. A submodule only the task moved reaches `_checkout_from_ref`, which refuses
+1. A submodule only the task moved reaches `_checkout_from_ref`. That refuses
    any folder: "a folder is in the way". The other files are staged and the old
    commit stays. A person who then commits loses the task's submodule change.
-2. A task that replaces file `f` with folder `f/`: `_local_changes` sees a file
-   where a folder is needed and refuses the whole merge.
+2. A task replaces file `f` with folder `f/`. `_local_changes` sees a file where
+   a folder is needed and refuses the whole merge.
 
-Also found while testing: when every new name under `f/` is one git quotes
-(non-ASCII), the merge deletes `f` and then does not write the new file. `f` is
-still in git, but the rule "delete only if the new files can be written" is
-broken.
+Also: when every new name under `f/` is one git quotes (non-ASCII), the merge
+deletes `f` and then does not write the new file.
+
+## Base
+
+Decided by the manager on the owner's pre-approval of 2026-12-23: #2414 goes in
+first. The base of this plan is dev with #2414. Line numbers, tests and counts
+below are against that base. #2414 makes a rename arrive as `D` old plus `A`
+new, and brings `renames()`, `both`, `same_rename`, `unwritten` and
+`_case_clash`.
+
+`dependencies:` in the header means package dependencies, so it stays `[]`.
+The order after #2414 is stated here and in step 1.
 
 ## Proposed outcome
 
 - **O1.** A submodule only the task moved is staged at the new commit. Its
-  folder is not touched, nothing is fetched, and the user is told to run
-  `git submodule update`. If that command could not get the commit, the merge
-  is not a success and says how to fetch it from the task worktree.
+  folder is not touched and nothing is fetched. The user is told to run
+  `git submodule update`. If the user's submodule does not have the commit, or
+  is not set up, the merge is not a success and prints the commands.
 - **O2.** A submodule with local changes is left alone and named.
-- **O3.** A file the task made a folder is merged when the base did not change
-  the file.
-- **O4.** If the new files cannot be written, or the file is not the task's to
-  delete, the user's file stays.
+- **O3.** A file the task made a folder is merged when the base neither changed
+  nor renamed the file.
+- **O4.** If `f` stays for any reason, no new name under `f/` is written, and
+  the user's file is untouched.
 
 ## Design
 
-Decided by the manager on the owner's pre-approval of 2026-12-23:
+All points here are decided by the manager on the owner's pre-approval of
+2026-12-23. New logic goes into module helpers, so
+`_resolve_git_conflicts_with_ai` only calls them.
 
-- Submodule: in the copy loop, when the base's and the task's entry are both
-  gitlinks and the base's is the merge base's, run
-  `git update-index --cacheinfo`. No checkout, no fetch, no command inside the
-  submodule. The message gives `git submodule update --init -- <path>` and says
-  to run it before committing (`git commit -a` would take the old commit back).
-  The gitlink check against the merge base is defensive: a path both sides
-  changed is listed by git as conflicting and does not get here, so no test
-  reaches it.
-- A commit the task made and never pushed exists only in the worktree's copy of
-  the submodule. `git submodule update` then fails, and removing the worktree
-  loses it. So after staging, check read-only that a ref in the user's submodule
-  holds the commit (`git -C <path> for-each-ref --contains <sha>`; having the
-  object without a ref is not enough, update still goes to the remote). If not,
-  the path is also listed as unresolved: keep the worktree, fetch from
-  `<worktree>/<path>` into `refs/aifactory/<sha>`, then update. It is still
-  staged (the manager's decision), unlike other unresolved paths.
-- A dirty submodule, or one checked out at another commit, needs no code:
-  `_local_changes` already refuses the whole merge and names it.
-- File to folder: a path is "replaced" when the task deleted it, added names
-  under it, and the base's entry is a regular file equal to the merge base's.
-  `_local_changes` does not count such a file as blocking the paths under it.
-  The file itself is still checked (local edits, mode, flags, links, hard
-  links).
-- `_replace_file_with_folder` keeps the file's bytes and mode, deletes it and
-  writes the new files with `_checkout_from_ref`. On any failure it removes the
-  new folder, restores the file and resets its index entries to `HEAD`. All
-  paths are then listed as unresolved.
-- If any new name under the file is one the merge already refuses (quoted by
-  git), the file is not deleted. The rollback would also restore it; the check
-  avoids deleting at all.
-- The "changed locally while merging" check is a race guard with no test.
-- When the base changed the file, nothing changes: the whole merge is refused
-  and names the paths under it, so it stays with the user.
-- The ref readers need no change. `get_file_from_branch` and
-  `get_file_content_at_commit` do raise `GitReadError` on a submodule path
-  (run: `fatal: bad object main:sub`), but all their callers catch it, so it
-  cannot stop a merge. Returning "absent" instead would be wrong.
+**Helpers** (all new, in `merge.py`):
+
+- `_listed(project_dir, ref, path)`: the old nested `listed()`, moved to module
+  level, now with `env=child_env()`. The function keeps the name with
+  `listed = partial(_listed, project_dir)`.
+- `_replaced_files(project_dir, base_branch, merge_base, changed, mapped)`.
+  `merge_base` is passed in, so its `None` check stays visible to mypy.
+- `_replace_file_with_folder(project_dir, ref, top, files, pins)`.
+- `_apply_replaced(replaced, new, skipped, replace, remaining) -> written`.
+- `_moved_gitlink(project_dir, merge_base, base_branch, spec_branch, path)`.
+- `_take_submodule(project_dir, worktree_path, path, sha, pins) -> reason`.
+
+**File to folder.** A file `f` is "replaced" when all of these hold:
+
+- the task deleted it and added names under `f/` (compare after `lstrip('"')`);
+- `mapped(f) == f`, so the base did not rename it;
+- the base's entry is a regular file, equal to the merge base's.
+
+The second point matters. The base may rename `f` to `f2` and make a new `f`
+with the same content. That new `f` is not the task's to delete. It is then not
+"replaced", so the paths under it block the whole merge.
+
+`_local_changes` takes `replaced` and does not count such a file as blocking the
+paths under it. It still checks the file itself.
+
+`_replace_file_with_folder` first asks `_local_changes` about `f` again. Then it
+keeps the bytes and mode, deletes `f` and writes the new files with
+`_checkout_from_ref`. On any failure it removes the new folder, if one was made,
+restores the file and resets its index entries to `HEAD`.
+
+`_apply_replaced` runs before the new-files loop. If any new name under `f/` is
+quoted by git, it does not delete `f`. Written or not, `f` and every new name
+under `f/` go into `skipped`, so neither the copy loop nor the delete loop
+touches them. When `f` stays, each of those paths is listed once as unresolved.
+That also fills `unwritten`, so a file renamed into `f/` keeps its old name.
+
+A case-blind disk needs no new code. `_case_clash` runs first and refuses a
+task that deletes `f` and adds `F/x`.
+
+**Submodule.** In the copy loop: the base's and the task's entry are both
+gitlinks, and the base's equals the merge base's. Then `git update-index
+--cacheinfo` stages the new commit. No checkout and no fetch. Nothing is changed
+inside the submodule.
+
+A commit the task made and never pushed is only in the task worktree's copy of
+the submodule. So the user's submodule is asked whether a ref holds the commit
+(`git for-each-ref --contains <sha>`, run with `cwd` set to the submodule, with
+`GIT_NO_LAZY_FETCH=1`). Having the object without a ref is not enough, because
+update then goes to the remote. This one read-only command runs only when the
+submodule folder has its own `.git`. Without it git would answer for the
+superproject, so the commit counts as not present.
+
+- Present: print `git submodule update --init -- <path>`, to run before the
+  commit (`git commit -a` would take the old commit back).
+- Not present: the path is also listed as unresolved. It stays staged, unlike
+  other unresolved paths. Keep the task worktree. The printed commands are
+  `git -C <path> fetch <worktree>/<path> <sha>:refs/aifactory/<sha12> &&
+  git submodule update --init -- <path>`.
+- Not set up (no `.git`): the printed commands start with
+  `git submodule update --init -- <path>;`. That sets the folder up. Its
+  checkout may fail, so `;` and not `&&`.
+
+`update-index`, `for-each-ref` and the rollback `reset` use `child_env()`, the
+merge-driver `pins` and `--literal-pathspecs`. Paths and the commit id in
+printed commands are shell-quoted.
+
+A dirty submodule, or one checked out at another commit, needs no code:
+`_local_changes` already refuses the whole merge and names it.
+
+The ref readers need no change. `get_file_content_at_commit` raises
+`GitReadError` on a submodule path, but its callers catch it.
 
 Rejected: `git checkout` of the gitlink (does nothing more for the index);
 updating the submodule for the user (may fetch and can lose work); writing the
@@ -100,23 +145,10 @@ Known limits:
   conflicting and stays "not merged", as before.
 - A submodule both sides moved to different commits, which git did not report
   as a conflict, is still refused with "a folder is in the way".
-- A submodule the task removed, and a folder the task made a file, are not
-  changed here.
+- A submodule the task removed or made a folder, and a folder the task made a
+  file, are not changed here.
 - A process killed between the delete and the writes leaves the file missing.
   It was clean, so `git checkout HEAD -- <file>` brings it back.
-
-Sister change #2414 is a hard requirement: do not merge this before it. Without
-it a rename arrives as one `R` entry, so a move into the new folder fails, and a
-move from elsewhere plus an add deletes `f` without writing every file under it.
-#2414 makes renames arrive as `D` old plus `A` new (`--no-renames`). After
-rebasing, check:
-
-- `added` and `new_files` still hold the new names under a replaced file, and
-  the `D` of the file is still in `changed_files`;
-- the replaced block still runs before the new-files loop, and `skipped` still
-  keeps the later delete loop away from the file and the files under it;
-- `test_a_move_into_the_new_folder_is_merged` passes (both cases fail without
-  #2414 and pass with its trial patch applied).
 
 Documentation: `apps/backend/README.md` (the `--merge` paragraph) and
 `CHANGELOG.md`, Unreleased, Fixed.
@@ -125,35 +157,45 @@ Documentation: `apps/backend/README.md` (the `--merge` paragraph) and
 
 | Outcome | Proven by | When |
 |---|---|---|
-| O1 submodule taken over | `pytest tests/test_cli_merge_replaced_paths.py -k taken_over` | pre-merge |
+| O1 submodule taken over | `pytest tests/test_cli_merge_replaced_paths.py -k "taken_over or worktree_has or uninitialised or kind"` | pre-merge |
 | O2 dirty submodule left alone | `pytest tests/test_cli_merge_replaced_paths.py -k local_changes` | pre-merge |
 | O3 file made a folder is merged | `pytest tests/test_cli_merge_replaced_paths.py -k is_merged` | pre-merge |
-| O4 the file stays | `pytest tests/test_cli_merge_replaced_paths.py -k stays` | pre-merge |
+| O4 the file stays | `pytest tests/test_cli_merge_replaced_paths.py -k "stays or restored or case or not_swapped or plainly"` | pre-merge |
 
 ## Steps
 
 1. In `apps/backend/core/workspace/merge.py`:
-   - import `shlex` and `shutil`;
-   - give `_local_changes` a `replaced: frozenset[str] = frozenset()` argument,
-     used only by the "file where a folder is needed" test;
-   - add `_replace_file_with_folder` after `_checkout_from_ref`;
-   - in `_resolve_git_conflicts_with_ai`, move `listed()` above the
-     local-changes check, compute `replaced` there (compare names under the
-     file after `lstrip('"')`), replace each such file before the new-files
-     loop, and add it and its names to `skipped`;
-   - in the copy loop, stage a moved gitlink with `update-index` and print the
-     instruction.
-   Add `tests/test_cli_merge_replaced_paths.py`. In
-   `tests/test_cli_merge_not_a_file.py`, the diverged case of
-   `test_directory_in_place_of_a_file_reaches_the_smart_merge` now merges:
-   drop its refusal assertions.
-   -> verify: after the rebase on #2414, `pytest tests/test_cli_merge*.py
-   tests/test_worktree_merge_dirty.py --asyncio-mode=auto` passes. In the trial,
-   on the old code the two files give 7 failed, 28 passed.
+   - import `shlex`, `shutil`, `Callable` and `partial`;
+   - add the helpers listed in Design before
+     `_resolve_git_conflicts_with_ai`;
+   - give `_local_changes` the argument `replaced: frozenset[str] =
+     frozenset()`, used only by the "file where a folder is needed" test;
+   - in `_resolve_git_conflicts_with_ai`: compute `replaced` before the
+     local-changes check; call `_apply_replaced` before the new-files loop;
+     in the simple-copy branch call `_moved_gitlink`, then `_take_submodule` or
+     `_checkout_from_ref`; annotate `resolved_files: list[str]`.
+
+   Tests:
+   - add `tests/test_cli_merge_replaced_paths.py` (24 cases);
+   - in `tests/test_cli_merge_not_a_file.py`, `_submodule` takes a `name`, and
+     the diverged case of
+     `test_directory_in_place_of_a_file_reaches_the_smart_merge` now merges;
+   - in `tests/test_cli_merge_task_rename.py`, the fake `_local_changes` of
+     `test_the_old_file_stays_when_writing_the_new_one_fails` passes `*replaced`
+     on.
+
+   -> red: with the tests in place and `merge.py` unchanged, `pytest
+   tests/test_cli_merge_replaced_paths.py tests/test_cli_merge_not_a_file.py
+   --asyncio-mode=auto` gives 11 failed, 37 passed.
+   -> verify: `pytest tests/test_cli_merge*.py tests/test_merge*.py
+   tests/test_worktree_merge_dirty.py --asyncio-mode=auto` gives 486 passed.
+   `mypy --config-file standards/mypy.ini` on `merge.py` adds no finding.
+   `ruff check --config standards/ruff.toml` on it adds no new kind.
    Deps: #2414 merged; rebase first
    Traps: writing `.git/info/attributes` after the task worktree exists makes
-   the merge refuse ("git metadata changed"), so the rollback test patches
-   `_checkout_from_ref`. Run tests with a temporary `HOME`.
+   the merge refuse ("git metadata changed"), so the rollback tests patch
+   `_checkout_from_ref`. `protocol.file.allow` is set only in the environment of
+   the test that runs the printed commands. Run tests with a temporary `HOME`.
    Skills: none
 
 2. Add the `apps/backend/README.md` paragraph and the `CHANGELOG.md` entry.
@@ -168,8 +210,29 @@ None.
 
 ## Tests
 
-With `--asyncio-mode=auto`: `tests/test_cli_merge*.py`, `tests/test_merge*.py`,
-`tests/test_worktree_merge_dirty.py`. Ruff check and format.
+Commands are in step 1. Also `ruff check` and `ruff format --check`.
+
+**Fail on the old code** (11):
+
+- the taken-over submodule;
+- the commit only the worktree has (2 cases, one with spaces in the names);
+- the uninitialised submodule (deinit and never cloned);
+- the file made a folder is merged;
+- a move into the new folder (2 cases);
+- a quoted name under `f/` (all quoted, and mixed);
+- the diverged case in `test_cli_merge_not_a_file.py`.
+
+**Guard existing behaviour** (the other 14 new cases; they pass on the old code
+and protect the new code): the dirty submodule; rollback when a later write or
+the first write fails; `f` changed while merging; base changed, edited or
+mode-changed `f`; base renamed `f` and made it again (clean and edited); the
+case-blind disk; a plain delete stays staged; a submodule made a folder is not
+swapped; a path that changes between file and submodule (2 cases).
+
+**Guards without a test of their own:** the `merge_base is None` returns, and
+"the base's gitlink equals the merge base's" (git lists a path both sides
+changed as conflicting, so it does not get here). The quoting of the commit id
+has no visible effect, as it is hex.
 
 ## Rollback
 
@@ -178,5 +241,20 @@ Revert the one commit. No data or setting changes.
 ## Deviations
 
 ## Evidence
+
+Trial on a copy of dev with #2414, 2026-12-24:
+
+- Old code: 11 failed, 37 passed (the two files of step 1's red command).
+- New code: 486 passed (the verify command). The patch applies to a second
+  fresh copy.
+- Each of these, removed alone, fails a test: `mapped(f) == f`; regular file;
+  base unchanged; names under `f/`; both `lstrip('"')`; the `replaced`
+  exemption; the quoted-name check; adding `f` and the names to `skipped`;
+  report once; the second local-changes check; the folder check before
+  `rmtree`; the index reset; the submodule's own `.git`; the ref check; both
+  gitlink checks; the quoting of the path and of the fetch command.
+- mypy on `merge.py`: no new finding. Standards ruff: no new kind; `ARG001` on
+  `worktree_path` is gone; the two size findings grow (branches 78 to 80,
+  statements 295 to 301).
 
 ## Review triage
