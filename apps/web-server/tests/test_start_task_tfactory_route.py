@@ -148,8 +148,12 @@ def test_without_the_backend_client_the_coder_starts(spec_dir, monkeypatch):
     svc.start_task_execution.assert_awaited_once()
 
 
-def test_a_coder_spec_still_starts_the_coder(spec_dir):
-    (spec_dir / "requirements.json").write_text("{}")
+@pytest.mark.parametrize("missing", [False, True])
+def test_a_coder_spec_still_starts_the_coder(spec_dir, missing):
+    labels = spec_dir / "requirements.json"
+    labels.write_text("{}")
+    if missing:
+        labels.unlink()
     send = AsyncMock(return_value=SENT)
 
     _, svc = _start(spec_dir, send)
