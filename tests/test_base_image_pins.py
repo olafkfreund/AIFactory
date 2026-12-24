@@ -8,12 +8,22 @@ lines that were never pinned.
 A rewriter that corrupts a Dockerfile on a transient registry error would be
 worse than the manual bumping it replaces, which is the whole reason the
 resolve step and the rewrite step are separated.
+
+The image build's downloads are checked here too (#2428): a temporary refusal
+must be tried again.
 """
 
 from __future__ import annotations
 
+import re
+import shlex
+import subprocess
 import sys
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+
+import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 
@@ -78,3 +88,70 @@ def test_the_repos_own_dockerfile_is_parseable() -> None:
         "expected the frontend and runtime stages to be digest-pinned"
     )
     assert all(p["digest"].startswith("sha256:") for p in pins)
+
+
+def _download_commands() -> list[list[str]]:
+    """Every `curl` the Dockerfile runs at build time, as argv.
+
+    The HEALTHCHECK's call to localhost is not a download.
+    """
+    dockerfile = Path(__file__).resolve().parents[1] / "Dockerfile"
+    lines = dockerfile.read_text(encoding="utf-8").splitlines()
+    text = "\n".join(x for x in lines if not x.lstrip().startswith("#"))
+    segments = re.split(r";|&&|\|\||\||\n", text.replace("\\\n", " "))
+    curl = re.compile(r"""(?<![\w-])curl\s+(?=[-"'$]|http)""")
+    return [
+        shlex.split(s[m.start() :])
+        for s in segments
+        if "localhost" not in s and (m := curl.search(s))
+    ]
+
+
+@pytest.mark.parametrize(
+    ("statuses", "exit_code"), [([429, 429, 200], 0), ([404, 200], 22)]
+)
+def test_downloads_retry_a_temporary_refusal_but_not_a_404(
+    tmp_path: Path, statuses: list[int], exit_code: int
+) -> None:
+    """The Dockerfile's own curl flags, against a local server (#2428)."""
+    seen: list[int] = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            seen.append(statuses[min(len(seen), len(statuses) - 1)])
+            self.send_response(seen[-1])
+            self.send_header("Retry-After", "1")
+            body = b"payload" if seen[-1] == 200 else b"refused"
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args: object) -> None:
+            pass
+
+    commands = _download_commands()
+    assert len(commands) == 2, "expected the rmux and Antigravity downloads"
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        url = f"http://127.0.0.1:{server.server_port}/file"
+        for argv in commands:
+            if "--retry" in argv:
+                assert argv[argv.index("--retry-max-time") + 1] == "300"
+            seen.clear()
+            out = tmp_path / "download"
+            out.unlink(missing_ok=True)
+            argv = [url if a == "$url" or a.startswith("https://") else a for a in argv]
+            argv[argv.index("-o") + 1] = str(out)
+            result = subprocess.run(
+                [*argv, "--noproxy", "*"], capture_output=True, timeout=60
+            )
+            assert result.returncode == exit_code, result.stderr
+            assert seen == (statuses if exit_code == 0 else statuses[:1])
+            if exit_code == 0:
+                assert out.read_bytes() == b"payload"
+            else:
+                assert not out.exists()
+    finally:
+        server.shutdown()
+        server.server_close()
