@@ -1052,6 +1052,7 @@ async def handoff_to_tfactory(
         RemoteBranchMoved,
         build_ingest_payload,
         send_handoff,
+        write_handoff_record,
     )
 
     # Off the event loop: it pushes the build branch (LFS upload up to 600 s).
@@ -1073,7 +1074,7 @@ async def handoff_to_tfactory(
         ) from None
     result = await send_handoff(payload)
     try:
-        (spec_dir / "tfactory_handoff.json").write_text(json.dumps(result, indent=2))
+        write_handoff_record(spec_dir, result)
     except OSError as e:
         logger.warning(
             "[SendToTFactory] Failed to persist tfactory_handoff.json for %s: %s",
