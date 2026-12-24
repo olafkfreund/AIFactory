@@ -1,5 +1,5 @@
 ---
-status: approved
+status: draft
 issue: 2173
 author: olafkfreund
 ---
@@ -40,16 +40,14 @@ note depend on this answer being about the exact user.
 - Azure DevOps and any other non-GitHub host are still refused with
   `provider_not_github`.
 - GitLab nested groups (`group/sub/project`) work.
-- `check_permissions("ann")` returns `none` when only `annabel` is a member.
+- No GitLab comment can approve or release anything: the endgame reads none.
+  The exact-member lookup (`check_permissions("ann")` is `none` when only
+  `annabel` is a member) is a follow-up that starts in the Factory hub. Decided by the manager on the owner's pre-approval of 2026-12-23.
 - The GitHub endgame behaves exactly as before.
 
 ## Affected users and systems
 
 - AIFactory web server: `pr_endgame.py` and its tests.
-- Factory hub: `shared/factory-github/providers/gitlab_provider.py` (canonical
-  provider layer, vendored into AIFactory under
-  `apps/backend/runners/github/providers/` and guarded by the
-  `factory-github drift` check).
 - GitLab tenants of the factory. GitHub tenants must see no change.
 
 ## Constraints
