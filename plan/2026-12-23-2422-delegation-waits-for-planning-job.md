@@ -1,0 +1,174 @@
+---
+status: draft
+issue: 2422
+spec: spec/2026-12-23-2422-delegation-waits-for-planning-job.md
+tiers:
+  1: "heavy - concurrency: one caller must win the pending delegation"
+  2: "heavy - concurrency: posting moves from the request to the Job's end"
+  3: "heavy - concurrency and deployment: every way a Job ends or is stopped"
+  4: "heavy - deployment: deletes a running Kubernetes Job"
+  5: "standard - two callers report the new status, two test stubs follow"
+  6: "light - documentation"
+reviewers:
+  - agy (plan)   # a second look for Job endings and human actions that are missed
+  - agy (diff)   # the implementer's blind spots
+files:
+  - apps/web-server/server/services/task_control.py
+  - apps/web-server/server/services/delegation_runner.py
+  - apps/web-server/server/services/agent_kubejob.py
+  - apps/web-server/server/services/agent_queue.py
+  - apps/web-server/server/services/agent_service.py
+  - apps/web-server/server/routes/execution.py
+  - apps/web-server/server/routes/plan_approval.py
+  - apps/web-server/server/routes/projects.py
+  - apps/web-server/server/services/auto_fix_service.py
+  - tests/test_kubejob_delegation.py                  # new
+  - tests/test_build_backend_503.py
+  - tests/test_backlog_ingestion_e2e.py
+  - docs/docs/concepts/delegation.md
+  - CHANGELOG.md
+  - intent/2026-12-23-2422-delegation-waits-for-planning-job.md
+  - spec/2026-12-23-2422-delegation-waits-for-planning-job.md
+  - plan/2026-12-23-2422-delegation-waits-for-planning-job.md
+dependencies: []
+---
+
+# Plan: delegation waits for the planning Job
+
+With the `kubejob` backend the planner start returns no process, so the plan
+comment is posted and the agent assigned before there is a plan.
+
+Decided by the manager on the owner's pre-approval of 2026-12-23:
+
+1. Go on from the Job's end. A pending delegation is
+   `delegation: {issue, startedAt}` in `task_control.json`, so it survives a
+   restart. No request or coroutine waits.
+2. A failed, undispatchable or overdue planning Job posts what was written and
+   assigns, as a failed local planner does.
+3. The limit is `PLANNER_TIMEOUT_SECONDS` (300 s) from dispatch.
+4. Nothing is posted after a Stop, a pause, a manual move, a plan reject, an
+   archive, a manual Copilot dispatch, a build start or a disabled delegation.
+5. Subprocess behaviour is unchanged, including its queued start.
+
+Limits, to keep in the docs: a portal death between the Job's terminal row and
+the comment loses the post (**Start** retries); the claim is atomic in one
+process only.
+
+Traps: never call a cluster or GitHub. `_on_kubejob_build_done` is called on
+stubs in older tests, so `continue_delegation` is a module function that never
+raises. `get_agent_service` is mocked in older tests, so defer only when
+`_kubejob_backend_enabled() is True`. Do not touch `tests/helm`.
+
+## Steps
+
+1. `task_control.py`.
+   - `write_control`: before `updatedAt`, when `updated_by == "web_user"`, pop
+     `delegation`.
+   - `record_planning_only`: return early only when the value is unchanged and
+     there is no `delegation`. With one: a planning launch sets its
+     `startedAt = _now_iso()`, any other launch deletes it.
+   - Add `record_delegation(spec_dir, issue_number)` (merge over an existing
+     mark, so `startedAt` stays) and `claim_delegation(spec_dir)` (pop, write,
+     return the dict or None; no write when there is none).
+   - Check: `python -m pytest --asyncio-mode=auto tests/test_kubejob_delegation.py -k stepped_in`
+2. `delegation_runner.py`.
+   - `run_delegation(..., planned: bool = False)`, passed to `_delegate`. With
+     `planned`, send no `planning` status and start no planner.
+   - Move the planner start into
+     `_plan_first(task_id, project_path, spec_id, issue_number) -> str | None`
+     (None: post now; else the status to answer). On the kubejob backend it
+     reads any pending mark, then `record_delegation`, then starts:
+     - "already queued": keep the mark, answer `planning`. The Approve route
+       has just popped the mark, so it must not depend on an earlier one; a
+       queued full build drops it at launch.
+     - "already running": keep and answer `planning` if there was a mark or
+       `planningOnly` is set; else a full build runs: drop it, answer `started`.
+     - any other error: drop the mark only if there was none before; re-raise.
+     - success: answer `planning`, with `delegatedAt: None`, `commentPosted`,
+       `commentSkippedAsDuplicate` and `copilotAssigned` False.
+     The subprocess path is unchanged.
+   - Before the duplicate check, `claim_delegation`, so a late Job end cannot
+     post or assign again.
+   - Add `planner_overdue(job_id)`, `drop_delegation(task_id)` (never raises)
+     and `continue_delegation(job_id, active=None)`: return if
+     `job_id in active`; claim; return if no mark or
+     `delegation_issue(...) != mark["issue"]`;
+     `workspace_fetch.maybe_fetch_plan`; `run_delegation(planned=True,
+     provider=_provider_for(project_id))`. On any exception, log it and add
+     "Delegation did not finish. Press Start to retry." to the task log.
+   - Check: `python -m pytest --asyncio-mode=auto tests/test_kubejob_delegation.py -k "only_once or queued or newer_run or second_start or running_full_build or refused_start or already_there or failed_post"`
+   - red: `python -m pytest --asyncio-mode=auto tests/test_kubejob_delegation.py -k only_once`
+3. The ends of a Job.
+   - `agent_kubejob.py`: `await continue_delegation(job_id, await
+     self._active_job_ids())` in the review-pause branch of
+     `_on_kubejob_build_done`, at its full-build end (reached by a planner only
+     when `planningOnly` is unreadable), in `_finish_planning_only_job` and in
+     `_on_kubejob_build_failed`. After the queue drain and before the usage
+     report, which can stall for minutes (#1633).
+   - `agent_queue.py`, `_drain_queue_durable`: after a failed dispatch marks the
+     row failed, `await continue_delegation(task_id)`.
+   - `agent_service.py`, top of `stop_task`: `drop_delegation(task_id)`.
+   - `routes/plan_approval.py`, `reject_plan`: `task_control.claim_delegation`.
+   - `routes/projects.py`, `archive_tasks`: `drop_delegation` per task.
+   - `routes/execution.py`, `dispatch_task_to_copilot`: `drop_delegation`
+     after the checks, before the dispatch call.
+   - Check: `python -m pytest --asyncio-mode=auto tests/test_kubejob_delegation.py -k "failed_job or stepped_in or reject_archive or unreadable or cannot_start"`
+   - red: `python -m pytest --asyncio-mode=auto tests/test_kubejob_delegation.py -k stepped_in`
+4. Time limit, `agent_kubejob.py`.
+   - Add `_expire_delegated_planners`, called in `reap_kubejob_builds` after the
+     reaped jobs are handled, so a Job that has already ended is not killed. For
+     each active kubejob row that is `planner_overdue`: cancel the log stream,
+     reap the console, `delete_job`, `mark_terminal(job_id, "failed",
+     error="planner timed out")`, `_on_kubejob_build_failed`. Errors are logged
+     per row and retried on the next tick.
+   - Check: `python -m pytest --asyncio-mode=auto tests/test_kubejob_delegation.py -k time_limit`
+   - red: `python -m pytest --asyncio-mode=auto tests/test_kubejob_delegation.py -k time_limit`
+5. Callers.
+   - `routes/execution.py`: the delegation answer takes `result["status"]`.
+   - Check: `python -m pytest --asyncio-mode=auto tests/test_kubejob_delegation.py -k auto_fix`
+   - `auto_fix_service.py`: `start_auto_fix` returns the outcome's status. The
+     queue item stays `planning` until `mark_delegated`.
+   - `test_build_backend_503.py`: the stub service gets
+     `_kubejob_backend_enabled` returning False.
+     `test_backlog_ingestion_e2e.py`: the fake delegation returns `status`.
+   - Check: `python -m pytest --asyncio-mode=auto tests/test_build_backend_503.py tests/test_backlog_ingestion_e2e.py`
+6. `docs/docs/concepts/delegation.md`: replace the "Known limit ... (#2422)"
+   sentence with the new behaviour and its limit. `CHANGELOG.md`: one line under
+   Unreleased, Fixed.
+   - Check: `grep -c 2422 CHANGELOG.md`
+
+## Tests
+
+New `tests/test_kubejob_delegation.py` (24 cases), using `_kj` and `_rtc` from
+`tests/test_agent_service_kubejob_backend.py`, the real launch point with a
+faked dispatch, and a fake provider. All 24 pass with the fix and all 24 fail on
+the old code. Removing any one guard or hook makes at least one fail.
+
+Also run the root and web-server tests that mention delegation, kubejob,
+stop_task, task control, the queue, reject, archive or Copilot dispatch;
+`ruff check` and `ruff format --check`; `ruff check --config standards/ruff.toml`
+and `mypy --config-file standards/mypy.ini` on the changed files, old against
+new, with no new finding per file (the `cq-ratchet` CI check);
+`python scripts/gen_autonomy_matrix.py --check` (ok in the trial, no
+regeneration).
+
+## Rollback
+
+Revert the commit. A leftover `delegation` key in a control file is ignored by
+the old code; press **Start** on such a task.
+
+## Done when
+
+| Outcome | Proven by | When |
+| --- | --- | --- |
+| O1 posted only after the Job ends | `test_posts_only_when_the_job_ends_and_only_once`, `test_a_queued_start_waits_and_gets_no_time_limit`, `test_a_second_start_while_queued_keeps_the_delegation` | pre-merge |
+| O2 failed or overdue as a local planner | `test_a_failed_job_posts_like_a_failed_local_planner`, `test_a_job_over_the_time_limit_is_ended_and_posted` | pre-merge |
+| O3 at most once | `test_posts_only_when_the_job_ends_and_only_once`, `test_a_newer_run_keeps_the_pending_delegation`, `test_a_plan_already_there_is_posted_once` | pre-merge |
+| O4 nothing after a person stepped in | `test_nothing_is_posted_after_a_person_stepped_in`, `test_reject_archive_and_manual_dispatch_drop_it` | pre-merge |
+| O5 survives a restart | `test_posts_only_when_the_job_ends_and_only_once` (only the disk mark is used) | pre-merge |
+
+## Deviations
+
+## Evidence
+
+## Review triage
