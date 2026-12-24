@@ -225,3 +225,5 @@ Revert the commit. No stored data or format changes.
 - agy-plan r2 F2 Whether the old name stays depends on the order when the new one fails inside the loop => rejected: a link in the checkout refuses the whole merge before that loop (tried with a test), and a name git cannot list is a git failure that hits both names
 - agy-plan r2 F3 Done when leaves out O4 => fixed (18b15c6f03)
 - agy-plan r2 F4 O2 does not say that the base's own file at the new name is merged => fixed (18b15c6f03)
+- agy-diff r1: 1 finding
+- agy-diff r1 F1 The test of the same case-only rename does not look at the files => fixed (152bd6e068)
