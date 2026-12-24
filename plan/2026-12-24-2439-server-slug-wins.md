@@ -110,3 +110,5 @@ None yet.
 - agy-plan r1 F2 Medium plan/2026-12-24-2439-server-slug-wins.md:62-65,69-71: Verification gaps in `Done when` and Step 1: => fixed (4b8c043dfe)
 - agy-plan r1 F3 Low plan/2026-12-24-2439-server-slug-wins.md:39-40,49-50: Two implementation traps not noted in Step 1: => fixed (4b8c043dfe)
 - agy-plan r1 F4 Low plan/2026-12-24-2439-server-slug-wins.md:39-44: Unlike the existing `used` set (`apps/frontend-web/src/lib/project-route.ts:50,58`), returning server slugs unchanged  => fixed (4b8c043dfe)
+- agy-plan r2: 1 finding
+- agy-plan r2 F1 Low [apps/frontend-web/src/lib/project-route.ts:28] / [plan/2026-12-24-2439-server-slug-wins.md:51,76]: `reservations()` currently returns `{}` in its `catch` branch (`pr => fixed (1eb1eff036)
