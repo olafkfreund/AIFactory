@@ -84,7 +84,7 @@ async def test_pr_attach_prefers_the_recorded_project(
     urls: list[str] = []
 
     async def fake_poster(
-        url: str, payload: dict[str, Any], headers: dict[str, Any]
+        url: str, _payload: dict[str, Any], _headers: dict[str, Any]
     ) -> dict[str, Any]:
         urls.append(url)
         return {"ok": True, "status": 200}
