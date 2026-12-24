@@ -244,3 +244,4 @@ Revert the commit. No data or settings change.
 - agy-plan r1 F3 Medium [2026-12-24-2449-abort-worktree-merge.md:118-128] & [WorkspaceStatus.tsx:224-226]: The button and the route disagree when a merge is open inside a `git rebase -r`  => fixed (f71c6aa6a6)
 - agy-plan r1 F4 Low [2026-12-24-2449-abort-worktree-merge.md:111] & [WorkspaceStatus.test.tsx:76-82]: Outcome O5 ("The dialog and notice are true for a worktree merge, in en, fr, pt-BR") => fixed (f71c6aa6a6)
 - agy-plan r1 F5 Low [2026-12-24-2449-abort-worktree-merge.md:136]: Step 1 (scoped to `apps/web-server`) instructs running `APP_DISABLE_AUTH=true python scripts/generate-openapi-spec.py`, => fixed (f71c6aa6a6)
+- agy-plan r2: 0 findings
