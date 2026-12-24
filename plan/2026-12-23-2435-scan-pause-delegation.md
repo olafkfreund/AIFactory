@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 2435
 spec: spec/2026-12-23-2435-scan-pause-delegation.md
 tiers:
