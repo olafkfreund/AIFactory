@@ -493,7 +493,7 @@ jobs:
 
       - name: Install kubeconform
         run: |
-          curl -fsSL -o /tmp/kc.tgz \
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o /tmp/kc.tgz \
             https://github.com/yannh/kubeconform/releases/download/v0.6.7/kubeconform-linux-amd64.tar.gz
           tar -xzf /tmp/kc.tgz -C /tmp/
           sudo install /tmp/kubeconform /usr/local/bin/
@@ -671,7 +671,7 @@ jobs:
           ASSET="rmux-v${VERSION}-${ARCH_TARGET}.tar.gz"
           URL="https://github.com/Helvesec/rmux/releases/download/v${VERSION}/${ASSET}"
           EXPECTED_SHA="511d3caceea4fcbc1458877a192efffcde5ceb1455f040f1a79c63ab00804cf8"
-          curl -fsSL -o /tmp/rmux.tar.gz "${URL}"
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o /tmp/rmux.tar.gz "${URL}"
           echo "${EXPECTED_SHA}  /tmp/rmux.tar.gz" | sha256sum -c -
           tar -xzf /tmp/rmux.tar.gz -C /tmp/
           # The v0.3.x tarballs unpack into a versioned subdir; locate
