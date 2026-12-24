@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 2452
 tiers:
   1: "light: the same flags on four lines in two workflow files, checked by a grep and by the CI run itself"
