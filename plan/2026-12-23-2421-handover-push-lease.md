@@ -104,7 +104,10 @@ All tests are in `apps/web-server/tests/test_handoff_push_lease.py`.
      `handed` when a branch is returned. Replace the push and the check after it
      with `_push_with_lease`. Re-raise both exceptions before the broad `except`.
      Update the docstring. The helpers keep it inside the ruff limits.
-   - `build_ingest_payload`: always pass `adopted` and a `handed` list. When the
+   - `build_ingest_payload`: its two plain `ValueError`s for an adopted branch that is
+     not confirmed become `PushFailed` (not confirmed, or unreadable) and
+     `RemoteBranchMoved` (elsewhere or gone). Set `source_sha` from `handed` after the
+     local branch set it. Always pass `adopted` and a `handed` list. When the
      list is filled, set `payload["source_sha"]` from it.
    - `maybe_auto_handoff_tfactory`: catch both before the broad `except`; return
      `sent: false`, `reason` (`remote_branch_moved` or `push_failed`), `detail`;

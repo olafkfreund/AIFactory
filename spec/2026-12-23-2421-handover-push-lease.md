@@ -93,6 +93,11 @@ before. There is no setting that switches this push off.
   origin still holds the record, the record is sent and the rewrite is not pushed.
 - Ordinary job-built task with no local branch at all, and origin moved or gone:
   as before, the branch name is handed over and nothing is pushed or overwritten.
+  TFactory then tests the head of the branch, which is what the pull request
+  would merge. Refusing it would stop a second test after TFactory added its tests.
+- The test run after a merge starts a hand-over too. If the branch still exists and
+  GitHub (`gh pr update-branch`) or TFactory added a commit to it, that hand-over
+  is now refused and only logged. Before, the added commit was overwritten.
 - Ordinary task whose origin branch was deleted: the local branch is pushed again,
   even when it is older than the recorded build (today's behaviour).
 - An LFS refusal still returns `(url, None)` (#1721, tested), so the branch name
