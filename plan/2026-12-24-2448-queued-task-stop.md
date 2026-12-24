@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 2448
 tiers:
   1: "standard — a read-only queue flag on the task payload, with regression tests"
@@ -204,3 +204,13 @@ Trial copy of the worktree head with the fix applied.
   database.
 
 ## Review triage
+
+- agy-plan r1: 7 findings
+- agy-plan r1 F1 [blocker] high apps/web-server/server/routes/task_service.py:1244-1269, apps/frontend-web/src/components/TaskCard.tsx:53-62, apps/frontend-web/src/components/pipeline/PipelineBoard => fixed (4fab41d9)
+- agy-plan r1 F2 [blocker] high apps/web-server/server/routes/task_service.py:1091-1122: => fixed (4fab41d9)
+- agy-plan r1 F3 medium apps/frontend-web/src/stores/task-store.ts:655-680: => fixed (4fab41d9)
+- agy-plan r1 F4 medium apps/web-server/server/routes/task_service.py:1091-1122, apps/web-server/tests/test_overlay_durable_status.py:30-45: => fixed (4fab41d9)
+- agy-plan r1 F5 medium apps/frontend-web/src/stores/task-store.ts:718-739: => fixed (4fab41d9)
+- agy-plan r1 F6 low plan/2026-12-24-2448-queued-task-stop.md:72-85: => fixed (4fab41d9)
+- agy-plan r1 F7 low apps/frontend-web/src/components/KanbanBoard.tsx:55-71, apps/frontend-web/src/stores/task-store.ts:242-292: => fixed (4fab41d9)
+- agy-plan r2: 0 findings
