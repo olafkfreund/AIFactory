@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 2474
 spec: spec/2026-12-24-2474-tfactory-specs-no-coder.md
 tiers:
@@ -97,20 +97,23 @@ All pytest commands use `-o asyncio_mode=auto`. `$T` is
      `coder_allowed(spec_dir)` is the same check as a bool.
    - `agent_service.start_task_execution`: call `refuse_tfactory_spec` first.
    - `execution.start_task`: use `tfactory_route`; keep its hand-over block.
-     A missing backend client still only warns: admission then refuses.
+     A missing backend client on a TFactory spec answers 503 and starts
+     nothing: without a plan file Start runs the spec creation, which goes on
+     to the coder and does not pass admission.
    - `execution.recover_task`: set `auto_restart_error = e.detail`.
    - `agent_kubejob._start_build_unit`: refuse after the approval check. Set a
      `queued` card to `backlog`, then raise.
    - `plan_approval.approve_plan`: add `e.detail` to the response message.
    - `auto_fix_service._queued`: take the item back on `SpecRoutingError`.
    - `agent_credential._retry_task_with_fallback_model` and
-     `_retry_task_with_profile`: return `None` unless `coder_allowed`.
+     `_retry_task_with_profile`: return `None` unless `coder_allowed`. For a
+     spec creation `spec_id` is `None`; the spec then comes from the task id.
    - `process_monitor`, auto-start after spec creation: on `SpecRoutingError`
      set `backlog`.
    - `test_without_the_backend_client_the_coder_starts` becomes
-     `test_without_the_backend_client_admission_decides`. It still hides the
-     client module, but the start goes to the real admission: a coder spec
-     starts, a TFactory spec does not.
+     `test_without_the_backend_client_nothing_runs_on_a_tfactory_spec`. It
+     hides the client module, with and without a plan file: a coder spec
+     starts, a TFactory spec answers 503.
    - Check: `pytest $T/test_tfactory_never_coder.py
      $T/test_start_task_tfactory_route.py $T/test_agent_service_failover.py`.
 2. Deliver a handed-over answer once. Deps: 1.
@@ -121,7 +124,9 @@ All pytest commands use `-o asyncio_mode=auto`. `$T` is
    - `question_answers`: save `_launch_previous_handoff` with the claim and
      drop it with the claim. `_admit_delivery`: `routed_to == "tfactory"` with
      `transport["sent"] is True` finishes the delivery.
-     `_handed_over_since(spec_dir, claim)` runs first in `_admitted`. An
+     `_handed_over_since(spec_dir, claim)` runs first in `_admitted`, and
+     before a claim is dropped after a failed start: the start can fail after
+     the hand-over was sent. An
      unreadable record or unreadable labels mean "not handed over".
    - red: `pytest $T/test_questions_api.py -k "handed_to_tfactory or
      not_resent"` fails before this step (3 failed).
@@ -158,3 +163,16 @@ are ignored by the old code.
 ## Evidence
 
 ## Review triage
+
+- agy-plan r1: 7 findings
+- agy-plan r1 F1 [blocker] Auto-Fix records its labels where the check does not look => fixed (spec/2026-12-24-2474-tfactory-specs-no-coder.md)
+- agy-plan r1 F2 a test file is missing from files, and one test hides the client module => fixed (spec/2026-12-24-2474-tfactory-specs-no-coder.md)
+- agy-plan r1 F3 replay protection relies on file times => fixed (spec/2026-12-24-2474-tfactory-specs-no-coder.md)
+- agy-plan r1 F4 unreadable labels could stop the replay check before it looks for a running coder => rejected: the error was already caught there, and a test now holds it
+- agy-plan r1 F5 the model and profile retries start run.py without the check => fixed (spec/2026-12-24-2474-tfactory-specs-no-coder.md)
+- agy-plan r1 F6 a refused start after spec creation is recorded as completed => fixed (spec/2026-12-24-2474-tfactory-specs-no-coder.md)
+- agy-plan r1 F7 the O2 row names no test for a failed send => fixed (spec/2026-12-24-2474-tfactory-specs-no-coder.md)
+- agy-plan r2: 3 findings
+- agy-plan r2 F1 [blocker] without the client module a TFactory spec without a plan file still reaches the coder => fixed (apps/web-server/server/routes/execution.py)
+- agy-plan r2 F2 a start that fails after the hand-over drops the claim and sends again => fixed (apps/web-server/server/services/question_answers.py)
+- agy-plan r2 F3 the retry of a spec creation has no spec id => fixed (apps/web-server/server/services/agent_credential.py)
