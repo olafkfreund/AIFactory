@@ -142,3 +142,10 @@ None yet.
 ## Evidence
 
 ## Review triage
+
+- agy-plan r1: 5 findings
+- agy-plan r1 F1 [blocker] high apps/web-server/server/config.py:300-316,442 & apps/web-server/server/paths.py:10 (plan:38-40,48-49): The CLI plan passes `get_settings().PROJECTS_DATA_DIR` and uses => fixed (dd06c78eab)
+- agy-plan r1 F2 medium charts/aifactory/templates/cronjob-audit-anchor.yaml:15-92 & charts/aifactory/templates/deployment.yaml:24-31,483-496,870-871 (plan:49,77-78): The plan's runbook s => fixed (dd06c78eab)
+- agy-plan r1 F3 medium apps/web-server/server/crypto/rotation.py:158-161 (plan:42-43,56-63): `hide_parameters=True` is only planned on the CLI's engine. Direct callers of `rotate_root(sy => fixed (dd06c78eab)
+- agy-plan r1 F4 low apps/web-server/server/services/per_tenant_anchor_key.py:167-182 & docs/docs/concepts/audit-anchor.md:211-225 (spec:72-73, plan:50): The spec and plan state "The Vaul => fixed (dd06c78eab)
+- agy-plan r1 F5 low apps/web-server/server/paths.py:79-83 (plan:36-37,59-61): Concurrent-write protection differs between DB and JSON stores — DB updates use compare-and-swap on the old  => fixed (dd06c78eab)
