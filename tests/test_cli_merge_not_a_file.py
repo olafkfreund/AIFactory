@@ -47,22 +47,14 @@ def test_directory_in_place_of_a_file_reaches_the_smart_merge(
     if diverged:
         _commit(repo, "main moves", **{"app.txt": "main\n"})
     _stub_ai(monkeypatch)
-    before = snapshot(repo)
+    assert _merge(repo, "existing") is True
 
-    # With a conflict, the AI path will not write under what is still a file.
-    assert _merge(repo, "existing") is not diverged
-
-    out = capsys.readouterr().out
-    assert "Smart merge error" not in out
-    if diverged:
-        assert "merge refused" in out and "f/a.txt" in out
-        assert snapshot(repo) == before
-    else:
-        assert (repo / "f" / "a.txt").read_text() == "a\n"
+    assert "Smart merge error" not in capsys.readouterr().out
+    assert (repo / "f" / "a.txt").read_text() == "a\n"
 
 
-def _submodule(tmp_path: Path) -> tuple[Path, Path, Path]:
-    """A real submodule ``sub``, checked out in the task worktree and repinned."""
+def _submodule(tmp_path: Path, name: str = "sub") -> tuple[Path, Path, Path]:
+    """A real submodule ``name``, checked out in the task worktree and repinned."""
     origin = tmp_path / "origin"
     origin.mkdir()
     _git(origin, "init", "-q", "-b", "main")
@@ -71,17 +63,17 @@ def _submodule(tmp_path: Path) -> tuple[Path, Path, Path]:
     _commit(origin, "one", **{"lib.txt": "one\n"})
     repo = _repo(tmp_path)
     allow = ("-c", "protocol.file.allow=always")
-    _git(repo, *allow, "submodule", "add", "-q", str(origin), "sub")
+    _git(repo, *allow, "submodule", "add", "-q", str(origin), name)
     _git(repo, "commit", "-qm", "submodule")
 
     build = _task(repo, **{"new.txt": "new\n"})
     _git(build, *allow, "submodule", "update", "--init", "-q")
     for root, text in ((build, "task"), (repo, "base")):
-        sub = root / "sub"
+        sub = root / name
         _git(sub, "config", "user.email", "test@example.invalid")
         _git(sub, "config", "user.name", "Test User")
         _commit(sub, text, **{"lib.txt": f"{text}\n"})
-        _git(root, "add", "--", "sub")
+        _git(root, "add", "--", name)
         _git(root, "commit", "-qm", f"repin: {text}")
     return repo, build, origin
 

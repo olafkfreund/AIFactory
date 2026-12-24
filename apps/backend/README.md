@@ -65,6 +65,14 @@ when the new one could not be written. On a disk that ignores letter case, the
 whole merge is refused, and nothing is changed, when a new file or folder name
 of the task differs only in case from another path.
 
+When a merge has conflicts, a submodule that only the task moved is staged at
+the new commit, and its folder is not touched: run `git submodule update` before
+you commit. If your submodule does not have the new commit (the task made it and
+never pushed it), or is not set up, the merge is not reported as a success and
+prints how to fetch it from the task worktree. A submodule with local changes
+stops the merge and is named. A file that the task made a folder is merged when
+the base branch neither changed nor renamed it.
+
 ## Configuration
 
 Optional `.env` settings:
