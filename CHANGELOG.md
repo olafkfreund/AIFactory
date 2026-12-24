@@ -12,6 +12,7 @@
 
 ### Fixed
 
+- GitLab: a person's access is read from the exact user name and that user's own membership. Before, it came from the first hit of a search, which could be somebody else. Inactive, expired and unclear memberships count as no access (#2444).
 - An issue is no longer delegated while the content scan holds the task: the plan comment and the Copilot assignment wait for the approval, with both build backends, and merge, pull request and dispatch requests answer 409 `task is paused: injection_scan`. A board move or Recover does not lift it. An approval covers the `spec.md` and the warning that were there when it was given; a new warning needs a new approval. With the `kubejob` backend, removing the flagged content does not release the task: use Recover, then approve the plan. The same order releases a task that was flagged and built before this change (#2435).
 - A project link opens the same project in every browser when its slug is unique: old entries in the browser no longer override the server's slug. `/p/constructor` works too (#2439).
 - The image build stops when a copy of `foundry-local-sdk` is left after its removal. Before, the check printed the folder and the build went on (#2436).
