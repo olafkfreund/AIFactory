@@ -184,6 +184,10 @@ After the code review:
 - `queued_task_ids` is named `admitted_task_ids` and also reads the running rows
   of the store. A task that another replica just started now blocks the removal
   of its project too.
+- `apps/web-server/tests/test_project_tenant_check.py` gets a fake service: it
+  deletes a project and has no build queue. `tests/audit/test_task_action_audit.py`
+  gets one for its delete test. CI showed both.
+- `apps/web-server/openapi.yaml` is regenerated: the stop route's text changed.
 - Two tests more: that case, and a stop that waits for a drain in the middle of
   a start.
 
