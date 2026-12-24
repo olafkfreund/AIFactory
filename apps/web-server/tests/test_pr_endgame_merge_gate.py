@@ -1280,7 +1280,7 @@ def test_2171_reverify_only_when_aifactory_holds_the_head(
     assert pe._reverify_path(tmp_path, "001-x", project, _B) == expected
 
 
-def _endgame_2171(
+def _endgame_2171(  # noqa: PLR0913 - one knob per case
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     *,
