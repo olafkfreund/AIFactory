@@ -13,6 +13,8 @@ import sys
 from pathlib import Path
 from types import SimpleNamespace
 
+from unittest.mock import AsyncMock
+
 import pytest
 from fastapi import HTTPException
 
@@ -401,6 +403,7 @@ def route(monkeypatch, tmp_path):
         return {"success": False}  # no receipt or audit side effects
 
     monkeypatch.setattr(execution, "apply_correction", fake_apply)
+    monkeypatch.setattr(execution, "keeps_queued_place", AsyncMock(return_value=False))
     return calls
 
 
@@ -483,6 +486,7 @@ async def test_route_dispatch_failure_propagates_without_fallback(
         raise BuildBackendUnavailableError("requires DATABASE_URL")
 
     monkeypatch.setattr(execution, "dispatch_correction_fixer", refuse)
+    monkeypatch.setattr(execution, "keeps_queued_place", AsyncMock(return_value=False))
     with pytest.raises(BuildBackendUnavailableError, match="DATABASE_URL"):
         await execution.apply_task_correction(
             "p:s",

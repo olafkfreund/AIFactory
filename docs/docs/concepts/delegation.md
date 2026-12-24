@@ -82,6 +82,8 @@ flowchart LR
 
 A delegation that paused (for a question or a plan review) stays at `planning` in the Auto-Fix queue. Once the task is resumed and handed to the agent, the queue item moves to `delegated` and polling starts. A task that was never in the queue is not added to it.
 
+Running Auto-Fix again for a task that waits in the local build queue hands nothing over: the task keeps its place and the answer is `queued`. To give it to Copilot instead, use **dispatch to Copilot**, which takes it out of the queue.
+
 The 5-minute polling lag comes from piggybacking on the existing Auto-Fix poll. A webhook-driven receiver is on the roadmap.
 
 ## What AIFactory's enrichment comment contains
