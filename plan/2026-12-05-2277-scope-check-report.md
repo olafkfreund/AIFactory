@@ -198,9 +198,16 @@ Review output approves nothing.
 - The diff review of 2026-12-05 left three findings open (vendored folders, Deviations lists,
   provenance errors). Step 6 answers them.
 
+- Step 7: `docs/docs/environment-reference.md` lost its row in the same commit as step 6.
+
 ## Evidence
 
-See Tests.
+- 6 red: the three changed test files on the branch before step 6 → 40 failed, 141 passed
+- 6: `pytest tests/test_artifact_scope.py` → 58 passed
+- 6: `pytest apps/web-server/tests/test_scope_check.py apps/web-server/tests/test_merger.py` → 123 passed
+- 6: the web-server test files that name the endgame or the merger → 794 passed, 1 skipped, and 1 failure caused by a lint edit of a test helper, corrected in 29e297e3
+- 6: `scripts/cq_ratchet.py` with ruff and with mypy → 0 regressed
+- 7: CHANGELOG.md
 
 ## Review triage
 
