@@ -44,6 +44,7 @@ def _mr(
 ) -> dict[str, Any]:
     mr: dict[str, Any] = {
         "iid": 7,
+        "state": "opened",
         "sha": sha,
         "draft": draft,
         "source_branch": BRANCH,
@@ -429,10 +430,10 @@ async def test_completion_reads_an_adopted_gitlab_head_without_gh(
             logger=logging.getLogger(__name__),
         )
 
+    mr_head.assert_awaited_once_with("proj", REPO, 17)
     if head is None:
         endgame.assert_not_awaited()
         return
-    mr_head.assert_awaited_once_with("proj", REPO, 17)
     endgame.assert_awaited_once()
     assert endgame.await_args is not None
     assert endgame.await_args.kwargs["provider"] == "gitlab"
@@ -442,7 +443,7 @@ async def test_completion_reads_an_adopted_gitlab_head_without_gh(
 CHANGED = [{"target_branch": "release"}, {"source_branch": "other"}]
 
 
-CLOSED = [{"state": "closed"}, {"state": "merged"}]
+CLOSED = [{"state": "closed"}, {"state": "merged"}, {"state": None}]
 
 
 @pytest.mark.parametrize("change", [*CHANGED, *CLOSED, {"sha": OTHER}])

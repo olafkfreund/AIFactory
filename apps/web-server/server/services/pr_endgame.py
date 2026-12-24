@@ -2846,7 +2846,7 @@ class _GitLabMR:
 
     def _unchanged(self, mr: dict[str, Any], verified: str) -> bool:
         return (
-            mr.get("state", "opened"),
+            mr.get("state"),
             mr.get("sha"),
             mr.get("source_branch"),
             mr.get("target_branch"),
