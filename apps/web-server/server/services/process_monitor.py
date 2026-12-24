@@ -391,9 +391,9 @@ async def monitor_process(
                         service._task_subtask_states.pop(task_id, None)
 
                         # A delegated task is delegated, not built (#2399).
-                        from server.project_registry import load_projects
+                        from server.project_registry import load_projects  # noqa: PLC0415
 
-                        from .delegation_runner import (
+                        from .delegation_runner import (  # noqa: PLC0415
                             delegation_issue,
                             park_and_announce,
                             run_delegation,
@@ -428,7 +428,7 @@ async def monitor_process(
                         )
                         if issue is not None and stopped:
                             if return_code == 0:
-                                from .auto_fix_service import _provider_for
+                                from .auto_fix_service import _provider_for  # noqa: PLC0415
 
                                 try:
                                     await run_delegation(
@@ -439,7 +439,7 @@ async def monitor_process(
                                         provider=_provider_for(project_id),
                                     )
                                     return
-                                except Exception:  # noqa: BLE001 - Start retries
+                                except Exception:  # Start retries
                                     logger.exception(
                                         "[AgentService] Delegation failed for %s",
                                         sanitize_log(detected_spec_id),
@@ -880,7 +880,7 @@ async def monitor_process(
         written = not planned_only  # False: do not broadcast the status
         if planned_only and spec_id and project_path:
             # No terminal event follows, so report the planner's spend here.
-            from .completion import emit_usage_snapshot
+            from .completion import emit_usage_snapshot  # noqa: PLC0415
 
             emit_usage_snapshot(
                 spec_dir_for(project_path, spec_id),

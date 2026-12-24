@@ -119,7 +119,7 @@ def _park(spec_dir: Path) -> None:
 
 async def park_and_announce(task_id: str, spec_dir: Path) -> None:
     """Park, and tell the live page, which may still show the task as active."""
-    from ..websockets.events import emit_task_status  # noqa: PLC0415
+    from server.websockets.events import emit_task_status  # noqa: PLC0415
 
     _park(spec_dir)
     # No status on disk reads as backlog too: spec creation rewrites the plan.

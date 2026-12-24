@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 from pathlib import Path
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -27,11 +28,11 @@ from test_unreadable_control import SPEC, URL, _client, _delegated, _quiet
 PLANNED = {"phases": [{"subtasks": [{"id": "1", "status": "pending"}]}]}
 
 
-def _post(
+def _post(  # noqa: PLR0913
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     route: str,
-    body: dict,
+    body: dict[str, Any],
     *,
     provider_error: Exception | None = None,
     start_error: Exception | None = None,
@@ -39,7 +40,7 @@ def _post(
     running: bool = False,
     **provider_kw,
 ):
-    runs: list[dict] = []
+    runs: list[dict[str, Any]] = []
 
     async def start(**kw):
         runs.append(kw)
@@ -81,7 +82,7 @@ def _post(
 def _approve(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
-    body: dict | None = None,
+    body: dict[str, Any] | None = None,
     **kw,
 ):
     body = body or {"auto_restart": True}
@@ -89,7 +90,8 @@ def _approve(
 
 
 def _status(spec_dir: Path) -> str | None:
-    return task_control.read_control(spec_dir).get("status")
+    status: str | None = task_control.read_control(spec_dir).get("status")
+    return status
 
 
 def test_approve_delegates(tmp_path, monkeypatch):
@@ -326,12 +328,12 @@ def test_approve_still_builds_an_ordinary_task(tmp_path, monkeypatch):
 
 
 class _Exited:
-    pid = None
+    pid: int | None = None
 
     def __init__(self, code: int = 0) -> None:
         self.code = code
 
-    async def wait(self, timeout: float | None = None) -> int:
+    async def wait(self, **_kw: Any) -> int:
         return self.code
 
 
@@ -379,7 +381,7 @@ CHAINED = ["python", "spec_runner.py"]
         (True, STOPPED, 1, "parked", "Spec creation failed"),
     ],
 )
-async def test_after_spec_creation_exactly_one_happens(
+async def test_after_spec_creation_exactly_one_happens(  # noqa: PLR0913
     tmp_path, monkeypatch, flag, cmd, code, outcome, note
 ):
     spec_dir = _delegated(tmp_path)
@@ -434,7 +436,7 @@ async def test_a_missing_provider_after_spec_creation_parks(tmp_path, monkeypatc
     emit.assert_awaited_with(f"p:{SPEC}", "backlog")
 
 
-class _Aborted(Exception):
+class _AbortedError(Exception):
     """Raised in place of the spawn, once the command is known."""
 
 
@@ -460,7 +462,7 @@ async def test_a_delegated_spec_run_is_told_to_stop(tmp_path, monkeypatch, deleg
         (spec_dir / "task_metadata.json").write_text("{}")
         (spec_dir / "requirements.json").unlink()
     service = AgentService()
-    spawn_exec = AsyncMock(side_effect=_Aborted)
+    spawn_exec = AsyncMock(side_effect=_AbortedError)
     monkeypatch.setattr(
         project_settings_store, "get_settings", AsyncMock(return_value={})
     )
@@ -473,10 +475,10 @@ async def test_a_delegated_spec_run_is_told_to_stop(tmp_path, monkeypatch, deleg
         "server.project_registry.load_projects", lambda: {"p": {"path": "x"}}
     )
 
-    with pytest.raises(_Aborted):
+    with pytest.raises(_AbortedError):
         await service.start_spec_creation(f"p:{SPEC}", tmp_path / "repo", "t", "d")
 
-    assert ("--no-build" in spawn_exec.await_args.args) is delegated
+    assert ("--no-build" in spawn_exec.await_args_list[-1].args) is delegated
 
 
 @pytest.mark.asyncio

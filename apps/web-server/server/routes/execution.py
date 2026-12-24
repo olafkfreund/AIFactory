@@ -889,13 +889,13 @@ async def start_task(
     # Copilot delegation AND the project's git provider is GitHub AND we
     # know which issue this task came from, hand off to the shared
     # delegation runner instead of running the local coder/QA pipeline.
-    from ..services.delegation_runner import delegation_issue
+    from server.services.delegation_runner import delegation_issue  # noqa: PLC0415
 
     issue_number = delegation_issue(project_id, projects[project_id], spec_dir)
 
     if issue_number is not None:
-        from ..services.auto_fix_service import _provider_for
-        from ..services.delegation_runner import run_delegation
+        from server.services.auto_fix_service import _provider_for  # noqa: PLC0415
+        from server.services.delegation_runner import run_delegation  # noqa: PLC0415
 
         try:
             provider = _provider_for(project_id)
@@ -1220,7 +1220,7 @@ async def recover_task(
     # Reset status from request body or default to backlog
     reset_status = request.targetStatus or "backlog"
     # A delegated task is never built here (#2399); Start delegates it again.
-    from ..services.delegation_runner import delegation_issue
+    from server.services.delegation_runner import delegation_issue  # noqa: PLC0415
 
     auto_restart = (
         request.autoRestart

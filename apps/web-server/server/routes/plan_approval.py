@@ -127,8 +127,8 @@ async def approve_plan(
     issue_number = None
     provider = None
     if request.auto_restart:
-        from ..services.auto_fix_service import _provider_for  # noqa: PLC0415
-        from ..services.delegation_runner import delegation_issue  # noqa: PLC0415
+        from server.services.auto_fix_service import _provider_for  # noqa: PLC0415
+        from server.services.delegation_runner import delegation_issue  # noqa: PLC0415
 
         issue_number = delegation_issue(project_id, projects[project_id], spec_dir)
         if issue_number is not None:
@@ -256,8 +256,8 @@ async def approve_plan(
     # Nothing was started and nothing will be delegated: do not leave the task
     # reading as running (#2399).
     if issue_number is None and not auto_restarted:
-        from ..services.agent_service import get_agent_service  # noqa: PLC0415
-        from ..services.delegation_runner import park_and_announce  # noqa: PLC0415
+        from server.services.agent_service import get_agent_service  # noqa: PLC0415
+        from server.services.delegation_runner import park_and_announce  # noqa: PLC0415
 
         if not await get_agent_service().is_running_anywhere(task_id):
             await park_and_announce(task_id, spec_dir)
@@ -267,7 +267,7 @@ async def approve_plan(
     # Outside the swallow above: a failed delegation is an error, as on /start.
     # The approval stays recorded, so Start retries it.
     if issue_number is not None:
-        from ..services.delegation_runner import run_delegation
+        from server.services.delegation_runner import run_delegation  # noqa: PLC0415
 
         try:
             outcome = await run_delegation(
