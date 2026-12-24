@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 2464
 tiers:
   1: "light — two conditions in one file, with tests in an existing test file"
