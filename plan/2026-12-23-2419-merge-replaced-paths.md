@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 2419
 tiers:
   1: "standard - local change in merge.py with a real submodule, rollback tests and one mutation per guard"
@@ -260,3 +260,10 @@ Trial on a copy of dev with #2414, 2026-12-24:
   statements 295 to 301).
 
 ## Review triage
+
+- agy-plan r1: 5 findings
+- agy-plan r1 F1 [blocker] A file the base renamed and made again counted as replaced => fixed (8bc622640a)
+- agy-plan r1 F2 Uninitialised submodules, git pins and a contradiction in the plan => fixed (8bc622640a)
+- agy-plan r1 F3 The skip and rollback paths of the replacement are not explicit => fixed (8bc622640a)
+- agy-plan r1 F4 dependencies is empty although #2414 goes first => rejected: the field names package dependencies; the order is in the text
+- agy-plan r1 F5 Not every outcome's test fails without the change => fixed (8bc622640a)
