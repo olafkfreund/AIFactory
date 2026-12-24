@@ -493,8 +493,7 @@ def _push_with_lease(
             raise RemoteBranchMoved(branch, adopted=True)
     elif before and not _task_had_commit(repo, branch, before, sha):
         raise RemoteBranchMoved(branch)
-    code = 1
-    with contextlib.suppress(subprocess.TimeoutExpired):
+    try:
         code = subprocess.run(  # noqa: S603
             [  # noqa: S607
                 "git",
@@ -511,6 +510,8 @@ def _push_with_lease(
             text=True,
             timeout=120,
         ).returncode
+    except subprocess.TimeoutExpired:
+        code = 1
     # Verify origin actually carries the built commit: a swallowed push failure
     # sending TFactory to a stale tree was the whole #1007 bug.
     after = _remote_tip(repo, push_url, branch, env=git_env)
