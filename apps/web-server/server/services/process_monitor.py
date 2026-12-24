@@ -33,6 +33,7 @@ from .agent_service import (
     TaskProgress,
     is_failed_build,
 )
+from .task_log_writer import TaskLogWriter
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from .agent_service import AgentService
@@ -294,7 +295,7 @@ async def monitor_process(
                     )
                     spawn(
                         service._monitor_process(
-                            task_id, new_proc, project_path, spec_id, cmd=None, env=None
+                            task_id, new_proc, project_path, spec_id, cmd=cmd, env=None
                         )
                     )
                     logger.info(
@@ -389,6 +390,62 @@ async def monitor_process(
                         service._task_rate_limits.pop(task_id, None)
                         service._task_subtask_states.pop(task_id, None)
 
+                        # A delegated task is delegated, not built (#2399).
+                        from server.project_registry import load_projects
+
+                        from .delegation_runner import (
+                            delegation_issue,
+                            park_and_announce,
+                            run_delegation,
+                        )
+
+                        project_id = task_id.split(":", 1)[0]
+                        issue = delegation_issue(
+                            project_id,
+                            load_projects().get(project_id, {}),
+                            detected_spec_dir,
+                        )
+                        # What this process did was fixed when it started. A
+                        # job (no cmd) and --no-build stop after the spec;
+                        # anything else has built it already, so never both.
+                        stopped = cmd is None or "--no-build" in cmd
+                        if issue is None:
+                            note = "Not delegated: the task is built here."
+                        elif not stopped:
+                            note = (
+                                "Delegation was turned on after spec creation "
+                                "started: the task is built here, not delegated."
+                            )
+                        elif return_code != 0:
+                            note = (
+                                "Spec creation failed: not delegated and not "
+                                "built. Press Start to retry."
+                            )
+                        else:
+                            note = f"Delegating issue #{issue}: nothing is built here."
+                        TaskLogWriter(detected_spec_dir, project_id).add_entry(
+                            detected_spec_id, TaskPhase.PLANNING, "info", note
+                        )
+                        if issue is not None and stopped:
+                            if return_code == 0:
+                                from .auto_fix_service import _provider_for
+
+                                try:
+                                    await run_delegation(
+                                        project_id=project_id,
+                                        project_path=project_path,
+                                        spec_id=detected_spec_id,
+                                        issue_number=issue,
+                                        provider=_provider_for(project_id),
+                                    )
+                                    return
+                                except Exception:  # noqa: BLE001 - Start retries
+                                    logger.exception(
+                                        "[AgentService] Delegation failed for %s",
+                                        sanitize_log(detected_spec_id),
+                                    )
+                            await park_and_announce(task_id, detected_spec_dir)
+                            return
                         # Auto-start task execution
                         try:
                             _par, _wrk = service._read_parallel_opts(
@@ -625,7 +682,7 @@ async def monitor_process(
                             new_proc,
                             project_path,
                             spec_id,
-                            cmd=None,  # Prevent second retry
+                            cmd=cmd,  # Tells what was run
                             env=None,  # Prevent second retry
                         )
                     )
@@ -700,7 +757,18 @@ async def monitor_process(
 
         # Auto-continuation: if process exited successfully but subtasks remain,
         # restart execution instead of marking as completed (max 10 continuation rounds)
-        if return_code == 0 and spec_id and project_path and cmd and env:
+        # A planner-only run (delegation) is not a build: restarting it would
+        # build here what goes to Copilot, and "completed" would hand off nothing.
+        planned_only = return_code == 0 and "--stop-after-planning" in (cmd or ())
+
+        if (
+            return_code == 0
+            and spec_id
+            and project_path
+            and cmd
+            and env
+            and not planned_only
+        ):
             plan_file = spec_dir_for(project_path, spec_id) / "implementation_plan.json"
             if plan_file.exists():
                 try:
@@ -809,8 +877,19 @@ async def monitor_process(
         # emission. Letting _update_plan_status also emit produced the
         # 5-event flurry + phase:N/A blip — kept the file write here,
         # moved the WebSocket events to the explicit _emit_progress.
-        written = True  # False: the status was refused, so do not broadcast it
-        if spec_id and project_path:
+        written = not planned_only  # False: do not broadcast the status
+        if planned_only and spec_id and project_path:
+            # No terminal event follows, so report the planner's spend here.
+            from .completion import emit_usage_snapshot
+
+            emit_usage_snapshot(
+                spec_dir_for(project_path, spec_id),
+                task_id=task_id,
+                project_id=task_id.split(":", 1)[0],
+                spec_id=spec_id,
+                status="backlog",
+            )
+        if written and spec_id and project_path:
             status = "completed" if build_succeeded else "failed"
             logger.info(
                 "[AgentService._monitor_process] About to call _update_plan_status: spec_id=%s, status=%s, task_id=%s, project_path=%s",
@@ -890,7 +969,8 @@ async def monitor_process(
                     ),
                     previous_phase=actual_phase,  # Enable status event emission
                 )
-            if _notif_user_id:
+            # A planner-only exit 0 is not a build, so not a failed one.
+            if _notif_user_id and not planned_only:
                 try:
                     from .notification_service import notification_service
 

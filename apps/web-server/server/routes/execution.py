@@ -889,29 +889,12 @@ async def start_task(
     # Copilot delegation AND the project's git provider is GitHub AND we
     # know which issue this task came from, hand off to the shared
     # delegation runner instead of running the local coder/QA pipeline.
-    settings = projects[project_id].get("settings") or {}
-    provider_type = (settings.get("gitProvider") or "github").lower()
-    from server.services.auto_fix_service import (
-        _provider_for,
-        _read_task_metadata,
-        delegation_closed,
-    )
+    from ..services.delegation_runner import delegation_issue
 
-    # Auto-Fix writes these two flags only to requirements.json (#2400).
-    flags = _read_task_metadata(spec_dir)
-    # A refused or answered delegation is never handed over again: run locally.
-    wants_delegation = bool(flags.get("enableDelegation")) and not delegation_closed(
-        project_id, spec_id
-    )
-    issue_number = flags.get("githubIssueNumber")
-    if isinstance(issue_number, str) and issue_number.isdigit():
-        issue_number = int(issue_number)
+    issue_number = delegation_issue(project_id, projects[project_id], spec_dir)
 
-    if (
-        wants_delegation
-        and provider_type in ("github", "gitlab")
-        and isinstance(issue_number, int)
-    ):
+    if issue_number is not None:
+        from ..services.auto_fix_service import _provider_for
         from ..services.delegation_runner import run_delegation
 
         try:
@@ -920,7 +903,7 @@ async def start_task(
                 project_id=project_id,
                 project_path=project_path,
                 spec_id=spec_id,
-                issue_number=int(issue_number),
+                issue_number=issue_number,
                 provider=provider,
             )
         except (BuildBackendUnavailableError, HTTPException):
@@ -942,13 +925,6 @@ async def start_task(
             "commentSkippedAsDuplicate": result["commentSkippedAsDuplicate"],
             "copilotAssigned": result["copilotAssigned"],
         }
-
-    if wants_delegation and not isinstance(issue_number, int):
-        logger.warning(
-            "[StartTask] Task %s has enableDelegation=true but no githubIssueNumber "
-            "in metadata — falling through to local execution",
-            sanitize_log(task_id),
-        )
 
     try:
         proc = await agent_service.start_task_execution(
@@ -1243,7 +1219,13 @@ async def recover_task(
 
     # Reset status from request body or default to backlog
     reset_status = request.targetStatus or "backlog"
-    auto_restart = request.autoRestart
+    # A delegated task is never built here (#2399); Start delegates it again.
+    from ..services.delegation_runner import delegation_issue
+
+    auto_restart = (
+        request.autoRestart
+        and delegation_issue(project_id, projects[project_id], spec_dir) is None
+    )
     auto_restarted = False
     auto_restart_error = None
 

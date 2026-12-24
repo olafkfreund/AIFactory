@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 import logging
 from datetime import UTC, datetime
 from pathlib import Path
@@ -68,7 +69,91 @@ def _require_not_paused(
         raise error(409, "task is paused: needs_input")
 
 
+def delegation_issue(
+    project_id: str, project: dict[str, Any], spec_dir: Path
+) -> int | None:
+    """The issue number when this task is delegated, else None: build locally.
+
+    The one rule for Start, Approve, Recover and spec creation. A declined or
+    answered delegation is not handed over again (#2400).
+    """
+    from .auto_fix_service import (  # noqa: PLC0415 - import cycle
+        _read_task_metadata,
+        delegation_closed,
+    )
+
+    flags = _read_task_metadata(spec_dir)
+    settings = project.get("settings") or {}
+    provider_type = (settings.get("gitProvider") or "github").lower()
+    if not flags.get("enableDelegation") or provider_type not in ("github", "gitlab"):
+        return None
+    if delegation_closed(project_id, spec_dir.name):
+        return None
+    issue = flags.get("githubIssueNumber")
+    if isinstance(issue, str) and issue.isdigit():
+        return int(issue)
+    if isinstance(issue, int):
+        return issue
+    logger.warning(
+        "[delegation_runner] %s has enableDelegation=true but no "
+        "githubIssueNumber; building locally",
+        sanitize_log(spec_dir.name),
+    )
+    return None
+
+
+def _has_subtasks(spec_dir: Path) -> bool:
+    try:
+        plan = json.loads((spec_dir / "implementation_plan.json").read_text())
+        return any(phase.get("subtasks") for phase in plan.get("phases", []))
+    except (OSError, ValueError, AttributeError, TypeError):
+        return False
+
+
+def _park(spec_dir: Path) -> None:
+    """Nothing runs here any more (#2399): an active status reads as stuck."""
+    control = task_control.read_control(spec_dir)
+    if control.get("status") == "in_progress" and not control.get("reviewReason"):
+        task_control.write_control(spec_dir, status="backlog")
+
+
+async def park_and_announce(task_id: str, spec_dir: Path) -> None:
+    """Park, and tell the live page, which may still show the task as active."""
+    from ..websockets.events import emit_task_status  # noqa: PLC0415
+
+    _park(spec_dir)
+    # No status on disk reads as backlog too: spec creation rewrites the plan.
+    if task_control.read_control(spec_dir).get("status") in (None, "backlog"):
+        await emit_task_status(task_id, "backlog")
+
+
 async def run_delegation(
+    *,
+    project_id: str,
+    project_path: Path,
+    spec_id: str,
+    issue_number: int,
+    provider: Any,  # GitProvider — typed loosely to avoid the import dance
+) -> dict[str, Any]:
+    """Delegate, then leave the task in a status that claims no local process."""
+    try:
+        return await _delegate(
+            project_id=project_id,
+            project_path=project_path,
+            spec_id=spec_id,
+            issue_number=issue_number,
+            provider=provider,
+        )
+    except Exception:
+        await park_and_announce(
+            f"{project_id}:{spec_id}", spec_dir_for(project_path, spec_id)
+        )
+        raise
+    finally:
+        _park(spec_dir_for(project_path, spec_id))
+
+
+async def _delegate(
     *,
     project_id: str,
     project_path: Path,
@@ -96,42 +181,45 @@ async def run_delegation(
     # ------------------------------------------------------------------
     _require_not_paused(spec_dir)  # before announcing planning
     await emit_task_status(task_id, "planning")
-    agent_service = get_agent_service()
-    try:
-        proc = await agent_service.start_task_execution(
-            task_id=task_id,
-            project_path=project_path,
-            spec_id=spec_id,
-            auto_continue=True,
-            force=True,
-            stop_after_planning=True,
-        )
-    except ValueError as e:
-        # "Already running" → another caller is already planning. Wait for
-        # the running process to finish before reading the plan file.
-        if "already running" in str(e):
-            proc = agent_service.running_tasks.get(task_id)
-        else:
-            raise
-
-    if proc is not None:
+    # An existing plan needs no planner: no run, on either build backend (#2399).
+    if not _has_subtasks(spec_dir):
+        agent_service = get_agent_service()
         try:
-            await asyncio.wait_for(proc.wait(), timeout=PLANNER_TIMEOUT_SECONDS)
-        except TimeoutError:
-            logger.warning(
-                "[delegation_runner] planner timed out after %ss task=%s — "
-                "posting comment with whatever was written so far",
-                sanitize_log(PLANNER_TIMEOUT_SECONDS),
-                sanitize_log(task_id),
+            proc = await agent_service.start_task_execution(
+                task_id=task_id,
+                project_path=project_path,
+                spec_id=spec_id,
+                auto_continue=True,
+                force=True,
+                stop_after_planning=True,
             )
-            # ponytail: process may have exited on its own between the timeout
-            # and the kill attempt.
-            with contextlib.suppress(ProcessLookupError):
-                proc.kill()
+        except ValueError as e:
+            # "Already running" → another caller is already planning. Wait for
+            # the running process to finish before reading the plan file.
+            if "already running" in str(e):
+                proc = agent_service.running_tasks.get(task_id)
+            else:
+                raise
 
-    # ------------------------------------------------------------------
-    # 2. Render the enrichment comment.
-    # ------------------------------------------------------------------
+        if proc is not None:
+            try:
+                await asyncio.wait_for(proc.wait(), timeout=PLANNER_TIMEOUT_SECONDS)
+            except TimeoutError:
+                logger.warning(
+                    "[delegation_runner] planner timed out after %ss task=%s — "
+                    "posting comment with whatever was written so far",
+                    sanitize_log(PLANNER_TIMEOUT_SECONDS),
+                    sanitize_log(task_id),
+                )
+                # ponytail: process may have exited on its own between the timeout
+                # and the kill attempt.
+                with contextlib.suppress(ProcessLookupError):
+                    proc.kill()
+
+        # ------------------------------------------------------------------
+        # 2. Render the enrichment comment.
+        # ------------------------------------------------------------------
+
     plan_md = render_plan_as_comment(
         spec_dir / "implementation_plan.json",
         spec_dir / "spec.md",
