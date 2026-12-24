@@ -38,6 +38,9 @@ People who review tasks on the AIFactory board. The web server and the frontend.
 
 - The hold from #2435 must not get weaker. A board move, **Recover** or an API
   call that works today with 409 keeps answering 409.
+- Nothing in this change lifts a scan hold. Only an approval of the shown
+  warning does, or a later clean scan, as today. Decided by the manager on the
+  owner's pre-approval of 2026-12-23.
 - Scan text is untrusted. It is never rendered as HTML or Markdown.
 - No new dependency, setting, table or service.
 - The Stop button (#2448) and the merge panel (#2449) are not touched.

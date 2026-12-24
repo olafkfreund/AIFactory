@@ -9,6 +9,9 @@ intent: intent/2026-12-24-2447-scan-hold-board-approve.md
 Decided by the manager on the owner's pre-approval of 2026-12-23. This covers
 every point below.
 
+The first rule: nothing in this change lifts a scan hold. Only an approval of
+the shown warning does, or a later clean scan, as today.
+
 ## Design
 
 Read side:
@@ -16,9 +19,12 @@ Read side:
 - `question_guards.scan_warning(spec_dir, control)` returns `None` when
   `scan_held` is false. Else `{"findings": [{"pattern", "file"}], "digest"}`.
   The verdict file is read once, so the list and the digest are of the same
-  bytes. The digest is the one `task_control.approval_digest` computes. An
-  unreadable verdict gives no findings and `digest: null`. A malformed
-  `matched` gives no findings.
+  bytes. The digest is the one `task_control.approval_digest` computes.
+- An unreadable or wrongly shaped verdict gives `findings: []` and
+  `digest: null`, so Approve stays off. Wrongly shaped: not JSON, no `matched`,
+  `matched` empty or not a list of objects, or a `pattern` or `file` that is
+  not a string. The scanner writes none of these; a crashed scan writes a
+  `scanner_error` finding.
 - `GET /api/tasks/{task_id}` adds `scanHold` with that value. It is `null`
   also when the control state is unreadable. The task list does not change.
 
@@ -34,11 +40,19 @@ Approve side:
 
 Subprocess mode:
 
-- A build the gate stops exits 0 and may leave no `review_state.json`.
-  `process_monitor` recorded that as `completed`, which `approve-plan` refuses
-  and the board has no button for. It now parks a task with `scan_held` as
-  `human_review`/`plan_review`, also over an older approval. This also stops the
-  completion hand-over and the auto-continuation for a held task.
+- A build the gate stops exits 0 and may leave no `review_state.json` and no
+  plan with phases. `process_monitor` recorded that as `completed`, which
+  `approve-plan` refuses and the board has no button for.
+- The monitor now handles a task with `scan_held` in the same branch as
+  `needs_input`. It writes `task_control.json` itself, `human_review` /
+  `injection_scan`, with or without a plan file. It announces no completed
+  phase, starts no continuation, and the durable row ends as `review`.
+- The reason is `injection_scan`, not `plan_review`. A `plan_review` write drops
+  the approval record (`planApprovedScan`). An older valid `review_state.json`
+  would then cover a warning nobody saw. This is what `kubejob` writes too.
+- So approve-plan without `scan_digest` answers 409 for such a task. Over the
+  MCP tool, which cannot send it, use **Recover** first.
+- A task a person stopped is not parked.
 
 Frontend:
 
@@ -60,6 +74,10 @@ than a pause that a status event just announced.
 
 ## Alternatives rejected
 
+- Park as `plan_review`: the write drops the approval record and can lift the
+  hold.
+- Park through `_update_plan_status`: it writes no control state when the plan
+  file is missing or has no phases.
 - UI calls **Recover**, then approve-plan: two state changes for one press,
   **Recover** resets the status, and nothing binds the approval to the shown
   warning.
@@ -87,6 +105,10 @@ than a pause that a status event just announced.
 - A task parked as `completed` or `errors` before this change still needs the
   recover API or MCP tool.
 
+- Not changed here: any other `plan_review` write still drops the approval
+  record, so an older valid `review_state.json` can cover a new warning there.
+  Found while checking the review; it needs its own issue.
+
 ## Verification
 
 - O1: `test_scan_hold_board.py` and `PlanReviewSection.scan.test.tsx`
@@ -95,4 +117,7 @@ than a pause that a status event just announced.
 - O3: both files: a changed or absent digest answers 409, no approval is
   recorded, the button is off while unread; a warning written or changed
   since the read is shown, not approved.
-- Subprocess exit: `test_scan_hold_board.py` drives the monitor, then approves.
+- Subprocess exit: `test_scan_hold_board.py` drives the monitor with a full,
+  a missing and an empty plan, then approves.
+- Older approval: after parking, the task is still held, `scanHold` is there,
+  delegation and merge refuse, and only the new digest approves.
