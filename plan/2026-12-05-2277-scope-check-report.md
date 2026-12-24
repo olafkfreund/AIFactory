@@ -2,7 +2,7 @@
 status: draft
 issue: 2277
 spec: spec/2026-12-05-2277-scope-check-report.md
-coders:        # steps 1-5, run on 2026-12-05; steps 6-8 are the manager's own session
+coders:        # steps 1-5, run on 2026-12-05; steps 6-7 are the manager's own session
   1: claude    # independent: no Deps, passes its own check alone
   2: claude    # independent once step 1 is done; own test file
   3: claude    # needs step 2 only; own tests
@@ -14,12 +14,13 @@ tiers:
   3: "standard — wiring in the pre-PR path; default behaviour unchanged and tested; block path is opt-in"
   4: "light — one call site, under 20 changed lines, covered by existing and new tests"
   5: "light — one documentation row"
-  6: "standard — local fixes in the port and the wrapper, with tests"
-  7: "standard — removes the block path at both call sites, with tests"
-  8: "light — changelog and documents"
+  6: "standard — local fixes in the port and the wrapper, removes the block path, with tests"
+  7: "light — changelog and documents"
 reviewers:
   - codex          # plan review before approval (managed policy: plan has standard steps)
   - codex (diff)   # diff review after the last step; a provider other than the implementer
+  - agy (plan)     # the revision of 2026-12-24; Codex is paused
+  - agy (diff)     # the finished branch; Codex is paused
 files:
   - apps/backend/artifact_scope.py                         # new: the port
   - tests/test_artifact_scope.py                           # new: ported and new tests
@@ -49,6 +50,7 @@ Paths are relative to the repo root. Factory's source is `scripts/artifact_scope
 ## Approved decisions
 
 Decisions 1 to 4 were approved on 2026-12-05. Decisions 5 to 10: Decided by the manager on the owner's pre-approval of 2026-12-23.
+So are decisions 11 to 14, made after the third outside review.
 
 1. Once per PR, just before it is created, over `origin/<base>...<head>`. `<head>` is the commit
    `create_pr` pushes (`expected_head`). Without a 40-hex SHA nothing is diffed. Not per subtask,
@@ -60,8 +62,7 @@ Decisions 1 to 4 were approved on 2026-12-05. Decisions 5 to 10: Decided by the 
 4. The plan is read with `git show` at `provenance.approved_head_sha` when it is 40-hex, else at
    the measured head.
 5. Report only. There is no policy setting and no `block`. The check never fails a build, never
-   withholds a PR and never raises into the endgame. With the default runner each git call gets
-   10 s. Blocking is a later decision after measured numbers.
+   withholds a PR and never raises into the endgame. Blocking is a later decision after measured numbers.
 6. Vendored folders (`.hub-sha`) are read from the measured commit with `git ls-tree`, never from
    the working tree.
 7. Deviation lists: the port does what Factory does today. Factory drops them when the plan has no
@@ -70,9 +71,19 @@ Decisions 1 to 4 were approved on 2026-12-05. Decisions 5 to 10: Decided by the 
 8. Every reading or parsing error (provenance, `implementation_plan.json`, the plan text, git) is
    recorded as `could not be measured: <cause>`, and the PR body says so. The cause is a fixed
    phrase or a type name.
-9. A paused task is not measured and nothing is written.
+9. A paused task is not measured and nothing is written. A control file that cannot be read
+   counts as paused, as for `create_pr`.
 10. Not in this change: frontend, PFactory contract, per-subtask checks, blocking, handing back to
     the planner, allow-lists for build bookkeeping files.
+11. One check has 30 s in all: a monotonic deadline for every git call. A default-runner call
+    gets 10 s or what is left, the smaller one. A used-up budget is
+    `could not be measured: TimeoutExpired`. The workflow diffs stay one call per file: one call
+    for all would need parsing of quoted paths and rename headers.
+12. An unexpected error anywhere, recording and logging included, is
+    `could not be measured: <TypeName>`. `None` is only for a paused task.
+13. The PR body has the unmeasured line only for `could not be measured: ...`. It has nothing
+    for `None` and for `scope not declared`.
+14. A named plan with no known commit SHA is `could not be measured`, never `scope not declared`.
 
 ## Where the port differs from Factory
 
@@ -98,26 +109,30 @@ in a plan without a top-level `files:`.
 
 ## Steps
 
-Steps 1 to 5 were done on 2026-12-05 and are on the branch. Steps 6 to 8 are this revision.
+Steps 1 to 5 were done on 2026-12-05 and are on the branch. Steps 6 and 7 are this revision.
 
 1. `apps/backend/artifact_scope.py` and `tests/test_artifact_scope.py`: the port. Deps: none.
 2. `apps/web-server/server/services/scope_check.py` and its tests: `check`, `scope_note`. Deps: 1.
 3. `pr_endgame.py`: `_artifact_paths`, `run_scope_check`, the call in `run_pr_endgame`. Deps: 2.
 4. `merger.py`: measure after the dry-run return, add the note. Deps: 3.
 5. `docs/docs/environment-reference.md`: a setting row. Removed again by step 7. Deps: none.
-6. Review fixes. Deps: 5.
+6. Review fixes and removal of the block path, in one commit. Deps: 5. One commit, because
+   `run_scope_check` returns `None` for a paused task and the old `scope["blocked"]` lines would
+   raise on it.
    - `artifact_scope.py`: the `pinned` argument; no scope for a Deviations list without `files:`.
    - `scope_check.py`: `_pinned_dirs`; `reason`; `read_provenance` is called inside the boundary;
-     only a missing `implementation_plan.json` is ignored; an unreadable plan text raises.
-   - `pr_endgame.py`: `run_scope_check` reads provenance in the callback, catches everything,
-     returns `None` for a paused task, and limits git calls to 10 s.
-   - red: `pytest tests/test_artifact_scope.py apps/web-server/tests/test_scope_check.py`
-     on the old code.
-7. Remove the block path: `scope_policy` and its environment variable, `blocked` and `policy` in
-   the record, the `out_of_scope` return in the endgame, the skip in the merger, the docs row.
-   Deps: 6.
-   - red: `pytest apps/web-server/tests/test_scope_check.py` (the record has no `blocked`).
-8. `CHANGELOG.md` under `## [Unreleased]`, `### Added`; intent, spec and plan. Deps: 7.
+     only a missing `implementation_plan.json` is ignored; an unreadable plan text raises, also
+     when there is no commit to read it at; recording and logging are inside an error boundary;
+     `unmeasured(head, exc)` builds the result for an unexpected error.
+   - `pr_endgame.py`: `run_scope_check` reads provenance in the callback, returns `None` only for
+     a paused task, returns `unmeasured` for any other error, and wraps the runner in
+     `_within_scope_budget` (30 s in all, 10 s per default-runner call).
+   - Remove the block path: `scope_policy` and its environment variable, `blocked` and `policy`
+     in the record, the `out_of_scope` return in the endgame, the skip in the merger, the docs
+     row.
+   - red: `pytest tests/test_artifact_scope.py apps/web-server/tests/test_scope_check.py
+     apps/web-server/tests/test_merger.py` with the new tests on the old code.
+7. `CHANGELOG.md` under `## [Unreleased]`, `### Added`; intent, spec and plan. Deps: 6.
 
 Traps: `scope_check.py` must not import `pr_endgame` (circular). Never log exception text: a
 timeout message carries the command line. Keep the `pr_endgame.py` diff small: #2171 edits the same
@@ -142,18 +157,21 @@ ruff format --check <changed files>
 
 `pytest` is `apps/backend/.venv/bin/pytest`. Run it with a temporary `HOME`.
 
-Result on 2026-12-24: 171 passed (58, 32, 81). The same tests on the old code: 2, 29 and 1 fail.
-Many of the 29 fail only because `check()` changed its arguments. The behaviour failures are:
-corrupt and too-deep provenance, an unexpected error, a paused task, the 120 s git limit, and the
-vendored folder (run once with the old arguments: no finding at all).
+Steps 6 and 7 are not on the branch yet. The results below are from a trial copy of the branch
+with those steps applied, on 2026-12-24.
 
-The 28 test files that name the endgame or the merger: 800 passed, 1 skipped (run before the
-tree-listing test was added).
+181 passed: `tests/test_artifact_scope.py` 58, `test_scope_check.py` 42, `test_merger.py` 81. The
+same tests on the branch without steps 6 and 7: 40 fail, 141 pass. Many fail only because `check()`
+changed its arguments.
 
-Each guard was removed alone on a copy, and at least one test failed each time: given pins used,
-pins from the commit, tree-listing failure, Deviations rule, unreadable plan, corrupt
-`implementation_plan.json`, check boundary, provenance inside it, endgame boundary, pause, git
-limit, unmeasured note, non-SHA head, diff failure.
+The 39 test files that name the endgame or the merger: 989 passed, 1 skipped.
+
+Each guard was removed alone on a copy, and at least one test failed each time: no call after the
+deadline, call limit cut to what is left, 10 s per call, budget applied, endgame boundary, endgame
+error is not `None`, pause, record and log boundary, check boundary, named plan without a commit,
+unmeasured note (both ways), empty note for `None`, unreadable plan, pins from the commit, given
+pins used, tree-listing failure, Deviations rule, corrupt `implementation_plan.json`, provenance
+inside the boundary, non-SHA head, diff failure.
 
 ## Rollback
 
@@ -171,12 +189,14 @@ reads. Report only, so there is nothing to switch off.
 ## Draft review
 
 Codex reviewed the 2026-12-05 draft twice; both ended NOT READY and all confirmed findings were
-fixed (see Review triage). This revision has had no outside review. Review output approves nothing.
+fixed (see Review triage). A third review, of this revision, ended NOT READY. Its findings are answered in decisions 9 and
+11 to 14, in step 6 and in the spec. The text after those changes has had no outside review.
+Review output approves nothing.
 
 ## Deviations
 
 - The diff review of 2026-12-05 left three findings open (vendored folders, Deviations lists,
-  provenance errors). Steps 6 and 7 answer them.
+  provenance errors). Step 6 answers them.
 
 ## Evidence
 

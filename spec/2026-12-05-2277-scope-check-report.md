@@ -12,6 +12,15 @@ Decided by the manager on the owner's pre-approval of 2026-12-23: the check repo
 policy), vendored folders are read from the measured commit, and every reading error is recorded as
 "could not be measured". The review findings behind this are in the issue comment of 2026-12-05.
 
+Decided by the manager on the owner's pre-approval of 2026-12-23, after the third outside review:
+
+- One whole check has a time budget of 30 s. A used-up budget is
+  `could not be measured: TimeoutExpired`.
+- An unexpected error anywhere, recording and logging included, gives an unmeasured result
+  `could not be measured: <TypeName>`. `None` is only for a paused task.
+- The PR body says "could not be measured" only for that reason.
+- A plan that is named but cannot be read, because no commit SHA is known, is not measured.
+
 Three parts: a pure checker, a thin git-and-record wrapper, and a few lines at the two places that
 open a pull request.
 
@@ -76,9 +85,9 @@ Steps, all inside one error boundary:
 
 1. `read_provenance()` returns the plan path and the approved head from `requirements.json`.
 2. Read `implementation_plan.json`. Missing means `{}`. Unreadable or invalid is an error.
-3. When there is a plan path and a commit (the 40-hex approved head, else `head`):
-   `git show <ref>:<plan_path>`. A failed read or missing frontmatter is an error. There is no
-   fallback to the subtask lists.
+3. When there is a plan path: `git show <ref>:<plan_path>`, where `<ref>` is the 40-hex approved
+   head, else `head`. No 40-hex commit, a failed read or missing frontmatter is an error. There
+   is no fallback to the subtask lists.
 4. `scope = declared_scope(plan, plan_text)`. No scope: stop, no diff.
 5. Changed paths: `git diff --name-status -M -z origin/<base>...<head>`. When the dependency rule
    applies, `git ls-tree -r -z --name-only --full-tree <head>` gives the folders that hold
@@ -87,13 +96,20 @@ Steps, all inside one error boundary:
 7. Write the record with `write_json_atomic`, only when `task_metadata.json` holds an object.
 8. One log line: spec id, declared, measured, reason, counts per rule. No path, no traceback.
 
+An error in step 7 or 8 also gives an unmeasured result with the type name. The record on
+disk may then be missing or older than the returned result.
+
 `plan_path` and `approved_head` come from `requirements.json` → `provenance`. `plan_path` is the
 `plan` entry of `source_artifacts`, validated by the existing `_ARTIFACT_PATH` rule;
 `_artifact_lines` in `pr_endgame.py` is split so the validated paths are available as a mapping.
 A small `run_scope_check(spec_dir, spec_id, base, worktree, head, runner)` in `pr_endgame.py`
-calls `scope_check.check`, so both callers pass the same inputs. It returns `None` and does
-nothing for a paused task (#2385). It never raises. With the default runner each git call gets a
-10 s limit instead of 120 s.
+calls `scope_check.check`, so both callers pass the same inputs. It never raises. It returns
+`None`, and does nothing, only for a paused task (#2385). A control file that cannot be read
+counts as paused, as it does for `create_pr`. Any other error gives the unmeasured result.
+
+Time budget: one monotonic deadline, 30 s, for all git calls of one check. No call starts after
+it. With the default runner a call gets 10 s, or what is left when that is less (instead of
+120 s). A given runner cannot be cut off in the middle of a call.
 
 ### 3. Call sites
 
@@ -106,9 +122,13 @@ open, and a second measurement would overwrite the record behind a published PR.
 - `merger.py` (sweep): after the head is resolved and after the `dry_run` return, calls
   `pe.run_scope_check` with `head_sha` and appends `scope_note` to its own body. The merger returns
   `already_open` before this point when the endgame has opened the PR.
-- `scope_note(result) -> str`: one line "Could not be measured: <cause>. Not blocking." for an
-  unmeasured result; else empty when there are no findings; else a `**Scope check (report)**`
-  section with at most 50 findings, backticks and control characters removed from each path.
+- `scope_note(result) -> str`:
+  - `reason` starts with `could not be measured: `: the heading and the line "Could not be
+    measured: <cause>. Not blocking."
+  - `None` (paused task): empty.
+  - `scope not declared`: empty.
+  - Else empty without findings; else a `**Scope check (report)**` section with at most 50
+    findings, backticks and control characters removed from each path.
 - `gather_pr_context` and `completion_orchestration.py` are not changed.
 - `CHANGELOG.md`: one entry under `## [Unreleased]`. No new setting.
 
@@ -159,11 +179,14 @@ open, and a second measurement would overwrite the record behind a published PR.
 - The endgame and a merger sweep can run for the same task at the same moment and both measure.
   There is no lock. Each record names the head it measured, and two measurements of one head are
   equal, so the last write is still a true record.
-- For an adopted PR the measured commit is the local checked head, which the build handoff pushed.
-  The check does not ask the host for the PR head.
+- For an adopted PR the measured commit is the PR head that `completion_orchestration.py` reads
+  from the host. If the task worktree does not have that commit, the result is
+  "could not be measured". The check itself fetches nothing.
 - A task paused after the check has started is still recorded.
 - Extra git calls once per PR opened: one `diff`, at most one `show` and one `ls-tree`, and one
-  `diff` per changed workflow file. The 10 s limit is per call, not for the whole check.
+  `diff` per changed workflow file. The 30 s budget bounds them together, so a PR with very many
+  workflow files can end as not measured. One `diff` for all of them was not used: its output
+  would have to be split by parsing quoted paths and rename headers.
 - The formatter here uses line length 88 and Factory uses 100, so the port is not byte-identical
   and later Factory fixes must be ported by hand.
 
@@ -173,7 +196,9 @@ open, and a second measurement would overwrite the record behind a published PR.
   given `pinned` folders, and the Deviations-without-`files:` rule.
 - `apps/web-server/tests/test_scope_check.py`: findings are recorded; each reading error is "could
   not be measured" and escapes nothing; vendored folders come from the commit (a real git
-  repository in a temporary folder); a paused task is not measured; the git limit; the PR body.
+  repository in a temporary folder); a paused task is not measured; the git limit and the 30 s
+  budget with a slow runner and 50 workflow files; an error while recording or logging; a named
+  plan without a commit; the three `scope_note` cases.
 - `apps/web-server/tests/test_merger.py`: the note in the body, nothing on a dry run.
 - The existing PR-endgame and merger tests still pass:
   `apps/backend/.venv/bin/pytest apps/web-server/tests/test_pr_endgame.py

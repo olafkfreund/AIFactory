@@ -24,7 +24,7 @@ rate here is unknown and probably higher.
 ## Proposed outcome
 
 This issue is done in slices. This intent covers the first: the check runs and reports, and halts
-nothing by default.
+nothing.
 
 - Before AIFactory opens a pull request for a build, it compares the build's changed paths with the
   declared scope and produces Factory's three findings: `out-of-plan`, `undeclared-dependency`,
@@ -33,7 +33,7 @@ nothing by default.
   runs where no scope was declared, so the false-positive rate has a numerator and a denominator.
 - Findings are listed in the pull request body for the human reviewer and counted in the log.
 - The check only reports. It has no policy setting. It never fails a build, never withholds a pull
-  request and does not delay one noticeably. Blocking is a later decision, after measured numbers.
+  request and does not delay one noticeably: one check gets at most 30 s. Blocking is a later decision, after measured numbers.
   (Decided by the manager on the owner's pre-approval of 2026-12-23. This replaces the `AIFACTORY_SCOPE_POLICY` / `block` option approved on 2026-12-05.)
 - A task that declares no file list at all is not checked, as in Factory.
 
