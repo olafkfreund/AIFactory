@@ -204,6 +204,11 @@ connections stay so; users create them again.
 - To stay within the lint limits, creating a new user moved to `_create_user` in
   `provisioning.py`, and `auth.py` tests the public prefixes and non-API paths in
   one condition. Behaviour is the same.
+- The generated autonomy matrix changed too (line numbers only):
+  files:
+  - docs/docs/compliance/autonomy-matrix.md
+  - docs/static/compliance/autonomy-matrix.json
+
 - `tests/test_from_issue_agent.py` and `tests/test_spec_job_backend.py` each fail
   one test when run after the OIDC tests. Plain dev does the same; alone they pass.
 
