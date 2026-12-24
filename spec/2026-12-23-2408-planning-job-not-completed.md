@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 2408
 intent: intent/2026-12-23-2408-planning-job-not-completed.md
 ---
