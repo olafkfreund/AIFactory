@@ -176,6 +176,19 @@ Revert the commit. No data or setting changes.
 
 ## Evidence
 
+- 1 red: `pytest tests/test_handoff_push_lease.py` with the old handoff code → 28 failed, 4 passed
+- 1: `pytest tests/test_handoff_push_lease.py tests/test_tfactory_handoff_gitinfo.py tests/test_lfs_push_sites.py` → 53 passed
+- 1: `pytest` on the 40 root test files about the hand-over → 728 passed
+- 1: `each of 20 guards removed alone, on a copy` → at least one test fails for each
+- 2 red: `pytest tests/test_handoff_push_lease.py -k route` with the old route → failed
+- 2: `pytest` on the 30 web server test files about the hand-over → 1034 passed, 1 skipped
+- 3: CHANGELOG.md
+- O1: `pytest tests/test_handoff_push_lease.py -k "moved or refused"` → passed within the 53
+- O2: `pytest tests/test_handoff_push_lease.py -k "409 or marker"` → passed within the 53
+- O3: `pytest tests/test_handoff_push_lease.py -k "new_branch or rebase or deleted_remote"` → passed within the 53
+- O4: `pytest tests/test_handoff_push_lease.py -k "502 or failed_push or sends_nothing or read_back"` → passed within the 53
+- O5: `pytest tests/test_handoff_push_lease.py -k recorded` → passed within the 53
+
 ## Review triage
 
 - agy-plan r1: 5 findings
@@ -190,3 +203,6 @@ Revert the commit. No data or setting changes.
 - agy-plan r2 F3 The test run after a merge can now be refused => fixed (e78c395f)
 - agy-plan r2 F4 The order in which source_sha is set => fixed (e78c395f)
 - agy-plan r2 F5 A refusal by the LFS check still hands over the branch name => rejected: behaviour of #1721 with its own test, named under Risks
+- agy-diff r1: 2 findings
+- agy-diff r1 F1 One test accepts either refusal => fixed (4f27dd89)
+- agy-diff r1 F2 Some refusals are not logged => fixed (4f27dd89)
