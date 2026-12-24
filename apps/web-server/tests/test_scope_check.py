@@ -24,8 +24,8 @@ for _p in (str(_WS), str(_BACKEND)):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
-from server.services import pr_endgame as pe  # noqa: E402
-from server.services import scope_check as sc  # noqa: E402
+import server.services.pr_endgame as pe  # noqa: E402
+import server.services.scope_check as sc  # noqa: E402
 from server.services.scope_check import check, scope_note  # noqa: E402
 
 _HEAD = "b" * 40
@@ -99,7 +99,7 @@ def _spec(tmp_path: Path, *files: str, metadata: bool = True) -> Path:
 
 def _check(
     spec_dir: Path,
-    git: _Git,
+    git: Any,
     head: str | None = _HEAD,
     plan_path: str | None = None,
     approved_head: object = None,
@@ -201,7 +201,7 @@ def test_a_plan_that_cannot_be_read_is_not_measured(
 
 
 def test_the_output_of_a_failed_git_show_is_not_read(tmp_path: Path) -> None:
-    def git(argv: list[str], cwd: str | None = None) -> pe.CmdResult:
+    def git(*_a: Any, **_k: Any) -> pe.CmdResult:
         return pe.CmdResult(128, "---\nfiles:\n  - a.py\n---\n", "")
 
     result = _check(
@@ -296,7 +296,10 @@ def _slow_check(tmp_path: Path, runner: Any) -> dict[str, Any] | None:
     plan = {"stage": "plan", "path": _PLAN_PATH}
     prov = {"source_artifacts": [plan], "approved_head_sha": _APPROVED}
     (spec_dir / "requirements.json").write_text(json.dumps({"provenance": prov}))
-    return pe.run_scope_check(spec_dir, "001-x", "dev", tmp_path, _HEAD, runner)
+    result: dict[str, Any] | None = pe.run_scope_check(
+        spec_dir, "001-x", "dev", tmp_path, _HEAD, runner
+    )
+    return result
 
 
 def test_one_time_budget_covers_all_git_calls(
@@ -408,8 +411,8 @@ def test_vendored_detection_reads_the_measured_commit(tmp_path: Path) -> None:
     }
 
     def git(*args: str) -> str:
-        done = subprocess.run(
-            ["git", "-c", "user.name=t", "-c", "user.email=t@t", *args],
+        done = subprocess.run(  # noqa: S603
+            ["git", "-c", "user.name=t", "-c", "user.email=t@t", *args],  # noqa: S607
             cwd=repo,
             env=env,
             check=True,
@@ -418,7 +421,7 @@ def test_vendored_detection_reads_the_measured_commit(tmp_path: Path) -> None:
         )
         return done.stdout.strip()
 
-    def runner(argv: list[str], cwd: str | None = None) -> pe.CmdResult:
+    def runner(argv: list[str], **_k: Any) -> pe.CmdResult:
         return pe.CmdResult(0, git(*argv[1:]), "")
 
     (repo / "vendor").mkdir(parents=True)
@@ -552,8 +555,8 @@ def test_scope_note_stops_at_fifty_findings() -> None:
 
 
 def _endgame(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, result: dict[str, Any], **kw
-):
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, result: dict[str, Any], **kw: Any
+) -> tuple[Any, ...]:
     """Run the endgame with the check stubbed; returns (result, checks, creates)."""
     checks: list[str | None] = []
     creates: list[dict[str, Any]] = []
@@ -599,8 +602,8 @@ def test_endgame_report_adds_the_note_and_passes_the_head(
 def test_endgame_without_a_head_still_opens_the_pr(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    res = {"findings": []}
-    out, checks, creates = _endgame(tmp_path, monkeypatch, res)
+    res: dict[str, Any] = {"findings": []}
+    _out, checks, creates = _endgame(tmp_path, monkeypatch, res)
     assert checks == [None] and len(creates) == 1
 
 
@@ -618,10 +621,10 @@ def test_endgame_adopted_pr_is_measured_and_goes_on(
 
     monkeypatch.setattr("pfactory.tfactory_client.send_pr_attach", _noop)
     monkeypatch.setattr(pe, "_adopted_issue_label", _noop)
-    monkeypatch.setattr(pe, "_build_merge_gate", lambda *_a, **_k: lambda head: True)
+    monkeypatch.setattr(pe, "_build_merge_gate", lambda *_a, **_k: lambda _head: True)
     monkeypatch.setattr(pe, "merge_pr", lambda *_a, **_k: pytest.fail("no merge"))
 
-    def runner(argv: list[str], cwd: str | None = None) -> pe.CmdResult:
+    def runner(*_a: Any, **_k: Any) -> pe.CmdResult:
         return pe.CmdResult(0, "a" * 40, "")
 
     res = {"findings": [_FINDING]}

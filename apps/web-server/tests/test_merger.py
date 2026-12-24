@@ -14,6 +14,7 @@ import subprocess
 import sys
 from contextlib import nullcontext
 from pathlib import Path
+from typing import Any
 
 _WS = Path(__file__).resolve().parents[1]
 if str(_WS) not in sys.path:
@@ -393,11 +394,13 @@ def test_process_spec_opens_pr_for_stranded_branch(tmp_path, monkeypatch):
     assert r.saw("pr create")
 
 
-def _scope(**kw):
+def _scope(**kw: Any) -> dict[str, Any]:
     return {"findings": [], **kw}
 
 
-def test_process_spec_scope_finding_is_listed_in_the_pr_body(tmp_path, monkeypatch):
+def test_process_spec_scope_finding_is_listed_in_the_pr_body(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     monkeypatch.setenv("AIFACTORY_AUTO_PR", "true")
     finding = {"rule": "out-of-plan", "path": "a.py"}
     monkeypatch.setattr(
@@ -411,10 +414,12 @@ def test_process_spec_scope_finding_is_listed_in_the_pr_body(tmp_path, monkeypat
     assert "**Scope check (report)**" in " ".join(create)
 
 
-def test_process_spec_no_scope_check_on_dry_run_or_open_pr(tmp_path, monkeypatch):
+def test_process_spec_no_scope_check_on_dry_run_or_open_pr(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     monkeypatch.setenv("AIFACTORY_AUTO_PR", "true")
 
-    def boom(*_a):
+    def boom(*_a: Any) -> None:
         raise AssertionError("must not measure")
 
     monkeypatch.setattr(mg.pe, "run_scope_check", boom)

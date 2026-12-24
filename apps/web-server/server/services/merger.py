@@ -46,10 +46,10 @@ import server.services.qa_gate as gate
 from server.project_registry import load_projects, resolve_project_path
 from server.routes.task_service import get_spec_dirs
 from server.services import pr_endgame as pe
-from server.services import scope_check
 from server.services.github_app import project_github_token
 from server.services.pr_endgame import Runner
 from server.services.question_guards import paused_reason
+from server.services.scope_check import scope_note
 from server.services.task_control import (
     ControlUnreadableError,
     read_control,
@@ -436,7 +436,7 @@ def _decide(  # noqa: PLR0912 - each branch returns a distinct sweep outcome
     title, body = honest_pr_title_and_body(
         spec_dir, spec_id, project_path, ctx.get("review_tier")
     )
-    note = scope_check.scope_note(scope)
+    note = scope_note(scope)
     if note:
         body = f"{body}\n\n{note}"
     try:
