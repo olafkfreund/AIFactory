@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 2447
 spec: spec/2026-12-24-2447-scan-hold-board-approve.md
 tiers:
