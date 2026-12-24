@@ -32,6 +32,7 @@ completed. That no longer holds. #2399 passes `cmd` to the retried monitor, and
 - **O2.** Its usage is still reported.
 - **O3.** The task list does not show it as completed.
 - **O4.** A full build of the same task afterwards completes as before.
+- **O5.** The task ends as `backlog`, also when it was fresh or queued at the start. A status the Job's plan claims does not show and does not get the task reaped. A pause, a review reason and a later move stay.
 
 ## Affected
 
@@ -49,5 +50,5 @@ All settled. Decided by the manager on the owner's pre-approval of 2026-12-23.
 
 1. Delegation does not wait for a planning Job: `start_task_execution` returns
    no process for a Job, so the comment is posted and the agent assigned at once.
-   This is stated as a limit and not fixed here. It needs its own issue.
+   This is a limit here. It is AIFactory #2422.
 2. The retry claim needs no change.

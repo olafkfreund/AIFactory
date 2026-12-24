@@ -36,7 +36,14 @@ Decided by the manager on the owner's pre-approval of 2026-12-23:
 2. `process_monitor.py` is not changed. The shared parts are
    `park_and_announce` and `emit_usage_snapshot` with status `backlog`.
 3. The rate-limit retry claim does not hold after #2399. No change.
-4. Delegation not waiting for a Job is a stated limit, for a follow-up issue.
+4. Delegation not waiting for a Job is a stated limit: AIFactory #2422.
+5. A Job start writes no status, and a queued task keeps `queued`. The shared
+   `_park` takes only `in_progress`. So the Job's own end writes `backlog` for
+   "no status" and `queued`. The shared park is not widened: delegation calls it
+   while a Job is still queued or running. `delegation_runner.py` is not changed.
+6. A pause, a review reason, a task someone moved on and a job id that is
+   running or queued again are never overwritten.
+7. Parking, phase status and memory fetch are separate best-effort steps.
 
 Traps: never contact a cluster. `tests/test_failed_build_reaches_the_task.py`
 and `tests/test_needs_input_confirm.py` call `_on_kubejob_build_done` on a stub,
@@ -54,30 +61,46 @@ status record).
    - `agent_kubejob.py`, `_start_build_unit` (about line 601): after the
      `backend_config_error` check and before `_kubejob_backend_enabled()`, call
      `task_control.record_planning_only(spec_dir_for(project_path, spec_id), stop_after_planning)`.
-   - Check: `test_a_build_after_the_planning_run_completes`.
+   - Check: `test_a_build_after_the_planning_run_completes` and
+     `test_a_full_build_writes_no_planning_record`.
+   - red: `python -m pytest --asyncio-mode=auto tests/test_kubejob_planning_only.py -k a_new_start`
 2. End of a planning Job, in `agent_kubejob.py`.
    - Module function `_planning_only_spec_dir(job_id) -> Path | None`, before
      `class KubejobMixin`: split `project_id:spec_id`, resolve the spec dir,
      return it when `read_control(spec_dir).get("planningOnly")`. Any error is
-     logged at warning and gives None. That fails open: see Limits in the spec.
+     logged at warning and gives None. That fails open, a written limit: a planning Job is then completed.
    - `_on_kubejob_build_done` (line 332): read
      `planned = _planning_only_spec_dir(job_id)` before the first await,
      because a `done` row admits a new start that rewrites the record. After
      the review-pause block, `if planned is not None:` await
      `_finish_planning_only_job(job_id, planned)` and return.
-   - New method `_finish_planning_only_job`: in one `try` that only logs,
-     `TaskLogWriter(spec_dir, project_id).set_phase_status(spec_id, TaskPhase.PLANNING, "completed")`
-     and `await park_and_announce(job_id, spec_dir)` (import from
-     `.delegation_runner` inside the method), then
-     `asyncio.to_thread(workspace_fetch.maybe_fetch_memory, spec_dir, spec_id)`:
-     only a completion fetches the planner's memory, and none runs. Then, as the pause path does:
-     `_report_orphaned_worktrees`, `_drain_queue`,
+   - Module function `_park_planning_only(spec_dir)`: read the control. When
+     `status` is None or `queued` and there is no `reviewReason`, call
+     `task_control.write_control(spec_dir, status="backlog")`.
+   - Context manager `_best_effort(step, job_id)`: run the block, log any
+     `Exception` with the step name. Add `Iterator` to the `TYPE_CHECKING` import.
+   - New method `_finish_planning_only_job`, three `_best_effort` blocks:
+     - "parking": `active = await self._active_job_ids()`. When `active is None`
+       or `job_id not in active`, call `_park_planning_only(spec_dir)` and
+       `await park_and_announce(job_id, spec_dir)` (import from
+       `.delegation_runner` inside the method).
+     - "phase status":
+       `TaskLogWriter(spec_dir, project_id).set_phase_status(spec_id, TaskPhase.PLANNING, "completed")`.
+     - "memory fetch":
+       `await asyncio.to_thread(workspace_fetch.maybe_fetch_memory, spec_dir, spec_id)`.
+       Only a completion fetches the planner's memory, and none runs.
+   - Then, as the pause path does: `_report_orphaned_worktrees`, `_drain_queue`,
      `_report_kubejob_usage(job_id, "backlog", always=True)`.
    - `_report_kubejob_usage` (line 297): add `always: bool = False`; emit when
      `fetched or always`; say in the docstring that it is for a run with no
      terminal event.
-   - Check: `test_a_planning_job_is_not_completed`, both cases, and
+   - Check: `test_a_planning_job_is_not_completed`,
+     `test_the_job_plan_does_not_set_the_status`,
+     `test_a_task_that_moved_on_is_not_parked`,
+     `test_a_newer_run_is_not_parked`,
+     `test_one_failed_step_does_not_stop_the_others` and
      `test_a_new_start_does_not_change_how_the_ended_job_is_read`.
+   - red: `python -m pytest --asyncio-mode=auto tests/test_kubejob_planning_only.py -k "planning_job or job_plan or moved_on or newer_run or failed_step"`
 3. Task list, `routes/task_service.py`.
    - Add `spec_dir_for` to the `server.specpath` import.
    - Add `_only_planned(task) -> bool` before `overlay_durable_status`: the
@@ -93,7 +116,7 @@ status record).
      planning-only Job does not complete the task or start a hand-over, the task
      goes to `backlog` and usage is reported; a failed one marks it failed;
      known limit: delegation does not wait for the Job, so the comment is
-     posted and the agent assigned without the plan.
+     posted and the agent assigned without the plan (#2422).
    - `CHANGELOG.md`, Unreleased, Fixed: one bullet with the same facts, `(#2408)`.
 
 ## Tests
@@ -108,10 +131,21 @@ from `tests/test_agent_service_kubejob_backend.py`. It starts the Job through
   drained, planning phase `completed` in the task log, memory fetched.
 - `test_a_new_start_does_not_change_how_the_ended_job_is_read`.
 - `test_a_build_after_the_planning_run_completes`.
+- `test_a_full_build_writes_no_planning_record`.
+- `test_the_job_plan_does_not_set_the_status[queued, written]`, 8 cases: a
+  fresh task (only `planningOnly` in the control file) and a queued one; the
+  fetched plan says `in_progress`, `planning`, `completed` or `done`. A new
+  `AgentService` ends the Job. `spec_to_task` plus `overlay_durable_status`
+  gives `backlog`, `reap_abandoned_tasks(deadline_seconds=-1)` returns nothing,
+  and one `backlog` status is announced.
+- `test_a_task_that_moved_on_is_not_parked`, 4 cases: `human_review`, `done`,
+  `in_progress` with `needs_input`, and a review reason with no status.
+- `test_a_newer_run_is_not_parked`: the job id is running again.
+- `test_one_failed_step_does_not_stop_the_others`, 3 cases.
 - `test_the_done_row_does_not_show_a_planning_run_as_completed`: a planning
   and a full `done` row, and a `failed` row with `planningOnly`.
 
-Run with `--asyncio-mode=auto`, a temporary HOME, together with the kubejob,
+24 tests in all. Run with `--asyncio-mode=auto`, a temporary HOME, together with the kubejob,
 delegation, pause and task-control tests. Ruff with the default config and with
 `standards/ruff.toml`; no new finding.
 
@@ -131,9 +165,19 @@ the key.
 | O2 Its usage is reported | the same test, both cases | pre-merge |
 | O3 The task list does not show it as completed | `test_the_done_row_does_not_show_a_planning_run_as_completed` | pre-merge |
 | O4 A later full build completes | `test_a_build_after_the_planning_run_completes` | pre-merge |
+| O5 The task ends as `backlog`; a later move stays | `test_the_job_plan_does_not_set_the_status`, `test_a_task_that_moved_on_is_not_parked`, `test_a_newer_run_is_not_parked` | pre-merge |
 
 ## Deviations
 
 ## Evidence
+
+Trial run on a copy of the draft branch, 2026-12-24. No cluster.
+
+- New tests on the old code: 19 failed, 5 passed. With the fix: 24 passed.
+- With the fix but parking left to the shared park alone (the first trial): the
+  fresh and queued cases of `test_the_job_plan_does_not_set_the_status` failed.
+- The new file and 23 related test files: 467 passed.
+- Each guard removed alone made at least one of the 24 tests fail.
+- `ruff check` and `format --check`: clean on the changed files.
 
 ## Review triage
