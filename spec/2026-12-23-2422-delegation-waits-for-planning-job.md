@@ -22,12 +22,32 @@ Decided by the manager on the owner's pre-approval of 2026-12-23.
   launches from the queue drops it), and while it runs only if a planner is
   running. A start that meets a running full build drops it and answers
   `started`. A refused start drops only a key that it created.
-- It is called from every place a planning Job can end: `_on_kubejob_build_done`
-  (planning, review pause, full build), `_on_kubejob_build_failed`, and a
-  failed dispatch from the durable queue.
-- The time limit runs in the existing reconcile loop. `record_planning_only`
-  stamps `startedAt` at dispatch, so a queued planner has none. An overdue Job
-  is deleted, its row marked failed, and the failed-Job path runs.
+- It is called where a planning Job ends: `_on_kubejob_build_done` (planning,
+  full build), `_on_kubejob_build_failed`, and a failed dispatch from the
+  durable queue.
+- A Job that ends in any review pause (`plan_review`, `injection_scan`,
+  `needs_input`) drops the key instead. Nothing is posted and no retry line is
+  written. The drop comes before the pause is recorded, so it cannot take the
+  key of a later answer.
+- An answer to `needs_input` starts the task through `/start`. That answers
+  `planning` (or `started`), and both count as delivered. The reason is
+  cleared, a new key waits, and delegation goes on after the planning Job.
+- `approve_plan` says `delegated: true` only when the task was delegated. While
+  it plans, `autoRestarted` is true and the message says that planning runs
+  first. The fields stay the same.
+- One lock per task covers the duplicate check and the post, so a **Start**
+  during the post of a Job's end does not post a second comment.
+- The time limit runs in the existing reconcile loop. `startedAt` is stamped
+  after the Job was dispatched, so packing, creation and the queue do not
+  count. The limit is 900 s: `_SWEEP_GRACE_SECONDS` (600 s, the repository's
+  longest grace for a new Job) for scheduling, image pull and unpack, plus
+  `PLANNER_TIMEOUT_SECONDS` (300 s).
+- A Job is ended only when all of this holds: the reaper's pass in this tick
+  did not fail, the row has a Job name (it is not pending), the limit has
+  passed, and a fresh read shows this task's Job still running. Then it is
+  deleted, its row marked failed, and the failed-Job path runs. A pending row
+  is never expired, so a later worker reference cannot set an expired row back
+  to running.
 - The key is dropped by: a Stop, any `web_user` control write, a plan reject, an
   archive, a manual Copilot dispatch (before the call, so a failed dispatch
   needs **Start** again), a build launch, and any delegation run that reaches
@@ -44,8 +64,9 @@ Decided by the manager on the owner's pre-approval of 2026-12-23.
 
 ## Risks
 
-- 300 s from dispatch includes pod scheduling and environment start, which a
-  local planner does not have. A slow cluster gives a comment without a plan.
+- A Job that needs more than 600 s to start loses planning time. The comment
+  then lacks the plan.
+- A hung planning Job holds its slot for up to 900 s.
 - The callback runs inside the reconcile loop, so GitHub calls delay that tick.
 
 ## Limits
@@ -62,7 +83,24 @@ Decided by the manager on the owner's pre-approval of 2026-12-23.
 ## Verification
 
 - O1, O5: the Job's end, with only the disk mark left, posts once; a queued start posts after its later dispatch.
-- O2: the failed callback and the expiry each post once.
+- O2: the failed callback and the expiry each post once. A finished,
+  unreadable, foreign or pending Job is not ended.
 - O3: a second end posts nothing; a running or queued job id keeps the mark.
 - O4: paused, stopped, moved, built, disabled, rejected, archived and
-  dispatched cases post nothing.
+  dispatched cases post nothing. So do the three review pauses.
+- An answer is delivered once and delegation goes on. Approve does not say
+  delegated while it plans.
+
+## Follow-ups, not part of this change
+
+Each needs its own issue. None was filed.
+
+- Subprocess backend: a planner stopped by the injection scan still gets its
+  comment posted and the agent assigned. `paused_reason` does not list
+  `injection_scan`, and the reason may not be in the control file yet when the
+  process exits. The comment can carry the flagged `spec.md` text. One line in
+  the shared check is not enough, and it would also change merge and start
+  refusals. Found by reading the code, not run.
+- `POST /api/tasks/{id}/stop` answers 404 for a queued task, because
+  `is_running_anywhere` reads only running rows. This holds for every queued
+  build. Found by reading the code, not run.
