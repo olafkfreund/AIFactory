@@ -194,3 +194,7 @@ Revert the one commit. No data or setting changes.
 - agy-plan r1 F2 A both-sides submodule conflict can stage sibling files; the known limits missed it => fixed (00c5db7aca)
 - agy-plan r1 F3 Two readers of a file at a ref raise on a submodule path => deferred: #2419
 - agy-plan r1 F4 Verification gaps: a file after the folder is asserted, the link conflict gets its own test => fixed (00c5db7aca)
+- agy-diff r1: 3 findings
+- agy-diff r1 F1 [blocker] A link in place of a file the base renamed is merged as text into the renamed file => fixed (b8498b191d)
+- agy-diff r1 F2 A new path is mapped through an unrelated rename of the base => fixed (b8498b191d)
+- agy-diff r1 F3 The could-not-list reason is skipped for a new path => fixed (b8498b191d)
