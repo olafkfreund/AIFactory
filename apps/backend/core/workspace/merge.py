@@ -984,11 +984,12 @@ def _resolve_git_conflicts_with_ai(
 
     def listed(ref: str, path: str) -> bool:
         """True when ``ref`` has an entry at ``path``, or cannot be asked."""
-        entry = subprocess.run(
-            ["git", "ls-tree", ref, "--", path],
+        entry = subprocess.run(  # noqa: S603
+            ["git", "ls-tree", ref, "--", path],  # noqa: S607
             cwd=project_dir,
             capture_output=True,
             text=True,
+            check=False,
         )
         return entry.returncode != 0 or bool(entry.stdout)
 
