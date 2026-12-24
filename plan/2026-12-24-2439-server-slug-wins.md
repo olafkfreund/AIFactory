@@ -106,6 +106,7 @@ None yet.
 - 1 red: `npx vitest run src/lib/__tests__/project-route.test.ts` before the change → 5 failed, 7 passed
 - 1: `npx vitest run src/lib/__tests__/project-route.test.ts` → 12 passed
 - 1: `npx vitest run` → 479 passed, 6 skipped
+- 1: `npx tsc --noEmit -p .` → exit 0, no errors
 - 1: `npm run lint` → 0 errors, 2009 warnings (limit 2039)
 - 2: CHANGELOG.md
 - O1: `npx vitest run src/lib/__tests__/project-route.test.ts` → 12 passed, the four "server-stored slug" cases included
@@ -121,3 +122,6 @@ None yet.
 - agy-plan r1 F4 Low plan/2026-12-24-2439-server-slug-wins.md:39-44: Unlike the existing `used` set (`apps/frontend-web/src/lib/project-route.ts:50,58`), returning server slugs unchanged  => fixed (4b8c043dfe)
 - agy-plan r2: 1 finding
 - agy-plan r2 F1 Low [apps/frontend-web/src/lib/project-route.ts:28] / [plan/2026-12-24-2439-server-slug-wins.md:51,76]: `reservations()` currently returns `{}` in its `catch` branch (`pr => fixed (1eb1eff036)
+- agy-diff r1: 2 findings
+- agy-diff r1 F1 The type check was not recorded in the evidence => fixed (plan/2026-12-24-2439-server-slug-wins.md)
+- agy-diff r1 F2 The old-link test passes without the change => rejected: it is a planned guard for O3, as the plan says
