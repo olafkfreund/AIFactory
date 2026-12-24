@@ -648,9 +648,8 @@ def _git_info_and_push(  # noqa: PLR0911 - explicit push failure outcomes
             )
             return url, None
         return url, build_branch
-    except (RemoteBranchMoved, PushFailed) as refused:
-        _log.warning("[handoff] %s", refused.detail)
-        raise
+    except (RemoteBranchMoved, PushFailed):
+        raise  # logged, or answered to the person, by the caller
     except Exception:  # noqa: BLE001 - handoff prep must never break the build
         return None, None
 
@@ -1770,6 +1769,7 @@ async def maybe_auto_handoff_tfactory(
         result = await send_handoff(payload)
     except (RemoteBranchMoved, PushFailed) as refused:
         # No marker: an earlier hand-over's record stays as it is.
+        _log.warning("[handoff] %s", refused.detail)
         moved = isinstance(refused, RemoteBranchMoved)
         reason = "remote_branch_moved" if moved else "push_failed"
         return {"sent": False, "reason": reason, "detail": refused.detail}

@@ -140,12 +140,15 @@ def test_push_between_the_read_and_the_push_is_refused(env):
             theirs.append(someone_else_pushes())
         return seen
 
-    with patch.object(tc, "_remote_tip", read_then_move), pytest.raises(ValueError):
+    with (
+        patch.object(tc, "_remote_tip", read_then_move),
+        pytest.raises(tc.RemoteBranchMoved),
+    ):
         push(spec_dir)
     assert tip(origin) == theirs[0]
 
 
-def test_auto_handoff_reports_the_refusal_and_keeps_the_marker(env):
+def test_auto_handoff_reports_the_refusal_and_keeps_the_marker(env, caplog):
     _repo, spec_dir, origin, someone_else_pushes = env
     push(spec_dir)
     theirs = someone_else_pushes()
@@ -163,6 +166,7 @@ def test_auto_handoff_reports_the_refusal_and_keeps_the_marker(env):
         )
     assert result["sent"] is False
     assert result["reason"] == "remote_branch_moved"
+    assert "[handoff] Not pushed" in caplog.text
     send.assert_not_awaited()
     assert marker.read_text() == before
     assert tip(origin) == theirs
