@@ -26,7 +26,6 @@ for _p in (str(_WS), str(_BACKEND)):
 
 import server.services.pr_endgame as pe  # noqa: E402
 import server.services.scope_check as sc  # noqa: E402
-from server.services.scope_check import check, scope_note  # noqa: E402
 
 _HEAD = "b" * 40
 _APPROVED = "a" * 40
@@ -104,7 +103,7 @@ def _check(
     plan_path: str | None = None,
     approved_head: object = None,
 ) -> dict[str, Any]:
-    result: dict[str, Any] = check(
+    result: dict[str, Any] = sc.check(
         spec_dir,
         "001-x",
         "dev",
@@ -148,7 +147,7 @@ def test_no_declared_scope_runs_no_diff(tmp_path: Path) -> None:
     result = _check(_spec(tmp_path), git)
     assert result["declared"] is False
     assert result["reason"] == "scope not declared"
-    assert scope_note(result) == ""
+    assert sc.scope_note(result) == ""
     assert not git.ran("diff")
 
 
@@ -156,7 +155,7 @@ def test_failed_diff_is_not_measured(tmp_path: Path) -> None:
     result = _check(_spec(tmp_path, "src/app.py"), _Git(diff_rc=1))
     assert (result["measured"], result["findings"]) == (False, [])
     assert result["reason"] == "could not be measured: git diff failed"
-    assert scope_note(result) == (
+    assert sc.scope_note(result) == (
         "**Scope check (report)**\nCould not be measured: git diff failed. "
         "Not blocking."
     )
@@ -372,7 +371,7 @@ def test_a_named_plan_without_a_commit_is_not_measured(
 def test_scope_note_says_unmeasured_only_for_a_failed_measurement(
     result: dict[str, Any] | None, note: str
 ) -> None:
-    assert scope_note(result) == note
+    assert sc.scope_note(result) == note
 
 
 def test_a_paused_task_is_neither_measured_nor_recorded(
@@ -438,7 +437,7 @@ def test_vendored_detection_reads_the_measured_commit(tmp_path: Path) -> None:
     head = git("rev-parse", "HEAD")
     (repo / "vendor" / ".hub-sha").unlink()
 
-    result = check(
+    result = sc.check(
         _spec(tmp_path),
         "001-x",
         "dev",
@@ -468,7 +467,7 @@ def test_head_that_is_not_a_sha_is_not_measured(
 def test_unsafe_base_is_not_measured(tmp_path: Path, base: str) -> None:
     git = _Git()
     spec_dir = _spec(tmp_path, "src/app.py")
-    result = check(
+    result = sc.check(
         spec_dir,
         "001-x",
         base,
@@ -527,8 +526,8 @@ def test_missing_metadata_file_is_not_created(tmp_path: Path) -> None:
 
 
 def test_scope_note_is_empty_without_findings() -> None:
-    assert scope_note(None) == ""
-    assert scope_note({"findings": []}) == ""
+    assert sc.scope_note(None) == ""
+    assert sc.scope_note({"findings": []}) == ""
 
 
 def test_scope_note_lists_findings_and_cleans_paths() -> None:
@@ -538,10 +537,12 @@ def test_scope_note_lists_findings_and_cleans_paths() -> None:
             {"rule": "[x](http://evil)", "path": "d.py"},
         ],
     }
-    assert scope_note(result).split("\n") == [
+    assert sc.scope_note(result).split("\n") == [
         "**Scope check (report)**",
-        "The build changed paths its plan does not declare (AIFactory#2277). "
-        "Not blocking.",
+        (
+            "The build changed paths its plan does not declare (AIFactory#2277). "
+            "Not blocking."
+        ),
         "- out-of-plan: `abc.py`",
         "- finding: `d.py`",
     ]
@@ -549,7 +550,7 @@ def test_scope_note_lists_findings_and_cleans_paths() -> None:
 
 def test_scope_note_stops_at_fifty_findings() -> None:
     findings = [{"rule": "out-of-plan", "path": f"f{i}.py"} for i in range(60)]
-    lines = scope_note({"findings": findings}).split("\n")
+    lines = sc.scope_note({"findings": findings}).split("\n")
     assert len([line for line in lines if line.startswith("- ")]) == 50
     assert lines[-1] == "… and 10 more"
 
