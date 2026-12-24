@@ -175,6 +175,19 @@ None yet.
 
 ## Evidence
 
+- 1 red: `pytest tests/test_from_issue_agent.py tests/test_from_issue_route.py` on the old code → 33 failed, 35 passed
+- 1: `pytest tests/test_from_issue_agent.py tests/test_from_issue_route.py` → 68 passed
+- 1: 64 root and 16 web test files that touch these modules → 1165 and 333 passed
+- 1: `scripts/cq_ratchet.py`, ruff and mypy → 0 regressed
+- 2: apps/web-server/openapi.yaml
+- 2: apps/web-server/openapi-optin.yaml
+- 3: docs/docs/environment-reference.md
+- O1: `pytest tests/test_from_issue_agent.py -k "drives or replaced or subtask or fallback"` → passed
+- O2: `pytest -k test_unknown_agent_is_refused` → passed
+- O3: `pytest tests/test_from_issue_agent.py -k "unavailable or runtimes or login"` → passed
+- O4: `pytest -k test_absent_agent_changes_nothing` → passed
+- O5: `pytest tests/test_from_issue_agent.py -k "audit or redelivery"` → passed
+
 ## Review triage
 
 - agy-plan r1: 4 findings
