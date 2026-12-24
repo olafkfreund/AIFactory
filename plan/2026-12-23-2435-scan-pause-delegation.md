@@ -153,3 +153,6 @@ which fails the same way without the fix and passes alone.
 - agy-plan r2 F2 [blocker] HIGH [spec/2026-12-23-2435-scan-pause-delegation.md:34-41], [plan/2026-12-23-2435-scan-pause-delegation.md:77-85], [apps/web-server/server/services/build_backend.py:1234- => fixed (89282f56f2)
 - agy-plan r2 F3 MEDIUM [plan/2026-12-23-2435-scan-pause-delegation.md:65-71], [apps/web-server/server/services/task_control.py:210-212]: `task_control.write_control` only removes `_PLAN_ => fixed (89282f56f2)
 - agy-plan r2 F4 LOW [spec/2026-12-23-2435-scan-pause-delegation.md:42-48], [apps/web-server/server/services/auto_fix_service.py:553-554]: `start_auto_fix` calls `require_unpaused(spec_di => fixed (89282f56f2)
+- agy-plan r3: 2 findings
+- agy-plan r3 F1 [blocker] HIGH [plan/2026-12-23-2435-scan-pause-delegation.md:64-65,73-75], [spec/2026-12-23-2435-scan-pause-delegation.md:20-26], [apps/web-server/server/services/delegation_runne => fixed (1bd3e12e91)
+- agy-plan r3 F2 MEDIUM [plan/2026-12-23-2435-scan-pause-delegation.md:77-79], [spec/2026-12-23-2435-scan-pause-delegation.md:52-54], [apps/web-server/server/services/agent_kubejob.py:113 => fixed (1bd3e12e91)
