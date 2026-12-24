@@ -502,6 +502,7 @@ async def test_reject_archive_and_manual_dispatch_drop_it(
             lambda _t: (PROJECT, SPEC, spec.parents[2], spec),
         )
         monkeypatch.setattr(execution, "load_projects", lambda: found)
+        monkeypatch.setattr(execution, "get_agent_service", lambda: env.svc)
         monkeypatch.setattr(execution, "_bound_github_repo", lambda _p: "o/r")
         monkeypatch.setattr(execution, "_github_repo_identity", lambda r: r)
         monkeypatch.setattr(

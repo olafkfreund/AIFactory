@@ -54,6 +54,7 @@ def spec_dir(tmp_path: Path) -> Path:
 def build_start(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
     start = AsyncMock(return_value=SimpleNamespace(pid=1))
     service = SimpleNamespace(
+        is_queued_anywhere=AsyncMock(return_value=False),
         is_running_anywhere=AsyncMock(return_value=False),
         start_task_execution=start,
     )
@@ -148,6 +149,7 @@ async def test_approve_plan_holds_pending_approval(
     stop = AsyncMock()
     start = AsyncMock()
     service = SimpleNamespace(
+        is_queued_anywhere=AsyncMock(return_value=False),
         stop_stale_spec_creation=stop,
         is_running_anywhere=AsyncMock(return_value=False),
         start_task_execution=start,
@@ -195,6 +197,7 @@ async def test_approve_plan_rechecks_after_restart_preflight(
 
     start = AsyncMock()
     service = SimpleNamespace(
+        is_queued_anywhere=AsyncMock(return_value=False),
         stop_stale_spec_creation=AsyncMock(),
         is_running_anywhere=publish_question,
         start_task_execution=start,

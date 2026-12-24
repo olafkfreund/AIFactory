@@ -9,7 +9,9 @@ from __future__ import annotations
 import json
 import sys
 from pathlib import Path
+from unittest.mock import AsyncMock
 
+import pytest
 from pfactory.routing import CODER, TFACTORY, priority_rank, routing_target
 from pfactory.taxonomy import classify_labels
 
@@ -20,6 +22,16 @@ sys.path.insert(0, str(_ROOT / "apps" / "backend"))
 
 
 # ── priority_rank (pure) ───────────────────────────────────────────────────
+
+
+@pytest.fixture(autouse=True)
+def _empty_build_queue(monkeypatch: pytest.MonkeyPatch) -> None:
+    """These tests queue nothing: do not read a real queue store (#2442)."""
+    from server.services.agent_service import AgentService  # noqa: PLC0415
+
+    monkeypatch.setattr(
+        AgentService, "is_queued_anywhere", AsyncMock(return_value=False)
+    )
 
 
 def test_priority_rank_orders_p0_first():

@@ -94,7 +94,12 @@ async def _run(
         planner()
         return MagicMock(wait=AsyncMock(return_value=0))
 
-    service = MagicMock(start_task_execution=plan, running_tasks={})
+    service = MagicMock(
+        start_task_execution=plan,
+        is_queued_anywhere=AsyncMock(return_value=False),
+        remove_queued=AsyncMock(return_value=False),
+        running_tasks={},
+    )
     monkeypatch.setattr(agent_service, "get_agent_service", lambda: service)
     _quiet(monkeypatch)
     provider = MagicMock(
@@ -255,6 +260,7 @@ def test_an_answer_resumes_a_delegated_task(app, tmp_path, monkeypatch, asks_aga
         _store_enabled=False,
         running_tasks={},
         is_running_anywhere=AsyncMock(return_value=False),
+        is_queued_anywhere=AsyncMock(return_value=False),
         stop_stale_spec_creation=AsyncMock(),
         start_task_execution=plan,
     )

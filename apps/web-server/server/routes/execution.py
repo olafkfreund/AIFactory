@@ -81,7 +81,12 @@ from .project_authz import (
     require_project_access,
     require_task_access,
 )
-from .tasks import _resolve_task, get_next_spec_id, sync_worktree_to_main_spec
+from .task_service import keeps_queued_place
+from .tasks import (
+    _resolve_task,
+    get_next_spec_id,
+    sync_worktree_to_main_spec,
+)
 
 # Add the backend dir to sys.path so backend seams (e.g. qa.correction) resolve.
 # Mirrors the module-level pattern used by routes/mcp.py et al (the web-server
@@ -380,6 +385,15 @@ async def get_task_status(
     )
 
 
+def _queued_response(task_id: str) -> dict[str, Any]:
+    return {
+        "success": True,
+        "task_id": task_id,
+        "status": "queued",
+        "message": "Task queued — at concurrency cap, will start when a slot frees",
+    }
+
+
 async def _durably_queued(agent_service: Any, task_id: str) -> bool:
     """True when the durable job-state row says ``queued`` (best-effort)."""
     if not getattr(agent_service, "_store_enabled", False):
@@ -408,7 +422,7 @@ async def is_task_running(
 
 @router.post("/{task_id}/start")
 @audit_task_route(ACTION_TASK_START)
-async def start_task(
+async def start_task(  # noqa: PLR0911 - refusals precede the writes they guard
     task_id: str,
     request: StartTaskRequest,
     raw_request: Request,
@@ -461,6 +475,10 @@ async def start_task(
         )
 
     require_approval_clear(spec_dir)
+
+    # A queued task keeps its place; nothing below may write over it (#2442).
+    if await keeps_queued_place(task_id, "in_progress", get_agent_service()):
+        return _queued_response(task_id)
 
     # PFactory taxonomy routing (epic #327 / #331): a governed child labelled
     # `handoff:tfactory` (or `type:testing`) is test-generation work — route it
@@ -952,12 +970,7 @@ async def start_task(
     # It is NOT a failure — the queued status is already persisted/emitted by
     # the service, and the exit monitor auto-starts it FIFO when a slot frees.
     if proc is None:
-        return {
-            "success": True,
-            "task_id": task_id,
-            "status": "queued",
-            "message": "Task queued — at concurrency cap, will start when a slot frees",
-        }
+        return _queued_response(task_id)
 
     # Persist status to implementation_plan.json for page refresh survival
     # This ensures the task shows as "in_progress" even after browser refresh
@@ -1161,7 +1174,7 @@ def _plan_or_empty(plan_file: Path, task_id: str) -> dict[str, Any]:
 
 
 @router.post("/{task_id}/recover")
-async def recover_task(
+async def recover_task(  # noqa: PLR0912 - refusals precede the writes they guard
     task_id: str,
     request: RecoverTaskRequest = RecoverTaskRequest(),
     _access: dict = Depends(require_task_access("member")),
@@ -1218,6 +1231,21 @@ async def recover_task(
     # same task. The cockpit offered exactly this over healthy builds while
     # is_running() could not see them. Expressed against the same predicate the
     # card reads, so the refusal and the badge can never disagree.
+    # Queue first, running check second: a drain may start it in between (#2442).
+    target = request.targetStatus or "backlog"
+    if await keeps_queued_place(task_id, target, agent_service):
+        return {
+            "success": True,
+            "data": {
+                "task_id": task_id,
+                "message": "Task is queued and keeps its place",
+                "newStatus": "queued",
+                "autoRestarted": False,
+                "autoRestartError": None,
+                "recovered": True,
+            },
+        }
+
     await _refuse_recovery_while_running(task_id, agent_service, force=request.force)
     if task_id in agent_service.running_tasks:
         try:
@@ -1272,7 +1300,7 @@ async def recover_task(
     # Auto-restart if requested
     if auto_restart:
         try:
-            await agent_service.start_task_execution(
+            restarted = await agent_service.start_task_execution(
                 task_id=task_id,
                 project_path=project_path,
                 spec_id=spec_id,
@@ -1281,16 +1309,20 @@ async def recover_task(
             auto_restarted = True
             reset_status = "in_progress"
 
-            # Persist updated status so UI doesn't immediately revert to backlog on refresh
-            plan["status"] = reset_status
-            plan.pop("reviewReason", None)
-            plan_file.write_text(json.dumps(plan, indent=2))
-            task_control.write_control(
-                spec_dir,
-                status=reset_status,
-                clear_review_reason=True,
-                updated_by="web_server",
-            )
+            if restarted is None:
+                # Parked: the queue wrote "queued". Do not write over it (#2442).
+                reset_status = "queued"
+            else:
+                # Persist updated status so UI doesn't immediately revert to backlog on refresh
+                plan["status"] = reset_status
+                plan.pop("reviewReason", None)
+                plan_file.write_text(json.dumps(plan, indent=2))
+                task_control.write_control(
+                    spec_dir,
+                    status=reset_status,
+                    clear_review_reason=True,
+                    updated_by="web_server",
+                )
         except task_control.ControlUnreadableError:
             raise
         except Exception as e:
@@ -2042,6 +2074,8 @@ async def dispatch_task_to_copilot(
 
     from server.services.delegation_runner import drop_delegation  # noqa: PLC0415
 
+    # Copilot takes over: a queued local build must not start later (#2442).
+    await keeps_queued_place(task_id, "copilot_running", get_agent_service())
     drop_delegation(task_id)  # handed over by hand: nothing else is posted (#2422)
     service = CopilotDispatchService()
     try:

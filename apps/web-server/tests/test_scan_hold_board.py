@@ -146,6 +146,7 @@ def test_a_scan_pause_is_approved_and_restarted(tmp_path, monkeypatch):
     _, client = _held(tmp_path, monkeypatch)
     service = MagicMock()
     service.stop_stale_spec_creation = AsyncMock()
+    service.is_queued_anywhere = AsyncMock(return_value=False)
     service.is_running_anywhere = AsyncMock(return_value=False)
     service.start_task_execution = AsyncMock()
     service._read_parallel_opts.return_value = (False, 1)

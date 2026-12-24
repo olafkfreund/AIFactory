@@ -60,6 +60,7 @@ from server.specpath import safe_spec_component
 from server.utils.subprocess_env import child_env, merge_driver_pins
 
 from .project_authz import require_task_access
+from .task_service import keeps_queued_place
 
 logger = logging.getLogger(__name__)
 
@@ -2112,6 +2113,10 @@ async def merge_worktree(
 
     # The branch lookup above may fetch; a pause written meanwhile counts.
     require_unpaused(spec_dir)
+
+    # A merge moves the card to done: leave the queue before anything is merged,
+    # so a parked rework build cannot start during or after it (#2442).
+    await keeps_queued_place(f"{project_id}:{spec_id}", "done")
 
     # #1076: merge the PULL REQUEST, not a local branch, when one exists.
     #

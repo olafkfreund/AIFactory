@@ -34,6 +34,9 @@ class _RefusingAgentService:
     async def is_running_anywhere(self, _task_id: str) -> bool:
         return False
 
+    async def is_queued_anywhere(self, _task_id: str, strict: bool = False) -> bool:
+        return False
+
     async def start_spec_creation(self, **_kwargs):
         raise BuildBackendUnavailableError("Builds refused: secret-ish detail")
 

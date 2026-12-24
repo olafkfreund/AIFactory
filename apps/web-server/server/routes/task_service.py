@@ -1474,3 +1474,32 @@ def _pfactory_priority_rank(spec_dir: Path) -> int:
             req = json.loads(req_file.read_text())
             return priority_rank(classify_requirements(req).priority)
     return 99
+
+
+async def keeps_queued_place(
+    task_id: str, new_status: str, service: Any = None
+) -> bool:
+    """Settle the build queue before a status change (#2442).
+
+    True: the task is queued and keeps its place, so the caller writes no status.
+    Any other status takes the task out of the queue. 503 if it cannot be read.
+    """
+    from server.services.agent_service import get_agent_service  # noqa: PLC0415
+    from server.services.delegation_runner import drop_delegation  # noqa: PLC0415
+
+    service = service or get_agent_service()
+    try:
+        if new_status in ("in_progress", "queued"):
+            return bool(await service.is_queued_anywhere(task_id, strict=True))
+        removed = await service.remove_queued(task_id)
+    except Exception as e:
+        logger.warning(
+            "Could not check the build queue for a status change", exc_info=True
+        )
+        raise HTTPException(
+            status_code=503,
+            detail="Could not check the build queue; nothing was changed",
+        ) from e
+    if removed:
+        drop_delegation(task_id)
+    return False

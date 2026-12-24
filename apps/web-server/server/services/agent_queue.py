@@ -87,13 +87,14 @@ class QueueMixin:
                 "[AgentService] queued status emit raised (ignored)", exc_info=True
             )
 
-    async def is_queued_anywhere(self, task_id: str) -> bool:
+    async def is_queued_anywhere(self, task_id: str, strict: bool = False) -> bool:
         """True when a build is parked here or in a queued store row (#2434).
 
         Takes the admission lock, so a drain that is mid-spawn finishes first and
         the task then reads as running. Ask this BEFORE ``is_running_anywhere``:
         a task only moves from queued to running. A store read failure reads as
-        queued, so Stop reaches ``stop_task`` and reports the failure.
+        queued, so Stop reaches ``stop_task`` and reports the failure. ``strict``
+        raises instead, for a caller that must not guess (#2442).
         """
         async with self._admission_lock:
             if any(q.task_id == task_id for q in self._task_queue):
@@ -102,7 +103,9 @@ class QueueMixin:
             return False
         try:
             state = await self._store().get_state(task_id)
-        except Exception:  # noqa: BLE001
+        except Exception:
+            if strict:
+                raise
             _log.warning(
                 "[AgentService] job-state read failed for %s; reading as queued",
                 sanitize_log(task_id),

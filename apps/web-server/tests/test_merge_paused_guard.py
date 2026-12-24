@@ -7,14 +7,14 @@ import subprocess
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, MagicMock, Mock
 
 import pytest
 from fastapi import FastAPI, HTTPException
 from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
 from server.routes import worktree_merge
-from server.services import approval
+from server.services import agent_service, approval
 from server.services.question_guards import require_unpaused
 from server.services.task_control import read_control, write_control
 
@@ -25,6 +25,16 @@ URL = f"/api/tasks/{TASK_ID}/worktree"
 REASONS = ["needs_input", "approval_rejected", "plan_review"]
 CHANGED = "the merge in progress changed"
 IN_PROGRESS = "a merge is already in progress in the project checkout; abort it first"
+
+
+@pytest.fixture(autouse=True)
+def _empty_build_queue(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A merge leaves the queue (#2442): not the real service, which keeps state."""
+    service = MagicMock(
+        remove_queued=AsyncMock(return_value=False),
+        is_running_anywhere=AsyncMock(return_value=False),
+    )
+    monkeypatch.setattr(agent_service, "get_agent_service", lambda: service)
 
 
 def _git(cwd: Path, *args: str, check: bool = True) -> str:
