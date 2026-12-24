@@ -26,7 +26,7 @@ import server.services.completion_orchestration as orch  # noqa: E402
 from pfactory import tfactory_client  # noqa: E402
 from server.routes import github  # noqa: E402
 from server.services import pr_endgame as pe  # noqa: E402
-from test_pause_publish_guard import _pause
+from test_merge_paused_guard import _pause  # noqa: E402
 from test_pr_endgame import FakeRunner  # noqa: E402
 from test_qa_gate import _write_gate_files  # noqa: E402
 
@@ -39,7 +39,9 @@ ISSUE_NOTES = f"{PROJECT}/issues/12/notes"
 BRANCH = "aifactory/001-gl"
 
 
-def _mr(sha: str = HEAD, *, draft: bool = True, pipeline: Any = "success") -> dict:
+def _mr(
+    sha: str = HEAD, *, draft: bool = True, pipeline: Any = "success"
+) -> dict[str, Any]:
     mr: dict[str, Any] = {
         "iid": 7,
         "sha": sha,
@@ -83,7 +85,7 @@ class FakeGitLab:
         self.gets: list[str] = []
         self.on_get: Any = None  # called with the number of each MR read
 
-    async def api_get(self, endpoint: str, params: Any = None) -> Any:
+    async def api_get(self, endpoint: str, _params: Any = None) -> Any:
         self.gets.append(endpoint)
         if endpoint.endswith("/merge_requests"):
             return self.opened
@@ -134,13 +136,16 @@ def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
 
     def provider(_project_id: str, *, repo_ref: str | None = None) -> FakeGitLab:
         w.refs.append(repo_ref)
-        return w.client
+        client: FakeGitLab = w.client
+        return client
 
-    def verdict(_spec: Path, _id: str, *, head: str, vote: dict[str, Any]) -> Any:
+    def verdict(_spec: Path, _id: str, *, head: str, **_vote: Any) -> Any:
         w.heads.append(head)
         return w.verdict.get(head)
 
-    async def attach(_spec: Path, _id: str, pr: int, repo: str | None) -> dict:
+    async def attach(
+        _spec: Path, _id: str, pr: int, repo: str | None
+    ) -> dict[str, Any]:
         w.attached.append((pr, repo))
         return {"sent": True}
 
@@ -171,7 +176,8 @@ async def _run(w: SimpleNamespace, **over: Any) -> dict[str, Any]:
         "background": False,
         **over,
     }
-    return await pe.run_pr_endgame(**kwargs)
+    result: dict[str, Any] = await pe.run_pr_endgame(**kwargs)
+    return result
 
 
 def _held(w: SimpleNamespace, res: dict[str, Any]) -> None:
@@ -428,6 +434,7 @@ async def test_completion_reads_an_adopted_gitlab_head_without_gh(
         return
     mr_head.assert_awaited_once_with("proj", REPO, 17)
     endgame.assert_awaited_once()
+    assert endgame.await_args is not None
     assert endgame.await_args.kwargs["provider"] == "gitlab"
     assert endgame.await_args.kwargs["expected_head"] == "head-sha-1"
 
@@ -547,7 +554,12 @@ async def test_a_pause_during_the_last_read_holds_ready_until_lifted(
         (world.spec_dir / "task_control.json").unlink(missing_ok=True)
 
     _poll_again(monkeypatch, lift)
-    world.client.on_get = lambda n: n == 3 and _pause(world.spec_dir, "needs_input")
+
+    def pause_on_third_read(n: int) -> None:
+        if n == 3:
+            _pause(world.spec_dir, "needs_input")
+
+    world.client.on_get = pause_on_third_read
 
     res = await _run(world, adopted_pr=7)
 

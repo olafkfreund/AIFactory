@@ -2723,7 +2723,6 @@ async def gitlab_mr_head(project_id: str | None, repo: str, iid: int) -> str | N
 async def _gitlab_open_mr(  # noqa: PLR0911, PLR0913 - one linear flow
     client: Any,
     pid: str,
-    repo: str,
     branch: str,
     base: str,
     spec_dir: Path,
@@ -2732,7 +2731,7 @@ async def _gitlab_open_mr(  # noqa: PLR0911, PLR0913 - one linear flow
     review_tier: str | None,
     review_tier_floor: str | None,
     expected_head: str | None,
-) -> tuple[int | None, dict | None]:
+) -> tuple[int | None, dict[str, Any] | None]:
     """Create (or recover) the draft MR. Returns (iid, None) or (None, failure)."""
     title, body = _pr_title_body(spec_dir, spec_id)
     body = f"{body}\n\n{review_tier_note(spec_dir, review_tier, trusted=trusted)}"
@@ -2792,6 +2791,100 @@ async def _gitlab_open_mr(  # noqa: PLR0911, PLR0913 - one linear flow
     return iid, None
 
 
+@dataclass
+class _GitLabMR:
+    """The host side of the GitLab watcher: read, note and mark one MR ready."""
+
+    client: Any
+    spec_dir: Path
+    pid: str
+    iid: int
+    branch: str
+    base: str
+    loop: asyncio.AbstractEventLoop
+    seen: dict[str, Any] | None = None  # the MR as `head` last read it
+
+    @property
+    def path(self) -> str:
+        return f"/api/v4/projects/{self.pid}/merge_requests/{self.iid}"
+
+    async def _read(self) -> dict[str, Any] | None:
+        try:
+            mr = await self.client.api_get(self.path)
+        except Exception:  # noqa: BLE001
+            return None
+        return mr if isinstance(mr, dict) else None
+
+    async def _note(self, body: str) -> None:
+        try:
+            await self.client.api_post(f"{self.path}/notes", {"body": body})
+        except Exception:  # noqa: BLE001 - the read-back decides
+            logger.debug("[pr-endgame] gitlab %s note failed", body, exc_info=True)
+
+    async def head(self) -> str | None:
+        mr = await self._read()
+        if mr is None:
+            return None
+        self.seen = mr
+        sha = mr.get("sha")
+        return sha if isinstance(sha, str) and sha else None
+
+    def host_ci(self, sha: str) -> bool | None:  # runs in the gate's worker thread
+        pipe = self.seen.get("head_pipeline") if self.seen else None
+        if not isinstance(pipe, dict):
+            return None
+        return pipe.get("sha") == sha and pipe.get("status") == "success"
+
+    def write_evidence(self, block: str) -> bool:  # worker thread -> loop
+        try:
+            asyncio.run_coroutine_threadsafe(
+                self.client.api_post(f"{self.path}/notes", {"body": block}), self.loop
+            ).result(60)
+            return True
+        except Exception:  # noqa: BLE001
+            return False
+
+    def _unchanged(self, mr: dict[str, Any], verified: str) -> bool:
+        return (
+            mr.get("state", "opened"),
+            mr.get("sha"),
+            mr.get("source_branch"),
+            mr.get("target_branch"),
+        ) == ("opened", verified, self.branch, self.base)
+
+    async def ready(self, verified: str) -> bool | None:
+        mr = await self._read()
+        if mr is None:
+            return None  # look again, as `head` does on a read error
+        if not self._unchanged(mr, verified):
+            return False
+        if _paused(self.spec_dir):  # right before the publish
+            return None
+        await self._note("/ready")
+        mr = await self._read()
+        if mr is not None and self._unchanged(mr, verified):
+            return not (mr.get("draft") or mr.get("work_in_progress"))
+        # Changed or unreadable: GitLab has no conditional ready, so back to draft.
+        await self._note("/draft")
+        return False
+
+    async def label(self, name: str) -> None:
+        issue = _provenance_issue(self.spec_dir)
+        if issue is None:
+            return
+        try:
+            await self.client.api_post(
+                f"/api/v4/projects/{self.pid}/issues/{issue}/notes",
+                {
+                    "body": '/unlabel ~"factory:building" ~"factory:verifying" '
+                    '~"factory:done" ~"factory:needs-human"\n'
+                    f'/label ~"{name}"'
+                },
+            )
+        except Exception:  # noqa: BLE001
+            logger.debug("[pr-endgame] gitlab issue label skipped", exc_info=True)
+
+
 async def _run_gitlab_endgame(  # noqa: PLR0913 - mirrors run_pr_endgame
     *,
     spec_dir: Path,
@@ -2807,7 +2900,7 @@ async def _run_gitlab_endgame(  # noqa: PLR0913 - mirrors run_pr_endgame
     adopted_pr: int | None,
     runner: Runner,
     background: bool,
-) -> dict:
+) -> dict[str, Any]:
     """GitLab endgame: draft MR, verify the exact head, mark ready. Never merges,
     never runs a subprocess (no ``gh``, no ``git``). Never raises."""
     client = _gitlab_client(project_id, repo)
@@ -2826,15 +2919,10 @@ async def _run_gitlab_endgame(  # noqa: PLR0913 - mirrors run_pr_endgame
     if adopted_pr is None and _paused(spec_dir):
         return {"ok": False, "reason": "paused"}
     pid = urllib.parse.quote(repo, safe="")
-
-    def mr_path(n: int) -> str:
-        return f"/api/v4/projects/{pid}/merge_requests/{n}"
-
     if adopted_pr is None:
         iid, failure = await _gitlab_open_mr(
             client,
             pid,
-            repo,
             branch,
             base,
             spec_dir,
@@ -2855,87 +2943,7 @@ async def _run_gitlab_endgame(  # noqa: PLR0913 - mirrors run_pr_endgame
     except Exception:  # noqa: BLE001 - attach is best-effort
         logger.debug("[pr-endgame] gitlab PR attach skipped", exc_info=True)
 
-    seen: dict[str, Any] = {}
-    loop = asyncio.get_running_loop()
-
-    async def head() -> str | None:
-        try:
-            mr = await client.api_get(mr_path(iid))
-        except Exception:  # noqa: BLE001
-            return None
-        seen["mr"] = mr
-        sha = mr.get("sha") if isinstance(mr, dict) else None
-        return sha if isinstance(sha, str) and sha else None
-
-    def host_ci(sha: str) -> bool | None:  # runs in the gate's worker thread
-        mr = seen.get("mr")
-        pipe = mr.get("head_pipeline") if isinstance(mr, dict) else None
-        if not isinstance(pipe, dict):
-            return None
-        return pipe.get("sha") == sha and pipe.get("status") == "success"
-
-    def write_evidence(block: str) -> bool:  # worker thread -> loop
-        try:
-            asyncio.run_coroutine_threadsafe(
-                client.api_post(f"{mr_path(iid)}/notes", {"body": block}), loop
-            ).result(60)
-            return True
-        except Exception:  # noqa: BLE001
-            return False
-
-    async def read_mr() -> dict | None:
-        try:
-            mr = await client.api_get(mr_path(iid))
-        except Exception:  # noqa: BLE001
-            return None
-        return mr if isinstance(mr, dict) else None
-
-    def unchanged(mr: dict | None, verified: str) -> bool:
-        return mr is not None and (
-            mr.get("state", "opened"),
-            mr.get("sha"),
-            mr.get("source_branch"),
-            mr.get("target_branch"),
-        ) == ("opened", verified, branch, base)
-
-    async def ready(verified: str) -> bool | None:
-        mr = await read_mr()
-        if mr is None:
-            return None  # look again, as `head()` does on a read error
-        if not unchanged(mr, verified):
-            return False
-        if _paused(spec_dir):  # right before the publish
-            return None
-        try:
-            await client.api_post(f"{mr_path(iid)}/notes", {"body": "/ready"})
-        except Exception:  # noqa: BLE001 - the read-back decides
-            logger.debug("[pr-endgame] gitlab /ready note failed", exc_info=True)
-        mr = await read_mr()
-        if unchanged(mr, verified):
-            return not (mr.get("draft") or mr.get("work_in_progress"))
-        # Changed or unreadable: GitLab has no conditional ready, so back to draft.
-        try:
-            await client.api_post(f"{mr_path(iid)}/notes", {"body": "/draft"})
-        except Exception:  # noqa: BLE001
-            logger.debug("[pr-endgame] gitlab /draft note failed", exc_info=True)
-        return False
-
-    async def label(name: str) -> None:
-        issue = _provenance_issue(spec_dir)
-        if issue is None:
-            return
-        try:
-            await client.api_post(
-                f"/api/v4/projects/{pid}/issues/{issue}/notes",
-                {
-                    "body": '/unlabel ~"factory:building" ~"factory:verifying" '
-                    '~"factory:done" ~"factory:needs-human"\n'
-                    f'/label ~"{name}"'
-                },
-            )
-        except Exception:  # noqa: BLE001
-            logger.debug("[pr-endgame] gitlab issue label skipped", exc_info=True)
-
+    mr = _GitLabMR(client, spec_dir, pid, iid, branch, base, asyncio.get_running_loop())
     gate = _build_merge_gate(
         spec_dir,
         spec_id,
@@ -2948,9 +2956,9 @@ async def _run_gitlab_endgame(  # noqa: PLR0913 - mirrors run_pr_endgame
         base,
         pr=iid,
         verdict_only=True,
-        evidence_host=(host_ci, write_evidence),
+        evidence_host=(mr.host_ci, mr.write_evidence),
     )
-    coro = _finish_adopted_pr(iid, gate, head, ready, label)
+    coro = _finish_adopted_pr(iid, gate, mr.head, mr.ready, mr.label)
     if background:
         task = asyncio.create_task(coro)
         _BACKGROUND_TASKS.add(task)
