@@ -58,7 +58,12 @@ python run.py --spec 001
 `--merge` does not choose between a delete and a change. A file that one side
 (the task or the base branch) deleted and the other changed or moved is listed
 as a remaining conflict, the base branch keeps its version, and the merge is
-not reported as a success.
+not reported as a success. A file the task renamed is applied as a delete
+plus an add, so the same rule covers its old name. If both sides renamed it to
+the same name, the two are merged from the old file. The old name is also kept
+when the new one could not be written. On a disk that ignores letter case, the
+whole merge is refused, and nothing is changed, when a new file or folder name
+of the task differs only in case from another path.
 
 ## Configuration
 
