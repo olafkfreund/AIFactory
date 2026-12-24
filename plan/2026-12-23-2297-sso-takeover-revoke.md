@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 2297
 spec: spec/2026-12-23-2297-sso-takeover-revoke.md
 tiers:
