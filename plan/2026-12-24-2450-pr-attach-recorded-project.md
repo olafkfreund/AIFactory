@@ -183,3 +183,8 @@ Trial on a copy of the branch, not committed.
   the override, the name fallback, and the hand-over not reading the record.
 
 ## Review triage
+
+- agy-plan r1: 3 findings
+- agy-plan r1 F1 medium plan/2026-12-24-2450-pr-attach-recorded-project.md:27-30,61-74: Outcome O2 requires that without a recorded project nothing changes ("`TFACTORY_PROJECT_ID`, else t => fixed (d4ab37ef55)
+- agy-plan r1 F2 low plan/2026-12-24-2450-pr-attach-recorded-project.md:45-47 (vs apps/backend/pfactory/tfactory_client.py:1244-1246,1581-1591): The plan rejects `.` and `..` on read in ` => fixed (d4ab37ef55)
+- agy-plan r1 F3 low plan/2026-12-24-2450-pr-attach-recorded-project.md:37-53 (vs apps/backend/pfactory/tfactory_client.py:1272-1275,1581-1591 and apps/web-server/server/routes/execution. => fixed (d4ab37ef55)
