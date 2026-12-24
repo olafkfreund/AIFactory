@@ -133,6 +133,10 @@ terminal and need nothing.
   `test_a_card_that_cannot_be_written_admits_nothing` and covers a failed write
   too (F4).
 
+- Known limit found in the code review: a second tab that sets the card to In
+  Progress in the instant between the file write and the commit leaves a parked
+  build that reads In Progress until its turn comes.
+
 ## Evidence
 
 - 1 red: `pytest --asyncio-mode=auto tests/test_queue_start_status.py` in apps/web-server with the code of dev → 19 failed, 3 passed
@@ -165,3 +169,6 @@ terminal and need nothing.
 - agy-plan r2 F4 a failed file write parks a build that reads In Progress, and a rollback clears a stored detail => fixed (apps/web-server/server/services/agent_queue.py)
 - agy-plan r2 F5 the page drops the review reason of a Recover answer => fixed (apps/frontend-web/src/stores/task-store.ts)
 - agy-plan r2 F6 two Starts at once can park a task twice in memory => rejected: dev does the same and this change does not touch it; filed as AIFactory#2484
+- agy-diff r1: 2 findings
+- agy-diff r1 F1 a second tab can write In Progress between the file write and the commit => rejected: a very short window that ends when the build starts or fails; written down under Deviations
+- agy-diff r1 F2 Recover to In Progress with a restart may answer Queued for a build that already started => rejected: the page never sends both a target status and a restart; dev answers the same
