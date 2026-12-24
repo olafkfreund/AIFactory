@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 2472
 intent: intent/2026-12-24-2472-queued-second-worker.md
 ---
