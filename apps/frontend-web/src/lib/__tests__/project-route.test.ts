@@ -66,4 +66,37 @@ describe('project routes', () => {
     expect(parseRoute('/preferences')).toEqual({ kind: 'preferences' });
     expect(parseRoute('/')).toEqual({ kind: 'home' });
   });
+
+  describe('server-stored slug beats browser history (#2439)', () => {
+    const day = '2026-01-01';
+    const old = project('a1', 'Demo', day, 'demo');
+    const holder = project('b2', 'Demo', day, 'demo');
+    const unrelated = [project('c3', 'Twin', day, 'twin'), project('d4', 'Twin', day, 'twin')];
+    for (const [label, before] of [['removed twin', [old]], ['old collision', [old, holder]]] as const) {
+      for (const others of [[], unrelated]) {
+        it(`${label}${others.length ? ', beside an unrelated collision' : ''}`, () => {
+          projectSlugs([...before, ...others]); // rendering a link records the reservation
+          const now = [holder, ...others];
+          expect(findProjectByRef(now, 'demo')?.id).toBe('b2');
+          expect(projectSlug(now, holder)).toBe('demo');
+        });
+      }
+    }
+  });
+
+  it('opens a project named constructor, with a server slug and without one', () => {
+    for (const slug of ['constructor', undefined]) {
+      localStorage.clear();
+      const only = [project('a1', 'Constructor', '2026-01-01', slug)];
+      expect(projectSlug(only, only[0])).toBe('constructor');
+      expect(findProjectByRef(only, 'constructor')?.id).toBe('a1');
+    }
+  });
+
+  it('an old slug nobody holds still opens its project', () => {
+    projectSlugs([project('a1', 'Demo', '2026-01-01', 'before')]);
+    const now = [project('a1', 'Demo', '2026-01-01', 'after')];
+    expect(projectSlug(now, now[0])).toBe('after');
+    expect(findProjectByRef(now, 'before')?.id).toBe('a1');
+  });
 });

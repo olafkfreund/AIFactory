@@ -19,13 +19,15 @@ export function slugify(name: string, fallback: string): string {
   return slug || fallback;
 }
 
-// shortcut: browser-local slug ownership, server-side reservation comes with the #3857 phase 3 registry
+// Browser memory: decides only for a project without a unique server slug, and keeps its old links.
 const RESERVATIONS = 'aifactory-project-slug-reservations';
 type Reservations = Record<string, string | null>;
 
 function reservations(): Reservations {
-  try { return JSON.parse(localStorage.getItem(RESERVATIONS) || '{}') as Reservations; }
-  catch { return {}; }
+  // No prototype: a slug such as "constructor" must not look reserved.
+  const empty = Object.create(null) as Reservations;
+  try { return Object.assign(empty, JSON.parse(localStorage.getItem(RESERVATIONS) || '{}')) as Reservations; }
+  catch { return empty; }
 }
 
 const baseSlug = (project: Project) => (project.slug || slugify(project.name, project.id)).toLowerCase();
@@ -36,7 +38,7 @@ export function projectsForBareSlug(projects: Project[], ref: string): Project[]
 
 export function isBareSlugChooser(projects: Project[], ref: string): boolean {
   const group = projectsForBareSlug(projects, ref);
-  return group.length > 1 || (group.length > 0 && reservations()[ref.toLowerCase()] === null);
+  return group.length > 1 || (group.length > 0 && !group[0].slug && reservations()[ref.toLowerCase()] === null);
 }
 
 export function projectSlugs(projects: Project[]): Map<string, string> {
@@ -50,7 +52,8 @@ export function projectSlugs(projects: Project[]): Map<string, string> {
   const used = new Set(projects.map((project) => project.id.toLowerCase()));
   for (const [base, group] of groups) {
     if (group.length > 1) history[base] = null;
-    else if (!(base in history)) history[base] = group[0].id;
+    // The server's unique slug is the same in every browser, so it wins over history.
+    else if (group[0].slug || !(base in history)) history[base] = group[0].id;
   }
   for (const project of [...projects].sort((a, b) => a.id.localeCompare(b.id))) {
     const base = baseSlug(project);
