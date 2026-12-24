@@ -25,7 +25,8 @@ Decided by the manager on the owner's pre-approval of 2026-12-23.
   and written with `atomic_write_secret_json`.
 - The credentials import writes `claude-profiles.json` to `~/.aifactory`. When
   that is not `PROJECTS_DATA_DIR`, this second file is rotated too and is
-  reported under its full path.
+  reported under its full path. The CLI computes that path from `Path.home()`.
+  It calls no function that creates a folder.
 - Before any write the new root encrypts and decrypts a probe. If that fails,
   nothing is changed and the report says so.
 - A database error fails that table and column in the report; the other tables
@@ -40,9 +41,13 @@ Decided by the manager on the owner's pre-approval of 2026-12-23.
   lost, so the application must be stopped.
 - The CLI does not import `server.config`. That import writes `~/.aifactory/.token`
   and `.jwt_secret`, prints the first-run banner and fails when
-  `APP_REQUIRE_ENV_SECRETS` is set without them. The CLI reads
-  `APP_PROJECTS_DATA_DIR` (default `~/.aifactory`, as the settings do) and
-  `Path.home()` when it runs. It does not read `.env`. `server.paths` stays
+  `APP_REQUIRE_ENV_SECRETS` is set without them. It does not read
+  `.env`.
+- The data folder is the optional `--data-dir` argument, else
+  `APP_PROJECTS_DATA_DIR`, else `~/.aifactory` (the settings' default). Before
+  the run the CLI prints the full folder path and which of the three JSON files
+  are not there, so a wrong folder is visible. Decided by the manager on the
+  owner's pre-approval of 2026-12-23. `server.paths` stays
   imported: its import creates nothing (`migrate_legacy_data` copies
   `~/.aifactory` onto itself, so it never does anything).
 - The CLI runs `rotate_root` over the async drivers the image ships (asyncpg,
@@ -64,19 +69,21 @@ Documentation: the changelog, the two module docstrings, one note in
 - Suspend the `audit-anchor` and `tenant-teardown` CronJobs and wait for running
   jobs. Then scale the Deployment to 0.
 - A one-off pod from the Deployment's pod template, with the same volumes. No
-  probes. Its only label is `app: kms-rotate`, so no Service or Deployment
-  selects it. The chart's NetworkPolicy does not select it either; the runbook
-  says what to allow.
+  probes. It gets the labels of the chart's own job pods (`jobPodLabels`,
+  component `kms-rotate`): the chart's NetworkPolicy selects it, the Service and
+  the Deployment do not.
 - The chart's data volume is an `emptyDir`: the JSON files are gone when the web
   pod stops. The runbook says to copy them out first, rotate the copies and copy
   them into the new pod, or to enter the settings again.
 - The new key comes from a Secret by reference. It is made into a file, never
   typed on a command line or written in a manifest.
 - Before retiring the old root: re-wrap `LITELLM_MASTER_KEY_WRAPPED`, and write
-  each tenant's Vault KV anchor key copy again from `audit_signing_keys`.
+  each tenant's Vault KV anchor key copy and its metadata
+  (`anchor-key-metadata`, with the new key label) again from
+  `audit_signing_keys`.
   Auditors read that copy.
 
-There is no HTTP API change.
+There is no HTTP API change. The CLI gets one optional argument, `--data-dir`.
 
 ## Alternatives rejected
 
@@ -109,13 +116,15 @@ There is no HTTP API change.
 ## Verification
 
 `tests/secrets/test_p2_rotation_all_places.py` with SQLite and two local Fernet
-keys (17 tests): every model column, a re-run over a partial rotation, a value neither
+keys (18 tests): every model column, a re-run over a partial rotation, a value neither
 root opens, the JSON files (both profile files), the list against the models,
-the CLI end to end, a new root that opens old blobs (as AWS KMS does), a failed
+the CLI end to end, the `--data-dir` argument and the
+printed folder, a new root that opens old blobs (as AWS KMS does), a failed
 preflight, a missing table, a failed commit, a value and a JSON file changed
 mid-run, errors with no secrets, and the CLI in a fresh process with a temporary
 `HOME` and no server secrets (no new file, no banner).
 Cloud backends are not exercised. The asyncpg path is not run against a
 Postgres server. The runbook is not run against a cluster, Vault or `psql`; its
-`jq` filter was run on a sample deployment and its shell blocks were only
+`jq` filter was run on a sample deployment and the pod labels were matched
+against the chart's selectors and its shell blocks were only
 syntax-checked.

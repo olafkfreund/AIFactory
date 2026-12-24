@@ -42,7 +42,8 @@ runbook.
 
 ## Constraints
 
-- No database migration, no new dependency or setting.
+- No database migration, no new dependency or setting. One optional CLI
+  argument, `--data-dir`.
 - Tests use SQLite and a local Fernet key only.
 
 ## Open questions
@@ -54,6 +55,8 @@ None. Decided by the manager on the owner's pre-approval of 2026-12-23:
   warns about it; the operator re-wraps it.
 - The application is stopped during a rotation. The runbook says so; the
   command does not check it.
-- The command does not import the server settings.
+- The command does not import the server settings. It takes an optional
+  `--data-dir`, else `APP_PROJECTS_DATA_DIR`, else `~/.aifactory`, and prints the
+  folder and the JSON files missing there.
 - The runbook also covers the CronJobs, the one-off pod, the `emptyDir` JSON
   files and the Vault KV copy of the anchor keys.
