@@ -187,7 +187,9 @@ _PUBLIC_HOSTS = {
 }
 
 
-def project_repo(project_data: dict[str, Any], issue_repo: str | None = None) -> str | None:
+def project_repo(
+    project_data: dict[str, Any], issue_repo: str | None = None
+) -> str | None:
     """The repo a task may report: ``owner/name`` or ``provider:path`` (#2364).
 
     CFactory decides from it who may see a work item, so only the project's
