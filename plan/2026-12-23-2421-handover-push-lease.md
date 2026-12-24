@@ -180,3 +180,9 @@ None yet.
 - agy-plan r1 F3 Builds of a separate job are refused when the branch is checked out or diverged => fixed (e78c395fb3)
 - agy-plan r1 F4 The tests are not named per outcome => fixed (e78c395fb3)
 - agy-plan r1 F5 The fetch does not name the authenticated URL => fixed (e78c395fb3)
+- agy-plan r2: 5 findings
+- agy-plan r2 F1 With no local branch and origin moved, the branch name is still handed over => rejected: today's behaviour; nothing is overwritten, TFactory tests the head the pull request would merge, and a refusal would stop a second test after TFactory added its tests (named in the spec)
+- agy-plan r2 F2 Adopted pull requests still end in a plain ValueError => fixed (e78c395f)
+- agy-plan r2 F3 The test run after a merge can now be refused => fixed (e78c395f)
+- agy-plan r2 F4 The order in which source_sha is set => fixed (e78c395f)
+- agy-plan r2 F5 A refusal by the LFS check still hands over the branch name => rejected: behaviour of #1721 with its own test, named under Risks
