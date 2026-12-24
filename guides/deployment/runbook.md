@@ -72,6 +72,159 @@ Capture the role-id + secret-id into a Kubernetes Secret named `aifactory-vault-
 
 ---
 
+### Rotating the KMS root key
+
+1. Create the new key. Keep the old one usable until step 7. For `fernet`, write
+   it to a file, never onto a command line:
+
+   ```bash
+   (umask 077; python3 -c 'import base64, secrets; print(base64.urlsafe_b64encode(secrets.token_bytes(32)).decode(), end="")' > new.key)
+   ```
+
+2. The JSON files (`settings.json`, `claude-profiles.json`, `api-profiles.json`)
+   are in `~/.aifactory` (`/home/nonroot/.aifactory` in the pod). The chart puts
+   that on an `emptyDir`: they are gone when the web pod stops, rotation or not.
+   To keep them, copy them out **before** step 3 (they can hold secrets; delete
+   the copy afterwards):
+
+   ```bash
+   (umask 077; mkdir saved)
+   for f in settings.json claude-profiles.json api-profiles.json; do
+     kubectl -n <namespace> exec deployment/<name> -c aifactory -- \
+       cat "/home/nonroot/.aifactory/$f" > "saved/$f" || rm "saved/$f"
+   done
+   ```
+
+   Otherwise enter those settings and profiles again after step 6.
+
+3. Suspend the CronJobs that use the database, wait for running jobs, then stop
+   the web deployment. If an HPA or a GitOps controller would undo this, pause
+   it first. Scaling the deployment does not stop a CronJob.
+
+   ```bash
+   for c in <name>-audit-anchor <name>-tenant-teardown; do  # those you have
+     kubectl -n <namespace> patch cronjob "$c" -p '{"spec":{"suspend":true}}'
+     while [ -n "$(kubectl -n <namespace> get cronjob "$c" -o jsonpath='{.status.active}')" ]; do
+       sleep 5
+     done
+   done
+   kubectl -n <namespace> scale deployment/<name> --replicas=0
+   ```
+
+4. Start a one-off pod from the deployment's own pod template, so it has the same
+   image, user, environment, volumes and service account. The new key comes from
+   a Secret by reference. Use the `_NEW` variable for your backend
+   (`KMS_FERNET_KEY_NEW`, `AWS_KMS_KEY_ID_NEW`, `VAULT_TRANSIT_KEY_NEW`,
+   `AZURE_KEYVAULT_KEY_NEW` or `GCP_KMS_KEY_NAME_NEW`).
+
+   The pod has no probes and gets the labels the chart gives its own job pods.
+   The chart's NetworkPolicy selects it, so it keeps the same egress rules. The
+   Service and the Deployment do not select it. If your database or KMS admits
+   pods by label, allow `app.kubernetes.io/component: kms-rotate`.
+
+   ```bash
+   kubectl -n <namespace> create secret generic kms-rotate-key --from-file=key=new.key
+
+   kubectl -n <namespace> get deployment <name> -o json | jq '{
+     apiVersion: "v1", kind: "Pod",
+     metadata: {name: "kms-rotate", labels: (.spec.template.metadata.labels | {
+       "app.kubernetes.io/name": (.["app.kubernetes.io/name"] + "-kms-rotate"),
+       "app.kubernetes.io/instance": .["app.kubernetes.io/instance"],
+       "app.kubernetes.io/component": "kms-rotate",
+       "app.kubernetes.io/part-of": "aifactory"})},
+     spec: (.spec.template.spec
+       | .restartPolicy = "Never"
+       | .containers = [.containers[] | select(.name == "aifactory")
+           | del(.livenessProbe, .readinessProbe, .startupProbe, .args)
+           | .command = ["sleep", "86400"]
+           | .env += [{name: "KMS_FERNET_KEY_NEW", valueFrom:
+               {secretKeyRef: {name: "kms-rotate-key", key: "key"}}}]])
+   }' | kubectl -n <namespace> apply -f -
+
+   kubectl -n <namespace> wait --for=condition=Ready pod/kms-rotate --timeout=5m
+   ```
+
+   An `emptyDir` in the new pod is empty. If you saved files in step 2, copy them
+   in:
+
+   ```bash
+   for f in saved/*.json; do
+     kubectl -n <namespace> exec -i kms-rotate -- \
+       sh -c "umask 077; cat > /home/nonroot/.aifactory/${f#saved/}" < "$f"
+   done
+   ```
+
+5. Run the rotation:
+
+   ```bash
+   kubectl -n <namespace> exec kms-rotate -- sh -c \
+     'cd /home/projects/MagesticAI/apps/web-server &&
+      /home/projects/MagesticAI/.venv/bin/python -m server.crypto \
+        rotate-root --new-kms-key-id <label>'
+   ```
+
+   It first prints the data folder it uses and which of the three JSON files are
+   not there. Check both. Then it prints `rotated`, `skipped` and `failed` for
+   each table and JSON file. `skipped` values are not encrypted. A file that is
+   not there shows zeros. A failure names the place and the error type only. On `failed` or a stopped
+   run, fix the cause and run it again with the same keys; a failed value is left
+   unchanged.
+
+   If you copied files in, copy the rotated ones back out before deleting the
+   pod:
+
+   ```bash
+   for f in saved/*.json; do
+     kubectl -n <namespace> exec kms-rotate -- \
+       cat "/home/nonroot/.aifactory/${f#saved/}" > "$f"
+   done
+   ```
+
+6. Point the backend's usual variable (and its Secret) at the new key, then:
+
+   ```bash
+   kubectl -n <namespace> delete pod kms-rotate
+   kubectl -n <namespace> delete secret kms-rotate-key
+   kubectl -n <namespace> scale deployment/<name> --replicas=<n>
+   ```
+
+   Copy rotated files into the new web pod with the loop from step 4 (use
+   `deployment/<name> -c aifactory` for the pod), then delete `saved` and
+   `new.key`. Resume each CronJob with
+   `-p '{"spec":{"suspend":false}}'`.
+
+7. Only then retire the old key, after these two:
+
+   - `LITELLM_MASTER_KEY_WRAPPED` is not rotated: wrap the LiteLLM master key
+     with the new root and update its Secret.
+   - Per-tenant audit anchors: the copy in Vault KV, which auditors read, is
+     still on the old root. For each such org, write the wrapped key and its
+     metadata again from the database (`<label>` is the one from step 5):
+
+     ```bash
+     psql <connection> -Atc "select encode(wrapped_key, 'hex') from audit_signing_keys
+       where org_id = '<uuid>' and retired_at is null
+       order by version desc limit 1" | tr -d '\n' |
+       vault kv put aifactory/orgs/<uuid>/anchor-key-wrapped value=-
+     psql <connection> -Atc "select json_build_object('version', version,
+       'org_id', org_id, 'kms_key_id', '<label>') from audit_signing_keys
+       where org_id = '<uuid>' and retired_at is null
+       order by version desc limit 1" | tr -d '\n' |
+       vault kv put aifactory/orgs/<uuid>/anchor-key-metadata value=-
+     ```
+
+Outside Kubernetes: stop the application and its scheduled jobs, then run the
+step 5 command from `apps/web-server` as the user that owns the data directory,
+with `DATABASE_URL`, the KMS variables and the `_NEW` variable exported (read the
+key from the file: `export KMS_FERNET_KEY_NEW="$(cat new.key)"`). The command
+does not read `.env`: if you set `APP_PROJECTS_DATA_DIR` in
+`apps/web-server/.env`, pass that folder as `--data-dir <folder>`. Without the
+option the command uses the exported `APP_PROJECTS_DATA_DIR`, else
+`~/.aifactory`.
+
+If an earlier release was used to rotate and the old root still exists, run this
+command with the same two keys to move what it left behind.
+
 ## Path A — EKS (AWS)
 
 ### Cluster prerequisites
@@ -422,7 +575,7 @@ For upgrade rollback rather than fresh-install rollback, see [`upgrade.md`](./up
 - [`upgrade.md`](./upgrade.md) — upgrade between releases.
 - [`../operations/image-mirroring.md`](../operations/image-mirroring.md) — mirror images for air-gapped clusters.
 - [`../operations/audit-trail.md`](../operations/audit-trail.md) — audit chain + anchor operator guide.
-- [`../operations/kms-rotation-runbook.md`](../operations/kms-rotation-runbook.md) — KMS root-key rotation.
+- [Rotating the KMS root key](#rotating-the-kms-root-key) — KMS root-key rotation.
 - [`../security/threat-model.md`](../security/threat-model.md) — STRIDE per-component.
 - [`../compliance/soc2-evidence.md`](../compliance/soc2-evidence.md) / [`../compliance/iso27001-evidence.md`](../compliance/iso27001-evidence.md) — audit evidence maps.
 - All Docusaurus concept docs: [`../../docs/docs/concepts/`](../../docs/docs/concepts/) — per-feature deep dives.

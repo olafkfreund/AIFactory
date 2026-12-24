@@ -1,9 +1,14 @@
 """KMS root-key rotation for AIFactory's encrypted-at-rest secrets.
 
-Rotation re-wraps every per-org data key under a *new* KMS root reference.
-The plaintext data keys themselves don't change — so the millions of
-EncryptedString-protected columns don't need to be touched. Only the
-``kms_data_keys.wrapped_key`` blobs are updated.
+Rotation re-wraps everything the KMS root wraps under a *new* root:
+
+* the data and signing keys (``kms_data_keys``, ``audit_signing_keys``);
+* every ``EncryptedString`` column and ``project_settings.settings``, which the
+  root encrypts directly;
+* the sealed fields of the JSON stores under ``PROJECTS_DATA_DIR``, and of a
+  second ``claude-profiles.json`` in ``~/.aifactory`` when that differs.
+
+Not covered: ``LITELLM_MASTER_KEY_WRAPPED`` (an env value the operator owns).
 
 This module is the implementation of the rotation runbook (P2.6).
 Operators trigger it via::
@@ -26,11 +31,13 @@ KMS root keys are usable. Operators must:
      deletion per the cloud provider's grace period — AWS = 7-30 days,
      Vault = manual archive).
 
-Crash safety: each row is rotated in its own transaction. A mid-run
-crash leaves some rows under OLD and some under NEW — BOTH backends
-must remain usable until the rotation completes. The function is safe
-to re-run; rows already rotated past the run-start timestamp are
-skipped on a re-run.
+Stop the application first: it reads with one root only, and it rewrites the
+JSON stores whole.
+
+Crash safety: database rows commit per batch and each JSON file is replaced
+atomically, so a stopped run leaves every value under OLD or NEW. Run it again
+with the same OLD and NEW keys. A value that neither root opens is not written.
+Nothing is written unless the new root can decrypt what it encrypted.
 
 Backend-agnostic: the function takes two ``Backend`` instances and
 treats them as opaque ``encrypt`` / ``decrypt`` pairs. Works for all
@@ -40,29 +47,51 @@ without per-backend code paths.
 
 from __future__ import annotations
 
+import base64
+import json
 import logging
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from pathlib import Path
 
-from sqlalchemy import select
+import sqlalchemy as sa
 from sqlalchemy.engine import Engine
-from sqlalchemy.orm import Session
 
+from ..paths import atomic_write_secret_json
 from .kms import Backend
+from .secret_field import (
+    APP_SETTINGS_SECRET_KEYS,
+    SEALED_PREFIX,
+    _map_fields,
+    _map_profiles,
+)
 
 logger = logging.getLogger(__name__)
+
+# Every column the root wraps: table -> (primary key, columns). Read and written
+# raw, so the EncryptedString decorator never sees them. A test compares this
+# with the models.
+_WRAPPED_COLUMNS: dict[str, tuple[str, tuple[str, ...]]] = {
+    "kms_data_keys": ("id", ("wrapped_key",)),
+    "audit_signing_keys": ("version", ("wrapped_key",)),
+    "git_credentials": ("id", ("token",)),
+    "email_accounts": ("id", ("access_token", "refresh_token")),
+    "llm_endpoints": ("id", ("api_key",)),
+    "oidc_refresh_sessions": ("id", ("idp_refresh_token",)),
+    "project_settings": ("project_key", ("settings",)),
+}
+
+_PROFILE_STORES = ("claude-profiles.json", "api-profiles.json")
 
 
 @dataclass
 class RotationReport:
     """Audit record of a single rotation run.
 
-    Operators ingest this into their compliance / SOC2 evidence
-    pipeline. The ``errors`` list contains (org_id, exception_repr)
-    tuples for any row that failed to re-wrap — those rows stay under
-    the OLD root and must be rotated by a follow-up run after the
-    operator addresses the cause (typically: insufficient IAM on the
-    new CMK, or a transient KMS rate-limit).
+    Operators ingest this into their compliance / SOC2 evidence pipeline.
+    ``places`` counts values per table and per JSON file. ``skipped`` values are
+    not wrapped (legacy plaintext). ``errors`` holds (place:row, reason)
+    for each value left as it was.
     """
 
     started_at: datetime
@@ -72,6 +101,24 @@ class RotationReport:
     error_count: int = 0
     errors: list[tuple[str, str]] = field(default_factory=list)
     new_kms_key_id: str = ""
+    places: dict[str, dict[str, int]] = field(default_factory=dict)
+
+    def place(self, name: str) -> dict[str, int]:
+        return self.places.setdefault(name, {"rotated": 0, "skipped": 0, "failed": 0})
+
+    def rotated(self, name: str, count: int = 1) -> None:
+        self.place(name)["rotated"] += count
+        self.rotated_count += count
+
+    def skipped(self, name: str) -> None:
+        self.place(name)["skipped"] += 1
+        self.skipped_count += 1
+
+    def failed(self, name: str, row: object, reason: str) -> None:
+        logger.error("rotation failed for %s %s: %s", name, row, reason)
+        self.place(name)["failed"] += 1
+        self.error_count += 1
+        self.errors.append((f"{name}:{row}", reason))
 
     def summary(self) -> str:
         duration = (
@@ -79,12 +126,148 @@ class RotationReport:
             if self.finished_at
             else float("nan")
         )
-        return (
+        lines = [
             f"KMS root rotation complete: "
             f"rotated={self.rotated_count} skipped={self.skipped_count} "
             f"errors={self.error_count} duration={duration:.1f}s "
             f"new_kms_key_id={self.new_kms_key_id!r}"
-        )
+        ]
+        lines += [
+            f"  {name}: " + " ".join(f"{k}={v}" for k, v in counts.items())
+            for name, counts in self.places.items()
+        ]
+        return "\n".join(lines)
+
+
+def _reason(exc: Exception) -> str:
+    """The exception's type only: its text can carry file content or row values."""
+    name = type(exc).__name__
+    orig = getattr(exc, "orig", None)  # the driver error under SQLAlchemy's
+    return name if orig is None else f"{name} ({type(orig).__name__})"
+
+
+def _rewrap(blob: bytes, old_backend: Backend, new_backend: Backend) -> bytes:
+    """Return ``blob`` wrapped under the new root; raise if neither root opens it."""
+    try:
+        plaintext = old_backend.decrypt(blob)
+    except Exception:
+        # Done by an earlier run. Still wrapped again below: AWS KMS opens a
+        # blob with whichever key made it, so this decrypt proves nothing about
+        # which root holds it.
+        plaintext = new_backend.decrypt(blob)
+    return new_backend.encrypt(plaintext)
+
+
+def _rewrap_sealed(value: str, old_backend: Backend, new_backend: Backend) -> str:
+    """:func:`_rewrap` for an ``enc.v1:`` string."""
+    blob = base64.urlsafe_b64decode(value[len(SEALED_PREFIX) :])
+    wrapped = _rewrap(blob, old_backend, new_backend)
+    return SEALED_PREFIX + base64.urlsafe_b64encode(wrapped).decode("ascii")
+
+
+def _rotate_column(
+    sync_engine: Engine,
+    report: RotationReport,
+    table_name: str,
+    key_name: str,
+    column_name: str,
+    old_backend: Backend,
+    new_backend: Backend,
+    batch_size: int,
+) -> None:
+    table = sa.table(
+        table_name,
+        sa.column(key_name),
+        sa.column(column_name),
+        sa.column("kms_key_id"),
+        sa.column("rotated_at"),
+    )
+    key, column = table.c[key_name], table.c[column_name]
+    report.place(table_name)
+    last = None
+    while True:
+        query = sa.select(key, column).where(column.is_not(None))
+        if last is not None:
+            query = query.where(key > last)
+        done = 0  # counted only once the batch is committed
+        with sync_engine.begin() as conn:
+            batch = conn.execute(query.order_by(key).limit(batch_size)).all()
+            for row_key, value in batch:
+                try:
+                    if table_name != "project_settings":
+                        new_value = _rewrap(bytes(value), old_backend, new_backend)
+                    elif value.startswith(SEALED_PREFIX):
+                        new_value = _rewrap_sealed(value, old_backend, new_backend)
+                    else:
+                        report.skipped(table_name)
+                        continue
+                except Exception as exc:
+                    # One bad value must not stop the rest.
+                    report.failed(table_name, row_key, _reason(exc))
+                    continue
+                values = {column_name: new_value}
+                if table_name == "kms_data_keys":
+                    values["kms_key_id"] = report.new_kms_key_id
+                    values["rotated_at"] = datetime.now(UTC).replace(tzinfo=None)
+                # Matching the old value keeps a concurrent write from being lost.
+                result = conn.execute(
+                    sa.update(table)
+                    .where(key == row_key, column == value)
+                    .values(**values)
+                )
+                if result.rowcount:
+                    done += 1
+                else:
+                    report.failed(table_name, row_key, "changed during the run")
+        report.rotated(table_name, done)
+        if not batch:
+            return
+        last = batch[-1][0]
+
+
+def _rotate_store(
+    path: Path,
+    report: RotationReport,
+    old_backend: Backend,
+    new_backend: Backend,
+    label: str | None = None,
+) -> None:
+    label = label or path.name
+    report.place(label)  # listed even when absent: shows a wrong data dir
+    if not path.exists():
+        return
+    changed = 0
+
+    def rewrap(value: str | None) -> str | None:
+        nonlocal changed
+        if not isinstance(value, str) or not value.startswith(SEALED_PREFIX):
+            report.skipped(label)
+            return value
+        try:
+            new_value = _rewrap_sealed(value, old_backend, new_backend)
+        except Exception as exc:
+            report.failed(label, "value", _reason(exc))
+            return value
+        changed += 1
+        return new_value
+
+    try:
+        text = path.read_text()
+        data = json.loads(text)
+        if path.name in _PROFILE_STORES:
+            data = _map_profiles(data, rewrap)
+        else:
+            data = _map_fields(data, APP_SETTINGS_SECRET_KEYS, rewrap)
+        if changed:
+            # shortcut: a write between this read and the replace is still lost;
+            # the application must be stopped. Lock the stores if that changes.
+            if path.read_text() != text:
+                report.failed(label, "file", "changed during the run")
+                return
+            atomic_write_secret_json(path, data)
+            report.rotated(label, changed)
+    except Exception as exc:
+        report.failed(label, "file", _reason(exc))
 
 
 def rotate_root(
@@ -94,74 +277,73 @@ def rotate_root(
     new_backend: Backend,
     new_kms_key_id: str,
     batch_size: int = 100,
+    data_dir: Path | None = None,
+    extra_profiles: Path | None = None,
 ) -> RotationReport:
-    """Re-wrap every ``kms_data_keys`` row under ``new_backend``.
+    """Re-wrap every root-wrapped value under ``new_backend``.
 
     Parameters:
       sync_engine: SQLAlchemy sync engine. Rotation is a one-shot ops
         task, not part of a hot request path, so the sync path is the
         right tool here.
       old_backend: ``Backend`` instance configured for the existing
-        root. Must be able to ``decrypt()`` every existing wrapped_key.
+        root.
       new_backend: ``Backend`` instance configured for the new root.
-        Must be able to ``encrypt()`` 32-byte data keys.
       new_kms_key_id: Human-readable identifier for the new root; gets
         written to ``kms_data_keys.kms_key_id`` for audit trails.
       batch_size: How many rows to fetch + rotate per database round
         trip. Smaller = less lock contention; larger = fewer commits.
+      data_dir: ``PROJECTS_DATA_DIR``, to include the JSON stores.
+      extra_profiles: the ``claude-profiles.json`` of the app data directory;
+        rotated too when it is not the one in ``data_dir``.
 
     Returns:
-      A ``RotationReport`` with per-row outcomes.
+      A ``RotationReport`` with per-table and per-file outcomes.
     """
-    # Lazy-imported to avoid the circular-import dance with models.py
-    # (same reason as in data_key_manager.py).
-    from ..database.models import KmsDataKey
-
     started_at = datetime.now(UTC).replace(tzinfo=None)
     report = RotationReport(started_at=started_at, new_kms_key_id=new_kms_key_id)
 
-    offset = 0
-    while True:
-        with Session(sync_engine) as session:
-            batch = (
-                session.execute(
-                    select(KmsDataKey)
-                    .order_by(KmsDataKey.id)
-                    .offset(offset)
-                    .limit(batch_size)
+    # An encrypt-only grant on the new key would otherwise move every value to a
+    # root the application cannot read.
+    try:
+        probe = bytes(32)
+        if new_backend.decrypt(new_backend.encrypt(probe)) != probe:
+            raise ValueError("decrypt did not return what was encrypted")
+    except Exception as exc:
+        report.failed("new root", "preflight, nothing was changed", repr(exc))
+        report.finished_at = datetime.now(UTC).replace(tzinfo=None)
+        return report
+
+    for table_name, (key_name, columns) in _WRAPPED_COLUMNS.items():
+        for column_name in columns:
+            try:
+                _rotate_column(
+                    sync_engine,
+                    report,
+                    table_name,
+                    key_name,
+                    column_name,
+                    old_backend,
+                    new_backend,
+                    batch_size,
                 )
-                .scalars()
-                .all()
+            except Exception as exc:
+                # A database error: report it and go on; a rerun is safe.
+                report.failed(table_name, column_name, _reason(exc))
+
+    if data_dir is not None:
+        for name in ("settings.json", *_PROFILE_STORES):
+            _rotate_store(data_dir / name, report, old_backend, new_backend)
+        if extra_profiles is not None and (
+            extra_profiles.resolve() != (data_dir / extra_profiles.name).resolve()
+        ):
+            _rotate_store(
+                extra_profiles,
+                report,
+                old_backend,
+                new_backend,
+                label=str(extra_profiles),
             )
-
-            if not batch:
-                break
-
-            for row in batch:
-                # Skip rows already rotated within this run window.
-                # `rotated_at` is timezone-naive in models; compare as such.
-                if row.rotated_at >= started_at:
-                    report.skipped_count += 1
-                    continue
-
-                try:
-                    plaintext = old_backend.decrypt(bytes(row.wrapped_key))
-                    new_wrapped = new_backend.encrypt(plaintext)
-                    row.wrapped_key = new_wrapped
-                    row.kms_key_id = new_kms_key_id
-                    row.rotated_at = datetime.now(UTC).replace(tzinfo=None)
-                    session.add(row)
-                    report.rotated_count += 1
-                except Exception as exc:
-                    # Capture and continue — one bad row mustn't abort
-                    # the entire rotation. Operators address the failed
-                    # rows in a follow-up run.
-                    logger.exception("rotation failed for org_id=%s", row.org_id)
-                    report.error_count += 1
-                    report.errors.append((row.org_id, repr(exc)))
-
-            session.commit()
-            offset += len(batch)
 
     report.finished_at = datetime.now(UTC).replace(tzinfo=None)
     logger.info(report.summary())

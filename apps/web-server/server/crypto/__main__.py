@@ -4,10 +4,9 @@ Subcommand::
 
     python -m server.crypto rotate-root --new-kms-key-id <audit-label>
 
-The rotation walks every ``kms_data_keys`` row, decrypts the
-``wrapped_key`` under the OLD root, and re-wraps it under the NEW root.
-The plaintext data keys themselves don't change, so no application
-data needs to be touched.
+The rotation re-wraps everything the OLD root wraps (the keys in the database,
+the encrypted columns and the sealed JSON stores) under the NEW root. See
+``rotation.py`` for the list. Stop the application first.
 
 Configuring OLD vs NEW backends:
   - OLD = the current env (whatever ``APP_KMS_BACKEND`` currently
@@ -36,15 +35,19 @@ operators run a custom Python script using ``rotate_root()`` directly.
 from __future__ import annotations
 
 import argparse
+import asyncio
 import os
 import sys
 from contextlib import contextmanager
+from pathlib import Path
 from typing import Iterator
 
-from sqlalchemy import create_engine
+from sqlalchemy.engine import URL, make_url
+from sqlalchemy.ext.asyncio import create_async_engine
+from sqlalchemy.util import greenlet_spawn
 
 from .kms import get_backend, reset_backend_cache
-from .rotation import rotate_root
+from .rotation import RotationReport, rotate_root
 
 # Per-backend env var that holds the key reference. The "_NEW" suffix
 # is the convention for rotation.
@@ -71,6 +74,23 @@ def _env_overlay(overrides: dict[str, str]) -> Iterator[None]:
                 os.environ.pop(k, None)
             else:
                 os.environ[k] = v
+
+
+def _async_url(db_url: str) -> URL:
+    """``db_url`` with the async driver the image ships (no psycopg2 there)."""
+    url = make_url(db_url)
+    drivers = {"postgresql": "postgresql+asyncpg", "sqlite": "sqlite+aiosqlite"}
+    return url.set(drivername=drivers.get(url.get_backend_name(), url.drivername))
+
+
+async def _rotate(db_url: str, **kwargs) -> RotationReport:
+    """Run the synchronous ``rotate_root`` over the async driver."""
+    # hide_parameters: keep wrapped values out of error messages.
+    engine = create_async_engine(_async_url(db_url), hide_parameters=True)
+    try:
+        return await greenlet_spawn(rotate_root, engine.sync_engine, **kwargs)
+    finally:
+        await engine.dispose()
 
 
 def _cmd_rotate_root(args: argparse.Namespace) -> int:
@@ -104,9 +124,6 @@ def _cmd_rotate_root(args: argparse.Namespace) -> int:
         )
         return 2
 
-    sync_url = db_url.replace("+asyncpg", "").replace("+aiosqlite", "")
-    engine = create_engine(sync_url)
-
     # Build OLD backend from the current env (factory cache).
     reset_backend_cache()
     old_backend = get_backend()
@@ -120,19 +137,41 @@ def _cmd_rotate_root(args: argparse.Namespace) -> int:
     # Restore factory cache so future code paths see the OLD backend.
     reset_backend_cache()
 
-    report = rotate_root(
-        engine,
-        old_backend=old_backend,
-        new_backend=new_backend,
-        new_kms_key_id=args.new_kms_key_id,
-        batch_size=args.batch_size,
+    # Not from server.config: importing it writes token files and needs
+    # APP_API_TOKEN. Same variable and default as its PROJECTS_DATA_DIR.
+    app_dir = Path.home() / ".aifactory"
+    data_dir = Path(
+        args.data_dir or os.environ.get("APP_PROJECTS_DATA_DIR") or app_dir
+    ).resolve()
+    # Printed before the run: a wrong folder must be visible.
+    print(f"Data folder: {data_dir}")
+    stores = ("settings.json", "claude-profiles.json", "api-profiles.json")
+    absent = [name for name in stores if not (data_dir / name).exists()]
+    if absent:
+        print(f"Not there: {', '.join(absent)}")
+
+    report = asyncio.run(
+        _rotate(
+            db_url,
+            old_backend=old_backend,
+            new_backend=new_backend,
+            new_kms_key_id=args.new_kms_key_id,
+            batch_size=args.batch_size,
+            data_dir=data_dir,
+            extra_profiles=app_dir / "claude-profiles.json",
+        )
     )
 
     print(report.summary())
+    if os.environ.get("LITELLM_MASTER_KEY_WRAPPED"):
+        print(
+            "LITELLM_MASTER_KEY_WRAPPED is not rotated: wrap it with the new "
+            "root before you retire the old one."
+        )
     if report.errors:
         print("\nFailures (rerun after addressing):")
-        for org_id, exc_repr in report.errors:
-            print(f"  org={org_id}: {exc_repr}")
+        for where, reason in report.errors:
+            print(f"  {where}: {reason}")
         return 1
     return 0
 
@@ -146,7 +185,7 @@ def main(argv: list[str] | None = None) -> int:
 
     rotate = sub.add_parser(
         "rotate-root",
-        help="Re-wrap every kms_data_keys row under a new KMS root.",
+        help="Re-wrap everything the KMS root wraps under a new root.",
     )
     rotate.add_argument(
         "--new-kms-key-id",
@@ -158,6 +197,11 @@ def main(argv: list[str] | None = None) -> int:
         type=int,
         default=100,
         help="Rows per DB round trip (default: 100).",
+    )
+    rotate.add_argument(
+        "--data-dir",
+        help="Folder of the JSON stores (default: APP_PROJECTS_DATA_DIR, "
+        "else ~/.aifactory). .env is not read.",
     )
     rotate.set_defaults(func=_cmd_rotate_root)
 
