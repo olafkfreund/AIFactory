@@ -158,11 +158,6 @@ old code as any other record.
 
 - agy-plan r1: 1 finding
 - agy-plan r1 F1 low plan/2026-12-24-2470-no-coder-after-tfactory-handoff.md:94: "the three `never_starts_the_coder` tests" is not mapped to the four O2 error paths in Design (pre-send er => rejected: the test file covers each path by name; the plan names the file
-- agy-diff r1: 7 findings
+- agy-diff r1: 2 findings
 - agy-diff r1 F1 low [test_start_task_tfactory_route.py]: `test_unwritable_file_after_the_send_never_starts_the_coder[tfactory_handoff.json]` passes without the production change (on `dev => rejected: the reviewer calls it non-blocking, and the case does cover the new write
 - agy-diff r1 F2 low [test_start_task_tfactory_route.py]: The plan's Design states "A missing file still starts the coder" ([plan]), and [execution.py] preserves that (`if _req_file.exist => fixed (3a2acb83)
-- agy-diff r1 F3 Any path left where the coder starts after the hand-over was sent? No. In [execution.py], the entire TFactory hand-over (`load_pfactory_metadata`, `lookup`, `resolve_cont => fixed (3a2acb83)
-- agy-diff r1 F4 Does the 409 for unreadable `requirements.json` block a normal task? No for healthy tasks: a missing `requirements.json` skips the block (`if _req_file.exists():`, [execu => fixed (3a2acb83)
-- agy-diff r1 F5 Is a failed send still visible? Yes. When `send_handoff` returns `{"sent": False, ...}` ([tfactory_client.py]), `write_handoff_record` persists it to `tfactory_handoff.js => fixed (3a2acb83)
-- agy-diff r1 F6 Tests that would pass without the change: `test_without_the_backend_client_the_coder_starts` and `test_a_coder_spec_still_starts_the_coder` (intended O4 regression guards => fixed (3a2acb83)
-- agy-diff r1 F7 Anything the plan promised that the diff does not do: None. Every file in the diff matches the plan's `files:` list, and both Step 1 and Step 2 deliverables match the pla => fixed (3a2acb83)
