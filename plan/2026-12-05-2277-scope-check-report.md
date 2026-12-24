@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 2277
 spec: spec/2026-12-05-2277-scope-check-report.md
 coders:        # steps 1-5, run on 2026-12-05; steps 6-7 are the manager's own session
@@ -217,3 +217,12 @@ See Tests.
 - codex r2 F2 fallback branch ref can move before the push => fixed (decision 1, step 2 detail item 4)
 - codex r2 F3 concurrent endgame and sweep can both measure => rejected: no lock in a report-mode slice; each record names its head and equal heads give equal results
 - codex r2 F4 debug traceback could carry paths => fixed (step 2 detail, type name only)
+- agy-plan r1: 8 findings
+- agy-plan r1 F1 The result of an unexpected error is not specified, and recording and logging are outside the boundary => fixed (9622c98afa)
+- agy-plan r1 F2 It is not specified when the PR body has the unmeasured line => fixed (9622c98afa)
+- agy-plan r1 F3 No time limit for a whole check => fixed (9622c98afa)
+- agy-plan r1 F4 A named plan without a commit SHA is recorded as scope not declared => fixed (9622c98afa)
+- agy-plan r1 F5 A commit between steps 6 and 7 could raise on a paused task => fixed (9622c98afa)
+- agy-plan r1 F6 The spec says the host's PR head is never used for an adopted PR => fixed (9622c98afa)
+- agy-plan r1 F7 The intent says halts nothing by default, and the Tests section reports a trial => fixed (9622c98afa)
+- agy-plan r1 F8 An unreadable control file counts as paused => rejected: the pull request step treats it the same way; now written in decision 9
