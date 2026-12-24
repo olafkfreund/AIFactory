@@ -28,19 +28,20 @@ through for a held task.
 
 - **O1.** A planning run that ends in a scan pause posts no comment and assigns no agent, in subprocess mode, also after the worktree sync.
 - **O2.** A held task is not delegated, and merge, pull request and dispatch requests answer 409, in both modes.
-- **O3.** After a person approves, the delegation runs and posts the plan. A board move or Recover alone does not release the hold.
-- **O4.** With `kubejob`, a task whose flagged content was removed is released when its next Job ends and the web server's own scan passes. The Job's word alone never releases it.
+- **O3.** After a person approves, the delegation runs and posts the plan. A board move or Recover alone does not release the hold. An approval does not cover a warning that appeared after it.
+- **O4.** With `kubejob`, a flagged task stays held until a person approves it (Recover, then approve-plan). Removing the flagged content does not release it. In subprocess mode a cleaned task is released by its own next scan.
 
 ## Affected users and systems
 
-People who delegate issues or approve held tasks. The AIFactory web server.
+People who delegate issues or approve held tasks. The AIFactory web server and
+the verdict file of the content scan.
 
 ## Constraints
 
-- No new setting or service. The one new stored value is the digest of the
-  spec a person approved, so that an approval counts only for that content.
+- No new setting or service. New stored values: the hash of the spec and of the
+  scan verdict a person approved, and a hash of the matched files in the verdict.
 - Recover must keep working on a held task.
-- The scan's rules and the coder's gate do not change.
+- The scan's patterns and the coder's gate do not change.
 
 ## Open questions
 
@@ -49,6 +50,7 @@ None. Decided by the manager on the owner's pre-approval of 2026-12-23:
 - `approve-plan` keeps refusing a control state of `injection_scan`. An existing
   test pins that (#2262). The path there is Recover, then approve-plan.
 - The board is not changed. It has no approve button for a scan pause today.
-- With `kubejob` the web server scans a flagged task again when its Job ends.
+- The web server does not scan again to release a `kubejob` task. Its tree can
+  differ from the Job's tree, so a rescan could clear a real warning.
 - A missing `spec.md` can be approved. An unreadable one matches no approval.
 - A task flagged and built before this change needs Recover, then approve-plan.
