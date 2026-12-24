@@ -462,7 +462,6 @@ def test_a_path_that_changes_kind_is_not_taken_over_as_a_submodule(
     _git(repo, "reset", "-q", "--hard", "HEAD~1")
     _git(repo / "sub", "checkout", "-q", "HEAD~1")
     if change == "made-a-file":
-        name = "sub"
         _git(build, "rm", "-q", "-f", "sub")
         _commit(build, "file", sub="file\n")
     else:
