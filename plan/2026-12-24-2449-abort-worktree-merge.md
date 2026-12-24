@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 2449
 tiers:
   1: "standard - local backend logic on a route that discards work, with new tests"
