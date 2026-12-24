@@ -243,6 +243,22 @@ the old code; press **Start** on such a task.
 
 ## Evidence
 
+- 1 red: `python -m pytest --asyncio-mode=auto tests/test_kubejob_delegation.py` on dev → 37 failed
+- 1: `python -m pytest --asyncio-mode=auto tests/test_kubejob_delegation.py tests/test_build_backend_503.py tests/test_backlog_ingestion_e2e.py` → 49 passed
+- 2 red: `python -m pytest --asyncio-mode=auto tests/test_kubejob_delegation.py` on dev → 37 failed
+- 2: tests/test_kubejob_delegation.py
+- 3 red: `python -m pytest --asyncio-mode=auto tests/test_kubejob_delegation.py` on dev → 37 failed
+- 3: tests/test_kubejob_delegation.py
+- 4 red: `python -m pytest --asyncio-mode=auto tests/test_kubejob_delegation.py` on dev → 37 failed
+- 4: tests/test_kubejob_delegation.py
+- 5 red: `python -m pytest --asyncio-mode=auto tests/test_approve_delegated.py` in apps/web-server on dev → 2 failed, 47 passed
+- 5: `python -m pytest --asyncio-mode=auto tests` in apps/web-server, in three parts → 2587 passed, 1 skipped; 7 failed and 2 errors, all timeouts on a loaded machine, and their files pass alone (111 passed)
+- 6: docs/docs/concepts/delegation.md
+- O1: tests/test_kubejob_delegation.py
+- O2: tests/test_kubejob_delegation.py
+- O3: tests/test_kubejob_delegation.py
+- O4: tests/test_kubejob_delegation.py
+
 ## Review triage
 
 - agy-plan r1: 8 findings
