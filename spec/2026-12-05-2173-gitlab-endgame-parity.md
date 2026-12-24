@@ -1,5 +1,5 @@
 ---
-status: approved
+status: draft
 issue: 2173
 intent: intent/2026-12-05-2173-gitlab-endgame-parity.md
 ---
@@ -70,15 +70,20 @@ For GitLab:
 
 - `head()` reads the MR and returns `sha`. It keeps the MR JSON for the
   pipeline evidence. Any error returns `None` (fail closed).
-- `ready(head)` posts the `/ready` note, then reads the MR again and returns
-  true only when the MR is not a draft AND `sha` is still the verified head.
-  An error from the note is ignored; the read-back decides. GitLab has no
-  "mark ready only if the head is X" call, so a push that lands between the
-  last head read and the note can make an unverified head ready. When the
-  read-back shows a not-draft MR on another head, a `/draft` note puts it
-  back (best-effort) and the result is not ready, `factory:needs-human`. The
-  remaining window (seconds, and only if `/draft` also fails) is accepted, as
-  it is on the GitHub path (`shortcut:` comment at L2324).
+- `ready(head)` returns true, false (stop, `factory:needs-human`) or none
+  (look again). In order:
+  1. It reads the MR. An unreadable MR returns none. Unless the MR is open,
+     `sha` is the verified head, `source_branch` is the task's branch and
+     `target_branch` is its base, it returns false and posts nothing.
+  2. A paused task returns none and posts nothing. The check is after the
+     read, directly before the publish (same rule as GitHub).
+  3. It posts `/ready` (an error is ignored; the read-back decides).
+  4. It reads the MR again. Still open with the same three values, it returns
+     true only when the MR is not a draft. With any of them changed, or an
+     unreadable MR, it posts `/draft` (best-effort) and returns false.
+
+  GitLab has no conditional ready. The window between step 2 and step 4 is
+  accepted, as on the GitHub path. Decided by the manager on the owner's pre-approval of 2026-12-23.
 - `label(name)` posts the quick-action note on the ISSUE endpoint. It does not
   use the provider's `apply_labels` / `remove_labels`, because those try the
   merge request with the same number first, and on GitLab issue 12 and MR 12
@@ -138,23 +143,28 @@ adopted GitLab MR the head comes from a new
 raises, `None` on any error) instead. The QA check itself is unchanged, and an
 unreadable head still skips the endgame (`head_unavailable`).
 
-### D6. Exact-member lookup (hub first)
+### D6. No approval by comment; exact-member lookup is a follow-up
 
-`check_permissions` in Factory
-`shared/factory-github/providers/gitlab_provider.py:781` changes to:
+This change adds no reader of GitLab notes and no caller of
+`check_permissions`. Nothing in `apps/web-server/server` calls it, `auto_merge`
+is forced to false before the human-approval path, and the gate is
+verdict-only. So no GitLab comment can release anything.
 
-1. empty username -> `none`;
-2. `GET /api/v4/users?username=<name>`, keep the entry whose `username` equals
-   the name case-insensitively, else `none`;
-3. `GET /api/v4/projects/<id>/members/all/<user_id>`; not 200 -> `none`;
-4. a member whose `state` is present and not `active` -> `none`;
-5. map `access_level` as today (>=40 admin, >=30 write, >=10 read).
+The exact-member fix belongs in Factory
+`shared/factory-github/providers/gitlab_provider.py` first and is then
+re-vendored. It is a separate issue and must land before any code reads a
+GitLab approval by comment. The vendored copy is not changed here, so it stays
+equal to the pinned hub commit. Decided by the manager on the owner's pre-approval of 2026-12-23.
 
-This ships as a separate Factory PR with its test. AIFactory re-vendors the
-file and bumps `HUB_SHA` in `.github/workflows/factory-github-drift.yml` only
-after that PR is on hub `main`, because the drift job requires the pin to be on
-`main`. Nothing in the AIFactory endgame calls `check_permissions`, so the two
-parts are independent.
+### D7. What `dev` gained since this spec
+
+- Pause (#2385): a paused task opens no MR (`reason: "paused"`) and posts no
+  `/ready`.
+- Verified-commit tree reuse (#2171) asks `gh`. The gate skips it for a
+  non-GitHub host, so a GitLab MR whose head differs from the verified commit
+  holds.
+- The scope check (#2277) is report-only and runs `git`; the GitLab path does
+  not run it (follow-up). Decided by the manager on the owner's pre-approval of 2026-12-23.
 
 ## Alternatives rejected
 
@@ -205,10 +215,11 @@ parts are independent.
   `gitlab:group/sub/project`, evidence note includes the pipeline result;
   (b) no adopted MR -> `create_pr(draft=True)` called once, then ready;
   (c) Azure DevOps and Bitbucket -> `provider_not_github`, no command;
-  (d) head moves between the gate and the re-read -> no `/ready` note, not
-  ready, `factory:needs-human`;
+  (d) head, source branch or target branch changes after the verdict -> no
+  `/ready` note, not ready, `factory:needs-human`;
   (e) `/ready` posted but the MR is still a draft -> not ready;
-  (f) head moves during the `/ready` request -> `/draft` posted, not ready;
+  (f) head, source or target changes during `/ready`, or the read-back fails
+  -> `/draft` posted, not ready;
   (g) verdict not available with a green pipeline -> hold evidence, still a
   draft, `factory:needs-human`;
   (h) verdict pass with a failed or missing pipeline -> ready (pipeline is
@@ -222,7 +233,6 @@ parts are independent.
   `test_pr_endgame.py`, `test_pr_verify_evidence.py`,
   `test_trusted_contract_merge.py`, `test_fleet_provider_propagation.py`
   (its refusal case moves from GitLab to Bitbucket).
-- Factory: a provider test where `/users` returns only `annabel` for `ann`
-  -> `none`, and an exact match -> the mapped level.
-- `factory-github drift` green on the AIFactory PR (no vendored change), and
-  green again after the re-vendor with the new pin.
+- A paused task: no MR, no `/ready`. A verified commit other than the head:
+  no `gh` call. No verdict: only the MR itself is read.
+- `factory-github drift` green (no vendored change).
