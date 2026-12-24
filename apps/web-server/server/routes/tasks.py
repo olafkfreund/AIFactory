@@ -117,10 +117,10 @@ from .task_service import (  # noqa: F401
     load_spec_metadata,
     map_backend_status_to_frontend,
     overlay_durable_status,
-    project_repo,
     reject_if_plan_unreadable,
     spec_to_task,
     sync_worktree_to_main_spec,
+    task_repo,
     task_to_dict,
     validate_done_status,
 )
@@ -166,13 +166,12 @@ async def list_tasks(
     tenant = resolve_tenant(request) if multi_tenant_enabled() else None
     for pid in project_ids:
         project_path = Path(projects[pid]["path"])
-        repo = project_repo(projects[pid])  # W5 (#218): target repo on every task
         spec_dirs = get_spec_dirs(project_path)
         if tenant is not None:
             spec_dirs = [d for d in spec_dirs if spec_tenant(d) == tenant]
         for spec_dir in spec_dirs:
             task = spec_to_task(pid, spec_dir)
-            task.repo = repo
+            task.repo = task_repo(spec_dir, projects[pid])  # W5 (#218), #2364
             all_tasks.append(task)
             priority_ranks[task.id] = _pfactory_priority_rank(spec_dir)
 
