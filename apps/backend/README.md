@@ -58,7 +58,20 @@ python run.py --spec 001
 `--merge` does not choose between a delete and a change. A file that one side
 (the task or the base branch) deleted and the other changed or moved is listed
 as a remaining conflict, the base branch keeps its version, and the merge is
-not reported as a success.
+not reported as a success. A file the task renamed is applied as a delete
+plus an add, so the same rule covers its old name. If both sides renamed it to
+the same name, the two are merged from the old file. The old name is also kept
+when the new one could not be written. On a disk that ignores letter case, the
+whole merge is refused, and nothing is changed, when a new file or folder name
+of the task differs only in case from another path.
+
+When a merge has conflicts, a submodule that only the task moved is staged at
+the new commit, and its folder is not touched: run `git submodule update` before
+you commit. If your submodule does not have the new commit (the task made it and
+never pushed it), or is not set up, the merge is not reported as a success and
+prints how to fetch it from the task worktree. A submodule with local changes
+stops the merge and is named. A file that the task made a folder is merged when
+the base branch neither changed nor renamed it.
 
 ## Configuration
 

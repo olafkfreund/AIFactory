@@ -49,6 +49,7 @@ from server.services import pr_endgame as pe
 from server.services.github_app import project_github_token
 from server.services.pr_endgame import Runner
 from server.services.question_guards import paused_reason
+from server.services.scope_check import scope_note
 from server.services.task_control import (
     ControlUnreadableError,
     read_control,
@@ -429,9 +430,15 @@ def _decide(  # noqa: PLR0912 - each branch returns a distinct sweep outcome
             "unpushed": unpushed,
         }
 
+    scope = pe.run_scope_check(
+        spec_dir, spec_id, base, ctx["worktree"], head_sha, runner
+    )
     title, body = honest_pr_title_and_body(
         spec_dir, spec_id, project_path, ctx.get("review_tier")
     )
+    note = scope_note(scope)
+    if note:
+        body = f"{body}\n\n{note}"
     try:
         pr = pe.create_pr(
             worktree=ctx["worktree"],

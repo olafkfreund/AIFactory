@@ -21,7 +21,11 @@ inside the package and is reachable by its real name, core.workspace.merge.
 Public API is re-exported from __init__.py.
 """
 
+import shlex
+import shutil
 import subprocess
+from collections.abc import Callable
+from functools import partial
 from pathlib import Path
 
 from core.child_env import child_env, merge_driver_pins
@@ -722,12 +726,15 @@ def _check_git_conflicts(project_dir: Path, spec_name: str) -> dict:
     return result
 
 
-def _local_changes(project_dir: Path, paths: list[str]) -> list[str]:
+def _local_changes(
+    project_dir: Path, paths: list[str], replaced: frozenset[str] = frozenset()
+) -> list[str]:
     """Those of ``paths`` the AI merge must not write or delete (#2380).
 
     Local work of any kind, a symlink on the way (writing follows it), a hard
     link, or a flag that hides edits from git. A pending merge, or a failed git
-    read, counts for all of them.
+    read, counts for all of them. A file in ``replaced`` is one the merge turns
+    into a folder, so it does not block the paths under it.
     """
 
     def git(*args: str) -> subprocess.CompletedProcess[str]:
@@ -775,7 +782,9 @@ def _local_changes(project_dir: Path, paths: list[str]) -> list[str]:
                 )
                 # A file where a folder is needed: status does not list it.
                 or any(
-                    (project_dir / part).exists() and not (project_dir / part).is_dir()
+                    (project_dir / part).exists()
+                    and not (project_dir / part).is_dir()
+                    and part.as_posix() not in replaced
                     for part in parents
                 )
                 or (target.is_file() and target.stat().st_nlink > 1)
@@ -806,6 +815,241 @@ def _checkout_from_ref(project_dir: Path, ref: str, path: str, pins: list[str]) 
             target.write_bytes(saved[0])
             target.chmod(saved[1])
         raise RuntimeError(result.stderr.decode("utf-8", "replace").strip())
+
+
+def _ignores_case(project_dir: Path) -> bool:
+    """Whether the checkout's disk takes two spellings of a name for one file."""
+    # shortcut: the repository folder speaks for the whole checkout; ask each
+    # folder if one with its own case rule must be covered.
+    try:
+        return (project_dir / ".git").samefile(project_dir / ".GIT")
+    except OSError:
+        return False
+
+
+def _case_clash(
+    project_dir: Path, base_branch: str, changed: list[tuple[str, str]]
+) -> str:
+    """Why this disk cannot take the task's new names, or "" (#2414)."""
+    if not _ignores_case(project_dir):
+        return ""
+    tree = subprocess.run(  # noqa: S603 - fixed argv, no shell
+        ["git", "ls-tree", "-r", "-z", "--full-tree", "--name-only", base_branch],  # noqa: S607
+        cwd=project_dir,
+        capture_output=True,
+        text=True,
+        errors="surrogateescape",
+        check=True,
+    )
+
+    def leading(path: str) -> list[str]:
+        """Each folder on the way to ``path``, then ``path``."""
+        parts = path.split("/")
+        return ["/".join(parts[: i + 1]) for i in range(len(parts))]
+
+    new = [f for f, s in changed if s == "A"]
+    spellings: dict[str, set[str]] = {}
+    for path in [*tree.stdout.split("\0"), *new]:
+        for name in leading(path):
+            spellings.setdefault(name.casefold(), set()).add(name)
+    for name in [name for path in new for name in leading(path)]:
+        folder = name.rpartition("/")[0]
+        try:
+            entries = [p.name for p in (project_dir / folder).iterdir()]
+        except OSError:
+            entries = []  # not there yet
+        on_disk = {f"{folder}/{e}" if folder else e for e in entries}
+        others = spellings.get(name.casefold(), set()) | {
+            f for f in on_disk if f.casefold() == name.casefold()
+        }
+        if others - {name}:
+            return (
+                "this disk ignores letter case, so it takes these two paths for "
+                f"one: {name} and {min(others - {name})}. Nothing was changed."
+            )
+    return ""
+
+
+def _listed(project_dir: Path, ref: str, path: str) -> str:
+    """``ref``'s mode and id at ``path``: "" if none, "?" if it cannot be asked."""
+    entry = subprocess.run(  # noqa: S603
+        ["git", "--literal-pathspecs", "ls-tree", ref, "--", path],  # noqa: S607
+        cwd=project_dir,
+        capture_output=True,
+        text=True,
+        env=child_env(),
+        check=False,
+    )
+    return "?" if entry.returncode != 0 else entry.stdout.split("\t")[0]
+
+
+def _replaced_files(
+    project_dir: Path,
+    base_branch: str,
+    merge_base: str | None,
+    changed: list[tuple[str, str]],
+    mapped: Callable[[str], str],
+) -> frozenset[str]:
+    """Files the task made a folder, which the base neither changed nor renamed."""
+    if not merge_base:
+        return frozenset()
+    added = [f.lstrip('"') for f, s in changed if s == "A"]
+    return frozenset(
+        f
+        for f, s in changed
+        if s == "D"
+        and mapped(f) == f
+        and any(a.startswith(f"{f}/") for a in added)
+        and _listed(project_dir, base_branch, f).startswith("100")
+        and _listed(project_dir, base_branch, f) == _listed(project_dir, merge_base, f)
+    )
+
+
+def _replace_file_with_folder(
+    project_dir: Path, ref: str, top: str, files: list[str], pins: list[str]
+) -> None:
+    """Swap the clean file ``top`` for ``ref``'s folder, or change nothing (#2419)."""
+    if _local_changes(project_dir, [top]):
+        raise RuntimeError("changed locally while merging, left as it is")
+    target = project_dir / top
+    saved, mode = target.read_bytes(), target.stat().st_mode
+    target.unlink()
+    try:
+        # git's checkout takes ``top`` out of the index with the first file.
+        for path in files:
+            _checkout_from_ref(project_dir, ref, path, pins)
+    except BaseException:
+        if target.is_dir():  # not there when the first write failed
+            shutil.rmtree(target)  # holds only what was just written
+        target.write_bytes(saved)
+        target.chmod(mode)
+        subprocess.run(  # noqa: S603 - fixed argv, no shell
+            ["git", *pins, "--literal-pathspecs", "reset", "-q", "--", top],  # noqa: S607
+            cwd=project_dir,
+            capture_output=True,
+            env=child_env(),
+            check=True,
+        )
+        raise
+
+
+def _apply_replaced(
+    replaced: frozenset[str],
+    new: list[str],
+    skipped: set[str],
+    replace: Callable[[str, list[str]], None],
+    remaining: list[dict[str, str]],
+) -> list[str]:
+    """Make each replaced file a folder, or leave it and every new name under it.
+
+    Returns the paths written and adds all of them to ``skipped``.
+    """
+    resolved: list[str] = []
+    for top in sorted(replaced):
+        # A quoted name starts with '"'; it cannot be written, so ``top`` stays.
+        under = [f for f in new if f.lstrip('"').startswith(f"{top}/")]
+        try:
+            if skipped.intersection(under):
+                raise RuntimeError("not all files under it can be applied")
+            replace(top, under)
+            resolved.extend([top, *under])
+        except Exception as e:  # noqa: BLE001 - every path is reported
+            debug_warning(MODULE, f"Could not replace {top} with a folder: {e}")
+            reported = {c["file"] for c in remaining}
+            reason = f"could not replace the file {top} with a folder: {e}"
+            for path in [top, *under]:
+                if path not in reported:
+                    print(error(f"    ✗ {path}: {reason}"))  # noqa: T201
+                    remaining.append(
+                        {"file": path, "reason": reason, "severity": "high"}
+                    )
+        # Written or not, the copy loop and the delete loop leave these alone.
+        skipped.update([top, *under])
+    return resolved
+
+
+def _moved_gitlink(
+    project_dir: Path,
+    merge_base: str | None,
+    base_branch: str,
+    spec_branch: str,
+    path: str,
+) -> str:
+    """The new commit of a submodule only the task moved, or "" (#2419)."""
+    if not merge_base:
+        return ""
+    theirs = _listed(project_dir, spec_branch, path)
+    ours = _listed(project_dir, base_branch, path)
+    if not (
+        theirs.startswith("160000")
+        and ours.startswith("160000")
+        and ours == _listed(project_dir, merge_base, path)
+    ):
+        return ""
+    return theirs.split()[-1]
+
+
+def _take_submodule(
+    project_dir: Path,
+    worktree_path: Path,
+    path: str,
+    sha: str,
+    pins: list[str],
+) -> str:
+    """Stage ``path`` at ``sha``. Returns why that is not enough, or ""."""
+    # The index only: the folder is the user's, and nothing is fetched.
+    subprocess.run(  # noqa: S603 - fixed argv, no shell
+        [
+            *("git", *pins, "--literal-pathspecs", "update-index"),
+            *("--cacheinfo", f"160000,{sha},{path}"),
+        ],
+        cwd=project_dir,
+        capture_output=True,
+        env=child_env(),
+        check=True,
+    )
+    update = f"git submodule update --init -- {shlex.quote(path)}"
+    sub = project_dir / path
+    # Without its own .git, git in that folder would answer for the superproject.
+    present = (sub / ".git").exists()
+    # A ref must hold the commit: without one update goes to the remote.
+    if (
+        present
+        and subprocess.run(  # noqa: S603 - fixed argv, no shell
+            [
+                *("git", *pins, "--literal-pathspecs", "for-each-ref"),
+                *("--contains", sha),
+            ],
+            cwd=sub,
+            capture_output=True,
+            env=child_env(extra={"GIT_NO_LAZY_FETCH": "1"}),
+            check=False,
+        ).stdout
+    ):
+        print(  # noqa: T201
+            warning(
+                f"    ⚠ {path}: submodule moved to {sha[:12]}, its folder was not "
+                f"touched. Before you commit, run: {update}"
+            )
+        )
+        return ""
+    fetch = shlex.join(
+        [
+            *("git", "-C", path, "fetch", str((worktree_path / path).resolve())),
+            f"{sha}:refs/aifactory/{sha[:12]}",
+        ]
+    )
+    commands = f"{fetch} && {update}"
+    if not present:
+        # The first update clones it. It fails when origin lacks the commit. With
+        # nothing cloned, the fetch would go into the superproject.
+        cloned = shlex.join(["test", "-e", f"{path}/.git"])
+        commands = f"{update} || ({cloned} && {commands})"
+    where = "has no branch with it" if present else "is not set up here"
+    return (
+        f"the new commit {sha[:12]} is staged, but your submodule {where}. "
+        f"Keep the task worktree and run: {commands}"
+    )
 
 
 def _resolve_git_conflicts_with_ai(
@@ -854,7 +1098,7 @@ def _resolve_git_conflicts_with_ai(
         conflicting_files=conflicting_files,
     )
 
-    resolved_files = []
+    resolved_files: list[str] = []
     remaining_conflicts = []
     auto_merged_count = 0
     ai_merged_count = 0
@@ -902,6 +1146,16 @@ def _resolve_git_conflicts_with_ai(
     changed_files = _get_changed_files_from_branch(
         project_dir, base_branch, spec_branch
     )
+    # Before anything is written: a case-blind disk would overwrite or delete.
+    if clash := _case_clash(project_dir, base_branch, changed_files):
+        print(error(f"Error: merge refused: {clash}"))  # noqa: T201
+        return {
+            "success": False,
+            "refused": True,
+            "resolved_files": [],
+            "error": clash,
+        }
+
     new_files = [
         (f, s) for f, s in changed_files if s == "A" and f not in conflicting_files
     ]
@@ -913,7 +1167,16 @@ def _resolve_git_conflicts_with_ai(
         return path if path in added else _apply_path_mapping(path, path_mappings)
 
     targets = {mapped(f) for f in [*(f for f, _ in changed_files), *conflicting_files]}
-    blocked = _local_changes(project_dir, sorted(targets))
+    # #2419: a file the task made a folder does not block the paths under it.
+    # Not when a path under it is in conflict: that one may stay unmerged.
+    replaced = frozenset(
+        top
+        for top in _replaced_files(
+            project_dir, base_branch, merge_base, changed_files, mapped
+        )
+        if not any(f.startswith(f"{top}/") for f in conflicting_files)
+    )
+    blocked = _local_changes(project_dir, sorted(targets), replaced)
     if blocked:
         reason = (
             "these files have local changes, or are linked, flagged or under a "
@@ -965,6 +1228,17 @@ def _resolve_git_conflicts_with_ai(
         remaining_conflicts.append({"file": path, "reason": reason, "severity": "high"})
         return True
 
+    # The new files go in with the removal of the file, not before it (#2419).
+    resolved_files += _apply_replaced(
+        replaced,
+        [f for f, _ in new_files],
+        skipped,
+        lambda top, under: _replace_file_with_folder(
+            project_dir, spec_branch, top, under, pins
+        ),
+        remaining_conflicts,
+    )
+
     if new_files:
         print(muted(f"  Copying {len(new_files)} new file(s) first (dependencies)..."))
         for file_path, status in new_files:
@@ -985,34 +1259,32 @@ def _resolve_git_conflicts_with_ai(
                     {"file": file_path, "reason": reason, "severity": "high"}
                 )
 
-    def listed(ref: str, path: str) -> str:
-        """``ref``'s mode and id at ``path``: "" if none, "?" if it cannot be asked."""
-        entry = subprocess.run(  # noqa: S603
-            ["git", "--literal-pathspecs", "ls-tree", ref, "--", path],  # noqa: S607
-            cwd=project_dir,
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        return "?" if entry.returncode != 0 else entry.stdout.split("\t")[0]
+    listed = partial(_listed, project_dir)
 
     # #2411: deleted on one side and changed on the other is for the user. Decided
     # here, before the delete and copy branches below can act on it.
     # path_mappings pairs renames commit by commit, so a move made as a remove
     # and a later add is only seen end to end.
-    moved = set()
-    if merge_base:
+    def renames(since: str, ref: str) -> dict[str, str]:
+        """Old to new name of each file ``ref`` renamed since ``since``."""
         diff = subprocess.run(  # noqa: S603
             [
                 *("git", *pins, "diff", "--no-ext-diff", "--no-textconv"),
-                *("--name-status", "-M", "--diff-filter=R", merge_base, base_branch),
+                *("--name-status", "-M", "--diff-filter=R", since, ref),
             ],
             cwd=project_dir,
             capture_output=True,
             text=True,
             check=True,
         )
-        moved = {line.split("\t")[1] for line in diff.stdout.splitlines()}
+        rows = (line.split("\t") for line in diff.stdout.splitlines())
+        return {old: new for _, old, new in rows}
+
+    moved = renames(merge_base, base_branch) if merge_base else {}
+    renamed = renames(merge_base, spec_branch) if merge_base else {}
+    both = {old for old, new in renamed.items() if moved.get(old) == new}
+    same_rename = {renamed[old]: old for old in both}
+    unwritten = {c["file"] for c in remaining_conflicts}
 
     def file_at(ref: str, path: str) -> str:
         """``listed``, but a directory in the file's place is not the file."""
@@ -1043,16 +1315,25 @@ def _resolve_git_conflicts_with_ai(
         elif not ours and target != file_path and file_at(base_branch, file_path):
             # The mapping is stale: every branch below would follow it to nowhere.
             reason = "the base took a rename of it back, so it was not applied"
-        elif not theirs and (
-            (ours != before or target != file_path) if ours else file_path in moved
+        elif (
+            not theirs
+            and file_path not in both
+            and (
+                (ours != before or target != file_path) if ours else file_path in moved
+            )
         ):
             reason = "deleted by the task, changed on the base"
         elif not ours and theirs and theirs != before:
             how = "moved" if file_path in moved else "deleted"
             reason = f"{how} on the base, changed by the task"
+        elif not ours and not theirs and file_path in renamed and file_path not in both:
+            reason = f"renamed to {renamed[file_path]} by the task, deleted on the base"
+        elif not theirs and renamed.get(file_path) in unwritten:
+            reason = "its new name was not written, so it was not removed"
         else:
-            if not ours and not theirs:
-                skipped.add(file_path)  # deleted on both sides: nothing to do
+            # Gone on the base, or moved there to the very name the task used.
+            if not theirs and (not ours or file_path in both):
+                skipped.add(file_path)  # nothing to delete
             continue
         skipped.add(file_path)
         print(error(f"    ✗ {file_path}: {reason}"))  # noqa: T201
@@ -1094,9 +1375,9 @@ def _resolve_git_conflicts_with_ai(
             # Get content from merge-base (common ancestor) using ORIGINAL path
             base_content = None
             if merge_base:
-                base_content = _get_file_content_from_ref(
-                    project_dir, merge_base, file_path
-                )
+                # Both renamed it to this name: the old file is the ancestor.
+                old = same_rename.get(file_path, file_path)
+                base_content = _get_file_content_from_ref(project_dir, merge_base, old)
 
             # No text is not proof of absence: a submodule is in the tree
             # but cannot be shown, and neither can a failed listing.
@@ -1450,7 +1731,19 @@ def _resolve_git_conflicts_with_ai(
                     )
             elif target_file_path == file_path:
                 # Modified without path change - simple copy
-                _checkout_from_ref(project_dir, spec_branch, file_path, pins)
+                sha = _moved_gitlink(
+                    project_dir, merge_base, base_branch, spec_branch, file_path
+                )
+                if not sha:
+                    _checkout_from_ref(project_dir, spec_branch, file_path, pins)
+                elif reason := _take_submodule(
+                    project_dir, worktree_path, file_path, sha, pins
+                ):
+                    print(error(f"    ✗ {file_path}: {reason}"))  # noqa: T201
+                    remaining_conflicts.append(
+                        {"file": file_path, "reason": reason, "severity": "high"}
+                    )
+                    continue
                 resolved_files.append(file_path)
             else:
                 content = _get_file_content_from_ref(
