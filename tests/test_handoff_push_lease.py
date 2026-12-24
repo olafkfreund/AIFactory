@@ -6,10 +6,14 @@ Real git against a local bare repository; nothing touches the network.
 import asyncio
 import json
 import subprocess
+import sys
+from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 import pytest
 from pfactory import tfactory_client as tc
+
+sys.path.insert(0, str(Path(__file__).parent.parent / "apps" / "web-server"))
 
 SPEC = "001-x"
 BRANCH = f"aifactory/{SPEC}"
