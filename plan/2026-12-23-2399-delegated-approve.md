@@ -211,15 +211,26 @@ Known limits are under the spec's Risks.
 
 ## Evidence
 
-Trial run on a copy of the branch, 2026-12-24, temporary `HOME`:
-
-- web tests: 45 pass. On the old code 33 fail, 12 pass.
-- gate and mixin tests: 26 pass. On the old code 3 fail.
-- related web-server files: 1124 pass, 1 skipped. Related root files: 596 pass.
-- vitest: 4 pass; on the old component 3 fail. `tsc --noEmit` is clean.
-- `ruff check` and `format --check` are clean.
-- Each guard was removed alone, on a copy. A test failed every time.
-- ratchet, strict lint and mypy gates were not run.
+- 1 red: `pytest tests/test_plan_review_gate_snapshot.py tests/test_agent_spec_creation_mixin.py` on the old code → 3 failed, 23 passed
+- 1: 102 root test files that touch these modules, the two above included → 1510 passed, 26 skipped
+- 2 red: `pytest apps/web-server/tests/test_approve_delegated.py` on the old code → 33 failed, 12 passed
+- 2: `pytest apps/web-server/tests/test_approve_delegated.py` with the related web-server test files → 742 passed
+- 3 red: `pytest apps/web-server/tests/test_approve_delegated.py` on the old code → 33 failed, 12 passed
+- 3: `pytest apps/web-server/tests/test_approve_delegated.py` → passed
+- 4 red: `pytest apps/web-server/tests/test_approve_delegated.py` on the old code → 33 failed, 12 passed
+- 4: `pytest apps/web-server/tests/test_approve_delegated.py` → passed
+- 5 red: `pytest apps/web-server/tests/test_approve_delegated.py` on the old code → 33 failed, 12 passed
+- 5: `pytest apps/web-server/tests/test_approve_delegated.py` → passed
+- 6: `npx vitest run src/components/task-detail/PlanReviewSection.test.tsx` → 4 passed; on the old component 3 failed
+- 6: `npx tsc --noEmit -p .` → clean
+- 7: docs/docs/concepts/delegation.md
+- 7: CHANGELOG.md
+- O1: `pytest apps/web-server/tests/test_approve_delegated.py -k test_approve_delegates` → passed
+- O2: `pytest tests/test_plan_review_gate_snapshot.py` → passed
+- O3: `pytest apps/web-server/tests/test_approve_delegated.py` → passed
+- O4: `npx vitest run src/components/task-detail/PlanReviewSection.test.tsx` → 4 passed
+- O5: `pytest apps/web-server/tests/test_approve_delegated.py` → passed
+- O6: `pytest apps/web-server/tests/test_approve_delegated.py -k test_only_a_closed_delegation_is_built_locally` → passed
 
 ## Review triage
 
