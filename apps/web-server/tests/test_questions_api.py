@@ -7,7 +7,6 @@ import json
 import re
 import secrets
 import shutil
-import time
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -724,7 +723,7 @@ async def test_concurrent_advance_has_one_admission(app: QuestionApp) -> None:
     app.start.assert_awaited_once()
 
 
-def _handover(app: QuestionApp, *, sent: bool) -> dict[str, object]:
+def _handover(*, sent: bool) -> dict[str, object]:
     return {
         "success": True,
         "routed_to": "tfactory",
@@ -734,7 +733,7 @@ def _handover(app: QuestionApp, *, sent: bool) -> dict[str, object]:
 
 async def test_answer_handed_to_tfactory_is_sent_once(app: QuestionApp) -> None:
     qid = app.ask()
-    app.start.side_effect = [_handover(app, sent=False), _handover(app, sent=True)]
+    app.start.side_effect = [_handover(sent=False), _handover(sent=True)]
     response = app.answer(qid, {"answer": "UTC"})
     assert response.json()["question"]["delivery"] == "inboxed"
 
@@ -762,7 +761,7 @@ async def test_handover_is_not_resent_after_a_lost_receipt(
 
     async def start(*_args: object) -> dict[str, object]:
         _send(app, sent=True)
-        return _handover(app, sent=True)
+        return _handover(sent=True)
 
     def crash(*_args: object) -> None:
         raise OSError("simulated crash at admission receipt")
@@ -840,7 +839,7 @@ async def test_retained_claim_is_replayed_unless_handed_over(
     app.start.side_effect = start
     app.answer(qid, {"answer": "UTC"})
     app.start.side_effect = None
-    app.start.return_value = _handover(app, sent=True)
+    app.start.return_value = _handover(sent=True)
     monkeypatch.setattr(question_answers, "CLAIM_GRACE_SECONDS", 0)
 
     await question_answers.advance_delivery(app.spec, TASK_ID, qid)

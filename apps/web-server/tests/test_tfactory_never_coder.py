@@ -14,6 +14,7 @@ from server.services import auto_fix_service, task_control
 from server.services.agent_service import AgentService
 from server.services.agent_task_models import QueuedTask
 from server.services.job_state_store import SpawnArgs
+from server.services.tfactory_route import SpecRoutingError
 
 
 @pytest.fixture
@@ -37,7 +38,7 @@ def _service() -> tuple[AgentService, AsyncMock]:
     service.settings.MAX_CONCURRENT_TASKS = 5
     service._store_enabled = False  # never a real queue store
     spawn = AsyncMock(return_value=SimpleNamespace(pid=1))
-    service._spawn_task_execution = spawn  # type: ignore[method-assign]
+    service._spawn_task_execution = spawn
     return service, spawn
 
 
@@ -142,11 +143,8 @@ def test_refused_auto_fix_leaves_no_queue_item() -> None:
             lambda _p, q: items.__setitem__(slice(None), q),
         ),
     ):
-        from server.services.tfactory_route import SpecRoutingError
-
-        with pytest.raises(SpecRoutingError):
-            with auto_fix_service._queued("p", item):
-                raise SpecRoutingError("refused")
+        with pytest.raises(SpecRoutingError), auto_fix_service._queued("p", item):
+            raise SpecRoutingError("refused")
 
     assert items == []
 
@@ -180,7 +178,7 @@ def test_queue_drain(spec_dir: Path, durable: bool, label: str | None) -> None:
     task_control.write_control(spec_dir, status="queued")
     service, spawn = _service()
     emit = AsyncMock()
-    service._safe_emit_task_status = emit  # type: ignore[method-assign]
+    service._safe_emit_task_status = emit
     queued = QueuedTask(
         task_id="p:001-x",
         auto_continue=True,

@@ -15,7 +15,6 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from fastapi import HTTPException
 from server.routes import execution
-from server.services.agent_service import AgentService
 
 SENT = {"sent": True, "status": 200, "tfactory_project_id": "tf-proj"}
 
@@ -66,7 +65,7 @@ def _start(
                     SimpleNamespace(state=SimpleNamespace()),
                 )
             )
-        except Exception as e:  # noqa: BLE001 - the tests assert on it
+        except Exception as e:
             result = e
     return result, svc
 
@@ -150,7 +149,7 @@ def test_without_the_backend_client_nothing_runs_on_a_tfactory_spec(
 ):
     # Without a plan file Start runs the spec creation, which goes on to the
     # coder by itself and never asks admission (#2474).
-    import pfactory.tfactory_client  # noqa: F401, PLC0415 - _start patches it
+    import pfactory.tfactory_client  # noqa: F401 - _start patches it
 
     monkeypatch.setitem(sys.modules, "pfactory.tfactory_client", None)
     if not planned:
@@ -159,13 +158,13 @@ def test_without_the_backend_client_nothing_runs_on_a_tfactory_spec(
     result, svc = _start(spec_dir, AsyncMock(return_value=SENT))
 
     assert isinstance(result, HTTPException)
-    assert result.status_code == 503  # noqa: PLR2004
+    assert result.status_code == 503
     svc.start_task_execution.assert_not_called()
     svc.start_spec_creation.assert_not_called()
 
 
 def test_without_the_backend_client_a_coder_spec_starts(spec_dir, monkeypatch):
-    import pfactory.tfactory_client  # noqa: F401, PLC0415 - _start patches it
+    import pfactory.tfactory_client  # noqa: F401 - _start patches it
 
     monkeypatch.setitem(sys.modules, "pfactory.tfactory_client", None)
     (spec_dir / "requirements.json").write_text(
