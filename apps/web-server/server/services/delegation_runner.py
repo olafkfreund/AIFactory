@@ -38,7 +38,7 @@ from server.services import question_answers, question_pause, task_control
 from server.services.build_backend import (
     _SWEEP_GRACE_SECONDS as JOB_START_GRACE_SECONDS,
 )
-from server.services.question_guards import paused_reason
+from server.services.question_guards import paused_reason, scan_held
 from server.services.task_log_writer import TaskLogWriter
 from server.services.task_phase import TaskPhase
 from server.specpath import spec_dir_for
@@ -61,14 +61,20 @@ _posting: dict[str, asyncio.Task[dict[str, Any]]] = {}
 
 
 def _require_not_paused(
-    spec_dir: Path, error: type[HTTPException] = HTTPException
+    spec_dir: Path, error: type[HTTPException] = HTTPException, *, scan: bool = True
 ) -> None:
-    """Refuse with 409 while the task waits for a person (#2394)."""
-    reason = paused_reason(task_control.read_control(spec_dir))
+    """Refuse with 409 while the task waits for a person (#2394).
+
+    ``scan=False`` ahead of a planning run, which scans the content again.
+    """
+    control = task_control.read_control(spec_dir)
+    reason = paused_reason(control)
     # An answer restarts the task before it clears needs_input.
-    if reason and not (
-        reason == "needs_input" and question_answers.answers_resuming(spec_dir)
-    ):
+    if reason == "needs_input" and question_answers.answers_resuming(spec_dir):
+        reason = None
+    if not reason and scan and scan_held(spec_dir, control):
+        reason = "injection_scan"
+    if reason:
         raise error(409, f"task is paused: {reason}")
     # The planner writes its question before it exits; the monitor records the
     # pause later, so the control state alone is too early here.
@@ -334,7 +340,8 @@ async def _delegate(  # noqa: PLR0913 - mirrors run_delegation
     # ------------------------------------------------------------------
     # 1. Spawn the planner-only subprocess and AWAIT it (gap #3).
     # ------------------------------------------------------------------
-    _require_not_paused(spec_dir)  # before announcing planning
+    # Before announcing planning.
+    _require_not_paused(spec_dir, scan=planned or _has_subtasks(spec_dir))
     if not planned:
         if running := _posting.get(task_id):  # no second planner behind a post
             return await asyncio.shield(running)

@@ -32,6 +32,7 @@ imported from both route handlers and the agent service.
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import json
 import logging
 import os
@@ -54,7 +55,13 @@ CONTROL_FILE_NAME = "task_control.json"
 # must be stripped from any agent-synced artifact so a worktree copy can't
 # reset them.
 CONTROL_FIELDS = ("status", "reviewReason")
-_PLAN_APPROVAL_KEYS = ("planApproved", "planApprovedBy", "planApprovedAt")
+_PLAN_APPROVAL_KEYS = (
+    "planApproved",
+    "planApprovedBy",
+    "planApprovedAt",
+    "planApprovedSpec",
+    "planApprovedScan",
+)
 
 
 class ControlUnreadableError(HTTPException):
@@ -221,6 +228,20 @@ def write_control(  # noqa: PLR0913 - keyword-only fields of one control record
     return current
 
 
+def approval_digest(path: Path) -> str | None:
+    """Hash of a file a person's approval covered: spec.md or the scan verdict.
+
+    ``"missing"`` when there is no file; None, which matches nothing, when it
+    cannot be read as text.
+    """
+    try:
+        return hashlib.sha256(path.read_text(encoding="utf-8").encode()).hexdigest()
+    except FileNotFoundError:
+        return "missing"
+    except (OSError, UnicodeDecodeError):
+        return None
+
+
 def record_plan_approval(spec_dir: Path, approved_by: str) -> dict[str, Any]:
     """Record a human plan approval (#1922). Only the web-server calls this.
 
@@ -236,6 +257,8 @@ def record_plan_approval(spec_dir: Path, approved_by: str) -> dict[str, Any]:
         planApproved=True,
         planApprovedBy=approved_by,
         planApprovedAt=now,
+        planApprovedSpec=approval_digest(spec_dir / "spec.md"),
+        planApprovedScan=approval_digest(spec_dir / "injection_scan.json"),
         updatedAt=now,
         updatedBy=approved_by,
     )

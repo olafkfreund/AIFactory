@@ -81,9 +81,6 @@ async def _report_orphaned_worktrees(
         return []
 
 
-_REVIEW_PAUSE_REASONS = ("plan_review", "injection_scan", "needs_input")
-
-
 def _pause_confirmed(
     spec_dir: Path, project_path: Path, spec_id: str, reason: str
 ) -> bool:
@@ -112,7 +109,14 @@ def _pause_confirmed(
         if reason == "injection_scan":
             wt = project_path / ".aifactory" / "worktrees" / "builds" / spec_id
             tree = wt if wt.is_dir() else project_path
-            return run_scan_gate(spec_dir, tree).blocks and not approved
+            verdict = spec_dir / "injection_scan.json"
+            old = verdict.read_bytes() if verdict.is_file() else b""
+            blocks = run_scan_gate(spec_dir, tree).blocks
+            # This tree may differ from the Job's: never clear a warning, nor a
+            # verdict nobody can read (#2435).
+            if not blocks and old:
+                verdict.write_bytes(old)
+            return blocks and not approved
     except Exception:  # noqa: BLE001
         return False
     return False
@@ -146,7 +150,7 @@ async def _kubejob_review_reason(job_id: str) -> tuple[Path, str] | None:
         if (
             isinstance(plan, dict)
             and plan.get("status") == "human_review"
-            and plan.get("reviewReason") in _REVIEW_PAUSE_REASONS
+            and plan.get("reviewReason") in question_guards.REVIEW_PAUSE_REASONS
         ):
             reason: str = plan["reviewReason"]
             if await asyncio.to_thread(

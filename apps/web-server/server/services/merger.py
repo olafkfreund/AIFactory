@@ -48,7 +48,7 @@ from server.routes.task_service import get_spec_dirs
 from server.services import pr_endgame as pe
 from server.services.github_app import project_github_token
 from server.services.pr_endgame import Runner
-from server.services.question_guards import paused_reason
+from server.services.question_guards import held_reason
 from server.services.scope_check import scope_note
 from server.services.task_control import (
     ControlUnreadableError,
@@ -474,7 +474,7 @@ def _process_spec(
     except ControlUnreadableError as exc:
         logger.warning("[merger] %s skipped: %s", spec_id, exc.detail)
         return _skip(task, "paused:unreadable")
-    if reason := paused_reason(control):
+    if reason := held_reason(spec_dir, control):
         return _skip(task, f"paused:{reason}")
     try:
         outcome = _decide(
@@ -522,7 +522,7 @@ def _sync_status(spec_dir: Path, result: dict[str, Any]) -> bool:
     status, reason = target
     try:
         current = read_control(spec_dir)
-        if paused_reason(current):
+        if held_reason(spec_dir, current):
             return False
         if current.get("status") != "human_review":
             return False
