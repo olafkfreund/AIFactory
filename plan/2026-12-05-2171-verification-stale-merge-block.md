@@ -471,6 +471,8 @@ Round 2, Codex, verdict NOT READY, four findings. The round limit (two) is reach
 ## Deviations
 
 - 2026-12-24, steps 5 to 7: D3, D5 and D6 changed as written above, to answer the two held findings. Decided by the manager on the owner's pre-approval of 2026-12-23. `dev` was merged into the branch first, with three conflicts resolved in `approval.py`, `pr_endgame.py` and `test_merge_worktree_logger.py`; a paused task keeps `paused_timeout`.
+- 2026-12-24, merge with dev: `_open_pr` also returns the head, so tests of dev that
+  replace it or count git reads were updated (the three files marked in `files:`).
 
 ## Evidence
 
@@ -482,6 +484,7 @@ Round 2, Codex, verdict NOT READY, four findings. The round limit (two) is reach
 
 - Steps 5 to 7, trial copy: the new cases fail on the branch before the change (9 failed, 114 passed in the three changed test files) and pass after it. The lower bound, poll-reserve and paused cases also pass on the old code; each fails when its own guard is removed.
 - Guard check: 17 guards removed one at a time on copies; at least one `2171` test failed for each.
+- Steps 5 to 8, in the branch: `scripts/cq_ratchet.py` with ruff and with mypy, default `ruff check` and `ruff format --check` run by the manager; the whole web-server suite is run before the pull request.
 
 ## Review triage
 
