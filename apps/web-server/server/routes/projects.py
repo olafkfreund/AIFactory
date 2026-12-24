@@ -1047,15 +1047,21 @@ async def remove_project(
     from server.services.agent_service import get_agent_service  # noqa: PLC0415
     from server.services.intake_poller import is_watched  # noqa: PLC0415
 
-    running = [
-        t
-        for t in get_agent_service().get_running_task_ids()
-        if t.startswith(f"{project_id}:")
-    ]
-    if running:
+    service = get_agent_service()
+    try:
+        # Queued first: a task only moves from queued to running (#2434).
+        active = await service.queued_task_ids()
+    except Exception as e:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Could not check the build queue; the project was not removed",
+        ) from e
+    active = active.union(service.get_running_task_ids())
+    count = sum(t.startswith(f"{project_id}:") for t in active)
+    if count:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail=f"Project has {len(running)} running task(s); stop them first",
+            detail=f"Project has {count} running or queued task(s); stop them first",
         )
     try:
         await aarchive_project(project_id, scope=_project_scope(_access))
@@ -1942,10 +1948,12 @@ async def archive_tasks(
     project_path = Path(projects[project_id]["path"])
     specs_dir = project_path / ".aifactory" / "specs"
 
+    from server.services.agent_service import get_agent_service  # noqa: PLC0415
     from server.services.delegation_runner import drop_delegation  # noqa: PLC0415
 
     archived_count = 0
     errors = []
+    unreadable = False
 
     for task_id in request.taskIds:
         # Task ID format is "project_id:spec_id"
@@ -1965,6 +1973,20 @@ async def archive_tasks(
         spec_dir = specs_dir / spec_id
         if not spec_dir.exists():
             errors.append(f"Task {spec_id} not found")
+            continue
+
+        # An archived task must not start from the queue later (#2434).
+        service = get_agent_service()
+        try:
+            await service.remove_queued(f"{project_id}:{spec_id}")
+        except Exception:  # noqa: BLE001
+            logger.warning("Could not dequeue a task before archiving", exc_info=True)
+            errors.append(f"Task {spec_id}: could not check the build queue")
+            unreadable = True
+            continue
+        # Checked after the dequeue: a drain may have started it in between.
+        if await service.is_running_anywhere(f"{project_id}:{spec_id}"):
+            errors.append(f"Task {spec_id} is running; stop it first")
             continue
 
         # Update implementation_plan.json with archive metadata
@@ -1987,7 +2009,9 @@ async def archive_tasks(
 
     if errors and archived_count == 0:
         raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE
+            if unreadable
+            else status.HTTP_400_BAD_REQUEST,
             detail="; ".join(errors),
         )
 

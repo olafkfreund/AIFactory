@@ -111,7 +111,7 @@ async with sse_client(
 | `aifactory.get_task` | ✓ shipped | `mcp:read` | Full task detail |
 | `aifactory.get_worktree_diff` | ✓ shipped | `mcp:read` | What the agent has written |
 | `aifactory.start_task` | ✓ shipped | `mcp:write` | Start a task's agent |
-| `aifactory.stop_task` | ✓ shipped | `mcp:write` | Stop a running task |
+| `aifactory.stop_task` | ✓ shipped | `mcp:write` | Stop a running or queued task |
 | `aifactory.approve_plan` | ✓ shipped | `mcp:write` | Approve plan at the review checkpoint |
 | `aifactory.merge_pr` | ✓ shipped | `mcp:write` | Merge the worktree PR |
 | `aifactory.get_qa_report` | ✓ shipped | `mcp:read` | Reads `qa_report.md` from the spec dir |

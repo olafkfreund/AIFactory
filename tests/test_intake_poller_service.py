@@ -536,7 +536,9 @@ def test_removing_a_watched_project_warns(monkeypatch, caplog, watched, warns):
     ip._watch_state.reset([ip.RepoConfig("github", "o/r", watched)])
     monkeypatch.setattr(
         "server.services.agent_service.get_agent_service",
-        lambda: SimpleNamespace(get_running_task_ids=list),
+        lambda: SimpleNamespace(
+            get_running_task_ids=list, queued_task_ids=AsyncMock(return_value=set())
+        ),
     )
     monkeypatch.setattr(projects, "_project_scope", lambda _access: None)
     archive = AsyncMock()

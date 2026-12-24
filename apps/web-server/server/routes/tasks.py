@@ -729,6 +729,24 @@ async def delete_task(
             detail="Task not found",
         )
 
+    # A queued task must not start after it is gone (#2434).
+    from server.services.agent_service import get_agent_service  # noqa: PLC0415
+
+    service = get_agent_service()
+    try:
+        await service.remove_queued(f"{project_id}:{spec_id}")
+    except Exception as e:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Could not check the build queue; the task was not deleted",
+        ) from e
+    # Checked after the dequeue: a drain may have started it in between.
+    if await service.is_running_anywhere(f"{project_id}:{spec_id}"):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Task is running; stop it first",
+        )
+
     # Remove directory (recursively)
 
     shutil.rmtree(spec_dir)

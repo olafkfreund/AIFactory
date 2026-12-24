@@ -12,6 +12,7 @@
 
 ### Fixed
 
+- Stop now works on a task that waits in the build queue: it leaves the queue, goes back to `backlog` and never starts by itself. Before, `POST /api/tasks/{id}/stop` (and the MCP `stop_task` tools) answered 404 and the task started later. Deleting or archiving a queued task also removes it from the queue, and is refused if the queue cannot be read (503). Deleting or archiving a running task is now refused too: delete answers 409 and archive lists it in `errors`. Removing a project that has a queued task answers 409, as for a running one (#2434).
 - A project link opens the same project in every browser when its slug is unique: old entries in the browser no longer override the server's slug. `/p/constructor` works too (#2439).
 - The image build stops when a copy of `foundry-local-sdk` is left after its removal. Before, the check printed the folder and the build went on (#2436).
 - The image build stops when the rmux download, its checksum or its unpacking fails. Before, a wrong checksum printed an error and the archive was installed anyway (#2429).

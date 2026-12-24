@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 import server.project_registry as reg
@@ -274,7 +275,10 @@ def test_delete_archives_and_blocks_while_running(api, monkeypatch):
     client, tmp = api
     pid = _make(client, tmp, "doomed").json()["id"]
     running = [f"{pid}:001-x"]
-    fake = SimpleNamespace(get_running_task_ids=lambda: running)
+    fake = SimpleNamespace(
+        get_running_task_ids=lambda: running,
+        queued_task_ids=AsyncMock(return_value=set()),
+    )
     monkeypatch.setattr("server.services.agent_service.get_agent_service", lambda: fake)
     blocked = client.delete(f"/api/projects/{pid}")
     assert blocked.status_code == 409

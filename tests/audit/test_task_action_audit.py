@@ -104,9 +104,13 @@ def stoppable(monkeypatch):
     async def _running_anywhere(_t):
         return True
 
+    async def _not_queued(_t):
+        return False
+
     svc = SimpleNamespace(
         is_running=lambda _t: True,
         is_running_anywhere=_running_anywhere,
+        is_queued_anywhere=_not_queued,
         stop_task=_stop,
     )
     monkeypatch.setattr(execution, "get_agent_service", lambda: svc)

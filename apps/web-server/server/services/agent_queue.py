@@ -8,12 +8,15 @@ as bound methods via the MRO.
 
 from __future__ import annotations
 
+import asyncio
 import logging
+from collections import deque
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from factory_common.logsafe import sanitize_log
 
+from server.project_registry import load_projects
 from server.specpath import spec_dir_for
 
 from ..websockets.events import emit_task_status
@@ -23,6 +26,25 @@ if TYPE_CHECKING:
     from collections.abc import Callable
 
 _log = logging.getLogger(__name__)
+
+
+def _unmark_task_queued(task_id: str) -> None:
+    """Move a dequeued task's ``queued`` board status back to ``backlog``."""
+    project_id, _, spec_id = task_id.partition(":")
+    try:
+        project = load_projects().get(project_id)
+        if not project or not spec_id:
+            return
+        spec_dir = spec_dir_for(Path(project["path"]), spec_id)
+        if task_control.read_control(spec_dir).get("status") == "queued":
+            task_control.write_control(spec_dir, status="backlog")
+    except Exception as e:  # noqa: BLE001
+        # The task is already out of the queue: only the label stays stale.
+        _log.warning(
+            "[AgentService] could not clear queued status for %s: %s",
+            sanitize_log(task_id),
+            sanitize_log(e),
+        )
 
 
 class QueueMixin:
@@ -64,6 +86,60 @@ class QueueMixin:
             _log.debug(
                 "[AgentService] queued status emit raised (ignored)", exc_info=True
             )
+
+    async def is_queued_anywhere(self, task_id: str) -> bool:
+        """True when a build is parked here or in a queued store row (#2434).
+
+        Takes the admission lock, so a drain that is mid-spawn finishes first and
+        the task then reads as running. Ask this BEFORE ``is_running_anywhere``:
+        a task only moves from queued to running. A store read failure reads as
+        queued, so Stop reaches ``stop_task`` and reports the failure.
+        """
+        async with self._admission_lock:
+            if any(q.task_id == task_id for q in self._task_queue):
+                return True
+        if not self._store_enabled:
+            return False
+        try:
+            state = await self._store().get_state(task_id)
+        except Exception:  # noqa: BLE001
+            _log.warning(
+                "[AgentService] job-state read failed for %s; reading as queued",
+                sanitize_log(task_id),
+            )
+            return True
+        return state is not None and state.get("lifecycle_state") == "queued"
+
+    async def queued_task_ids(self) -> set[str]:
+        """Every task parked here or in a queued store row. A store failure raises."""
+        async with self._admission_lock:
+            ids = {q.task_id for q in self._task_queue}
+        if self._store_enabled:
+            ids.update(await self._store().get_queued_job_ids())
+        return ids
+
+    async def remove_queued(self, task_id: str) -> bool:
+        """Take a task out of the admission queue so it never starts (#2434).
+
+        True only when a queued entry was removed. A store failure raises.
+        """
+        removed = bool(
+            self._store_enabled and await self._store().remove_queued(task_id)
+        )
+        async with self._admission_lock:
+            if any(q.task_id == task_id for q in self._task_queue):
+                self._task_queue = deque(
+                    q for q in self._task_queue if q.task_id != task_id
+                )
+                removed = True
+        if removed:
+            _log.info(
+                "[AgentService] Removed queued task %s from admission queue",
+                sanitize_log(task_id),
+            )
+            # Registry read and fsync block: keep them off the event loop.
+            await asyncio.to_thread(_unmark_task_queued, task_id)
+        return removed
 
     async def _drain_queue(self) -> None:
         """Start queued builds FIFO while there is free capacity (#668).
