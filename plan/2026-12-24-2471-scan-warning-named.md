@@ -167,6 +167,20 @@ None yet.
 
 ## Evidence
 
+- 1 red: `pytest --asyncio-mode=auto tests/test_scan_approval_named.py` in apps/web-server with the code of dev → 6 failed, 5 passed
+- 1: 9622ab74
+- 1: `pytest` over the files in tests/ that approve, scan or pause, and tests/audit, without and with an unreachable DATABASE_URL → 726 passed both times
+- 2 red: `pytest --asyncio-mode=auto tests/test_scan_approval_named.py` in apps/web-server with the code of dev → 6 failed, 5 passed
+- 2: 9622ab74
+- 2: `pytest --asyncio-mode=auto` over the files in apps/web-server/tests that approve, scan, pause or ask → 1550 passed, 1 skipped
+- 3: CHANGELOG.md
+- 3: docs/docs/concepts/delegation.md
+- O1: `pytest --asyncio-mode=auto tests/test_scan_approval_named.py` → 11 passed
+- O2: `pytest --asyncio-mode=auto tests/test_scan_approval_named.py` → 11 passed
+- O3: `npx vitest run PlanReviewSection` → 19 passed
+- O4: `pytest --asyncio-mode=auto tests/test_scan_approval_named.py` → 11 passed
+- O5: `pytest --asyncio-mode=auto tests/test_scan_approval_named.py` → 11 passed
+
 ## Review triage
 
 - agy-plan r1: 1 finding
