@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 2462
 tiers:
   1: "light — one name in an existing list, one small test, one document line"
