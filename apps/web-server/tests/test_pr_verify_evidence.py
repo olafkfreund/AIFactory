@@ -229,3 +229,22 @@ def test_votes_text_names_excluded_not_run_rows() -> None:
     assert "not run" not in pe._votes_text(
         {"splits": {"3-0": 2}, "not_run_excluded": 0}
     )
+
+
+@pytest.mark.parametrize(
+    ("stale", "shown"),
+    [
+        ({"verified_sha": "a" * 40, "head_sha": "b" * 40}, True),
+        ({"verified_sha": "a" * 40}, False),
+        ({"verified_sha": "a" * 12, "head_sha": "b" * 40}, False),
+        ({"verified_sha": "a" * 40, "head_sha": "<script>"}, False),
+        (None, False),
+    ],
+)
+def test_2171_stale_line_needs_two_full_shas(
+    stale: dict[str, str] | None, shown: bool
+) -> None:
+    out = pe.verify_evidence_block({}, None, head=None, allowed=False, stale=stale)
+    line = "- Verification: stale (verified `aaaaaaaaaaaa`, head `bbbbbbbbbbbb`)"
+    assert (line in out) is shown
+    assert "<script>" not in out

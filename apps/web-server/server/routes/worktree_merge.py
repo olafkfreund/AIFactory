@@ -2068,11 +2068,32 @@ async def merge_worktree(
     # build backends, and merging it is visible to everyone rather than to one
     # pod's filesystem.
     # A worker thread, so the org's token can be minted off the event loop (#1700).
+    stale: dict[str, str] = {}
     pr_merged, pr_detail = await asyncio.to_thread(
-        merge_pull_request, project_path, worktree_branch, spec_dir=spec_dir
+        merge_pull_request,
+        project_path,
+        worktree_branch,
+        spec_dir=spec_dir,
+        stale=stale,
     )
     if pr_merged:
         return approved(project_path, spec_id, pr_detail)
+    if stale:
+        from server.services.pr_endgame import (  # noqa: PLC0415
+            REVERIFY_BLOCKED,
+            _reverify_path,
+        )
+
+        link = await asyncio.to_thread(
+            _reverify_path, spec_dir, spec_id, project_id, stale["head_sha"]
+        )
+        return {
+            "success": False,
+            "error": pr_detail if link else f"{pr_detail}: {REVERIFY_BLOCKED}",
+            "reason": "verification_stale",
+            **stale,
+            "reverify": link,
+        }
     if pr_detail:
         # A PR exists and GitHub REFUSED the merge (conflicts, required checks,
         # branch protection). Falling through to a local merge would report
