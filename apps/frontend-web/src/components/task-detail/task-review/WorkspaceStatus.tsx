@@ -222,7 +222,12 @@ export function WorkspaceStatus({
   const hasGitConflicts = mergePreview?.gitConflicts?.hasConflicts;
   // Not while our own merge runs: abort would pull the checkout out from under it.
   const showAbortMerge = Boolean(
-    onAbortMerge && mergePreview?.gitConflicts?.mergeInProgress && mergeStep === 'idle' && !isMerging
+    onAbortMerge &&
+      (mergePreview?.gitConflicts?.mergeInProgress ||
+        mergePreview?.gitConflicts?.worktreeMergeInProgress) &&
+      !mergePreview?.gitConflicts?.abortMergeBlocked &&
+      mergeStep === 'idle' &&
+      !isMerging
   );
   const hasUncommittedChanges = mergePreview?.uncommittedChanges?.hasChanges;
   const uncommittedCount = mergePreview?.uncommittedChanges?.count || 0;
