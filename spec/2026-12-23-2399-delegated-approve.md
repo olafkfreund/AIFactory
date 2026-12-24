@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 2399
 intent: intent/2026-12-23-2399-delegated-approve.md
 ---
