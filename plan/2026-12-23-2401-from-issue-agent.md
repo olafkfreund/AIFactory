@@ -196,3 +196,5 @@ None yet.
 - agy-plan r1 F3 a login counts at intake that a cluster build never receives => fixed (f84efb6403)
 - agy-plan r1 F4 a bad AIFACTORY_RUNTIMES value could answer 500 => rejected: the draft already refused it, a test now proves it
 - agy-plan r2: 0 findings
+- agy-diff r1: 1 finding
+- agy-diff r1 F1 intent and spec are not in files: => rejected: the check excepts the own workflow files of a task
