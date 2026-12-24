@@ -94,7 +94,7 @@ web-server environment:
 |-----|---------|
 | `TFACTORY_BASE_URL` | TFactory base URL — **required to send**; unset = disabled |
 | `TFACTORY_TOKEN` | bearer token (optional) |
-| `TFACTORY_HANDOFF_PATH` | endpoint path (default `/api/handoff`) |
+| `TFACTORY_HANDOFF_PATH` | endpoint path (default `/api/specs/ingest`) |
 
 Graceful: when unset, the routing decision still records a local
 `TFACTORY_HANDOFF.md` marker and the coder is skipped — nothing is sent.
@@ -110,7 +110,21 @@ refuses such a spec, and one with an unreadable `requirements.json`: Recover
 with auto-restart, resuming after a plan approval, from-issue, Auto-Fix,
 planning for delegation, and the build queue when a queued build's turn comes.
 An answer counts as delivered once the hand-over is sent; a failed send is
-retried with a growing delay. The hand-over does not carry the answer text.
+retried with a growing delay.
+Start sends TFactory's ingest what it requires: `project_id`, `spec_id` and
+`spec_text` (from `spec.md`, else the task's description or title). On the
+default path Start answers `409` and sends nothing when there is no readable
+spec text or no project. A custom path gets the same fields as before, plus
+these, and is never refused.
+Both Start and "Send to TFactory" put the answered questions at the end of the
+spec text (`spec_text`), one line per question and answer. TFactory reads that
+text; an answer is never used as a label or an acceptance criterion. Some
+recognised secret shapes are replaced, but not all (a typed password is not), so
+do not type secrets into answers.
+TFactory accepts a spec once. An answer given after TFactory already took the
+spec does not reach it: TFactory answers `409` unless that attempt's planning was
+stopped and failed, the hand-over reports `sent: false`, and the answer stays
+undelivered and is retried. The task page does not show this.
 If the server stops between the send and the write of `tfactory_handoff.json`,
 the spec is sent once more.
 

@@ -498,6 +498,7 @@ async def start_task(  # noqa: PLR0911 - refusals precede the writes they guard
             from pfactory.metadata import load_pfactory_metadata
             from pfactory.tfactory_client import (
                 build_handoff_payload,
+                handoff_refusal,
                 send_handoff,
                 write_handoff_record,
             )
@@ -548,6 +549,9 @@ async def start_task(  # noqa: PLR0911 - refusals precede the writes they guard
             tfactory=_tf,
             spec_dir=spec_dir,  # #476: carry the mutation ledger as evidence
         )
+        # Nothing is recorded: a retried answer stays undelivered (#2482).
+        if refusal := handoff_refusal(_payload):
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=refusal)
         transport = await send_handoff(_payload)
 
         # The spec has been sent: a failed write must not fail the start.

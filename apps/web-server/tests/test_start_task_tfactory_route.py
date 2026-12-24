@@ -26,7 +26,9 @@ def no_contract_db():
 
 
 @pytest.fixture
-def spec_dir(tmp_path):
+def spec_dir(tmp_path, monkeypatch):
+    monkeypatch.delenv("TFACTORY_BASE_URL", raising=False)
+    monkeypatch.delenv("TFACTORY_HANDOFF_PATH", raising=False)
     spec = tmp_path / "repo" / ".aifactory" / "specs" / "001-x"
     spec.mkdir(parents=True)
     (spec / "requirements.json").write_text(
@@ -190,3 +192,23 @@ def test_a_coder_spec_still_starts_the_coder(spec_dir, missing):
     send.assert_not_awaited()
     svc.start_task_execution.assert_awaited_once()
     assert not (spec_dir / "tfactory_handoff.json").exists()
+
+
+@pytest.mark.parametrize("readable", [True, False])
+def test_start_refuses_an_unreadable_spec_before_sending(
+    spec_dir, monkeypatch, readable
+):
+    monkeypatch.setenv("TFACTORY_BASE_URL", "http://tf.invalid")
+    monkeypatch.delenv("TFACTORY_HANDOFF_PATH", raising=False)
+    (spec_dir / "spec.md").write_bytes(b"# T\n" if readable else b"\xff\xfe")
+    send = AsyncMock(return_value=SENT)
+
+    result, svc = _start(spec_dir, send)
+
+    svc.start_task_execution.assert_not_awaited()
+    if readable:
+        assert send.await_args_list[0].args[0]["spec_text"].startswith("# T")
+    else:
+        assert result.status_code == 409 and "spec text" in result.detail
+        send.assert_not_awaited()
+        assert not (spec_dir / "tfactory_handoff.json").exists()
