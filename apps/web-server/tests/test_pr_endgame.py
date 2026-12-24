@@ -741,10 +741,15 @@ def test_adopted_pr_head_change_during_ready_flip(  # noqa: PLR0913
     monkeypatch.setattr(pe.asyncio, "sleep", no_sleep)
     monkeypatch.setattr(pe, "_MAX_POLL_MINUTES", polls)
     monkeypatch.setattr(pe, "_pr_head", lambda *_a: heads.pop(0))
-    monkeypatch.setattr(pe, "_adopted_issue_label", label)
 
     result = asyncio.run(
-        pe._finish_adopted_pr(tmp_path, "p", "o", "r", 27, gate, runner)
+        pe._finish_adopted_pr(
+            27,
+            gate,
+            head=lambda: asyncio.to_thread(pe._pr_head),
+            ready=lambda head: pe._github_ready(tmp_path, ("o", "r"), 27, head, runner),
+            label=label,
+        )
     )
     assert seen == events
     if ready:

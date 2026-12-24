@@ -379,7 +379,7 @@ RUN npm install -g \
 # the CLI so the build fails if copilot actually needed it.
 RUN set -eux; \
     find /home/nonroot/.npm-global -type d -name foundry-local-sdk -prune -exec rm -rf {} +; \
-    ! find /home/nonroot/.npm-global -type d -name foundry-local-sdk | grep .; \
+    left="$(find /home/nonroot/.npm-global -type d -name foundry-local-sdk)"; test -z "$left"; \
     test -x /home/nonroot/.npm-global/bin/copilot; \
     rm -rf /home/nonroot/.cache/copilot
 # NB: do NOT execute `copilot` here — the CLI self-downloads its platform runtime
