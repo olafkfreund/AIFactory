@@ -86,6 +86,13 @@ None yet.
 
 ## Evidence
 
+- 1: 6aa258fdd6
+- 1: `python3 check_factory_github_drift.py --canonical <hub tree> --service apps/backend/runners/github` → OK: apps/backend/runners/github matches the canonical factor
+- 2: CHANGELOG.md
+- O1: `python3 check_factory_github_drift.py --canonical <hub tree> --service apps/backend/runners/github` → OK: apps/backend/runners/github matches the canonical factor
+- O2: `pytest tests/test_git_providers_assign.py tests/test_git_provider_base_url_guard.py tests/test_github_tenant_token_provider.py tests/test_provider_enable_auto_merge.py` → 39 passed
+- O2: `pytest tests/test_pause_publish_guard.py` in apps/web-server → 74 passed, 1 skipped, 1 warning
+
 ## Review triage
 
 - agy-plan r1: 3 findings
