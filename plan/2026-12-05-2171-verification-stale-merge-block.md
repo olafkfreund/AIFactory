@@ -497,3 +497,4 @@ Codex diff review, round 1 (NOT READY):
 - agy-plan r1: 1 finding
 - agy-plan r1 F1 Steps 5 to 8 have no coders entry => rejected: a step that is not listed stays with the manager, which is intended
 - A push made after the link is shown can still be overwritten by the unchanged hand-over route: follow-up #2421.
+- agy-diff r1: 0 findings (one note: the known limit in #2421)
