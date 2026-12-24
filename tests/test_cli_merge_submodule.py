@@ -59,10 +59,6 @@ def test_submodule_conflict_is_left_for_the_user(
     _set(repo, start)
     build = _task(repo, **{"new.txt": "new\n"})
     _set(build, task)
-    # With the directory there, the evolution refresh fails to read it and the
-    # plain merge runs instead; without it the conflict step is reached.
-    if (build / "sub").is_dir():
-        (build / "sub").rmdir()
     _set(repo, base)
     kept = _git(repo, "ls-files", "-s", "--", "sub")
     _stub_ai(monkeypatch)

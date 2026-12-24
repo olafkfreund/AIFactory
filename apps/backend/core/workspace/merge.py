@@ -1020,13 +1020,18 @@ def _resolve_git_conflicts_with_ai(
         if not merge_base or file_path in skipped:
             continue
         before = file_at(merge_base, file_path)
-        if not before:
-            continue  # new in the task: there is nothing to have deleted
         target = _apply_path_mapping(file_path, path_mappings)
         ours = file_at(base_branch, target)
         theirs = file_at(spec_branch, file_path)
-        if "?" in (before, ours, theirs):
+        if before and "?" in (before, ours, theirs):
             reason = "git could not list it, so it was not applied"
+        elif ours and theirs and before not in (ours, theirs) and ours != theirs:
+            if "120000" not in (ours[:6], theirs[:6]):
+                continue
+            # Merged as text, a link would become a file that holds its target.
+            reason = "a symbolic link changed on both sides, not merged"
+        elif not before:
+            continue  # new in the task: there is nothing to have deleted
         elif not ours and target != file_path and file_at(base_branch, file_path):
             # The mapping is stale: every branch below would follow it to nowhere.
             reason = "the base took a rename of it back, so it was not applied"
