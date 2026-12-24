@@ -296,6 +296,8 @@ def test_the_same_case_only_rename_on_both_sides_is_merged(
     _stub_ai(monkeypatch)
 
     assert _merge(repo, "existing") is True
+    assert _read(repo, "Old.txt")
+    assert _read(repo, "old.txt") is None
 
 
 def test_a_case_clash_between_two_new_names_of_the_task(
