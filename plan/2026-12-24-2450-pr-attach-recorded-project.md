@@ -10,6 +10,7 @@ reviewers:
 files:
   - apps/backend/pfactory/tfactory_client.py
   - apps/backend/pfactory/test_tfactory_pr_attach.py
+  - apps/backend/pfactory/test_tfactory_verdict.py
   - docs/docs/environment-reference.md
   - CHANGELOG.md
   - plan/2026-12-24-2450-pr-attach-recorded-project.md
@@ -48,9 +49,38 @@ places in `tfactory_client.py` that spell this out:
 - `build_ingest_payload` passes nothing (same behaviour). The hand-over is where
   the record comes from, so it does not read it.
 
-The recorded id now also goes into a URL path, so
-`_recorded_tfactory_project` rejects `.` and `..` besides the characters it
-already refused.
+The recorded id now also goes into a URL path. One shared regex,
+`_PROJECT_ID = re.compile(r"(?!\.\.?\Z)[A-Za-z0-9._-]{1,128}")`, says what a
+usable id is. `send_handoff` uses it before it writes the record.
+`_recorded_tfactory_project` uses it when it reads it. It is the old rule plus
+"not `.` and not `..`". It is shorter than two inline checks.
+
+### A wrong or stale record
+
+The record is `tfactory_handoff.json` in the spec folder. It can be stale. An
+agent on an unisolated build may also be able to write it. The kubejob
+fetch-back does not copy it (`core/workspace_fetch.py` fetches named files
+only). `_task_request` already trusts it.
+
+TFactory's handler was read at `origin/dev` `b90f6b7e`
+(`routes/specs.py`, `attach_pr`). Nothing was run. A wrong project id meets
+these checks:
+
+- the token needs the `member` role on that project, else it is refused;
+- the project must hold a spec with the same spec id, else 404;
+- the project must be registered to the same repository as `repo_slug`, else
+  404 (or 409 from the identity check). AIFactory's callers always send
+  `repo_slug`.
+
+So a wrong record can reach only a same-named spec of a project on the same
+repository. There it stores the PR number and may post that spec's stored
+report on that PR. It cannot reach another repository. The id cannot change the
+host or the path shape, so the token goes nowhere else.
+
+One new failure remains. A stale record that names a project TFactory no longer
+has, or that does not hold the spec, gets a 404. Before, the override or the
+name might have been right. There is no retry with the old order: the record is
+what TFactory last answered, and the attach is best-effort.
 
 Out of scope, for a follow-up issue: a later failed hand-over (`sent: false`)
 is written over `tfactory_handoff.json` and drops the earlier recorded project,
@@ -66,22 +96,37 @@ copy of the order, and the copies drifting apart is this bug.
 
 ## Done when
 
-| Outcome | Proven by | When |
+| Outcome | Proven by (in `apps/backend/pfactory/`) | When |
 |---|---|---|
-| O1 recorded project wins | pytest `test_pr_attach_prefers_the_recorded_project[marker0-2b2e]` | pre-merge |
-| O2 no record, no change | the same test, the `sent: false` and no-marker cases (they pass before the change too), and `.` / `..` | pre-merge |
-| Hand-over keeps the override | the same test's `build_ingest_payload` assert | pre-merge |
+| O1 recorded project wins | `test_pr_attach_prefers_the_recorded_project[marker0-demo-2b2e]` | pre-merge |
+| O2 no record, override | the same test, `marker1` (`sent: false`) and `marker2` (no marker) | pre-merge |
+| O2 no record, no override | the same test, `[None-None-myproj]`: the project's name | pre-merge |
+| O2 `.` and `..` are not read | `test_task_calls_ignore_a_dot_project_record` | pre-merge |
+| `.` and `..` are not written | `test_send_handoff_records_valid_project_only` (two new rows) | pre-merge |
+| Hand-over keeps the override | the `build_ingest_payload` assert in the attach test | pre-merge |
+
+The `sent: false`, no-marker and no-override cases pass before the change too.
+They guard the fallback. The `.` and `..` cases of the attach test also pass
+before it, because the old attach never read the record.
 
 ## Steps
 
-1. `apps/backend/pfactory/tfactory_client.py`: add
-   `test_pr_attach_prefers_the_recorded_project` to
-   `test_tfactory_pr_attach.py` (marker recorded, `sent: false`, no marker,
-   `.`, `..`; `TFACTORY_PROJECT_ID=demo`; assert that `build_ingest_payload`
-   still returns `demo`) and see the first case fail. Then add the helper
-   beside `_project_dir` (about line 232) and use it in `build_ingest_payload`
-   (about line 937), `send_pr_attach` (about line 1272) and `_task_request`
-   (about line 1600). Verify by the test commands below.
+1. `apps/backend/pfactory/`: add the tests first. In
+   `test_tfactory_pr_attach.py` add
+   `test_pr_attach_prefers_the_recorded_project` (marker recorded,
+   `sent: false`, no marker, no marker with `TFACTORY_PROJECT_ID` unset, `.`,
+   `..`; assert what `build_ingest_payload` returns) and
+   `test_task_calls_ignore_a_dot_project_record` (calls `_task_request`). In
+   `test_tfactory_verdict.py` add the rows `.` and `..` to
+   `test_send_handoff_records_valid_project_only`. Then, in
+   `tfactory_client.py`: add `_PROJECT_ID` and `_tfactory_project` beside
+   `_aifactory_project_name`; use the regex in `send_handoff` and
+   `_recorded_tfactory_project`; use the helper in `build_ingest_payload`,
+   `send_pr_attach` and `_task_request`.
+   red: `cd apps/backend && pytest pfactory/test_tfactory_pr_attach.py
+   pfactory/test_tfactory_verdict.py` with the tests added and the code
+   unchanged: 5 fail, 68 pass.
+   Verify by the test commands below.
    Deps: none
    Traps: `_task_request` still needs `recorded` on its own for the
    `?project_id=` query. Run the tests from `apps/backend`; from the repo root
@@ -113,7 +158,7 @@ None.
   tests/test_pr_endgame.py tests/test_gitlab_pr_endgame.py
   tests/test_pr_endgame_merge_gate.py`. Without the flag the async tests fail to
   run.
-- `ruff format --check` and `ruff check` on the two Python files.
+- `ruff format --check` and `ruff check` on the three Python files.
 
 ## Rollback
 
@@ -124,5 +169,17 @@ Revert the commit. No stored data changes.
 None yet.
 
 ## Evidence
+
+Trial on a copy of the branch, not committed.
+
+- Old code with the new tests: 5 failed, 68 passed. The failures are the
+  recorded-project case, `.` and `..` through `_task_request`, and `.` and `..`
+  through `send_handoff`.
+- Fixed code: `pfactory/` 101 passed; root files 156 passed; web-server files
+  286 passed. `ruff check` and `ruff format --check` pass.
+- Each guard removed alone, on a copy, makes a test fail: the `.`/`..`
+  lookahead (and each half), the character set, the length limit, the shared
+  regex at write and at read, the `sent` check, the record in `send_pr_attach`,
+  the override, the name fallback, and the hand-over not reading the record.
 
 ## Review triage
