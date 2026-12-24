@@ -173,3 +173,13 @@ strict flag, the 503, `in_progress`, `queued`, `drop_delegation`, the order of
 checks in both writers) makes at least one test fail.
 
 ## Review triage
+
+- agy-plan r1: 8 findings
+- agy-plan r1 F1 [blocker] HIGH [execution.py:1221-1260], [plan/2026-12-24-2442-status-edit-dequeues.md:62-64]: In `recover_task`, calling `leave_queue_unless_in_progress` at line 1260 puts it afte => fixed (445640ec97)
+- agy-plan r1 F2 [blocker] HIGH [plan/2026-12-24-2442-status-edit-dequeues.md:65-72], [agent_queue.py:64-112], [agent_kubejob.py:1244-1261]: `keep_queued` has two concurrency/error bugs on `in_prog => fixed (445640ec97)
+- agy-plan r1 F3 MEDIUM [execution.py:1895-2025]: `POST /api/tasks/{task_id}/dispatch-to-copilot` (`dispatch_task_to_copilot`) hands the task to GitHub Copilot, calls `drop_delegation(tas => fixed (445640ec97)
+- agy-plan r1 F4 MEDIUM [execution.py:592-730,895-930], [delegation_runner.py:276-281], [plan/2026-12-24-2442-status-edit-dequeues.md:93-99]: Step 2 only converts `"already queued"` aroun => fixed (445640ec97)
+- agy-plan r1 F5 MEDIUM [plan/2026-12-24-2442-status-edit-dequeues.md:41-48,111-116], [spec/2026-12-24-2442-status-edit-dequeues.md:65-76]: Verification gaps in the plan: => fixed (445640ec97)
+- agy-plan r1 F6 LOW [test_unreadable_control.py:258], [test_scan_pause_delegation.py:185], [plan/2026-12-24-2442-status-edit-dequeues.md:54-64,80-86]: Because `leave_queue_unless_in_prog => fixed (445640ec97)
+- agy-plan r1 F7 LOW [tasks.py:556-597], [execution.py:763,1239]: Partial non-status writes happen before the 503 queue check: `update_task` writes `spec.md` (line 578) before `if update. => fixed (445640ec97)
+- agy-plan r1 F8 LOW [plan/2026-12-24-2442-status-edit-dequeues.md:65]: Bullet 5 says "Same file, next to the first helper: `keep_queued(...)`" directly after bullet 4 (`execution.py`), w => fixed (445640ec97)
