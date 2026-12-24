@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 2411
 tiers:
   1: "standard - local conflict handling in one function, with regression tests for both directions"
@@ -203,3 +203,9 @@ None yet.
 ## Evidence
 
 ## Review triage
+
+- agy-plan r1: 4 findings
+- agy-plan r1 F1 bracket and wildcard names are read as patterns, so an edit is lost => rejected: measured with real files on git 2.54, ls-tree reads them literally; the flag is added for names starting with :(
+- agy-plan r1 F2 a file the base moved in two commits is called deleted => fixed (7f43baa109)
+- agy-plan r1 F3 one test may pass on the old code => rejected: the listing test asserts the new reason, and fails there
+- agy-plan r1 F4 a failing rename diff ends in a traceback => rejected: the merge then falls back to plain git merge, which refuses the conflict
