@@ -249,6 +249,8 @@ def test_poster_project_id_only_on_json_success(
         (True, 2, False),
         (True, "bad/id", False),
         (True, "x" * 129, False),
+        (True, ".", False),
+        (True, "..", False),
         (True, None, False),
         (False, "2b2e", False),
     ],
