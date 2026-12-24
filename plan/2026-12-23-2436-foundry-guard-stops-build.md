@@ -87,6 +87,12 @@ None yet.
 
 ## Evidence
 
+- 1 red: `pytest tests/test_base_image_pins.py` with the Dockerfile of origin/dev → 2 failed, 16 passed ("left over", "failed check")
+- 1: `pytest tests/test_base_image_pins.py` → 18 passed
+- O1: `pytest tests/test_base_image_pins.py` → 18 passed, case "left over" included
+- O2: `pytest tests/test_base_image_pins.py` → 18 passed, case "failed check" included
+- O3: `pytest tests/test_base_image_pins.py` → 18 passed, cases "nothing to remove" and "removed" included
+
 ## Review triage
 
 - agy-plan r1: 0 findings
