@@ -20,6 +20,9 @@ data:
   APP_OIDC_GROUP_TO_ROLE: {{ .Values.oidc.groupToRole | toJson | quote }}
   {{- end }}
   APP_OIDC_DEFAULT_ROLE: {{ .Values.oidc.defaultRole | quote }}
+  {{- if .Values.oidc.realmOmitsEmailVerified }}
+  APP_OIDC_REALM_OMITS_EMAIL_VERIFIED: "true"
+  {{- end }}
   {{- end }}
   {{- if eq .Values.kms.backend "aws_kms" }}
   AWS_KMS_KEY_ID: {{ .Values.kms.awsKmsKeyId | quote }}

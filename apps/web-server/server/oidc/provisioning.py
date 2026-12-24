@@ -4,7 +4,9 @@ Maps an IdP's ``userinfo`` claims onto AIFactory's User +
 OrganizationMember model. Stable lookup is by ``sub`` (subject
 identifier), which is the IdP's permanent ID for the user. An existing
 account with the same email is bound only when the IdP says the email is
-verified and the account has no conflicting subject (#2261).
+verified and the account has no conflicting subject (#2261). Binding an
+account that has a local password revokes what whoever registered it could
+still use, and a new account needs a verified email too (#2297).
 
 Role mapping: env var ``APP_OIDC_GROUP_TO_ROLE`` is a JSON object
 mapping IdP group names to internal roles. Highest mapped role wins. If no
@@ -23,13 +25,24 @@ import json
 import logging
 import os
 import re
+from datetime import UTC, datetime
 from typing import Any, cast
 
-from sqlalchemy import CursorResult, or_, select, update
+from sqlalchemy import CursorResult, and_, delete, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from server.database import Organization, OrgMember, Team, TeamMembership, User
-from server.services.audit_service import ACTION_MEMBER_ROLE_CHANGE, log_audit_event
+from server.database.models import (
+    ApiKey,
+    EmailAccount,
+    LLMEndpoint,
+    OidcRefreshSession,
+)
+from server.services.audit_service import (
+    ACTION_MEMBER_ROLE_CHANGE,
+    ACTION_SSO_BIND,
+    log_audit_event,
+)
 from server.utils.roles import ROLE_LEVELS
 
 logger = logging.getLogger(__name__)
@@ -76,6 +89,12 @@ def _role_for_userinfo(userinfo: dict) -> str:
     return max(roles, key=ROLE_LEVELS.__getitem__) if roles else default_role
 
 
+def _realm_omits_email_verified() -> bool:
+    """True when the operator says the IdP never sends ``email_verified``."""
+    value = os.environ.get("APP_OIDC_REALM_OMITS_EMAIL_VERIFIED", "")
+    return value.lower() in {"1", "true", "yes"}
+
+
 async def _get_or_create_default_org(db: AsyncSession, owner: User) -> Organization:
     """Return the Organization JIT users join. Creates it on first call."""
     slug = os.environ.get("APP_OIDC_DEFAULT_ORG_SLUG", "default")
@@ -96,21 +115,90 @@ async def _get_or_create_default_org(db: AsyncSession, owner: User) -> Organizat
     return org
 
 
-async def _bind_by_email(db: AsyncSession, userinfo: dict[str, Any]) -> User | None:
+async def _stop_held_access(db: AsyncSession, user_id: str) -> dict[str, int]:
+    """Expire the account's keys and delete its sessions and connections.
+
+    Keys are expired, not deleted, and nothing turns them back on. Anything the
+    organisation owns stays.
+    """
+    now = datetime.now(UTC).replace(tzinfo=None)
+    # A service key has no owner, but its secret went to whoever minted it.
+    statements = {
+        "api_keys": update(ApiKey)
+        .where(
+            or_(
+                ApiKey.user_id == user_id,
+                and_(ApiKey.user_id.is_(None), ApiKey.created_by == user_id),
+            ),
+            or_(ApiKey.expires_at.is_(None), ApiKey.expires_at > now),
+        )
+        .values(expires_at=now),
+        "sessions": delete(OidcRefreshSession).where(
+            OidcRefreshSession.user_id == user_id
+        ),
+        "email_accounts": delete(EmailAccount).where(EmailAccount.user_id == user_id),
+        "llm_endpoints": delete(LLMEndpoint).where(LLMEndpoint.user_id == user_id),
+    }
+    counts = {}
+    for name, statement in statements.items():
+        result = await db.execute(
+            statement.execution_options(synchronize_session=False)
+        )
+        counts[name] = cast("CursorResult[Any]", result).rowcount
+    return counts
+
+
+async def _revoke_registrant_access(db: AsyncSession, user_id: str) -> None:
+    """Stop what whoever registered a local account could still use (#2297).
+
+    Runs in the bind's transaction.
+    """
+    await log_audit_event(
+        db,
+        user_id=user_id,
+        action=ACTION_SSO_BIND,
+        resource_type="user",
+        resource_id=user_id,
+        details=await _stop_held_access(db, user_id),
+    )
+
+
+async def _end_in_flight_access(db: AsyncSession, user_id: str) -> None:
+    """After the commit: end what the registrant started before it (#2297)."""
+    # Lazy: routes and auth would form an import cycle.
+    from server.auth import close_sockets_from_before_bind  # noqa: PLC0415
+    from server.routes.email import forget_pending_connects  # noqa: PLC0415
+
+    # A request that passed auth before the commit may have written since.
+    # shortcut: one still running after this sweep is missed; closing that needs
+    # the writing routes to lock the user row.
+    await _stop_held_access(db, user_id)
+    await db.commit()
+    forget_pending_connects(user_id)
+    await close_sockets_from_before_bind(user_id)
+
+
+async def _bind_by_email(
+    db: AsyncSession, userinfo: dict[str, Any]
+) -> tuple[User | None, bool]:
     """Link the account that has this email to the sign-in, or refuse.
 
-    Returns None when no account has the email.
+    The user is None when no account has the email. The flag says whether
+    this call revoked the registrant's access.
     """
     sub = userinfo["sub"]
     result = await db.execute(select(User).where(User.email == userinfo["email"]))
     existing = result.scalar_one_or_none()
     if existing is None:
-        return None
+        return None, False
     if userinfo.get("email_verified") is not True:
         raise OIDCBindRefused("email not verified")
+    # A bcrypt hash: someone registered this account with a password.
+    had_password = existing.password_hash.startswith("$2")
     # One statement checks and writes, so a concurrent bind of another
     # subject cannot be overwritten, and an account whose email changed
-    # since the lookup is not bound (#2261).
+    # since the lookup is not bound (#2261). Only the call that fills the
+    # empty subject revokes, so it happens once.
     bound = cast(
         "CursorResult[Any]",
         await db.execute(
@@ -118,17 +206,22 @@ async def _bind_by_email(db: AsyncSession, userinfo: dict[str, Any]) -> User | N
             .where(
                 User.id == existing.id,
                 User.email == userinfo["email"],
-                or_(User.oidc_sub.is_(None), User.oidc_sub == sub),
+                User.oidc_sub.is_(None),
             )
             .values(oidc_sub=sub, password_hash="")
             .execution_options(synchronize_session=False)
         ),
     )
-    if bound.rowcount != 1:
-        raise OIDCBindRefused("account already linked")
     await db.refresh(existing)
+    if bound.rowcount != 1:
+        # A concurrent sign-in of the same subject got there first.
+        if existing.oidc_sub == sub and existing.email == userinfo["email"]:
+            return existing, False
+        raise OIDCBindRefused("account already linked")
+    if had_password:
+        await _revoke_registrant_access(db, existing.id)
     logger.info("OIDC bound existing local user to sub=%s", sub)
-    return existing
+    return existing, had_password
 
 
 async def jit_provision_user(
@@ -141,7 +234,7 @@ async def jit_provision_user(
       1. ``users.oidc_sub == userinfo['sub']``  (stable IdP identifier)
       2. Existing email match: bind only with a verified email and no
          conflicting subject; otherwise raise ``OIDCBindRefused``.
-      3. Create a new User when the email has no match.
+      3. Create a new User when the email has no match and it is verified.
 
     Always ensures an OrganizationMember row exists in the configured
     default org with the claim-mapped role. Updates the role on every
@@ -152,15 +245,22 @@ async def jit_provision_user(
     name = userinfo.get("name") or email.split("@")[0]
     role = _role_for_userinfo(userinfo)
 
+    revoked = False
     # Lookup by sub first (stable).
     result = await db.execute(select(User).where(User.oidc_sub == sub))
     user = result.scalar_one_or_none()
 
     if user is None:
-        user = await _bind_by_email(db, userinfo)
+        user, revoked = await _bind_by_email(db, userinfo)
 
     if user is None:
-        # Genuine new user — JIT-provision.
+        # Genuine new user — JIT-provision. An unverified address would claim
+        # the account of the email's real owner (#2297).
+        verified = userinfo.get("email_verified")
+        if verified is not True and not (
+            verified is None and _realm_omits_email_verified()
+        ):
+            raise OIDCBindRefused("email not verified")
         user = User(
             email=email,
             name=name,
@@ -252,5 +352,7 @@ async def jit_provision_user(
             details={"old_role": old_role, "new_role": new_role, "source": "oidc"},
         )
     await db.commit()
+    if revoked:
+        await _end_in_flight_access(db, user.id)
 
     return user

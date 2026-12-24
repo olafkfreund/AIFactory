@@ -168,6 +168,9 @@
             "okta",
             "azure_ad"
           ]
+        },
+        "realmOmitsEmailVerified": {
+          "type": "boolean"
         }
       }
     },
