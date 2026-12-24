@@ -267,7 +267,13 @@ def test_adopted_pr_is_not_marked_ready(tmp_path, monkeypatch):
     monkeypatch.setattr(pe, "_MAX_POLL_MINUTES", 0)
     out = asyncio.run(
         pe._finish_adopted_pr(
-            tmp_path, None, "o", "r", 7, lambda _h: True, pe._default_runner
+            7,
+            lambda _h: True,
+            head=AsyncMock(return_value="h1"),
+            ready=lambda head: pe._github_ready(
+                tmp_path, ("o", "r"), 7, head, pe._default_runner
+            ),
+            label=AsyncMock(),
         )
     )
     assert out["ready"] is False

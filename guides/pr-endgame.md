@@ -80,6 +80,24 @@ Recommended: list the CI checks (and TFactory's check, where it posts one) as
 required status checks in branch protection or a ruleset, so GitHub enforces the
 same rule for every merge, not only the endgame's.
 
+## GitLab projects
+
+With `AIFACTORY_AUTO_PR` on, a GitLab task gets a shorter endgame. It uses the
+project's GitLab connection, never `gh`:
+
+- A draft merge request is opened (or the handed-over one is used).
+- The verify evidence is posted as a merge request note. The pipeline result is
+  recorded there and does not decide.
+- The merge request is marked ready only when TFactory passed its exact head, it
+  is still open, and the head, source branch and target branch are the same. If any of them
+  changes while it is marked ready, it goes back to draft.
+- It is never merged automatically, whatever `AIFACTORY_AUTO_MERGE` says, and
+  approvals by comment are not read. A person merges it.
+- A paused task opens no merge request and marks none ready.
+
+Limits: the branch must already be on the remote, and TFactory cannot verify a
+GitLab project yet, so the issue currently ends at `factory:needs-human`.
+
 ## Flow
 
 ```
