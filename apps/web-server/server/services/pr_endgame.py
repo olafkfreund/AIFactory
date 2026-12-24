@@ -25,7 +25,8 @@ import os
 import re
 import subprocess
 import time
-from collections.abc import Callable, Iterable, Mapping
+import urllib.parse
+from collections.abc import Awaitable, Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
@@ -1792,6 +1793,10 @@ def _is_github(provider: str) -> bool:
     return (provider or "github").strip().lower() == "github"
 
 
+def _is_gitlab(provider: str) -> bool:
+    return (provider or "").strip().lower() == "gitlab"
+
+
 def _split_repo(repo: str) -> tuple[str, str] | None:
     if repo and "/" in repo:
         owner, name = repo.split("/", 1)
@@ -2281,7 +2286,7 @@ def gather_pr_context(  # noqa: PLR0912, PLR0915 - adopted and ordinary PR conte
     (``gitlab:group/project``), defaulting to ``github`` for an unqualified one.
     ``repo`` is the BARE path with any qualification stripped, because that is
     what ``gh`` and ``_split_repo`` take. The caller uses ``provider`` to decide
-    whether this GitHub-shaped endgame may run at all — see ``run_pr_endgame``.
+    whether the GitHub endgame, the GitLab one, or neither runs — see ``run_pr_endgame``.
     """
     # #1467: the kubejob build clone moved to worktrees/builds/<spec>, so ask
     # for the build repo rather than assuming the task-worktree path.
@@ -2451,11 +2456,16 @@ def _build_merge_gate(  # noqa: PLR0913 - one-shot builder for run_pr_endgame
     *,
     pr: int | None = None,
     verdict_only: bool = False,
+    evidence_host: tuple[Callable[[str], bool | None], Callable[[str], bool]]
+    | None = None,
 ) -> Callable[[str], bool]:
     """The merge-time gate for every auto-merge task.
 
     With ``pr``, each poll records the verify verdict as evidence in the PR body
     (Factory#1963); the verdict never decides, the floor does.
+
+    ``evidence_host`` (``(host_ci, write_evidence)``) is for a non-GitHub host:
+    no ``gh``, no write-back mapping, the verdict is for the exact head.
     """
     owner, name = repo_parts
     written: list[str] = []  # the last evidence block this gate wrote
@@ -2472,13 +2482,16 @@ def _build_merge_gate(  # noqa: PLR0913 - one-shot builder for run_pr_endgame
                     tfactory_verified_sha,
                 )
 
-                from server.services.tf_writeback import writeback_base  # noqa: PLC0415
+                if evidence_host is None:
+                    from server.services.tf_writeback import (  # noqa: PLC0415
+                        writeback_base,
+                    )
 
-                verified = writeback_base(spec_dir, head) or head
+                    verified = writeback_base(spec_dir, head) or head
                 verdict = tfactory_verdict(spec_dir, spec_id, head=verified, vote=vote)
-                source = (
+                source = (  # tree reuse asks `gh`, so GitHub only
                     tfactory_verified_sha(spec_dir, spec_id)
-                    if verdict is None
+                    if verdict is None and evidence_host is None
                     else None
                 )
                 if source and source != verified:
@@ -2498,13 +2511,16 @@ def _build_merge_gate(  # noqa: PLR0913 - one-shot builder for run_pr_endgame
                         state["stale"] = {"verified_sha": source, "head_sha": head}
             except ImportError:
                 verdict = None
-            ci = (
-                None
-                if verdict_only
-                else host_ci_green(owner, name, head, runner=runner)
-            )
-            if ci is True:
-                ci = required_checks_green(owner, name, base, head, runner=runner)
+            if evidence_host is not None:
+                ci = evidence_host[0](head)
+            else:
+                ci = (
+                    None
+                    if verdict_only
+                    else host_ci_green(owner, name, head, runner=runner)
+                )
+                if ci is True:
+                    ci = required_checks_green(owner, name, base, head, runner=runner)
             fetched: dict[str, object] = {
                 "tfactory_verdict": verdict,
                 "host_ci_green": ci,
@@ -2542,8 +2558,10 @@ def _build_merge_gate(  # noqa: PLR0913 - one-shot builder for run_pr_endgame
                     allowed=ok,
                     stale=state.get("stale"),
                 )
-                if block not in written and write_verify_evidence(
-                    owner, name, pr, block, runner=runner
+                if block not in written and (
+                    evidence_host[1](block)
+                    if evidence_host is not None
+                    else write_verify_evidence(owner, name, pr, block, runner=runner)
                 ):
                     written[:] = [block]
             except Exception:  # noqa: BLE001 - evidence never changes the gate
@@ -2578,16 +2596,25 @@ def _after_merge(  # noqa: PLR0913 - one call site, every field is the record
         re_test()
 
 
+def _provenance_issue(spec_dir: Path) -> int | None:
+    """The issue a task came from, per ``requirements.json``. Never raises."""
+    try:
+        req = json.loads((spec_dir / "requirements.json").read_text())
+        prov = req.get("provenance") if isinstance(req, dict) else None
+        issue = prov.get("issue_number") if isinstance(prov, dict) else None
+    except (OSError, ValueError):
+        return None
+    return issue if type(issue) is int and issue > 0 else None
+
+
 async def _adopted_issue_label(
     spec_dir: Path, project_id: str | None, repo: str, label: str
 ) -> None:
     if not project_id:
         return
     try:
-        req = json.loads((spec_dir / "requirements.json").read_text())
-        prov = req.get("provenance") if isinstance(req, dict) else None
-        issue = prov.get("issue_number") if isinstance(prov, dict) else None
-        if type(issue) is not int or issue <= 0:
+        issue = _provenance_issue(spec_dir)
+        if issue is None:
             return
         from server.routes.github import _get_project_provider  # noqa: PLC0415
 
@@ -2606,61 +2633,338 @@ async def _adopted_issue_label(
         logger.debug("[pr-endgame] adopted issue label skipped", exc_info=True)
 
 
-async def _finish_adopted_pr(  # noqa: PLR0913 - one bounded watcher
-    spec_dir: Path,
-    project_id: str | None,
-    owner: str,
-    repo: str,
+async def _github_ready(
+    spec_dir: Path, parts: tuple[str, str], pr: int, head: str, runner: Runner
+) -> bool | None:
+    """Mark the PR ready for ``head``; None: paused or moved, look again."""
+    # shortcut: GitHub cannot flip on an expected head, so a head change is only
+    # detected after the flip (the PR is briefly ready); use a conditional API
+    # when one exists.
+    try:
+        flipped = await asyncio.to_thread(
+            mark_pr_ready, *parts, pr, runner=pause_checked(spec_dir, runner)
+        )
+    except HTTPException as exc:
+        logger.info("[pr-endgame] pr=%d not marked ready: %s", pr, exc.detail)
+        return None
+    if not flipped:
+        return False
+    if head == await asyncio.to_thread(_pr_head, *parts, pr, runner):
+        return True
+    # The head moved during the flip: back to draft, then verify the new head.
+    drafted = await asyncio.to_thread(mark_pr_draft, *parts, pr, runner=runner)
+    return None if drafted else False
+
+
+async def _finish_adopted_pr(
     pr: int,
     gate: Callable[[str], bool],
-    runner: Runner,
+    head: Callable[[], Awaitable[str | None]],
+    ready: Callable[[str], Awaitable[bool | None]],
+    label: Callable[[str], Awaitable[None]],
 ) -> dict[str, Any]:
-    await _adopted_issue_label(
-        spec_dir, project_id, f"{owner}/{repo}", "factory:verifying"
-    )
+    """Wait for the verdict on the PR head, then mark it ready. Host-neutral.
+
+    ``ready`` answers None when the head must be looked at again.
+    """
+    await label("factory:verifying")
     for _ in range(max(1, (_MAX_POLL_MINUTES * 60) // _POLL_INTERVAL_SECONDS)):
-        head = await asyncio.to_thread(_pr_head, owner, repo, pr, runner)
-        verified = await asyncio.to_thread(gate, head) if head else False
-        if head and verified:
-            if head != await asyncio.to_thread(_pr_head, owner, repo, pr, runner):
+        current = await head()
+        verified = await asyncio.to_thread(gate, current) if current else False
+        if current and verified:
+            if current != await head():
                 continue
-            # shortcut: GitHub cannot flip on an expected head, so a head change is only
-            # detected after the flip (the PR is briefly ready); use a conditional API
-            # when one exists.
-            try:
-                ready = await asyncio.to_thread(
-                    mark_pr_ready,
-                    owner,
-                    repo,
-                    pr,
-                    runner=pause_checked(spec_dir, runner),
-                )
-            except HTTPException as exc:
-                logger.info("[pr-endgame] pr=%d not marked ready: %s", pr, exc.detail)
-                await asyncio.sleep(_POLL_INTERVAL_SECONDS)
-                continue
-            if not ready:
-                break
-            if head == await asyncio.to_thread(_pr_head, owner, repo, pr, runner):
-                await _adopted_issue_label(
-                    spec_dir, project_id, f"{owner}/{repo}", "factory:done"
-                )
+            done = await ready(current)
+            if done:
+                await label("factory:done")
                 return {"pr": pr, "ready": True, "merged": False}
-            # The head moved during the flip: back to draft, then verify the new head.
-            if not await asyncio.to_thread(
-                mark_pr_draft, owner, repo, pr, runner=runner
-            ):
+            if done is False:
                 break
         await asyncio.sleep(_POLL_INTERVAL_SECONDS)
-    await _adopted_issue_label(
-        spec_dir, project_id, f"{owner}/{repo}", "factory:needs-human"
-    )
+    await label("factory:needs-human")
     return {
         "pr": pr,
         "ready": False,
         "merged": False,
         "reason": "verification_or_ready_failed",
     }
+
+
+def _gitlab_client(project_id: str | None, repo: str) -> Any | None:
+    """The project's GitLab provider client, or None. Never raises."""
+    if not project_id:
+        return None
+    try:
+        from server.routes.github import _get_project_provider  # noqa: PLC0415
+
+        client = _get_project_provider(project_id, repo_ref=f"gitlab:{repo}")
+        kind = getattr(client.provider_type, "value", str(client.provider_type))
+    except Exception:  # noqa: BLE001
+        logger.debug("[pr-endgame] gitlab client unavailable", exc_info=True)
+        return None
+    return client if kind == "gitlab" else None
+
+
+async def gitlab_mr_head(project_id: str | None, repo: str, iid: int) -> str | None:
+    """Head SHA of an adopted GitLab MR, or None on any error. Never raises."""
+    client = _gitlab_client(project_id, repo)
+    if client is None:
+        return None
+    try:
+        mr = await client.api_get(
+            f"/api/v4/projects/{urllib.parse.quote(repo, safe='')}/merge_requests/{iid}"
+        )
+    except Exception:  # noqa: BLE001
+        return None
+    sha = mr.get("sha") if isinstance(mr, dict) else None
+    return sha if isinstance(sha, str) and sha else None
+
+
+async def _gitlab_open_mr(  # noqa: PLR0911, PLR0913 - one linear flow
+    client: Any,
+    pid: str,
+    branch: str,
+    base: str,
+    spec_dir: Path,
+    spec_id: str,
+    trusted: object,
+    review_tier: str | None,
+    review_tier_floor: str | None,
+    expected_head: str | None,
+) -> tuple[int | None, dict[str, Any] | None]:
+    """Create (or recover) the draft MR. Returns (iid, None) or (None, failure)."""
+    title, body = _pr_title_body(spec_dir, spec_id)
+    body = f"{body}\n\n{review_tier_note(spec_dir, review_tier, trusted=trusted)}"
+    if review_tier_floor:
+        body = (
+            f"{body}\n\n> {PATH_RISK_FLOOR_NOTE} "
+            f"{_describe_tier(review_tier)} -> {_describe_tier(review_tier_floor)}."
+        )
+    # GitLab runs "/quick actions" found in a new MR description (e.g. a
+    # `/target_branch` line from issue text): keep every line inert.
+    body = re.sub(r"(?m)^([ \t]*)/", "\\1\u200b/", body)
+    iid: Any = None
+    try:
+        created = await client.create_pr(
+            source_branch=branch, target_branch=base, title=title, body=body, draft=True
+        )
+        iid = created.get("number") if isinstance(created, dict) else None
+    except Exception as exc:  # noqa: BLE001
+        fail = {"ok": False, "reason": "create_pr_error", "error": str(exc)[:300]}
+        try:
+            found = await client.api_get(
+                f"/api/v4/projects/{pid}/merge_requests",
+                {"source_branch": branch, "target_branch": base, "state": "opened"},
+            )
+        except Exception:  # noqa: BLE001
+            return None, fail
+        same = [
+            m
+            for m in (found if isinstance(found, list) else [])
+            if isinstance(m, dict)
+            and m.get("source_branch") == branch
+            and m.get("target_branch") == base
+            and m.get("source_project_id") == m.get("target_project_id")
+            and (m.get("draft") or m.get("work_in_progress"))
+        ]
+        if len(same) != 1:
+            return None, fail
+        iid = same[0].get("iid")
+    if type(iid) is not int or iid <= 0:
+        return None, {"ok": False, "reason": "pr_not_created"}
+    try:
+        mr = await client.api_get(f"/api/v4/projects/{pid}/merge_requests/{iid}")
+        sha = mr.get("sha") if isinstance(mr, dict) else None
+    except Exception:  # noqa: BLE001
+        sha = None
+    if not isinstance(sha, str) or not sha:
+        return None, {"ok": False, "reason": "head_unavailable", "pr": iid}
+    # Trust the read-back, not the create or list response: right base, still a draft.
+    if (
+        mr.get("target_branch") != base
+        or mr.get("source_branch") != branch
+        or not (mr.get("draft") or mr.get("work_in_progress"))
+    ):
+        return None, {"ok": False, "reason": "create_pr_error", "pr": iid}
+    if expected_head and sha != expected_head:
+        return None, {"ok": False, "reason": "head_mismatch", "pr": iid}
+    return iid, None
+
+
+@dataclass
+class _GitLabMR:
+    """The host side of the GitLab watcher: read, note and mark one MR ready."""
+
+    client: Any
+    spec_dir: Path
+    pid: str
+    iid: int
+    branch: str
+    base: str
+    loop: asyncio.AbstractEventLoop
+    seen: dict[str, Any] | None = None  # the MR as `head` last read it
+
+    @property
+    def path(self) -> str:
+        return f"/api/v4/projects/{self.pid}/merge_requests/{self.iid}"
+
+    async def _read(self) -> dict[str, Any] | None:
+        try:
+            mr = await self.client.api_get(self.path)
+        except Exception:  # noqa: BLE001
+            return None
+        return mr if isinstance(mr, dict) else None
+
+    async def _note(self, body: str) -> None:
+        try:
+            await self.client.api_post(f"{self.path}/notes", {"body": body})
+        except Exception:  # noqa: BLE001 - the read-back decides
+            logger.debug("[pr-endgame] gitlab %s note failed", body, exc_info=True)
+
+    async def head(self) -> str | None:
+        mr = await self._read()
+        if mr is None:
+            return None
+        self.seen = mr
+        sha = mr.get("sha")
+        return sha if isinstance(sha, str) and sha else None
+
+    def host_ci(self, sha: str) -> bool | None:  # runs in the gate's worker thread
+        pipe = self.seen.get("head_pipeline") if self.seen else None
+        if not isinstance(pipe, dict):
+            return None
+        return pipe.get("sha") == sha and pipe.get("status") == "success"
+
+    def write_evidence(self, block: str) -> bool:  # worker thread -> loop
+        try:
+            asyncio.run_coroutine_threadsafe(
+                self.client.api_post(f"{self.path}/notes", {"body": block}), self.loop
+            ).result(60)
+            return True
+        except Exception:  # noqa: BLE001
+            return False
+
+    def _unchanged(self, mr: dict[str, Any], verified: str) -> bool:
+        return (
+            mr.get("state"),
+            mr.get("sha"),
+            mr.get("source_branch"),
+            mr.get("target_branch"),
+        ) == ("opened", verified, self.branch, self.base)
+
+    async def ready(self, verified: str) -> bool | None:
+        mr = await self._read()
+        if mr is None:
+            return None  # look again, as `head` does on a read error
+        if not self._unchanged(mr, verified):
+            return False
+        if _paused(self.spec_dir):  # right before the publish
+            return None
+        await self._note("/ready")
+        mr = await self._read()
+        if mr is not None and self._unchanged(mr, verified):
+            return not (mr.get("draft") or mr.get("work_in_progress"))
+        # Changed or unreadable: GitLab has no conditional ready, so back to draft.
+        await self._note("/draft")
+        return False
+
+    async def label(self, name: str) -> None:
+        issue = _provenance_issue(self.spec_dir)
+        if issue is None:
+            return
+        try:
+            await self.client.api_post(
+                f"/api/v4/projects/{self.pid}/issues/{issue}/notes",
+                {
+                    "body": '/unlabel ~"factory:building" ~"factory:verifying" '
+                    '~"factory:done" ~"factory:needs-human"\n'
+                    f'/label ~"{name}"'
+                },
+            )
+        except Exception:  # noqa: BLE001
+            logger.debug("[pr-endgame] gitlab issue label skipped", exc_info=True)
+
+
+async def _run_gitlab_endgame(  # noqa: PLR0913 - mirrors run_pr_endgame
+    *,
+    spec_dir: Path,
+    spec_id: str,
+    trusted: object,
+    branch: str,
+    base: str,
+    repo: str,
+    expected_head: str | None,
+    review_tier: str | None,
+    review_tier_floor: str | None,
+    project_id: str | None,
+    adopted_pr: int | None,
+    runner: Runner,
+    background: bool,
+) -> dict[str, Any]:
+    """GitLab endgame: draft MR, verify the exact head, mark ready. Never merges,
+    never runs a subprocess (no ``gh``, no ``git``). Never raises."""
+    client = _gitlab_client(project_id, repo)
+    if client is None:
+        logger.info(
+            "[pr-endgame] %s: no gitlab provider for %s",
+            sanitize_log(spec_id),
+            sanitize_log(repo),
+        )
+        return {
+            "ok": False,
+            "reason": "provider_unavailable",
+            "provider": "gitlab",
+            "repo": repo,
+        }
+    if adopted_pr is None and _paused(spec_dir):
+        return {"ok": False, "reason": "paused"}
+    pid = urllib.parse.quote(repo, safe="")
+    if adopted_pr is None:
+        iid, failure = await _gitlab_open_mr(
+            client,
+            pid,
+            branch,
+            base,
+            spec_dir,
+            spec_id,
+            trusted,
+            review_tier,
+            review_tier_floor,
+            expected_head,
+        )
+        if failure is not None or iid is None:
+            return failure or {"ok": False, "reason": "pr_not_created"}
+    else:
+        iid = adopted_pr
+    try:
+        from pfactory.tfactory_client import send_pr_attach  # noqa: PLC0415
+
+        await send_pr_attach(spec_dir, spec_id, iid, f"gitlab:{repo}")
+    except Exception:  # noqa: BLE001 - attach is best-effort
+        logger.debug("[pr-endgame] gitlab PR attach skipped", exc_info=True)
+
+    mr = _GitLabMR(client, spec_dir, pid, iid, branch, base, asyncio.get_running_loop())
+    gate = _build_merge_gate(
+        spec_dir,
+        spec_id,
+        ("", repo),
+        trusted,
+        review_tier,
+        review_tier_floor,
+        False,
+        runner,
+        base,
+        pr=iid,
+        verdict_only=True,
+        evidence_host=(mr.host_ci, mr.write_evidence),
+    )
+    coro = _finish_adopted_pr(iid, gate, mr.head, mr.ready, mr.label)
+    if background:
+        task = asyncio.create_task(coro)
+        _BACKGROUND_TASKS.add(task)
+        task.add_done_callback(_BACKGROUND_TASKS.discard)
+        return {"ok": True, "pr": iid, "watching": True}
+    return {"ok": True, "watching": False, **(await coro)}
 
 
 async def run_pr_endgame(  # noqa: PLR0911, PLR0912, PLR0915 - existing state machine
@@ -2696,19 +3000,15 @@ async def run_pr_endgame(  # noqa: PLR0911, PLR0912, PLR0915 - existing state ma
     ``auto_merge`` via ``is_auto_merge_enabled(project_path)``. Returns once the
     PR is opened; the verdict-watch runs as a background task unless
     ``background=False`` (tests await it inline). Never raises.
+
+    ``provider="gitlab"`` opens a draft MR and marks it ready on a verified
+    head through the provider API (no ``gh``, no merge); see ``_run_gitlab_endgame``.
     """
-    # RFC-0020 3.5, Factory#366: this endgame is GITHUB-SHAPED and cannot be
-    # pointed elsewhere. Every step below shells out to `gh` — create, request a
-    # Copilot review, merge — and the canonical GitLab/Azure DevOps providers
-    # raise NotImplementedError for enable_auto_merge anyway. So a non-GitHub
-    # tenant is REFUSED here rather than allowed to run `gh pr create` against a
-    # repo that is not on GitHub.
-    #
-    # Refused, and refused LOUDLY: the branch is already pushed by the build, the
-    # reason is returned and logged, and the merge request is the tenant's to
-    # open. Failing halfway through a `gh` call, or opening a PR on a
-    # same-named GitHub repo that happens to exist, are both worse.
-    if not _is_github(provider):
+    # RFC-0020 3.5, Factory#366: GitHub runs the `gh` endgame below, GitLab
+    # runs `_run_gitlab_endgame` (draft MR, verify, ready, never merge), and any
+    # other host is refused loudly: the branch is already pushed, the merge
+    # request is the tenant's to open.
+    if not _is_github(provider) and not _is_gitlab(provider):
         logger.info(
             "[pr-endgame] skipping the auto-PR for %s: %s is not GitHub, and the "
             "endgame is gh-CLI-driven. Push is done; open the merge request there.",
@@ -2721,6 +3021,8 @@ async def run_pr_endgame(  # noqa: PLR0911, PLR0912, PLR0915 - existing state ma
             "provider": provider,
             "repo": repo,
         }
+    if _is_gitlab(provider):
+        auto_merge = False  # GitLab never merges here (spec D1)
 
     # RFC-0011 / RFC-0013 merge policy (#1158, #637). `AIFACTORY_AUTO_MERGE`
     # stays the master switch; the policy may only ever make it STRICTER, never
@@ -2810,6 +3112,23 @@ async def run_pr_endgame(  # noqa: PLR0911, PLR0912, PLR0915 - existing state ma
             )
             auto_merge = False
 
+    if _is_gitlab(provider):
+        return await _run_gitlab_endgame(
+            spec_dir=spec_dir,
+            spec_id=spec_id,
+            trusted=trusted,
+            branch=branch,
+            base=base,
+            repo=repo,
+            expected_head=expected_head,
+            review_tier=review_tier,
+            review_tier_floor=review_tier_floor,
+            project_id=project_id,
+            adopted_pr=adopted_pr,
+            runner=runner,
+            background=background,
+        )
+
     parts = _split_repo(repo)
     if parts is None:
         return {"ok": False, "reason": "no_repo", "repo": repo}
@@ -2841,7 +3160,15 @@ async def run_pr_endgame(  # noqa: PLR0911, PLR0912, PLR0915 - existing state ma
             verdict_only=True,
         )
         coro = _finish_adopted_pr(
-            spec_dir, project_id, owner, name, adopted_pr, gate, runner
+            adopted_pr,
+            gate,
+            head=lambda: asyncio.to_thread(_pr_head, owner, name, adopted_pr, runner),
+            ready=lambda current: _github_ready(
+                spec_dir, (owner, name), adopted_pr, current, runner
+            ),
+            label=lambda lbl: _adopted_issue_label(
+                spec_dir, project_id, f"{owner}/{name}", lbl
+            ),
         )
         if background:
             task = asyncio.create_task(coro)

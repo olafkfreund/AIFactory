@@ -189,7 +189,12 @@ async def test_default_team_backfill_and_oidc_membership(tmp_path, monkeypatch):
             ).scalar_one()
             assert owner.role == "owner"
             user = await jit_provision_user(
-                db, {"sub": "oidc-user", "email": "user@example.test"}
+                db,
+                {
+                    "sub": "oidc-user",
+                    "email": "user@example.test",
+                    "email_verified": True,
+                },
             )
             member = (
                 await db.execute(

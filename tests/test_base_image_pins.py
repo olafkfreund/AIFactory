@@ -11,6 +11,7 @@ resolve step and the rewrite step are separated.
 
 The image build's downloads are checked here too (#2428): a temporary refusal
 must be tried again. So is the rmux step (#2429): a failure stops the build.
+And the `foundry-local-sdk` removal (#2436): a copy left behind stops it too.
 """
 
 from __future__ import annotations
@@ -233,3 +234,48 @@ def test_the_rmux_step_stops_at_the_first_failure(
     assert (result.returncode == 0) is ok, result.stderr
     assert tar_ran.exists() is unpacked
     assert (bin_dir / "rmux").exists() is (ok and with_rmux == "true")
+
+
+@pytest.mark.parametrize(
+    ("case", "ok"),
+    [
+        ("nothing to remove", True),
+        ("removed", True),
+        ("left over", False),
+        ("failed check", False),
+        ("no npm folder", False),
+    ],
+)
+def test_a_foundry_copy_left_behind_stops_the_build(
+    tmp_path: Path, case: str, ok: bool
+) -> None:
+    """The Dockerfile's own removal `RUN` (#2436)."""
+    [run] = [
+        x
+        for x in _dockerfile_text().splitlines()
+        if x.startswith("RUN ") and "foundry-local-sdk" in x
+    ]
+    # Every path the step touches moves into tmp_path.
+    script = run.removeprefix("RUN ").replace("/home/nonroot", str(tmp_path))
+    assert "/home/" not in script.replace(str(tmp_path), "")
+
+    shims = tmp_path / "shims"
+    shims.mkdir()
+    npm = tmp_path / ".npm-global"
+    if case != "no npm folder":
+        (npm / "bin").mkdir(parents=True)
+        _shim(npm / "bin" / "copilot", "exit 0")
+    if case in ("removed", "left over", "failed check"):
+        (npm / "lib" / "foundry-local-sdk").mkdir(parents=True)
+    if case == "left over":
+        _shim(shims / "rm", "exit 0")  # reports success, removes nothing
+    if case == "failed check":
+        # The removal works, the search that checks it does not.
+        real = shutil.which("find")
+        _shim(
+            shims / "find", f'case "$*" in *-exec*) exec "{real}" "$@";; esac; exit 1'
+        )
+
+    env = {**os.environ, "PATH": f"{shims}{os.pathsep}{os.environ['PATH']}"}
+    done = subprocess.run(["sh", "-c", script], env=env, capture_output=True, text=True)
+    assert (done.returncode == 0) is ok, done.stderr

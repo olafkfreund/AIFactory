@@ -49,8 +49,9 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/auth/oidc", tags=["Auth (OIDC)"])
 
 OIDC_BIND_REFUSED_DETAIL = (
-    "This email belongs to an existing account that can't be linked to this sign-in. "
-    "Sign in the way you did before, or ask an admin."
+    "This sign-in can't be used: its email address is not verified, or it belongs to "
+    "an existing account that can't be linked. Sign in the way you did before, or ask "
+    "an admin."
 )
 
 
