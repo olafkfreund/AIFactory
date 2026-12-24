@@ -58,8 +58,9 @@ status record).
      `record_planning_only(spec_dir, planning_only)`. It reads the control,
      returns if `bool(current.get("planningOnly")) == planning_only`, else drops
      `_migratedFromPlan`, sets `planningOnly` and calls `_atomic_write_json`.
-   - `agent_kubejob.py`, `_start_build_unit` (about line 601): after the
-     `backend_config_error` check and before `_kubejob_backend_enabled()`, call
+   - `agent_kubejob.py`, `_start_build_unit` (about line 601): first thing in the
+     `_kubejob_backend_enabled()` branch, so that a refused in-pod start changes
+     nothing, call
      `task_control.record_planning_only(spec_dir_for(project_path, spec_id), stop_after_planning)`.
    - Check: `test_a_build_after_the_planning_run_completes` and
      `test_a_full_build_writes_no_planning_record`.
@@ -75,15 +76,18 @@ status record).
      the review-pause block, `if planned is not None:` await
      `_finish_planning_only_job(job_id, planned)` and return.
    - Module function `_park_planning_only(spec_dir)`: read the control. When
-     `status` is None or `queued` and there is no `reviewReason`, call
-     `task_control.write_control(spec_dir, status="backlog")`.
+     there is a `reviewReason`, return False. When `status` is None, `queued` or
+     `planning` (a status taken over from an old plan file), call
+     `task_control.write_control(spec_dir, status="backlog")`. Return True.
    - Context manager `_best_effort(step, job_id)`: run the block, log any
      `Exception` with the step name. Add `Iterator` to the `TYPE_CHECKING` import.
    - New method `_finish_planning_only_job`, three `_best_effort` blocks:
-     - "parking": `active = await self._active_job_ids()`. When `active is None`
-       or `job_id not in active`, call `_park_planning_only(spec_dir)` and
+     - First `active = await self._active_job_ids()`; a newer run of the task is
+       `job_id in (active or ())`. With a newer run, neither of the next two runs.
+     - "parking": when `_park_planning_only(spec_dir)` is True,
        `await park_and_announce(job_id, spec_dir)` (import from
-       `.delegation_runner` inside the method).
+       `.delegation_runner` inside the method). Nothing is announced for a task
+       with a review reason.
      - "phase status":
        `TaskLogWriter(spec_dir, project_id).set_phase_status(spec_id, TaskPhase.PLANNING, "completed")`.
      - "memory fetch":
