@@ -120,6 +120,15 @@ Revert the commit. No data or schema changes.
 
 ## Evidence
 
+- 1 red: `pytest tests/test_queued_second_worker.py` with the code of dev → 7 failed
+- 1: 90950341
+- 1: `pytest` over the files in tests/ that use Auto-Fix, apply-correction or the hand-back, without and with an unreachable DATABASE_URL → 413 passed both times
+- 1: `pytest --asyncio-mode=auto` over the matching files in apps/web-server/tests → 570 passed, 1 skipped
+- 2: CHANGELOG.md
+- 2: docs/docs/concepts/delegation.md
+- O1: `pytest tests/test_queued_second_worker.py` → 7 passed
+- O2: `pytest tests/test_queued_second_worker.py` → 7 passed
+
 ## Review triage
 
 - agy-plan r1: 1 finding
