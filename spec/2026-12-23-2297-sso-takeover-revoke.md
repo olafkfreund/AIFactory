@@ -62,7 +62,7 @@ token without `sso` or with an account's `acw_` key. After the bind commits:
 - its remembered sockets are closed with 4401. The terminal and agent console
   read loops also stop on a closed socket, so later input is not written.
 
-The chart runs one replica, so a registry in the process is enough.
+The chart runs one replica by default, so a registry in the process covers it.
 
 Limits, not covered:
 
@@ -71,7 +71,11 @@ Limits, not covered:
 - a request still running at the second sweep can leave a row behind. An email
   callback that already took its state can still finish. Closing this needs the
   writing routes to lock the user row;
-- if the second sweep fails, the bind stands and the sweep is not repeated.
+- if the second sweep fails, the bind stands and the sweep is not repeated;
+- with more than one replica, a socket or an unfinished email connect on another
+  replica is not reached. A socket opened with an `acw_` key ends at its own
+  recheck; one opened with a login ends when it disconnects. The database part
+  covers every replica.
 
 ### New accounts
 

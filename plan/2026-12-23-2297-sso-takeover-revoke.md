@@ -162,7 +162,7 @@ them.
    - `docs/docs/concepts/saml-scim.md`, before "See also": section "OIDC
      sign-in: new and existing accounts" (provider table for `email_verified`,
      with Okta and Entra ID needing the setting and when it is safe, what stops
-     and stays, limits, accounts linked earlier are not revisited, check the
+     and stays, limits (more than one replica included), accounts linked earlier are not revisited, check the
      personal organisation's members). This is the current SSO page; the OIDC
      guide is archived.
    - `docs/docs/environment-reference.md:485`: row for the variable.
