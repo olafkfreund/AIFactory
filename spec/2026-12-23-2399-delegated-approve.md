@@ -10,17 +10,21 @@ intent: intent/2026-12-23-2399-delegated-approve.md
 
 Decided by the manager on the owner's pre-approval of 2026-12-23.
 
-1. **One rule for "delegate this".** `delegation_runner.delegation_issue(project,
-   task_metadata)` returns the issue number when `enableDelegation` is set, the
-   provider is GitHub or GitLab and the issue number is known, else `None`.
-   `routes/execution.py::start_task` and `routes/plan_approval.py::approve_plan`
-   both use it.
+1. **One rule for "delegate this".** `delegation_runner.delegation_issue(
+   project_id, project, spec_dir)` returns the issue number, or `None` for a
+   local build. It reads the flags with `_read_task_metadata`, so flags that
+   Auto-Fix keeps only in `requirements.json` count. It needs
+   `enableDelegation`, GitHub or GitLab, and a numeric issue. It returns `None`
+   when `delegation_closed` is true: the delegation was declined or is finished.
+   A missing issue number is logged. Start, Approve, Recover and the start after
+   spec creation all use it.
 2. **Approve.** With `auto_restart` and an issue number, approve-plan runs
-   `run_delegation` in place of the local start. It runs after the audit entry
-   and outside the block that swallows restart failures. A failure answers like
-   Start: 409 when paused, 503 when the build backend is unavailable, else 500.
-   The approval stays recorded. The response gains `delegated` and
-   `copilotAssigned`.
+   `run_delegation` in place of the local start. The check runs before the block
+   that swallows restart failures, so a failing check is an error. The
+   delegation runs after the audit entry, outside that block. A failure answers
+   like Start: 409 when paused, 503 when the build backend is unavailable, else
+   500. The approval stays recorded. The response gains `delegated` and
+   `copilotAssigned`. A closed delegation starts locally (`autoRestarted`).
 3. **No planner for an existing plan.** `run_delegation` starts no process when
    the plan already has subtasks. It posts that plan and assigns the agent. This
    is the normal approve case, on both build backends.
@@ -35,8 +39,9 @@ Decided by the manager on the owner's pre-approval of 2026-12-23.
 7. **Monitor.** Exit 0 of a command with `--stop-after-planning` is not
    continued and records no status. It sends a non-terminal usage snapshot, so
    the planner's spend still reaches CFactory. A non-zero exit is still failed.
-8. **UI.** `PlanReviewSection.tsx` says it was delegated, or that no agent was
-   assigned. An error is shown by the existing error box.
+8. **UI.** `PlanReviewSection.tsx` says it was delegated, that no agent was
+   assigned, that coding starts, or that coding did not start. A delegation
+   error is shown by the existing error box.
 
 ## Alternatives rejected
 
@@ -57,7 +62,9 @@ Decided by the manager on the owner's pre-approval of 2026-12-23.
 - A delegated task shows in Backlog after a reload, not as delegated. The
   `delegated` live event is unchanged.
 - First-run planning on kubejob (no plan yet) is not waited for, and reconcile
-  still records that Job as completed. Out of scope; needs a follow-up issue.
+  still records that Job as completed. Left to #2408.
+- The Auto-Fix start route (`start_auto_fix`) keeps its own flag check. Asked by
+  issue number, it delegates again, also over a `declined` item. #2400 left it so.
 - A planner run retried after a rate limit loses the flag in the monitor and is
   recorded `completed`. It does not continue into a build.
 - The from-issue and trusted-plan routes build without reading
@@ -66,7 +73,8 @@ Decided by the manager on the owner's pre-approval of 2026-12-23.
 
 ## Verification
 
-- O1, O5: `apps/web-server/tests/test_approve_delegated.py`.
+- O1, O5, O6: `apps/web-server/tests/test_approve_delegated.py`.
 - O2: the two new tests in `tests/test_plan_review_gate_snapshot.py`.
-- O3: `test_a_planner_only_run_is_not_continued_or_completed`.
+- O3: `test_a_planner_only_run_is_not_continued_or_completed` and
+  `test_a_failed_planner_run_is_still_recorded`.
 - O4: the text is read in diff review or on a live portal. `tsc` only checks types.
