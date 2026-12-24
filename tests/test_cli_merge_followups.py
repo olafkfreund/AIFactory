@@ -69,7 +69,7 @@ def test_ai_path_copies_files_byte_for_byte(
     assert _git(repo, "diff", "--cached", BRANCH, "--", *paths) == ""
 
 
-def test_ai_path_reports_a_rename_it_cannot_apply(
+def test_ai_path_applies_a_rename(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     repo = _diverged(tmp_path, **{"old.txt": "same content\n"})
@@ -78,7 +78,10 @@ def test_ai_path_reports_a_rename_it_cannot_apply(
     _task_commit(build)
     _stub_ai(monkeypatch)
 
-    assert _merge(repo, "existing") is False
+    assert _merge(repo, "existing") is True
+
+    assert not (repo / "old.txt").exists()
+    assert (repo / "moved.txt").read_text() == "same content\n"
 
 
 def test_ai_path_reports_a_binary_it_cannot_move(

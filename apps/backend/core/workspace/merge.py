@@ -808,6 +808,59 @@ def _checkout_from_ref(project_dir: Path, ref: str, path: str, pins: list[str]) 
         raise RuntimeError(result.stderr.decode("utf-8", "replace").strip())
 
 
+def _ignores_case(project_dir: Path) -> bool:
+    """Whether the checkout's disk takes two spellings of a name for one file."""
+    # shortcut: the repository folder speaks for the whole checkout; ask each
+    # folder if one with its own case rule must be covered.
+    try:
+        return (project_dir / ".git").samefile(project_dir / ".GIT")
+    except OSError:
+        return False
+
+
+def _case_clash(
+    project_dir: Path, base_branch: str, changed: list[tuple[str, str]]
+) -> str:
+    """Why this disk cannot take the task's new names, or "" (#2414)."""
+    if not _ignores_case(project_dir):
+        return ""
+    tree = subprocess.run(  # noqa: S603 - fixed argv, no shell
+        ["git", "ls-tree", "-r", "-z", "--full-tree", "--name-only", base_branch],  # noqa: S607
+        cwd=project_dir,
+        capture_output=True,
+        text=True,
+        errors="surrogateescape",
+        check=True,
+    )
+
+    def leading(path: str) -> list[str]:
+        """Each folder on the way to ``path``, then ``path``."""
+        parts = path.split("/")
+        return ["/".join(parts[: i + 1]) for i in range(len(parts))]
+
+    new = [f for f, s in changed if s == "A"]
+    spellings: dict[str, set[str]] = {}
+    for path in [*tree.stdout.split("\0"), *new]:
+        for name in leading(path):
+            spellings.setdefault(name.casefold(), set()).add(name)
+    for name in [name for path in new for name in leading(path)]:
+        folder = name.rpartition("/")[0]
+        try:
+            entries = [p.name for p in (project_dir / folder).iterdir()]
+        except OSError:
+            entries = []  # not there yet
+        on_disk = {f"{folder}/{e}" if folder else e for e in entries}
+        others = spellings.get(name.casefold(), set()) | {
+            f for f in on_disk if f.casefold() == name.casefold()
+        }
+        if others - {name}:
+            return (
+                "this disk ignores letter case, so it takes these two paths for "
+                f"one: {name} and {min(others - {name})}. Nothing was changed."
+            )
+    return ""
+
+
 def _resolve_git_conflicts_with_ai(
     project_dir: Path,
     spec_name: str,
@@ -902,6 +955,16 @@ def _resolve_git_conflicts_with_ai(
     changed_files = _get_changed_files_from_branch(
         project_dir, base_branch, spec_branch
     )
+    # Before anything is written: a case-blind disk would overwrite or delete.
+    if clash := _case_clash(project_dir, base_branch, changed_files):
+        print(error(f"Error: merge refused: {clash}"))  # noqa: T201
+        return {
+            "success": False,
+            "refused": True,
+            "resolved_files": [],
+            "error": clash,
+        }
+
     new_files = [
         (f, s) for f, s in changed_files if s == "A" and f not in conflicting_files
     ]
@@ -1000,19 +1063,25 @@ def _resolve_git_conflicts_with_ai(
     # here, before the delete and copy branches below can act on it.
     # path_mappings pairs renames commit by commit, so a move made as a remove
     # and a later add is only seen end to end.
-    moved = set()
-    if merge_base:
+    def renames(ref: str) -> dict[str, str]:
+        """Old to new name of each file ``ref`` renamed since the merge base."""
         diff = subprocess.run(  # noqa: S603
             [
                 *("git", *pins, "diff", "--no-ext-diff", "--no-textconv"),
-                *("--name-status", "-M", "--diff-filter=R", merge_base, base_branch),
+                *("--name-status", "-M", "--diff-filter=R", merge_base, ref),
             ],
             cwd=project_dir,
             capture_output=True,
             text=True,
             check=True,
         )
-        moved = {line.split("\t")[1] for line in diff.stdout.splitlines()}
+        return dict(line.split("\t")[1:] for line in diff.stdout.splitlines())
+
+    moved = renames(base_branch) if merge_base else {}
+    renamed = renames(spec_branch) if merge_base else {}
+    both = {old for old, new in renamed.items() if moved.get(old) == new}
+    same_rename = {renamed[old]: old for old in both}
+    unwritten = {c["file"] for c in remaining_conflicts}
 
     def file_at(ref: str, path: str) -> str:
         """``listed``, but a directory in the file's place is not the file."""
@@ -1043,16 +1112,25 @@ def _resolve_git_conflicts_with_ai(
         elif not ours and target != file_path and file_at(base_branch, file_path):
             # The mapping is stale: every branch below would follow it to nowhere.
             reason = "the base took a rename of it back, so it was not applied"
-        elif not theirs and (
-            (ours != before or target != file_path) if ours else file_path in moved
+        elif (
+            not theirs
+            and file_path not in both
+            and (
+                (ours != before or target != file_path) if ours else file_path in moved
+            )
         ):
             reason = "deleted by the task, changed on the base"
         elif not ours and theirs and theirs != before:
             how = "moved" if file_path in moved else "deleted"
             reason = f"{how} on the base, changed by the task"
+        elif not ours and not theirs and file_path in renamed and file_path not in both:
+            reason = f"renamed to {renamed[file_path]} by the task, deleted on the base"
+        elif not theirs and renamed.get(file_path) in unwritten:
+            reason = "its new name was not written, so it was not removed"
         else:
-            if not ours and not theirs:
-                skipped.add(file_path)  # deleted on both sides: nothing to do
+            # Gone on the base, or moved there to the very name the task used.
+            if not theirs and (not ours or file_path in both):
+                skipped.add(file_path)  # nothing to delete
             continue
         skipped.add(file_path)
         print(error(f"    ✗ {file_path}: {reason}"))  # noqa: T201
@@ -1094,9 +1172,9 @@ def _resolve_git_conflicts_with_ai(
             # Get content from merge-base (common ancestor) using ORIGINAL path
             base_content = None
             if merge_base:
-                base_content = _get_file_content_from_ref(
-                    project_dir, merge_base, file_path
-                )
+                # Both renamed it to this name: the old file is the ancestor.
+                old = same_rename.get(file_path, file_path)
+                base_content = _get_file_content_from_ref(project_dir, merge_base, old)
 
             # No text is not proof of absence: a submodule is in the tree
             # but cannot be shown, and neither can a failed listing.
