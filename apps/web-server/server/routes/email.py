@@ -79,6 +79,13 @@ _pending_connect_states: dict[str, dict] = {}
 _STATE_TTL_SECONDS = 600
 
 
+def forget_pending_connects(user_id: str) -> None:
+    """Drop the connect flows this account has not finished (#2297)."""
+    for state, data in list(_pending_connect_states.items()):
+        if data["user_id"] == user_id:
+            _pending_connect_states.pop(state, None)
+
+
 def _cleanup_expired_states() -> None:
     """Remove expired OAuth state entries."""
     now = time.time()

@@ -347,6 +347,41 @@ This closes the hijack-via-unverified-email attack: an attacker who controls a G
 | IdP admin who can mint assertions | Not defended — out of scope by definition; IdP is the trust root |
 | DB admin who can edit `users.email` to claim someone else's account | Not defended — out of scope; separate concern; see audit-anchor for tamper detection |
 
+## OIDC sign-in: new and existing accounts
+
+An account already linked by its OIDC subject signs in as before.
+
+**A new account** is created only when the provider sends `email_verified: true`.
+
+| Provider | Sends `email_verified` | What to do |
+|---|---|---|
+| Keycloak | Yes (`email` scope). `false` until the address is verified. | Turn on email verification, or *Trust email* on a brokered provider. |
+| Okta | Usually not in the ID token, which is all AIFactory reads at sign-in (Okta returns it from `/userinfo`). | Set `oidc.realmOmitsEmailVerified: true`, or check that your authorization server puts the claim in the ID token. |
+| Microsoft Entra ID | No | Set `oidc.realmOmitsEmailVerified: true` (`APP_OIDC_REALM_OMITS_EMAIL_VERIFIED`). It accepts a **missing** claim only; `false` is still refused. |
+
+Turn the setting on only for a single-tenant provider whose email addresses you
+control: with it, whatever address the provider sends claims a new account. It
+never links an existing local account; without the claim those stay refused.
+
+**An existing account with the same email** is linked only when the claim is `true`; the setting above does not change that. If the account has a local password, linking it also, once:
+
+| Stops | Stays |
+|---|---|
+| The password and local refresh tokens | Projects and tasks |
+| Access tokens issued before the link | Organisation and team memberships |
+| API keys of the account, and service keys it created (expired, never re-enabled) | Organisation git credentials and settings |
+| SSO refresh sessions, connected email accounts, LLM endpoints (removed) | SAML links, audit log |
+| Open WebSockets and unfinished email connect flows | Terminal processes and tasks already running |
+
+The audit log records `user.sso_bind` with the counts. Create new keys and reconnect afterwards. Accounts linked before this behaviour existed are not revisited: review their keys by hand. Also review the members of the organisation the account created at registration.
+
+Limits: a shell or agent process the earlier holder started keeps running, so
+close the account's terminals and check its tasks. A request that is still being
+served while the link happens can, in rare timing, leave one new key behind. With
+more than one replica, open connections on the other replicas are not closed: one
+opened with a key ends at its next check, one opened with a login when it
+disconnects.
+
 ## See also
 
 - [OIDC SSO](https://github.com/olafkfreund/AIFactory/blob/main/docs-archive/2026-05-26/guides/operations/oidc-setup.md) — primary SSO for Okta / Auth0 / Google / GitHub (Epic #35 P3).

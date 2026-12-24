@@ -293,6 +293,7 @@ def test_oidc_callback_stamps_last_login_at(fresh_db, monkeypatch):
                     "sub": "okta-12345",
                     "email": "alice@corp.com",
                     "name": "Alice Smith",
+                    "email_verified": True,
                 },
             )
             # This is the line oidc_routes.py runs after JIT.
