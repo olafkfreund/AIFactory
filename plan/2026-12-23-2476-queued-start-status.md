@@ -61,9 +61,10 @@ Decided by the manager on the owner's pre-approval of 2026-12-23:
 
 1. Server.
    - `services/job_state_store.py`, `admit`: add `on_park`. Call it for a
-     queued row after the row is added or reset, inside `session.begin()`.
+     queued row after the row is added or reset, inside `session.begin()`, with
+     `asyncio.to_thread`.
    - `services/agent_queue.py`: add `_store_queued` (write `queued`, clear the
-     reason; log an `OSError`; let `ControlUnreadableError` out),
+     reason; every error comes out, so nothing is parked),
      `_settle_queued` (write only if the stored status is in `replaces`; never
      raises), `_only_left_queue` (planner, or `coder_allowed` refuses),
      `_show_started`, `_show_start_failed(..., to_backlog)` (nothing if the
@@ -79,7 +80,8 @@ Decided by the manager on the owner's pre-approval of 2026-12-23:
      append, inside the lock, and drops the un-park code. Durable path passes
      `on_park` to `admit` and drops `remove_queued` on unreadable control.
    - `routes/execution.py`, `recover_task`, parked branch: take status and
-     reason from the control file.
+     reason from the control file when its status is no longer the one Recover
+     wrote; otherwise answer `queued` as today (also for a Kubernetes Job).
    - Tests: new `apps/web-server/tests/test_queue_start_status.py`; update
      `tests/test_unreadable_control.py` (web-server) and
      `tests/test_status_edit_queued.py` (repository root).
@@ -94,7 +96,8 @@ Decided by the manager on the owner's pre-approval of 2026-12-23:
    `task-store.queued.test.ts`. Add `watchStatus(taskId, task)`: it keeps the
    last `task:status` for this task and says whether the answer `queued` is
    outdated. `startTask` subscribes after the status PATCH, just before
-   `startTask` of the API. `recoverStuckTask` subscribes before its request.
+   `startTask` of the API. `recoverStuckTask` subscribes before its request
+   and passes the `reviewReason` of the answer on.
    Both unsubscribe in `finally`.
    red: `cd apps/frontend-web && npx vitest run src/stores/task-store.queued.test.ts`
    (on dev: 6 of 7 fail).
@@ -139,3 +142,18 @@ Trial run on a copy of dev, before implementation.
 - Page: full `vitest run` 518 passed, 6 skipped; `tsc --noEmit` clean.
 
 ## Review triage
+
+- agy-plan r1: 6 findings
+- agy-plan r1 F1 [blocker] a reload shows a refused spec or planner as failed => fixed (bde60328)
+- agy-plan r1 F2 [blocker] Recover applies a late queued answer over a newer status => fixed (bde60328)
+- agy-plan r1 F3 [blocker] marking queued after the admission can overwrite a newer status => fixed (bde60328)
+- agy-plan r1 F4 Recover announces Human Review without its reason => fixed (bde60328)
+- agy-plan r1 F5 the look-again step can leave In Progress for a build that never started => fixed (bde60328)
+- agy-plan r1 F6 the outcome table leaves out a test => fixed (bde60328)
+- agy-plan r2: 6 findings
+- agy-plan r2 F1 [blocker] Recover would answer Backlog for a running Kubernetes Job => fixed (apps/web-server/server/routes/execution.py)
+- agy-plan r2 F2 [blocker] a row is marked terminal although the process was registered => rejected: dev does the same and this change does not touch it; filed as AIFactory#2484
+- agy-plan r2 F3 the file write in the transaction stops the event loop => fixed (apps/web-server/server/services/job_state_store.py)
+- agy-plan r2 F4 a failed file write parks a build that reads In Progress, and a rollback clears a stored detail => fixed (apps/web-server/server/services/agent_queue.py)
+- agy-plan r2 F5 the page drops the review reason of a Recover answer => fixed (apps/frontend-web/src/stores/task-store.ts)
+- agy-plan r2 F6 two Starts at once can park a task twice in memory => rejected: dev does the same and this change does not touch it; filed as AIFactory#2484

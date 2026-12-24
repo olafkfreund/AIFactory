@@ -18,7 +18,9 @@ be checked or repaired afterwards.
 - Durable queue: `JobStateStore.admit` takes `on_park`. It runs for a queued
   row inside the admission transaction, before the commit. No drain or stop on
   any replica can see an uncommitted row. If `on_park` raises, the admission
-  rolls back.
+  rolls back. It runs in a thread, so slow storage does not stop the server.
+- A card that cannot be written parks nothing, on both queues: Start fails
+  instead of leaving a parked build that reads In Progress.
 - After the commit, `_mark_task_queued` announces what the card reads now,
   with its `reviewReason`. A drain may already have changed it. It writes
   nothing.
@@ -74,7 +76,9 @@ Each of these heals on the next status event or reload, or is unchanged.
   `queued`. The write follows the commit directly. The gap is not closed.
 - If the admission commit fails after `on_park`, the card keeps a stored
   `queued` with no queue row. The board takes the Queued badge from the queue
-  (#2448), so it shows Backlog.
+  (#2448), so it shows Backlog; a stored detail of an earlier failure is gone.
+- Two ways to start one task twice exist on dev and are not changed here:
+  AIFactory#2484.
 - `on_park` writes a small file while the admission lock of the database is
   held.
 - A planner or TFactory row that failed to start now reads `stuck`, so a count
@@ -84,7 +88,8 @@ Each of these heals on the next status event or reload, or is unchanged.
 - A failed card may be started again with Start. That is wanted.
 - The sentence under the header appears once the task list is read again.
 - With the Kubernetes backend, Recover still answers `queued` for a Job it
-  dispatched. The from-issue routes still announce `in_progress` for a parked
+  dispatched: it takes the stored status only when that changed since Recover
+  wrote it, and a dispatched Job changes nothing. The from-issue routes still announce `in_progress` for a parked
   build. Both unchanged.
 - The page guard covers the tab that sent the request.
 
