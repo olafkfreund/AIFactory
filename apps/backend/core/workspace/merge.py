@@ -37,7 +37,7 @@ from ui import (
     success,
     warning,
 )
-from worktree import WorktreeManager, merge_retry_hint
+from worktree import WorktreeError, WorktreeManager, merge_retry_hint, merge_tree
 
 # Import debug utilities
 try:
@@ -552,6 +552,9 @@ def _try_smart_merge_inner(
             },
         }
 
+    except WorktreeError as e:
+        print(error(f"Error: merge refused: {e}"))  # noqa: T201
+        return {"success": False, "refused": True}
     except Exception as e:
         # If smart merge fails, fall back to git
         import traceback
@@ -635,23 +638,12 @@ def _check_git_conflicts(project_dir: Path, spec_name: str) -> dict:
             result["has_conflicts"] = True
             return result
 
-        merge_tree_result = subprocess.run(
-            [
-                "git",
-                *pins,
-                "merge-tree",
-                "--write-tree",
-                "--no-messages",
-                result["base_branch"],  # Use branch names, not commit hashes
-                spec_branch,
-            ],
-            cwd=project_dir,
-            capture_output=True,
-            text=True,
-            env=child_env(),
+        merge_tree_result = merge_tree(
+            project_dir,
+            pins,
+            result["base_branch"],  # Use branch names, not commit hashes
+            spec_branch,
         )
-
-        # merge-tree returns exit code 1 if there are conflicts
         if merge_tree_result.returncode != 0:
             result["has_conflicts"] = True
 
@@ -722,6 +714,8 @@ def _check_git_conflicts(project_dir: Path, spec_name: str) -> dict:
                     f for f in conflicting if not _is_magestic_ai_file(f)
                 ]
 
+    except WorktreeError:
+        raise  # an old git is not a conflict
     except Exception as e:
         print(muted(f"  Error checking git conflicts: {e}"))
 
@@ -751,14 +745,8 @@ def _local_changes(project_dir: Path, paths: list[str]) -> list[str]:
     try:
         pins = merge_driver_pins(project_dir)
         pending = git("rev-parse", "-q", "--verify", "MERGE_HEAD")
-        listed = git("ls-files", "-v", "-z")
-        if pending.returncode != 1 or listed.returncode != 0:
+        if pending.returncode != 1:
             return list(paths)
-        flagged = {
-            entry[2:]
-            for entry in listed.stdout.split("\0")
-            if entry and (entry[0].islower() or entry[0] == "S")
-        }
         blocked = []
         for path in paths:
             target = project_dir / path
@@ -772,10 +760,16 @@ def _local_changes(project_dir: Path, paths: list[str]) -> list[str]:
                 "--",
                 path,
             )
+            # The flags of this path, and of what is under it.
+            listed = git("ls-files", "-v", "-z", "--", path)
             if (
                 status.returncode != 0
                 or status.stdout
-                or path in flagged
+                or listed.returncode != 0
+                or any(
+                    entry[:1].islower() or entry[:1] == "S"
+                    for entry in listed.stdout.split("\0")
+                )
                 or any(
                     (project_dir / part).is_symlink() for part in [Path(path), *parents]
                 )
@@ -790,6 +784,28 @@ def _local_changes(project_dir: Path, paths: list[str]) -> list[str]:
         return blocked
     except (OSError, RuntimeError, ValueError):
         return list(paths)
+
+
+def _checkout_from_ref(project_dir: Path, ref: str, path: str, pins: list[str]) -> None:
+    """Write and stage ``path`` as ``ref`` has it: bytes, mode and links (#2384)."""
+    target = project_dir / path
+    # checkout would delete what the base committed under this folder.
+    if target.is_dir():
+        raise RuntimeError("a folder is in the way, left as it is")
+    saved = (target.read_bytes(), target.stat().st_mode) if target.is_file() else None
+    result = subprocess.run(  # noqa: S603 - fixed argv, no shell
+        ["git", *pins, "--literal-pathspecs", "checkout", ref, "--", path],  # noqa: S607
+        cwd=project_dir,
+        capture_output=True,
+        env=child_env(),  # pins core.hooksPath: no post-checkout hook
+        check=False,
+    )
+    if result.returncode != 0:
+        # checkout removes the old file before a required filter fails.
+        if saved and not (target.is_file() and target.read_bytes() == saved[0]):
+            target.write_bytes(saved[0])
+            target.chmod(saved[1])
+        raise RuntimeError(result.stderr.decode("utf-8", "replace").strip())
 
 
 def _resolve_git_conflicts_with_ai(
@@ -909,6 +925,34 @@ def _resolve_git_conflicts_with_ai(
             "error": reason,
         }
 
+    # shortcut: names git quotes (non-ASCII) are not decoded, so they are only
+    # reported; read the lists with -z when they must merge.
+    # Either the name itself or the name the base renamed it to.
+    quoted = {
+        f
+        for f in [*(f for f, _ in changed_files), *conflicting_files]
+        if '"' in (f[:1], _apply_path_mapping(f, path_mappings)[:1])
+    }
+    for file_path in sorted(quoted):
+        reason = "git quotes this name, so it was not applied"
+        print(error(f"    ✗ {file_path}: {reason}"))  # noqa: T201
+        remaining_conflicts.append(
+            {"file": file_path, "reason": reason, "severity": "high"}
+        )
+
+    # shortcut: one rename is followed, so a second one is only reported.
+    twice = set()
+    for file_path, _ in changed_files:
+        target = _apply_path_mapping(file_path, path_mappings)
+        if file_path not in quoted and target != file_path and target in path_mappings:
+            twice.add(file_path)
+            reason = "the base renamed it more than once, so it was not applied"
+            print(error(f"    ✗ {file_path}: {reason}"))  # noqa: T201
+            remaining_conflicts.append(
+                {"file": file_path, "reason": reason, "severity": "high"}
+            )
+    skipped = quoted | twice
+
     def kept(path: str) -> bool:
         """True, and listed as unresolved, when ``path`` changed under the run."""
         if not _local_changes(project_dir, [path]):
@@ -921,38 +965,15 @@ def _resolve_git_conflicts_with_ai(
     if new_files:
         print(muted(f"  Copying {len(new_files)} new file(s) first (dependencies)..."))
         for file_path, status in new_files:
+            if file_path in skipped:
+                continue
             try:
-                content = _get_file_content_from_ref(
-                    project_dir, spec_branch, file_path
-                )
-                if content is not None:
-                    # Apply path mapping - write to new location if file was renamed
-                    target_file_path = _apply_path_mapping(file_path, path_mappings)
-                    if kept(target_file_path):
-                        continue
-                    target_path = project_dir / target_file_path
-                    target_path.parent.mkdir(parents=True, exist_ok=True)
-                    target_path.write_text(content, encoding="utf-8")
-                    subprocess.run(
-                        [
-                            "git",
-                            *pins,
-                            "--literal-pathspecs",
-                            "add",
-                            "--",
-                            target_file_path,
-                        ],
-                        cwd=project_dir,
-                        capture_output=True,
-                    )
-                    resolved_files.append(target_file_path)
-                    if target_file_path != file_path:
-                        debug(
-                            MODULE,
-                            f"Copied new file with path mapping: {file_path} -> {target_file_path}",
-                        )
-                    else:
-                        debug(MODULE, f"Copied new file: {file_path}")
+                # A new file has no earlier path, so no mapping applies to it.
+                if kept(file_path):
+                    continue
+                _checkout_from_ref(project_dir, spec_branch, file_path, pins)
+                resolved_files.append(file_path)
+                debug(MODULE, f"Copied new file: {file_path}")
             except Exception as e:
                 debug_warning(MODULE, f"Could not copy new file {file_path}: {e}")
                 reason = f"could not copy the new file: {e}"
@@ -971,6 +992,8 @@ def _resolve_git_conflicts_with_ai(
     debug(MODULE, "Categorizing conflicting files for parallel processing")
 
     for file_path in conflicting_files:
+        if file_path in skipped:
+            continue
         # Apply path mapping to get the target path in the current branch
         target_file_path = _apply_path_mapping(file_path, path_mappings)
         debug(
@@ -1188,7 +1211,9 @@ def _resolve_git_conflicts_with_ai(
     non_conflicting = [
         (f, s)
         for f, s in changed_files
-        if f not in conflicting_files and s != "A"  # Skip new files, already copied
+        if f not in conflicting_files
+        and s != "A"  # Skip new files, already copied
+        and f not in skipped
     ]
 
     # Separate files that need AI merge (path-mapped) from simple copies
@@ -1198,46 +1223,55 @@ def _resolve_git_conflicts_with_ai(
     ] = []  # (file_path, target_path, status)
 
     for file_path, status in non_conflicting:
-        # Apply path mapping for renamed/moved files
-        target_file_path = _apply_path_mapping(file_path, path_mappings)
+        try:
+            # Apply path mapping for renamed/moved files
+            target_file_path = _apply_path_mapping(file_path, path_mappings)
 
-        if target_file_path != file_path and status != "D":
-            # File was renamed/moved - needs AI merge to incorporate changes
-            # Get content from worktree (old path) and target branch (new path)
-            worktree_content = _get_file_content_from_ref(
-                project_dir, spec_branch, file_path
-            )
-            target_content = _get_file_content_from_ref(
-                project_dir, base_branch, target_file_path
-            )
-            base_content = None
-            if merge_base:
-                base_content = _get_file_content_from_ref(
-                    project_dir, merge_base, file_path
+            if target_file_path != file_path and status != "D":
+                # File was renamed/moved - needs AI merge to incorporate changes
+                # Get content from worktree (old path) and target branch (new path)
+                worktree_content = _get_file_content_from_ref(
+                    project_dir, spec_branch, file_path
                 )
-
-            if worktree_content and target_content:
-                # Both exist - need AI merge
-                path_mapped_files.append(
-                    ParallelMergeTask(
-                        file_path=target_file_path,
-                        main_content=target_content,
-                        worktree_content=worktree_content,
-                        base_content=base_content,
-                        spec_name=spec_name,
-                        project_dir=project_dir,
+                target_content = _get_file_content_from_ref(
+                    project_dir, base_branch, target_file_path
+                )
+                base_content = None
+                if merge_base:
+                    base_content = _get_file_content_from_ref(
+                        project_dir, merge_base, file_path
                     )
-                )
-                debug(
-                    MODULE,
-                    f"Path-mapped file needs AI merge: {file_path} -> {target_file_path}",
-                )
-            elif worktree_content:
-                # Only exists in worktree - simple copy to new path
+
+                if worktree_content == "" and target_content != base_content:
+                    raise ValueError("emptied by the task, changed on the base")
+
+                if worktree_content and target_content:
+                    # Both exist - need AI merge
+                    path_mapped_files.append(
+                        ParallelMergeTask(
+                            file_path=target_file_path,
+                            main_content=target_content,
+                            worktree_content=worktree_content,
+                            base_content=base_content,
+                            spec_name=spec_name,
+                            project_dir=project_dir,
+                        )
+                    )
+                    debug(
+                        MODULE,
+                        f"Path-mapped file needs AI merge: {file_path} -> {target_file_path}",
+                    )
+                else:
+                    # Emptied, unread or new at the target: the copy loop decides
+                    simple_copy_files.append((file_path, target_file_path, status))
+            else:
+                # No path mapping or deletion - simple operation
                 simple_copy_files.append((file_path, target_file_path, status))
-        else:
-            # No path mapping or deletion - simple operation
-            simple_copy_files.append((file_path, target_file_path, status))
+        except (OSError, ValueError) as e:
+            print(error(f"    ✗ {file_path}: {e}"))  # noqa: T201
+            remaining_conflicts.append(
+                {"file": file_path, "reason": str(e), "severity": "high"}
+            )
 
     # Process path-mapped files with AI merge
     if path_mapped_files:
@@ -1324,35 +1358,41 @@ def _resolve_git_conflicts_with_ai(
                         cwd=project_dir,
                         capture_output=True,
                     )
-            else:
+            elif target_file_path == file_path:
                 # Modified without path change - simple copy
+                _checkout_from_ref(project_dir, spec_branch, file_path, pins)
+                resolved_files.append(file_path)
+            else:
                 content = _get_file_content_from_ref(
                     project_dir, spec_branch, file_path
                 )
-                if content is not None:
-                    target_path = project_dir / target_file_path
-                    target_path.parent.mkdir(parents=True, exist_ok=True)
-                    target_path.write_text(content, encoding="utf-8")
-                    subprocess.run(
-                        [
-                            "git",
-                            *pins,
-                            "--literal-pathspecs",
-                            "add",
-                            "--",
-                            target_file_path,
-                        ],
-                        cwd=project_dir,
-                        capture_output=True,
-                    )
-                    resolved_files.append(target_file_path)
-                    if target_file_path != file_path:
-                        debug(
-                            MODULE,
-                            f"Merged with path mapping: {file_path} -> {target_file_path}",
-                        )
+                if content is None:
+                    raise RuntimeError("could not read the file on the task branch")
+                target_path = project_dir / target_file_path
+                target_path.parent.mkdir(parents=True, exist_ok=True)
+                target_path.write_text(content, encoding="utf-8")
+                subprocess.run(
+                    [
+                        "git",
+                        *pins,
+                        "--literal-pathspecs",
+                        "add",
+                        "--",
+                        target_file_path,
+                    ],
+                    cwd=project_dir,
+                    capture_output=True,
+                )
+                resolved_files.append(target_file_path)
+                debug(
+                    MODULE,
+                    f"Merged with path mapping: {file_path} -> {target_file_path}",
+                )
         except Exception as e:
-            print(muted(f"    Warning: Could not process {file_path}: {e}"))
+            print(error(f"    ✗ {file_path}: {e}"))  # noqa: T201
+            remaining_conflicts.append(
+                {"file": file_path, "reason": str(e), "severity": "high"}
+            )
 
     # V2: Record merge completion in Evolution Tracker for future context
     # TODO: _record_merge_completion not yet implemented - see line 141

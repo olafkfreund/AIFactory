@@ -386,6 +386,22 @@ def _in_the_way(root: Path, added: set[str]) -> set[str]:
     return found
 
 
+_GIT_USAGE_ERROR = 129
+
+
+def merge_tree(
+    cwd: Path, pins: list[str], base: str, branch: str
+) -> subprocess.CompletedProcess[str]:
+    """Merge in memory, for both merge paths; raises when git is older than 2.38."""
+    merged = _git(
+        cwd,
+        [*pins, "merge-tree", "--write-tree", "--no-messages", base, branch],
+    )
+    if merged.returncode == _GIT_USAGE_ERROR:  # no --write-tree before 2.38
+        raise WorktreeError("git 2.38 or newer is needed to check a merge first")
+    return merged
+
+
 def merge_refusal(
     project_dir: Path, base: str, branch: str, pins: list[str]
 ) -> str | None:
@@ -411,10 +427,7 @@ def merge_refusal(
     assumed = [entry[2:] for entry in listed if entry[0].islower()]
     flagged = set(assumed) | {entry[2:] for entry in listed if entry[0] in "Ss"}
 
-    merged = _git(
-        root,
-        [*pins, "merge-tree", "--write-tree", "--no-messages", base, branch],
-    )
+    merged = merge_tree(root, pins, base, branch)
     if merged.returncode not in (0, 1):  # 1: conflicts, the tree still exists
         raise WorktreeError(merged.stderr.strip())
     tree = merged.stdout.split("\n", 1)[0]
