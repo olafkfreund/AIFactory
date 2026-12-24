@@ -99,3 +99,6 @@ None yet.
 - agy-plan r1 F1 [blocker] high [plan/2026-12-24-2444-gitlab-exact-member-copy.md:48-49,70]: Verification steps are underspecified and do not prove both outcomes or cover `HUB_SHA`. O2 names no con => fixed (222d5488f7)
 - agy-plan r1 F2 medium [plan/2026-12-24-2444-gitlab-exact-member-copy.md:13,61-64,78]: Scope contradiction with the issue and missing check for Step 2. Issue #2444 states "Wanted: the co => fixed (222d5488f7)
 - agy-plan r1 F3 medium [plan/2026-12-24-2444-gitlab-exact-member-copy.md:10-14,53-60]: `files:` matches the planned steps, but completeness cannot be confirmed until two assumptions are  => fixed (222d5488f7)
+- agy-diff r1: 2 findings
+- agy-diff r1 F1 [blocker] high plan/2026-12-24-2444-gitlab-exact-member-copy.md:54-56,88-94: Required pre-merge checks for Step 1 (O1 drift check + `HUB_SHA` on hub `main`) and O2 (`pytest` suites => fixed (87ffe69e6a)
+- agy-diff r1 F2 low tests/test_git_providers_assign.py:1-314, tests/test_git_provider_base_url_guard.py:1-366, tests/test_github_tenant_token_provider.py:1-170, tests/test_provider_enabl => rejected: O2 is a regression check by design; the behaviour is tested in the hub
