@@ -56,6 +56,18 @@ Decided by the manager on the owner's pre-approval of 2026-12-23:
 - Not fixed: TFactory takes a spec once, so a later answer gets `409`. No UI.
   The guide says so.
 
+### Clarified after the outside plan review
+
+- The pattern for acceptance ids also matches across line breaks and runs before
+  white space collapses, so `AC` + newline + `#9:` is rewritten too; tested.
+- A symlinked `questions/` folder is refused like a symlinked record; tested.
+- A `spec.md` that exists but cannot be read gives no spec text. There is no
+  fallback to the description or title, so Start refuses.
+- Without a `spec_dir`, `build_handoff_payload` answers the fields it does today.
+- The existing Start tests clear `TFACTORY_BASE_URL` and `TFACTORY_HANDOFF_PATH`.
+- `test_a_refused_start_does_not_deliver_the_answer` passes on dev as well: it
+  pins behaviour that must not change and is not a red test.
+
 ## Steps
 
 1. Code and tests.
@@ -117,3 +129,11 @@ recorded project, spec text, format, read errors, the four refusal conditions,
 the route refusal, the metadata decode, answers alone, and each answer rule.
 
 ## Review triage
+
+- agy-plan r1: 6 findings
+- agy-plan r1 F1 an acceptance id split by a line break could survive => rejected: the pattern spans line breaks; text clarified and a test case added
+- agy-plan r1 F2 a symlinked questions folder is not guarded => rejected: the code refuses it and a test covers it; text clarified
+- agy-plan r1 F3 unclear fallback when spec.md cannot be read => fixed (spec/2026-12-23-2479-tfactory-answers.md)
+- agy-plan r1 F4 no spec_dir would raise => rejected: the fields are only set when there is one; text clarified
+- agy-plan r1 F5 existing Start tests depend on the environment => fixed (apps/web-server/tests/test_start_task_tfactory_route.py)
+- agy-plan r1 F6 one named test passes on dev => fixed (plan/2026-12-23-2479-tfactory-answers.md)

@@ -68,6 +68,18 @@ so Start failed with 500 before it could refuse. It now ignores the file.
 The default path is corrected to `/api/specs/ingest` in the guide, both
 `.env.example` files, the environment reference and the module docstring.
 
+### Clarified after the outside plan review
+
+- The pattern for acceptance ids also matches across line breaks and runs before
+  white space collapses, so `AC` + newline + `#9:` is rewritten too; tested.
+- A symlinked `questions/` folder is refused like a symlinked record; tested.
+- A `spec.md` that exists but cannot be read gives no spec text. There is no
+  fallback to the description or title, so Start refuses.
+- Without a `spec_dir`, `build_handoff_payload` answers the fields it does today.
+- The existing Start tests clear `TFACTORY_BASE_URL` and `TFACTORY_HANDOFF_PATH`.
+- `test_a_refused_start_does_not_deliver_the_answer` passes on dev as well: it
+  pins behaviour that must not change and is not a red test.
+
 ## Alternatives rejected
 
 - Start through `build_ingest_payload`: see above.
