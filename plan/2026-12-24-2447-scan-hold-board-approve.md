@@ -193,3 +193,6 @@ None yet.
 - agy-plan r1 F3 [blocker] HIGH [plan/2026-12-24-2447-scan-hold-board-approve.md:54-60] vs [spec/2026-12-24-2447-scan-hold-board-approve.md:14-18]: `scan_warning` only returns `digest: None` on `OS => fixed (59170cc729)
 - agy-plan r1 F4 MEDIUM [process_monitor.py:610-632, 725]: In the waiting-for-review branch, if `actual_phase` is `CODING`/`QA_REVIEW`/`QA_FIXING`/`COMPLETED`, `process_monitor` emits `Ta => fixed (59170cc729)
 - agy-plan r1 F5 LOW [plan/2026-12-24-2447-scan-hold-board-approve.md:56-58]: `scan_warning` should explicitly check `isinstance(matched, list)` and `isinstance(item["pattern"], str) and  => fixed (59170cc729)
+- agy-plan r2: 2 findings
+- agy-plan r2 F1 LOW plan/2026-12-24-2447-scan-hold-board-approve.md:107-118: When `task.status === "human_review"` and `reviewReason === "injection_scan"` with `scanHold === null` (e.g.  => fixed (7637075a63)
+- agy-plan r2 F2 LOW plan/2026-12-24-2447-scan-hold-board-approve.md:65-72: `scan_warning` catches `OSError`/`UnicodeDecodeError`/`ValueError`/`KeyError`/`TypeError`, but not `RecursionEr => fixed (7637075a63)
