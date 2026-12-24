@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 2408
 spec: spec/2026-12-23-2408-planning-job-not-completed.md
 tiers:
@@ -185,3 +185,13 @@ Trial run on a copy of the draft branch, 2026-12-24. No cluster.
 - `ruff check` and `format --check`: clean on the changed files.
 
 ## Review triage
+
+- agy-plan r1: 3 findings
+- agy-plan r1 F1 [blocker] A fresh or a queued task is not parked, so the Job's own plan file decides what is shown => fixed (32c269b1cf)
+- agy-plan r1 F2 A failing task log write skips the parking => fixed (32c269b1cf)
+- agy-plan r1 F3 No test builds a new service between start and end => fixed (32c269b1cf)
+- agy-plan r2: 4 findings
+- agy-plan r2 F1 A review reason without a status is still announced as backlog => fixed (30c24ba48d)
+- agy-plan r2 F2 An ended planning Job marks the planning phase of a newer run completed => fixed (30c24ba48d)
+- agy-plan r2 F3 A refused in-pod start already changes the control file => fixed (30c24ba48d)
+- agy-plan r2 F4 A planning status taken over from an old plan file is not parked or announced => fixed (30c24ba48d)
