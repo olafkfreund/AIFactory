@@ -77,8 +77,11 @@ Decided by the manager on the owner's pre-approval of 2026-12-23:
 - The durable status loop is not skipped when the queue read fails. It was
   there before this change.
 - The store turns a `queued` status event into `backlog` plus `queued: true`.
-  Any other status, or a progress event with a phase other than `idle`, clears
-  the flag. The server event is unchanged.
+  Any other status event clears the flag. Progress events on a queued card are
+  ignored: a queued task runs nothing, so they are late events of its last run,
+  and they carry nothing that tells the two runs apart.
+- So both queue drains now send `task:status in_progress` when they have started
+  a build. The Kubernetes path already did; a second event changes nothing.
 - A `queued` status event also drops the old `reviewReason`. Without this, a
   retry after `errors` stays in the Failed list until a reload.
 - Plan subtasks from the last run do not move a queued card.
@@ -94,10 +97,8 @@ Decided by the manager on the owner's pre-approval of 2026-12-23:
 - A move of a queued card to In Progress is accepted by the server, which keeps
   the task queued. The card stays in Backlog with "Queued". If the server
   answers `in_progress`, the flag was stale and the card moves.
-- Known limit: a queue drain sends no event of its own. Until the build reports
-  a phase (or the page reloads), its card can still say "Queued" and offer Stop.
-  Stop then stops the running build. A follow-up issue should make the drain
-  announce the start; it is not part of this change.
+- Known limit: a queued build that fails to start is dropped with a log line
+  only, as before (#2476).
 - Known limit: if the server cannot write the `queued` control status when it
   parks a task, a reload shows the old column and no "Queued".
 - `TaskActions.tsx`, named in the issue, is exported but not rendered anywhere.
@@ -120,7 +121,8 @@ Decided by the manager on the owner's pre-approval of 2026-12-23:
 
 1. Payload flag, with `tests/test_task_queued_flag.py`.
    - `task_models.py`, `Task`: `queued: bool = Field(False, ...)`.
-   - `agent_queue.py`: `queued_task_ids()` beside `admitted_task_ids()`.
+   - `agent_queue.py`: `queued_task_ids()` beside `admitted_task_ids()`; both
+     drains announce `in_progress` after a start, through `_announce`.
    - `task_service.py`: the old body of `overlay_durable_status` becomes
      `_overlay_lifecycle`. `overlay_durable_status` calls it, then
      `_overlay_queued(tasks)`, which looks only at `backlog` tasks and returns
@@ -140,8 +142,8 @@ Decided by the manager on the owner's pre-approval of 2026-12-23:
 2. Web UI, with `components/TaskCard.queued.test.tsx`.
    - `shared/types/task.ts`: `queued?: boolean`.
    - `stores/task-store.ts`: `updateTaskStatus` handles `queued` and drops the
-     old `reviewReason`; `updateExecutionProgress` clears the flag;
-     `updateTaskFromPlan` keeps the status of a queued card; `stopTask`,
+     old `reviewReason`; `updateExecutionProgress` skips a queued
+     card; `updateTaskFromPlan` keeps the status of a queued card; `stopTask`,
      `startTask` and `persistTaskStatus` restore the flag on failure; a queued
      card does not move to In Progress; `startTask` handles the answer
      `queued`; `persistTaskStatus` handles the answer `in_progress`.
@@ -191,10 +193,6 @@ Revert the commit. The field is additive and nothing is stored.
 
 ## Deviations
 
-- Step 2: a working phase on a queued card also sets its status to In Progress.
-  The plan only cleared the flag, so the card offered Start while the build ran
-  (found by the code review).
-
 ## Evidence
 
 - 1 red: `pytest tests/test_task_queued_flag.py` with the code of dev → 6 failed
@@ -227,5 +225,9 @@ Revert the commit. The field is additive and nothing is stored.
 - agy-plan r1 F7 low apps/frontend-web/src/components/KanbanBoard.tsx:55-71, apps/frontend-web/src/stores/task-store.ts:242-292: (only the store part held; KanbanBoard is not imported anywhere) => fixed (4fab41d9)
 - agy-plan r2: 0 findings
 - agy-diff r1: 2 findings
-- agy-diff r1 F1 a started build flips the card to Start, because the first phase clears the flag but not the status => fixed (300df2d9)
+- agy-diff r1 F1 a started build flips the card to Start, because the first phase clears the flag but not the status => fixed (apps/web-server/server/services/agent_queue.py)
 - agy-diff r1 F2 the failed Stop test passes on the old code => rejected: it guards the rollback in the new code, and removing that rollback fails it
+- agy-diff r2: 3 findings
+- agy-diff r2 F1 [blocker] late events of an earlier run clear the flag or move the card => fixed (apps/frontend-web/src/stores/task-store.ts)
+- agy-diff r2 F2 phases that are not work, such as completed and plan_review, move the card => fixed (apps/frontend-web/src/stores/task-store.ts)
+- agy-diff r2 F3 only idle and planning were tested on a queued card => fixed (apps/frontend-web/src/components/TaskCard.queued.test.tsx)

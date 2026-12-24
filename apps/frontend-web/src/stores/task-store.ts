@@ -338,6 +338,10 @@ export const useTaskStore = create<TaskState>((set, get) => ({
             sequenceNumber: 0
           };
 
+          // #2448: a queued task runs nothing, so this is a late event of its last
+          // run. The queue sends a status event when it starts the build.
+          if (t.queued) return t;
+
           const incomingSeq = progress.sequenceNumber ?? 0;
           const currentSeq = existingProgress.sequenceNumber ?? 0;
           if (incomingSeq > 0 && currentSeq > 0 && incomingSeq < currentSeq) {
@@ -362,12 +366,6 @@ export const useTaskStore = create<TaskState>((set, get) => ({
               ...existingProgress,
               ...progress
             },
-            // A build that reports a phase has left the queue (#2448). The drain
-            // sends no status event, so a working phase also moves the card.
-            ...(progress.phase && progress.phase !== 'idle' ? { queued: false } : {}),
-            ...(t.queued && progress.phase && !['idle', 'complete', 'failed'].includes(progress.phase)
-              ? { status: 'in_progress' as TaskStatus }
-              : {}),
             // Only set updatedAt on phase changes to reduce re-renders
             ...(phaseChanged ? { updatedAt: new Date() } : {})
           };

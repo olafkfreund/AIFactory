@@ -80,11 +80,15 @@ class QueueMixin:
                 sanitize_log(task_id),
                 sanitize_log(e),
             )
+        await self._announce(task_id, "queued")
+
+    async def _announce(self, task_id: str, status: str) -> None:
+        """Tell open pages; a failed emit never breaks the queue."""
         try:
-            await emit_task_status(task_id, "queued")
-        except Exception:  # noqa: BLE001 - status emit must not break admission
+            await emit_task_status(task_id, status)
+        except Exception:  # noqa: BLE001 - see the docstring
             _log.debug(
-                "[AgentService] queued status emit raised (ignored)", exc_info=True
+                "[AgentService] %s status emit raised (ignored)", status, exc_info=True
             )
 
     async def is_queued_anywhere(self, task_id: str, strict: bool = False) -> bool:
@@ -190,6 +194,7 @@ class QueueMixin:
                         parallel=qt.parallel,
                         workers=qt.workers,
                     )
+                    await self._announce(qt.task_id, "in_progress")
                     _log.info(
                         "[AgentService] Dequeued + started %s (%d running, %d queued)",
                         qt.task_id,
@@ -239,6 +244,7 @@ class QueueMixin:
                     parallel=spawn_args.parallel,
                     workers=spawn_args.workers,
                 )
+                await self._announce(task_id, "in_progress")
                 _log.info(
                     "[AgentService] Dequeued + started %s (durable store)",
                     task_id,

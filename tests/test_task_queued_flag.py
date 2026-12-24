@@ -16,9 +16,11 @@ for _p in (_ROOT / "apps" / "web-server", _ROOT / "apps" / "backend", _ROOT / "t
         sys.path.insert(0, str(_p))
 
 from server.routes import execution, task_service  # noqa: E402
+from server.services import agent_queue  # noqa: E402
 from test_stop_queued_task import (  # noqa: E402,F401 - shared fixtures
     ACCESS,
     TASK,
+    _finish_first,
     _queue_second,
     _service,
     factory,
@@ -112,3 +114,22 @@ async def test_one_queue_read_and_one_warning_for_a_list(monkeypatch, spec, capl
         task.status = "human_review"
     await task_service.overlay_durable_status(two)
     assert read.await_count == 1  # nothing in Backlog: no read
+
+
+@pytest.mark.parametrize("durable", [False, True])
+async def test_the_drain_announces_the_start(monkeypatch, spec, factory, durable):
+    """The page ignores progress on a queued card, so it needs this event."""
+    service, _ = _service(monkeypatch, factory if durable else None)
+    sent: list[tuple[str, str]] = []
+
+    async def _emit(task_id: str, status: str, *_a) -> None:
+        sent.append((task_id, status))
+
+    monkeypatch.setattr(agent_queue, "emit_task_status", _emit)
+    await _queue_second(service, spec)
+    assert (TASK, "queued") in sent
+    assert (TASK, "in_progress") not in sent
+
+    await _finish_first(service)
+
+    assert sent[-1] == (TASK, "in_progress")

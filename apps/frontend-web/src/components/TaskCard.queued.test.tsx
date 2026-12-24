@@ -116,14 +116,17 @@ describe('queued task', () => {
     expect(stopTask).toHaveBeenCalledWith(task.id);
   });
 
-  it('the queued status event keeps the card in Backlog; a phase moves it to In Progress', () => {
+  it('the queued status event keeps the card in Backlog until a status event says otherwise', () => {
     useTaskStore.setState({ tasks: [{ ...task, status: 'in_progress', queued: false }] });
     useTaskStore.getState().updateTaskStatus(task.id, 'queued' as TaskStatus);
-    expect(stored()).toMatchObject({ status: 'backlog', queued: true });
-    useTaskStore.getState().updateExecutionProgress(task.id, { phase: 'idle' });
-    expect(stored().queued).toBe(true);
-    useTaskStore.getState().updateExecutionProgress(task.id, { phase: 'planning' });
-    // The drain sends no status event: without the move the card offers Start.
+    const parked = stored();
+    expect(parked).toMatchObject({ status: 'backlog', queued: true });
+    // Late events of the last run change nothing.
+    for (const phase of ['coding', 'plan_review', 'complete', 'failed'] as const) {
+      useTaskStore.getState().updateExecutionProgress(task.id, { phase });
+      expect(stored()).toEqual(parked);
+    }
+    useTaskStore.getState().updateTaskStatus(task.id, 'in_progress');
     expect(stored()).toMatchObject({ status: 'in_progress', queued: false });
   });
 
