@@ -251,6 +251,20 @@ def clear_plan_approval(spec_dir: Path) -> None:
         _atomic_write_json(control_file_path(spec_dir), current)
 
 
+def record_planning_only(spec_dir: Path, planning_only: bool) -> None:
+    """Note whether the build being started only plans (#2408).
+
+    A Job ends long after its start, maybe after a portal restart. A task that
+    never had a planning-only run gets no write.
+    """
+    current = read_control(spec_dir)
+    if bool(current.get("planningOnly")) == planning_only:
+        return
+    current.pop("_migratedFromPlan", None)
+    current["planningOnly"] = planning_only
+    _atomic_write_json(control_file_path(spec_dir), current)
+
+
 def strip_control_fields(plan: dict[str, Any]) -> dict[str, Any]:
     """Remove control-plane fields from an agent artifact dict in place.
 

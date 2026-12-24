@@ -32,7 +32,7 @@ from server.services.completion import (
 )
 from server.services.task_branch import recorded_branch
 from server.services.task_status import PLAN_UNREADABLE, read_plan
-from server.specpath import safe_spec_component
+from server.specpath import safe_spec_component, spec_dir_for
 
 logger = logging.getLogger(__name__)
 
@@ -1128,6 +1128,15 @@ _DURABLE_STATUS_OVERLAY: dict[str, tuple[TaskStatus, str | None]] = {
 }
 
 
+def _only_planned(task: Task) -> bool:
+    """The finished Job only planned (#2408), so the task is not completed."""
+    try:
+        spec_dir = spec_dir_for(resolve_project_path(task.project_id), task.spec_id)
+        return bool(task_control.read_control(spec_dir).get("planningOnly"))
+    except Exception:  # noqa: BLE001 - the overlay never raises
+        return False
+
+
 async def overlay_durable_status(tasks: list[Task]) -> None:
     """Correct a stale ``backlog`` status from the authoritative durable store.
 
@@ -1167,7 +1176,7 @@ async def overlay_durable_status(tasks: list[Task]) -> None:
             if isinstance(lifecycle, str)
             else None
         )
-        if mapped is None:
+        if mapped is None or (lifecycle == "done" and _only_planned(task)):
             continue
         task.status, reason = mapped
         if reason is not None:
