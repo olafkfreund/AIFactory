@@ -32,6 +32,8 @@ the CLI. That's a higher-stakes ops migration with audit implications;
 operators run a custom Python script using ``rotate_root()`` directly.
 """
 
+# ruff: noqa: T201 - a command prints its result
+
 from __future__ import annotations
 
 import argparse

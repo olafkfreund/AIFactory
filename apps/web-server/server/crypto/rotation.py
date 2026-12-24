@@ -150,7 +150,7 @@ def _rewrap(blob: bytes, old_backend: Backend, new_backend: Backend) -> bytes:
     """Return ``blob`` wrapped under the new root; raise if neither root opens it."""
     try:
         plaintext = old_backend.decrypt(blob)
-    except Exception:
+    except Exception:  # noqa: BLE001 - every KMS backend raises its own type
         # Done by an earlier run. Still wrapped again below: AWS KMS opens a
         # blob with whichever key made it, so this decrypt proves nothing about
         # which root holds it.
@@ -165,7 +165,7 @@ def _rewrap_sealed(value: str, old_backend: Backend, new_backend: Backend) -> st
     return SEALED_PREFIX + base64.urlsafe_b64encode(wrapped).decode("ascii")
 
 
-def _rotate_column(
+def _rotate_column(  # noqa: PLR0913 - one call site, plain values
     sync_engine: Engine,
     report: RotationReport,
     table_name: str,
@@ -193,6 +193,7 @@ def _rotate_column(
         with sync_engine.begin() as conn:
             batch = conn.execute(query.order_by(key).limit(batch_size)).all()
             for row_key, value in batch:
+                new_value: bytes | str
                 try:
                     if table_name != "project_settings":
                         new_value = _rewrap(bytes(value), old_backend, new_backend)
@@ -201,11 +202,11 @@ def _rotate_column(
                     else:
                         report.skipped(table_name)
                         continue
-                except Exception as exc:
+                except Exception as exc:  # noqa: BLE001 - reported; the rest must still run
                     # One bad value must not stop the rest.
                     report.failed(table_name, row_key, _reason(exc))
                     continue
-                values = {column_name: new_value}
+                values: dict[str, object] = {column_name: new_value}
                 if table_name == "kms_data_keys":
                     values["kms_key_id"] = report.new_kms_key_id
                     values["rotated_at"] = datetime.now(UTC).replace(tzinfo=None)
@@ -245,7 +246,7 @@ def _rotate_store(
             return value
         try:
             new_value = _rewrap_sealed(value, old_backend, new_backend)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - reported; the rest must still run
             report.failed(label, "value", _reason(exc))
             return value
         changed += 1
@@ -266,11 +267,11 @@ def _rotate_store(
                 return
             atomic_write_secret_json(path, data)
             report.rotated(label, changed)
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - reported; the rest must still run
         report.failed(label, "file", _reason(exc))
 
 
-def rotate_root(
+def rotate_root(  # noqa: PLR0913 - keyword-only after the engine
     sync_engine: Engine,
     *,
     old_backend: Backend,
@@ -309,7 +310,7 @@ def rotate_root(
         probe = bytes(32)
         if new_backend.decrypt(new_backend.encrypt(probe)) != probe:
             raise ValueError("decrypt did not return what was encrypted")
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - reported; the rest must still run
         report.failed("new root", "preflight, nothing was changed", repr(exc))
         report.finished_at = datetime.now(UTC).replace(tzinfo=None)
         return report
@@ -327,7 +328,7 @@ def rotate_root(
                     new_backend,
                     batch_size,
                 )
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001 - reported; the rest must still run
                 # A database error: report it and go on; a rerun is safe.
                 report.failed(table_name, column_name, _reason(exc))
 
