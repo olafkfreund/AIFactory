@@ -190,3 +190,7 @@ None yet.
 - agy-plan r1 F2 medium plan/2026-12-24-2457-org-context-all-providers.md:53-58: The design specifies keeping `_outbound_prompt_raw` as the caller's prompt in `BaseLLMProvider.__init_subc => fixed (6c752c5de8)
 - agy-plan r1 F3 low plan/2026-12-24-2457-org-context-all-providers.md:71-79,83-88: Small-context and CLI-limit edge cases to make explicit: (a) `build_org_context(..., max_bytes=16_000)` => fixed (6c752c5de8)
 - agy-plan r2: 0 findings
+- agy-diff r1: 3 findings
+- agy-diff r1 F1 medium tests/test_org_context_providers.py:89-92,104-116,133-138: All four argv-limit fallback tests (`test_scrubbed_flag_when_the_pack_is_left_out`, `test_pack_left_out_ => fixed (aa0acc9dee)
+- agy-diff r1 F2 low plan/2026-12-24-2457-org-context-all-providers.md:159-163,174-183: `## Tests` promises running `python scripts/gen_autonomy_matrix.py --check`, but `## Evidence` does => fixed (aa0acc9dee)
+- agy-diff r1 F3 low tests/test_org_context_providers.py:71-74: `test_audit_keeps_the_callers_prompt` builds `OpenAICompatibleAgenticProvider` (`_make("openai-compatible", "coding", repo) => fixed (aa0acc9dee)
