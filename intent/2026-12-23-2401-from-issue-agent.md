@@ -21,7 +21,7 @@ CFactory#676 will be the caller.
 - **O2.** Any other value is refused with 422.
 - **O3.** A disabled or logged-out agent is refused with 422 `agent_unavailable` and no task is created.
 - **O4.** A request without `agent` behaves as before.
-- **O5.** The agent is recorded in `task_metadata.json` and in a task audit log entry, and the response says which agent the task has.
+- **O5.** The agent is recorded in `task_metadata.json` and in a task audit log entry, and a response to a request with `agent` says which agent the task has.
 
 ## Affected users and systems
 

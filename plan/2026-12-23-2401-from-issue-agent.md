@@ -14,6 +14,8 @@ files:
   - apps/web-server/server/routes/from_issue.py
   - apps/backend/run_gates.py
   - apps/backend/phase_config.py
+  - apps/web-server/server/services/agent_credential.py
+  - apps/web-server/server/services/build_backend.py
   - tests/test_from_issue_agent.py
   - apps/web-server/openapi.yaml
   - apps/web-server/openapi-optin.yaml
@@ -29,71 +31,106 @@ The design below is copied from `spec/2026-12-23-2401-from-issue-agent.md`.
 
 Decided by the manager on the owner's pre-approval of 2026-12-23.
 
+**The field**
+
 - `agent: Literal["claude", "codex", "antigravity"] | None = None`. The caller
   never sends a model, provider, flag or endpoint string.
-- Fixed server-side map: `codex` -> model `codex`, `antigravity` -> model
-  `antigravity`, `claude` -> the tier's Claude model (a hard build stays on
-  `opus`), or `sonnet` when the tier's model is not a Claude one (Ollama low
-  tier).
-- The agent is written as `execution.phase_models` for `planning`, `coding`
-  and `qa_fixer`; `apply_execution_profile` turns that into `phaseModels`.
-- `execution.model` is left a Claude model. QA therefore reviews on Claude, so
-  a Codex build keeps a reviewer from another provider. It also keeps
-  `process_monitor`'s "non-Claude failed, retry on Sonnet" from replacing the
-  requested agent: a failed Codex build fails.
+- Without the field nothing changes: same metadata, same response keys.
+- The server maps the agent to a model. `codex` is model `codex`.
+  `antigravity` is model `antigravity`. `claude` is the tier's Claude model, so
+  a hard build stays on `opus`.
+- The agent is written as `execution.phase_models` for `planning`, `coding` and
+  `qa_fixer`. `apply_execution_profile` turns that into `phaseModels`.
 - The tier still sets skip_planning, review_tier, complexity and autonomy.
-- Availability, only for `codex` and `antigravity`, using what the code already
-  does: enabled means `core.runtime_gating.is_runtime_enabled`
-  (`AIFACTORY_RUNTIMES`; `providers.factory` enforces it at build time), logged
-  in means `qa.independence.is_configured` (CLI on PATH plus key or
-  credential file). `claude` is always enabled; its login comes from the
-  profile pool and is checked by the build's own auth pre-flight
-  (`AIFACTORY_AUTH_PREFLIGHT`), so intake does not check it.
-- The check runs after the redelivery dedup: an existing task is returned
+
+**No silent move to another provider**
+
+- For every requested agent, a tier model that is not a Claude model (an Ollama
+  low tier) becomes `sonnet` in `execution.model`. QA reviews on this model, so
+  a Codex build keeps a reviewer from another provider.
+- A task with `requestedAgent` gets no fallback model.
+  `_retry_task_with_fallback_model` (`services/agent_credential.py`) returns
+  `None`, logs the reason and sends it to the task log. The task then fails.
+  This holds even if `model` in the metadata was changed later.
+- A subtask `model` written by the planner is ignored when its provider is not
+  `requestedAgent`. It is fixed in `RunGates.subtask_model`, which the serial
+  and the parallel coder both use.
+
+**Availability**
+
+- Only `codex` and `antigravity` are checked. `claude` is always enabled. Its
+  login comes from the profile pool and is checked by the build's own auth
+  pre-flight (`AIFACTORY_AUTH_PREFLIGHT`).
+- Enabled means `core.runtime_gating.is_runtime_enabled`
+  (`AIFACTORY_RUNTIMES`). A bad value in that setting is a refusal, not a 500.
+- Logged in means both of these. The web server passes
+  `qa.independence.is_configured` (CLI on PATH, plus key or credential file).
+  And the build receives a login
+  (`build_backend.build_receives_login`, the stricter side wins).
+- A local build inherits the web server's env and HOME, so the first test is
+  enough.
+- A Job build (`AIFACTORY_BUILD_BACKEND=kubejob`) gets only forwarded env names
+  and files seeded from the `AIFACTORY_CLI_CREDS_SECRET` secret. `codex` needs
+  `OPENAI_API_KEY` or `.codex/auth.json` with the secret set. `antigravity`
+  needs `GEMINI_API_KEY`, `GOOGLE_API_KEY` or `.gemini/oauth_creds.json` with
+  the secret set. `CODEX_API_KEY` is not forwarded, so it does not count. No new
+  secret is forwarded.
+- The check runs after the redelivery dedup. An existing task is returned
   unchanged, whatever `agent` the redelivery carries.
-- A subtask-level `model` written by the planner, approved plan or not, is
-  ignored when its provider is not `requestedAgent`. Fixed once, in
-  `RunGates.subtask_model` (`apps/backend/run_gates.py`), which both the serial
-  and the parallel coder use. Without it `"model": "haiku"` would move a codex
-  build's subtask to Claude silently. Tasks without `requestedAgent` are
-  unchanged.
-- Both responses carry `agent`: the requested one on create, the existing
-  task's stored `requestedAgent` (or null) on dedup, so CFactory#676 can
-  compare. An older server drops the unknown field and returns no `agent` key.
-- When `agent` is given: `requestedAgent` in `task_metadata.json`, and one
-  `task.create` audit row with `details.agent`. No new audit row otherwise.
+
+**Record and response**
+
+- When `agent` is given: `requestedAgent` goes into `task_metadata.json`, and
+  one `task.create` audit row is written with `details.agent`. As in
+  `routes/tasks.py`, the row is written without a signed-in user too.
+- When `agent` is given, the response has `agent`: the requested one on create,
+  the stored `requestedAgent` (or null) on dedup, so CFactory#676 can compare.
+  An older server returns no `agent` key.
 
 Risks:
 
-- The login check reads the web server's own home and PATH. A deployment that
-  gives CLI logins only to build Jobs would refuse `codex` and `antigravity`.
-  It fails closed.
-- `is_configured` shows that a login exists, not that it is still valid. An
-  expired login fails the build.
+- For a Job build the web server cannot read the secret. It takes its own copy
+  of the seeded file as the sign that the secret has it.
+- A login check shows that a login exists, not that it still works. An expired
+  login fails the build.
+- The QA reviewer may still fail over to another enabled provider (#611). It is
+  logged. It moves only the review, not the requested agent's work.
 
 ## Done when
 
+Test names are in `tests/test_from_issue_agent.py`.
+
 | Outcome | Proven by | When |
 |---|---|---|
-| O1 agent drives planning, coding, QA fix | `test_agent_drives_planning_coding_and_fixer`, `test_non_claude_tier_model_is_replaced`, `test_subtask_model_cannot_leave_the_agent` | pre-merge |
+| O1 agent drives planning, coding, QA fix | `test_agent_drives_planning_coding_and_fixer`, `test_non_claude_tier_model_is_replaced`, `test_subtask_model_cannot_leave_the_agent`, `test_no_fallback_model_for_a_requested_agent` | pre-merge |
 | O2 other values refused | `test_unknown_agent_is_refused` | pre-merge |
-| O3 unavailable agent refused, nothing created | `test_unavailable_agent_creates_nothing` | pre-merge |
+| O3 unavailable agent refused, nothing created | `test_unavailable_agent_creates_nothing`, `test_bad_runtimes_setting_is_a_refusal`, `test_login_must_reach_the_build`, `test_counted_login_names_are_forwarded_to_the_job` | pre-merge |
 | O4 no field, no change | `test_absent_agent_changes_nothing` and `tests/test_from_issue_route.py` | pre-merge |
-| O5 recorded and reported | `test_agent_drives_planning_coding_and_fixer`, `test_audit_entry_names_the_agent`, `test_redelivery_returns_the_existing_task_and_its_agent` | pre-merge |
+| O5 recorded and reported | `test_audit_entry_names_the_agent`, `test_audit_row_is_written_with_or_without_a_user`, `test_redelivery_returns_the_existing_task_and_its_agent` | pre-merge |
 
 ## Steps
 
-1. `apps/web-server/server/routes/from_issue.py`: add the `agent` field,
-   `_AGENT_MODELS`, `_require_agent_available` (call it after the dedup),
-   `_apply_agent` (call it after `build_execution_block`), the
-   `requestedAgent` flag and `audit_task_action` before `_start_build`, the
-   agent name in the response message, and `agent` in both responses (stored one
-   on dedup). `apps/backend/run_gates.py` `subtask_model`: drop a model whose
-   provider is not `requestedAgent`. `apps/backend/phase_config.py`: declare
-   `requestedAgent` on `TaskMetadataConfig`. Add `tests/test_from_issue_agent.py`
-   -> verify by the Tests command.
+1. Code and tests -> verify by the Tests command.
+   - `server/routes/from_issue.py` (under `apps/web-server`): add the `agent`
+     field, `_AGENT_MODELS`, `_require_agent_available` (call it after the
+     dedup), `_apply_agent` (call it after `build_execution_block`), the
+     `requestedAgent` flag and `audit_task_action` before `_start_build`, the
+     agent name in the message, and the `agent` response key only when `agent`
+     was sent.
+   - `server/services/build_backend.py`: add `_LOGIN_ENV` and
+     `build_receives_login`.
+   - `server/services/agent_credential.py`: in
+     `_retry_task_with_fallback_model`, stop for a task with `requestedAgent`.
+   - `apps/backend/run_gates.py` `subtask_model`: drop a model whose provider is
+     not `requestedAgent`.
+   - `apps/backend/phase_config.py`: declare `requestedAgent` on
+     `TaskMetadataConfig`.
+   - Add `tests/test_from_issue_agent.py`.
+
+   red: `pytest tests/test_from_issue_agent.py tests/test_from_issue_route.py --asyncio-mode=auto`
+   before the code change -> 33 failed, 35 passed.
    Deps: none
-   Traps: import `qa.independence` and `phase_config` lazily, like the other heavy imports in this module
+   Traps: import `qa.independence`, `build_backend` and `phase_config` lazily in the route, like its other heavy imports
    Skills: none
 2. Regenerate both OpenAPI files:
    `APP_DISABLE_AUTH=true python scripts/generate-openapi-spec.py` and again
@@ -102,8 +139,9 @@ Risks:
    Traps: run with a temporary HOME; never edit the YAML by hand
    Skills: none
 3. `docs/docs/environment-reference.md`, "Intake poller": one paragraph on the
-   field, its values, the refusals, the `claude` model rule, the ignored subtask
-   model and the `agent` response key -> read it.
+   field, its values, the refusals, the Job login names, the `claude` model
+   rule, the ignored subtask model, no fallback model, and the `agent` response
+   key -> read it.
    `CHANGELOG.md` is not edited: it is written by the release commits.
    Deps: 1
    Traps: none
@@ -112,14 +150,19 @@ Risks:
 ## Post-merge
 
 1. Before CFactory#676 sends `codex` or `antigravity`, check that the
-   deployment lists them in `AIFACTORY_RUNTIMES` and that the web server pod
-   has their logins.
+   deployment lists them in `AIFACTORY_RUNTIMES`, that the web server pod has
+   their CLIs and logins, and, for Job builds, that the Jobs get them too.
 
 ## Tests
 
 `pytest tests/test_from_issue_agent.py tests/test_from_issue_route.py --asyncio-mode=auto`
-with a temporary HOME. Expected: 50 passed. On the old code 16 of the new tests
-fail.
+with a temporary HOME. Expected: 68 passed (37 new, 31 existing). On the old code
+33 of the new tests fail.
+
+Also run `tests/test_model_fallback_visible.py`,
+`tests/test_build_backend_kubejob.py`,
+`tests/test_env_passthrough_credentials.py` and
+`tests/test_run_gates_snapshot.py` -> all pass.
 
 ## Rollback
 
