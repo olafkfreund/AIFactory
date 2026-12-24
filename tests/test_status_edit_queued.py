@@ -458,14 +458,18 @@ async def test_in_progress_never_writes_over_a_drained_build(
         state = await real_get(job_id)
         if TASK not in spawned:
             await _finish_first(first)
-            task_control.write_control(spec, status="in_progress")  # the build
+            task_control.write_control(
+                spec, status="in_progress", updated_by="the_build"
+            )
         return state
 
     monkeypatch.setattr(store, "get_state", read_then_drain)
 
     await move("in_progress")
 
-    assert task_control.read_control(spec)["status"] == "in_progress"
+    control = task_control.read_control(spec)
+    assert TASK in spawned
+    assert (control["status"], control["updatedBy"]) == ("in_progress", "the_build")
 
 
 async def test_recover_to_queued_keeps_the_place(monkeypatch, spec):
@@ -542,7 +546,9 @@ async def test_approving_with_an_unreadable_queue_writes_nothing(
     assert _snapshot(spec) == before
 
 
-async def _answer(monkeypatch, spec, decision: str, approval: bool = True) -> None:
+async def _answer(
+    monkeypatch, spec, decision: str, approval: bool = True, note: object = "no"
+) -> None:
     qid = write_question(
         spec,
         question="ok?",
@@ -558,7 +564,7 @@ async def _answer(monkeypatch, spec, decision: str, approval: bool = True) -> No
     )
     monkeypatch.setattr(questions, "serialize_question", lambda *_a: {})
     await questions.answer_question(
-        TASK, qid, None, ACCESS, {"decision": decision, "note": "no"}
+        TASK, qid, None, ACCESS, {"decision": decision, "note": note}
     )
 
 
@@ -574,6 +580,18 @@ async def test_rejecting_an_approval_question_dequeues(
     assert task_control.read_control(spec)["status"] == "human_review"
     await _finish_first(service)
     assert TASK not in spawned
+
+
+async def test_a_malformed_rejection_keeps_the_place(monkeypatch, spec):
+    service, spawned = _service(monkeypatch)
+    await _queue_second(service, spec)
+
+    with pytest.raises(HTTPException) as err:
+        await _answer(monkeypatch, spec, "reject", note=7)
+    await _finish_first(service)
+
+    assert err.value.status_code == 422
+    assert TASK in spawned
 
 
 async def test_approving_an_approval_question_keeps_the_place(monkeypatch, spec):

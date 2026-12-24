@@ -212,6 +212,8 @@ async def answer_question(
     )
     # A rejected approval moves the card to Human Review: leave the queue first (#2442).
     if record["needs_approval"] and payload.get("decision") == "reject":
+        # An answer that will be refused must not touch the queue.
+        question_answers._answer_fields(record, payload, digest)  # noqa: SLF001
         await keeps_queued_place(task_id, "human_review")
     record = question_answers.record_answer(
         spec_dir, qid, payload, identity, token_digest=digest

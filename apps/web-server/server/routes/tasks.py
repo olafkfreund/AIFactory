@@ -415,7 +415,7 @@ class TaskStatusUpdate(BaseModel):
     force: bool = False  # Skip validation (e.g., after successful merge)
 
 
-@router.patch("/{task_id}/status")
+@router.patch("/{task_id}/status", response_model=Task)
 async def update_task_status(
     task_id: str,
     update: TaskStatusUpdate,
