@@ -19,6 +19,8 @@ tiers:
 reviewers:
   - codex (plan) # default plan reviewer; a step is heavy
   - codex (diff) # another provider than the implementer
+  - agy (plan) # the revision of 2026-12-24; Codex is paused
+  - agy (diff) # the finished branch; Codex is paused
 files:
   - apps/backend/pfactory/tfactory_client.py
   - apps/backend/pfactory/test_tfactory_verdict.py
@@ -30,6 +32,9 @@ files:
   - apps/web-server/tests/test_merge_trailers.py
   - apps/web-server/tests/test_merge_worktree_logger.py
   - apps/web-server/tests/test_qa_gate.py # only if an existing assertion needs the new keyword; no behaviour change expected
+  - apps/web-server/tests/test_merge_paused_guard.py # merge with dev: the lookup now also returns the head
+  - apps/web-server/tests/test_approve_fetches_branch.py # merge with dev: the merge call is bound to the head
+  - apps/web-server/tests/test_unreadable_control.py # merge with dev: one more git read before the merge
   - CHANGELOG.md
   - intent/2026-12-05-2171-verification-stale-merge-block.md
   - spec/2026-12-05-2171-verification-stale-merge-block.md
@@ -485,3 +490,7 @@ Codex diff review, round 1 (NOT READY):
 - F2 [high] CONFIRMED, fixed: a timed-out `_github_repo` made `_stale_head` return None (merge as before); it now falls back to `("", "")` so the comparison is unknown and the merge refuses.
 - F3 [medium] CONFIRMED, not fixed: the stale diagnosis at the watcher timeout has no shared deadline; each read has the runner's own timeout and the work runs once.
 - F4 [medium] CONFIRMED, fixed: the handback test now lets one gate poll through before the receipt appears and asserts the stale evidence line was written.
+
+- agy-plan r1: 1 finding
+- agy-plan r1 F1 Steps 5 to 8 have no coders entry => rejected: a step that is not listed stays with the manager, which is intended
+- A push made after the link is shown can still be overwritten by the unchanged hand-over route: follow-up #2421.
