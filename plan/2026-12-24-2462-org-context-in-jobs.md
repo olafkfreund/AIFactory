@@ -76,3 +76,7 @@ None yet.
 - O1: `pytest tests/test_build_backend_kubejob.py -k org_context` → 1 passed
 
 ## Review triage
+
+- agy-diff r1: 2 findings
+- agy-diff r1 F1 low docs/docs/environment-reference.md:244, CHANGELOG.md:15: Both say "build, spec and correction Jobs" get `AIFACTORY_ORG_CONTEXT`, omitting that `dispatch_pr_review` (` => fixed (98a800729e)
+- agy-diff r1 F2 info tests/test_build_backend_kubejob.py:2593-2599: The test exercises `build_job_env` directly rather than full rendered manifests for spec/correction Jobs, and does not => rejected: all Jobs use this one function, and its existing test covers empty values
