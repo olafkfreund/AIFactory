@@ -63,3 +63,7 @@ None. Decided by the manager on the owner's pre-approval of 2026-12-23:
 2. Recover ignores `autoRestart` for a delegated task.
 3. A declined or finished delegation is built locally, by the rule #2400 merged.
 4. Planning-only jobs in kubejob mode are left to #2408.
+5. A delegated task is never both built and delegated, also when the flags
+   change while spec creation runs. The task log says which happened.
+6. Approve checks what can fail before it writes `in_progress`. No path leaves
+   `in_progress` without a process.

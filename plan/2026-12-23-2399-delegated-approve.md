@@ -5,21 +5,26 @@ spec: spec/2026-12-23-2399-delegated-approve.md
 tiers:         # every implementation step
   1: "heavy - money: a run meant only to plan spends a full local build"
   2: "heavy - concurrency: the exit monitor decides whether a finished process is restarted or completed"
-  3: "heavy - security: an approval now sends the task to an outside agent"
-  4: "light - one message in one component, checked by tsc"
-  5: "light - documentation"
+  3: "heavy - concurrency: the task status must not claim a process that does not exist"
+  4: "heavy - money: a delegated task must not be both built and delegated"
+  5: "heavy - security: an approval now sends the task to an outside agent"
+  6: "standard - one message in one component, with a new test"
+  7: "light - documentation"
 reviewers:
-  - agy (plan)   # an independent check of the three local-build routes
+  - agy (plan)   # an independent check of the local-build routes
   - agy (diff)   # the implementer's blind spots
 files:
   - apps/backend/agents/coder.py
   - apps/web-server/server/services/process_monitor.py
   - apps/web-server/server/services/delegation_runner.py
+  - apps/web-server/server/services/agent_spec_creation.py
   - apps/web-server/server/routes/execution.py
   - apps/web-server/server/routes/plan_approval.py
   - apps/frontend-web/src/components/task-detail/PlanReviewSection.tsx
+  - apps/frontend-web/src/components/task-detail/PlanReviewSection.test.tsx   # new
   - apps/web-server/tests/test_approve_delegated.py     # new
   - tests/test_plan_review_gate_snapshot.py
+  - tests/test_agent_spec_creation_mixin.py
   - docs/docs/concepts/delegation.md
   - CHANGELOG.md
   - intent/2026-12-23-2399-delegated-approve.md
@@ -30,14 +35,12 @@ dependencies: []
 
 # Plan: an approved delegated task is delegated, not built here
 
-`dev` already holds #2394, #2373, #2397 and #2400. Line numbers below are from
-`dev` at `c60adf21`, before this change.
+`dev` already holds #2394, #2373, #2397 and #2400.
 
 Approve-plan always starts a local build. It must delegate a delegated task, as
-Start does. Three other places also build locally on a delegation planning run:
-the coder loop with an existing plan, the inline solo session, and the monitor's
-auto-continuation (which also records `completed` for a planner-only run).
-Recover with auto-restart and the start after spec creation build locally too.
+Start does. Other places also build a delegated task here: the coder loop with
+an existing plan, the inline solo session, the monitor's auto-continuation,
+Recover, and spec creation that chains into the build.
 
 Decided by the manager on the owner's pre-approval of 2026-12-23:
 
@@ -46,91 +49,138 @@ Decided by the manager on the owner's pre-approval of 2026-12-23:
 2. Recover ignores `autoRestart` for a delegated task.
 3. A declined or finished delegation is built locally, by the rule #2400 merged.
 4. Planning-only jobs in kubejob mode are left to #2408.
-5. All other decisions in the spec stay: delegate through `run_delegation`; a
-   failure answers 409, 503 or 500 and the approval stays; a planner-only exit 0
-   records no task status; no new status, setting or endpoint.
+5. A delegated task is never both built and delegated. Its spec creation stops
+   before the build, in subprocess and kubejob mode. This is decided before the
+   process starts. The monitor delegates only if the process stopped there.
+6. If the delegation flags change while spec creation runs, exactly one of the
+   two happens. The task log says which.
+7. Approve checks everything that can fail before it writes `in_progress`. If
+   delegation then fails, the task goes to `backlog` on disk and the live page
+   is told. No path leaves `in_progress` without a process.
+8. Every outcome has a check that fails on the old code.
 
 ## Done when
 
 | Outcome | Proven by | When |
 |---|---|---|
-| O1 Approving a delegated task delegates it and builds nothing | `tests/test_approve_delegated.py` | pre-merge |
-| O2 A delegation planning run writes no code | the two new tests in `tests/test_plan_review_gate_snapshot.py` | pre-merge |
-| O3 A planner-only run is not restarted or completed | the two planner tests in `test_approve_delegated.py` | pre-merge |
-| O4 The button says what happened | `tsc --noEmit` and diff review | pre-merge |
-| O5 A delegated task is not stuck, and Recover and spec creation do not build it | `tests/test_approve_delegated.py` | pre-merge |
-| O6 A declined or finished delegation builds locally | `test_a_closed_delegation_is_built_locally` | pre-merge |
+| O1 Approving a delegated task delegates it and builds nothing | `test_approve_delegates` | pre-merge |
+| O2 A delegation planning run writes no code | two new tests in `test_plan_review_gate_snapshot.py` | pre-merge |
+| O3 A planner-only run is not restarted, completed or announced | the planner and retry tests | pre-merge |
+| O4 The button says what happened | `PlanReviewSection.test.tsx` | pre-merge |
+| O5 No stuck status; Recover and spec creation do not build | the park, recover and spec-creation tests | pre-merge |
+| O6 Only a declined or finished delegation builds locally | `test_only_a_closed_delegation_is_built_locally` | pre-merge |
+
+The `building` cases of the O6 test fail on the old code. The `declined` and
+`in_review` cases pass there. They guard against delegating a closed task again.
 
 ## Steps
 
+Paths under `server/` are in `apps/web-server/`. Run web-server tests from
+`apps/web-server`. "web tests" means `tests/test_approve_delegated.py`. It uses
+the helpers of `test_unreadable_control.py`. Write each step's tests first.
+
 1. `apps/backend/agents/coder.py`, `run_autonomous_agent`:
-   - after `first_run = is_first_run(spec_dir)` (line 537), return `None` when
+   - after `first_run = is_first_run(spec_dir)`, return `None` when
      `stop_after_planning and not first_run`.
-   - line 557: `solo_plans_inline = not stop_after_planning and
+   - `solo_plans_inline = not stop_after_planning and
      solo_session_plans_inline(solo, parallel)`.
-   - Tests in `tests/test_plan_review_gate_snapshot.py`: give `_drive` a
-     `stop_after_planning` argument. Assert no session with an existing plan, and
-     the planner prompt for a solo task.
+   - In `tests/test_plan_review_gate_snapshot.py`, give `_drive` a
+     `stop_after_planning` argument and add two tests.
    red: `python -m pytest --asyncio-mode=auto tests/test_plan_review_gate_snapshot.py -k "delegation_with_a_plan or delegated_solo"` -> 2 fail before the change.
    Deps: none
    Traps: that file's autouse `_solo_off` sets `AIFACTORY_SOLO_MODE=off`. The
    solo test must delete it, or it passes on the old code.
    Skills: none
-2. `apps/web-server/server/services/process_monitor.py` (about line 703):
-   `planned_only = return_code == 0 and "--stop-after-planning" in (cmd or ())`.
-   Add `not planned_only` to the auto-continuation condition. At the status block
-   (line 812) use `written = not planned_only` and record only when `written`, so
-   no status is written, emitted or notified. Send the usage snapshot with status
-   `backlog`. Cleanup still runs. A non-zero exit is still recorded.
-   red: `cd apps/web-server && python -m pytest --asyncio-mode=auto tests/test_approve_delegated.py -k planner_only_run` -> the `True` case fails before the change.
+2. `server/services/process_monitor.py`, the end of a run:
+   - `planned_only = return_code == 0 and "--stop-after-planning" in (cmd or ())`.
+   - Add `not planned_only` to the auto-continuation condition.
+   - `written = not planned_only`, and record status only when `written`.
+   - Send the usage snapshot with status `backlog`.
+   - Send no `task_failed` notification when `planned_only`. A plan with an old
+     failed subtask would otherwise send one.
+   - Both retry paths (model fallback, profile failover) pass `cmd=cmd` to the
+     next monitor, still with `env=None`. So the flags of the run are kept.
+   red: `python -m pytest --asyncio-mode=auto tests/test_approve_delegated.py -k "planner_only_run or retried_run or planner_run_on_a_failed"` -> 4 fail before the change.
    Deps: none
-   Traps: `cmd` can be `None`.
+   Traps: `cmd` can be `None`. `env=None` is what stops a second retry.
    Skills: none
-3. Delegate on approval, and use one rule everywhere.
-   - `services/delegation_runner.py`:
-     - add `delegation_issue(project_id: str, project: dict, spec_dir: Path) ->
-       int | None`. Read flags with `auto_fix_service._read_task_metadata`. Add
-       no second reader. Return `None` without the flag, for a provider other
-       than GitHub or GitLab, when `delegation_closed(project_id, spec_dir.name)`
-       is true, or without a numeric issue (log that one). Import both helpers
-       inside the function (import cycle).
-     - `run_delegation` wraps the old body, now `_delegate`, and always calls
-       `_park`: `in_progress` with no review reason becomes `backlog`.
-     - `_delegate` starts no planner when the plan already has subtasks.
-   - `routes/execution.py::start_task` (line 892): replace the inline rule with
+3. `server/services/delegation_runner.py`:
+   - add `delegation_issue(project_id, project, spec_dir) -> int | None`. Read
+     flags with `auto_fix_service._read_task_metadata`. Return `None` without
+     `enableDelegation`, for a provider other than GitHub or GitLab, when
+     `delegation_closed` is true, or without a numeric issue (log that one).
+     Import both helpers inside the function (import cycle).
+   - `run_delegation` wraps the old body, now `_delegate`. It always calls
+     `_park`: `in_progress` with no review reason becomes `backlog`.
+   - on an exception it calls `park_and_announce`, which parks and emits
+     `backlog`. It also emits when the disk has no status, because spec
+     creation can rewrite the plan without one.
+   - `_delegate` starts no planner when the plan already has subtasks.
+   red: `python -m pytest --asyncio-mode=auto tests/test_approve_delegated.py -k "delegation_issue or idle_in_progress or no_status"` -> 9 fail before the change.
+   Deps: none
+   Traps: keep the pause checks of #2394 and `mark_delegated` of #2400.
+   Skills: none
+4. Spec creation.
+   - `server/services/agent_spec_creation.py`: read `delegation_issue` before
+     the command is built. Call
+     `build_chain_args(kubejob_enabled or delegated)`. Fix the log text.
+     Update the source assertion in `tests/test_agent_spec_creation_mixin.py`.
+   - `server/services/process_monitor.py`, auto-start after spec creation (a
+     spec that needs no review). Take `project_id` from `task_id` before the
+     `:`, and the project from `load_projects()`. Call `delegation_issue`.
+     `stopped = cmd is None or "--no-build" in cmd` (`None` is a spec Job).
+     Write one line to the task log, then:
+
+     | issue | stopped | exit | result | log says |
+     |---|---|---|---|---|
+     | none | any | any | old auto-start | Not delegated |
+     | number | no | any | old auto-start | turned on after the start |
+     | number | yes | 0 | `run_delegation` | Delegating issue #N |
+     | number | yes | not 0 | park, build nothing | Spec creation failed |
+
+     A failed delegation, or a failed `_provider_for`, parks the task and
+     announces it. An unknown project also ends there.
+   - The line "Not delegated" is written for every task that reaches this
+     point, also one that never asked for delegation.
+   red: `python -m pytest --asyncio-mode=auto tests/test_approve_delegated.py -k "after_spec_creation or delegated_spec_run"` -> 7 fail before the change.
+   Deps: 2, 3
+   Traps: a failed subprocess run also reaches this branch (`proc.pid` is set).
+   Skills: none
+5. Routes.
+   - `server/routes/execution.py::start_task`: replace the inline rule with
      `delegation_issue`.
-   - `routes/execution.py::recover_task` (line 1246): `auto_restart` is false when
-     `delegation_issue` returns a number.
-   - `services/process_monitor.py`, auto-start after spec creation: when
-     `delegation_issue` returns a number, call `run_delegation`, log a failure,
-     and return.
-   - `routes/plan_approval.py::approve_plan` (line 191): initialise `delegated`,
-     `copilot_assigned` and `issue_number`. Call `delegation_issue` under
-     `request.auto_restart`, before the `try`. Start locally only when it is
-     `None`. After `audit_task_action`, when there is a number, await
-     `run_delegation` with `_provider_for(project_id)`. Re-raise `HTTPException`
-     and `BuildBackendUnavailableError`. Turn other errors into 500 with
-     `client_error(logger, "Plan approved, but delegation failed", e)`. Add
-     `delegated` and `copilotAssigned` to the response.
-   - Tests: `apps/web-server/tests/test_approve_delegated.py` (new), with the
-     helpers of `test_unreadable_control.py`.
-   red: `cd apps/web-server && python -m pytest --asyncio-mode=auto tests/test_approve_delegated.py` -> with step 2 missing too, 17 of 27 fail before the change.
-   Deps: 1, 2 (without them the delegation still builds locally)
-   Traps: the restart block swallows every `Exception`, so the delegation must be
-   outside it. Keep the pause checks of #2394 and `mark_delegated` of #2400
-   untouched.
+   - `recover_task`: `auto_restart` is false when `delegation_issue` returns a
+     number.
+   - `server/routes/plan_approval.py::approve_plan`:
+     - with `auto_restart`, call `delegation_issue` and then `_provider_for`
+       before anything is written. A provider error answers 500 "the plan was
+       not approved".
+     - start the local build only when there is no issue number.
+     - with no issue number and no started run, and nothing running anywhere,
+       call `park_and_announce`. This covers a failed restart and
+       `auto_restart: false`.
+     - after `audit_task_action`, outside the block that swallows restart
+       errors, await `run_delegation`. Re-raise `HTTPException` (409) and
+       `BuildBackendUnavailableError` (503). Turn other errors into 500 "Plan
+       approved, but delegation failed" with `client_error`.
+     - add `delegated` and `copilotAssigned` to the response.
+   red: `python -m pytest --asyncio-mode=auto tests/test_approve_delegated.py -k "approve_delegates or approve_of or approve_keeps or approve_leaves or approve_does or approve_reports or approve_writes or approve_without or approve_still or recover_does or closed_delegation"` -> 13 fail before the change.
+   Deps: 1, 2, 3
+   Traps: the restart block swallows every `Exception`.
    Skills: none
-4. `PlanReviewSection.tsx`: keep the outcome in state. Show one of: delegated, no
-   agent assigned, coding did not start (`autoRestarted` false), coding starts.
-   Read `delegated`, `copilotAssigned` and `autoRestarted` from `response`
-   itself: `api-client` passes a body with `success` through unwrapped.
-   Deps: 3
+6. `PlanReviewSection.tsx`: keep the outcome in state. Show one of: delegated,
+   no agent assigned, coding did not start (`autoRestarted` false), coding
+   starts. Read the fields from `response` itself: `api-client` passes a body
+   with `success` through unwrapped. Add `PlanReviewSection.test.tsx` (vitest,
+   jsdom, stubbed `fetch`, four cases).
+   Check: `cd apps/frontend-web && NODE_ENV=test npx vitest run src/components/task-detail/PlanReviewSection` -> 3 of 4 fail before the change.
+   Deps: 5
    Traps: none
    Skills: none
-5. `docs/docs/concepts/delegation.md`: a "With review before coding" section
-   before "Provider differences". It says a closed delegation runs locally.
-   `CHANGELOG.md`: a `### Fixed` entry under `## [Unreleased]`.
-   Deps: 1, 2, 3
+7. `docs/docs/concepts/delegation.md`: a "With review before coding" section
+   before "Provider differences". `CHANGELOG.md`: a `### Fixed` entry under
+   `## [Unreleased]`.
+   Deps: 1-5
    Traps: none
    Skills: none
 
@@ -139,13 +189,14 @@ Decided by the manager on the owner's pre-approval of 2026-12-23:
 Run with a temporary `HOME`.
 
 - `cd apps/web-server && python -m pytest --asyncio-mode=auto tests/test_approve_delegated.py`
-  -> 27 pass.
-- `python -m pytest --asyncio-mode=auto tests/test_plan_review_gate_snapshot.py`
-  -> 20 pass (2 new).
+  -> 45 pass (33 fail before the change).
+- `python -m pytest --asyncio-mode=auto tests/test_plan_review_gate_snapshot.py tests/test_agent_spec_creation_mixin.py`
+  -> 26 pass (3 fail before the change).
 - `cd apps/web-server && python -m pytest --asyncio-mode=auto tests` -> all pass.
-- `python -m pytest --asyncio-mode=auto $(grep -lE "agents\.coder|agents/coder|from coder|delegation|process_monitor|run_autonomous_agent" tests/test_*.py)`
+- `python -m pytest --asyncio-mode=auto $(grep -lE "agents\.coder|agents/coder|from coder|delegation|process_monitor|run_autonomous_agent|spec_creation" tests/test_*.py)`
   -> all pass.
-- `cd apps/frontend-web && npx tsc --noEmit -p .` -> no errors (types only).
+- `cd apps/frontend-web && NODE_ENV=test npx vitest run src/components/task-detail/PlanReviewSection`
+  -> 4 pass. `npx tsc --noEmit -p .` -> no errors.
 - `ruff check` and `ruff format --check` on the changed Python files.
 
 ## Rollback
@@ -156,9 +207,18 @@ Revert the merge commit. No data or schema changes.
 
 None yet.
 
-Known limits are under the spec's Risks. Kubejob first-run planning is left to
-#2408.
+Known limits are under the spec's Risks.
 
 ## Evidence
+
+Trial run on a copy of the branch, 2026-12-24, temporary `HOME`:
+
+- web tests: 45 pass. On the old code 33 fail, 12 pass.
+- gate and mixin tests: 26 pass. On the old code 3 fail.
+- related web-server files: 1124 pass, 1 skipped. Related root files: 596 pass.
+- vitest: 4 pass; on the old component 3 fail. `tsc --noEmit` is clean.
+- `ruff check` and `format --check` are clean.
+- Each guard was removed alone, on a copy. A test failed every time.
+- ratchet, strict lint and mypy gates were not run.
 
 ## Review triage
