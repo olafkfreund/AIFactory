@@ -212,3 +212,7 @@ Revert the commit. No data format changes: `scan_digest` is optional and
 - agy-plan r2: 2 findings
 - agy-plan r2 F1 LOW plan/2026-12-24-2447-scan-hold-board-approve.md:107-118: When `task.status === "human_review"` and `reviewReason === "injection_scan"` with `scanHold === null` (e.g.  => fixed (7637075a63)
 - agy-plan r2 F2 LOW plan/2026-12-24-2447-scan-hold-board-approve.md:65-72: `scan_warning` catches `OSError`/`UnicodeDecodeError`/`ValueError`/`KeyError`/`TypeError`, but not `RecursionEr => fixed (7637075a63)
+- agy-diff r1: 3 findings
+- agy-diff r1 F1 MEDIUM [PlanReviewSection.tsx] and [PlanReviewSection.tsx]: When `reload()` fails after an earlier successful read for the same `key` (for example, on the pre-press re-re => fixed (7b48391763)
+- agy-diff r1 F2 LOW [PlanReviewSection.tsx] and [PlanReviewSection.tsx]: `useScanHold` fetches `GET /tasks/${task.id}` (which returns the live `reviewReason` alongside `scanHold`) but on => rejected: the server refuses with 409 and the page then reads the hold again; a status event refreshes the list
+- agy-diff r1 F3 LOW [test_scan_hold_board.py] and [test_scan_hold_board.py]: `_exit()` invokes `service._monitor_process` with `cmd=None, env=None`, so the auto-continuation path in [pro => fixed (7b48391763)
