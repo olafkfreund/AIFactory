@@ -242,13 +242,17 @@ def approval_digest(path: Path) -> str | None:
         return None
 
 
-def record_plan_approval(spec_dir: Path, approved_by: str) -> dict[str, Any]:
+def record_plan_approval(
+    spec_dir: Path, approved_by: str, scan: str | None = ""
+) -> dict[str, Any]:
     """Record a human plan approval (#1922). Only the web-server calls this.
 
     Out of reach of kubejob build agents. NOT of in-pod agents (subprocess
     builds, spec creation): they share the server's uid and can write this file
     (#1932). The approval survives plan edits during coding (subtask status
     updates) and is cleared by reject-plan or any ``plan_review`` write.
+
+    ``scan`` is the verdict digest the caller checked; ``""`` reads it now.
     """
     current = read_control(spec_dir)
     current.pop("_migratedFromPlan", None)
@@ -258,7 +262,9 @@ def record_plan_approval(spec_dir: Path, approved_by: str) -> dict[str, Any]:
         planApprovedBy=approved_by,
         planApprovedAt=now,
         planApprovedSpec=approval_digest(spec_dir / "spec.md"),
-        planApprovedScan=approval_digest(spec_dir / "injection_scan.json"),
+        planApprovedScan=approval_digest(spec_dir / "injection_scan.json")
+        if scan == ""
+        else scan,
         updatedAt=now,
         updatedBy=approved_by,
     )

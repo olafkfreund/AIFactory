@@ -2,6 +2,7 @@
 
 ### Security
 
+- `approve-plan` without `scan_digest` answers 409 while a task holds a content-scan warning that no approval covers, so an approval no longer counts a warning nobody was shown. The task page already sends the digest; the MCP approve tools cannot, so a person approves such a task on its page. The approval stores the scan result it checked. Tasks without a warning are approved as before, and automatic approvals are unchanged (#2471)
 - When an SSO sign-in takes over a local password account by verified email, what whoever registered it could still use now stops: its API keys and the service keys it created are expired, its SSO sessions, email accounts and LLM endpoints are removed, older access tokens are refused, and open WebSockets and unfinished email connect flows are closed. Terminal processes already running are not stopped. Projects, tasks and organisation git credentials stay. The audit log records `user.sso_bind` with counts (#2297)
 - A first SSO sign-in creates an account only when `email_verified` is `true`. Set `APP_OIDC_REALM_OMITS_EMAIL_VERIFIED=true` (chart `oidc.realmOmitsEmailVerified`) for a provider that never sends the claim, such as Microsoft Entra ID, or leaves it out of the ID token, such as Okta usually does. Accounts already linked keep signing in (#2297)
 
