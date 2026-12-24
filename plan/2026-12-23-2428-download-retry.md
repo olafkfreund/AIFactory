@@ -4,8 +4,8 @@ issue: 2428
 tiers:
   1: "standard - a build change, outside the light size, with a regression test"
 reviewers:
-  - agy  # plan review, before approval
-  - agy  # diff review; Claude implements
+  - agy (plan)  # before approval
+  - agy (diff)  # diff review; Claude implements
 files:
   - plan/2026-12-23-2428-download-retry.md
   - Dockerfile
@@ -84,8 +84,11 @@ own issue.
 
 ## Done when
 
-- The new test passes: the two 429 answers are followed by the file, a 404 gets
-  exactly one request, and both lines carry `--retry-max-time`.
+| Outcome | Proven by | When |
+|---|---|---|
+| O1 A temporary refusal (HTTP 408, 429, 500, 502, 503, 504, 522 or 524) is tried again, with a pause. | the 429 case of the new test: two refusals, then the file | pre-merge |
+| O2 A 404 still fails at once. | the 404 case of the new test: exactly one request, curl fails | pre-merge |
+| O3 The checksum lines do not change. | `git diff origin/dev -- Dockerfile` changes only the two `curl` lines; both `sha256sum -c -` lines are untouched | pre-merge |
 
 ## Steps
 
@@ -96,10 +99,13 @@ own issue.
    `127.0.0.1`. Add the `CHANGELOG.md` entry under `## [Unreleased]`,
    `### Fixed`.
    -> verify: `pytest tests/test_base_image_pins.py --asyncio-mode=auto`; 1
-   failed, 6 passed without the Dockerfile change, 7 passed with it.
+   failed, 6 passed without the Dockerfile change, 7 passed with it (five old
+   tests and one new test with two cases). Both lines must carry
+   `--retry-max-time 300`; 0 would switch the limit off.
    Deps: none
    Traps: the test expects exactly two build-time `curl` downloads, both with
-   `-o`. A third one (also after `RUN` or `&&`) fails it: give it the same flags
+   `-o`. It joins continued lines, splits on `;`, `&&` and pipes, and skips the two
+   HEALTHCHECK calls. A third one (also after `RUN` or `&&`) fails it: give it the same flags
    and update the count. It does not see `wget`.
    Skills: none
 
