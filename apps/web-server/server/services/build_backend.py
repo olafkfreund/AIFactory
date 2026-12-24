@@ -423,6 +423,8 @@ _PASSTHROUGH_BUILD_ENV: tuple[str, ...] = (
     "AIFACTORY_SANDBOX_NETWORK",
     # #1742: opt-in repo lint gates run in this Job's trailing gate.
     "AIFACTORY_REPO_LINT_GATE",
+    # #2462: sessions in the Job build the org context pack themselves.
+    "AIFACTORY_ORG_CONTEXT",
     # Factory#1960: the safety-net and wave commits run in this Job (commit_trailers.py).
     "AIFACTORY_AGENT_COMMIT_TRAILERS",
     "ANTHROPIC_BASE_URL",
