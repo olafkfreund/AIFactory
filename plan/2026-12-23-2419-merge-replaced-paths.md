@@ -121,9 +121,11 @@ superproject, so the commit counts as not present.
   other unresolved paths. Keep the task worktree. The printed commands are
   `git -C <path> fetch <worktree>/<path> <sha>:refs/aifactory/<sha12> &&
   git submodule update --init -- <path>`.
-- Not set up (no `.git`): the printed commands start with
-  `git submodule update --init -- <path>;`. That sets the folder up. Its
-  checkout may fail, so `;` and not `&&`.
+- Not set up (no `.git`): the printed command is
+  `git submodule update --init -- <path> || (<the two commands above>)`. The
+  first part sets the folder up. Only when origin lacks the commit does it fail,
+  and only then is the task worktree needed.
+- `<worktree>/<path>` is printed as a full path, since `-C` changes the folder.
 
 `update-index`, `for-each-ref` and the rollback `reset` use `child_env()`, the
 merge-driver `pins` and `--literal-pathspecs`. Paths and the commit id in
