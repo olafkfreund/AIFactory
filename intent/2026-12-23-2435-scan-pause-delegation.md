@@ -29,6 +29,7 @@ through for a held task.
 - **O1.** A planning run that ends in a scan pause posts no comment and assigns no agent, in subprocess mode, also after the worktree sync.
 - **O2.** A held task is not delegated, and merge, pull request and dispatch requests answer 409, in both modes.
 - **O3.** After a person approves, the delegation runs and posts the plan. A board move or Recover alone does not release the hold.
+- **O4.** With `kubejob`, a task whose flagged content was removed is released when its next Job ends and the web server's own scan passes. The Job's word alone never releases it.
 
 ## Affected users and systems
 
@@ -39,7 +40,7 @@ People who delegate issues or approve held tasks. The AIFactory web server.
 - No new setting or service. The one new stored value is the digest of the
   spec a person approved, so that an approval counts only for that content.
 - Recover must keep working on a held task.
-- The scan and the coder's gate do not change.
+- The scan's rules and the coder's gate do not change.
 
 ## Open questions
 
@@ -48,3 +49,6 @@ None. Decided by the manager on the owner's pre-approval of 2026-12-23:
 - `approve-plan` keeps refusing a control state of `injection_scan`. An existing
   test pins that (#2262). The path there is Recover, then approve-plan.
 - The board is not changed. It has no approve button for a scan pause today.
+- With `kubejob` the web server scans a flagged task again when its Job ends.
+- A missing `spec.md` can be approved. An unreadable one matches no approval.
+- A task flagged and built before this change needs Recover, then approve-plan.
