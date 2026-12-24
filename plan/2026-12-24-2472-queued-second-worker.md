@@ -133,3 +133,6 @@ Revert the commit. No data or schema changes.
 
 - agy-plan r1: 1 finding
 - agy-plan r1 F1 low [apps/web-server/tests/test_correction_job_backend.py]: `test_route_dispatch_failure_propagates_without_fallback` calls `execution.apply_task_correction(..., confirm= => rejected: the tried change already stubs that call
+- agy-diff r1: 2 findings
+- agy-diff r1 F1 low [tests/test_queued_second_worker.py]: `test_unreadable_queue_blocks_only_an_existing_task` declares the async `factory` fixture parameter without using it (it passes  => fixed (d57a5e6c)
+- agy-diff r1 F2 low [tests/test_queued_second_worker.py]: Only `start_auto_fix` is directly tested for a 503 when the queue store is unreadable; `apply_task_correction` has no dedicated  => fixed (d57a5e6c)
