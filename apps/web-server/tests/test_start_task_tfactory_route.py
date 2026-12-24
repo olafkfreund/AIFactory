@@ -207,7 +207,7 @@ def test_start_refuses_an_unreadable_spec_before_sending(
 
     svc.start_task_execution.assert_not_awaited()
     if readable:
-        assert send.await_args.args[0]["spec_text"].startswith("# T")
+        assert send.await_args_list[0].args[0]["spec_text"].startswith("# T")
     else:
         assert result.status_code == 409 and "spec text" in result.detail
         send.assert_not_awaited()

@@ -189,7 +189,9 @@ def build_handoff_payload(
     return payload
 
 
-def handoff_refusal(payload: dict, config: dict | None = None) -> str | None:
+def handoff_refusal(
+    payload: dict[str, Any], config: dict[str, Any] | None = None
+) -> str | None:
     """Why Start must not send ``payload`` to TFactory's ingest, or None (#2482).
 
     A custom ``TFACTORY_HANDOFF_PATH`` is another receiver: never refused here.

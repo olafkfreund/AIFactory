@@ -3,6 +3,7 @@
 import json
 import re
 from pathlib import Path
+from typing import Any
 
 import pytest
 from pfactory.tfactory_client import (
@@ -36,11 +37,14 @@ def _spec(tmp_path: Path, text: str = "# T\n\n## Success Criteria\n- works\n") -
 
 def _ingest(spec_dir: Path) -> str:
     payload = build_ingest_payload(spec_dir, "001-x", contract={})
-    return payload["spec_text"]
+    return str(payload["spec_text"])
 
 
-def _start(spec_dir: Path) -> dict:
-    return build_handoff_payload("001-x", {"title": "T"}, None, {}, spec_dir=spec_dir)
+def _start(spec_dir: Path) -> dict[str, Any]:
+    payload: dict[str, Any] = build_handoff_payload(
+        "001-x", {"title": "T"}, None, {}, spec_dir=spec_dir
+    )
+    return payload
 
 
 def test_both_hand_overs_carry_the_answered_questions(tmp_path):
