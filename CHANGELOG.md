@@ -1,5 +1,9 @@
 ## [Unreleased]
 
+### Added
+
+- A scope check, report only (#2277): before a pull request is opened, files and dependencies the build changed outside its plan are recorded under `scopeCheck` in `task_metadata.json` and listed in the PR body. It never withholds a pull request.
+
 ### Fixed
 
 - With the `kubejob` build backend, a planning-only Job is no longer recorded as a completed build: no completion event and no pull request or TFactory hand-over, the task goes to `backlog` (also when the Job ended while the portal was down), and the planner's usage is still reported. (#2408)

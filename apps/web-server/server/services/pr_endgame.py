@@ -33,7 +33,7 @@ from typing import Any, cast
 
 from factory_common.logsafe import sanitize_log
 
-from server.services import github_app, project_settings_store
+from server.services import github_app, project_settings_store, scope_check
 from server.services.build_backend import task_repo_dir
 from server.services.task_branch import resolve_task_branch
 from server.utils.subprocess_env import (
@@ -84,7 +84,7 @@ Runner = Callable[[list[str], "str | None"], CmdResult]
 def _default_runner(
     argv: list[str],
     cwd: str | None = None,
-    timeout: int = 120,
+    timeout: float = 120,
     before_run: Callable[[], None] | None = None,
 ) -> CmdResult:
     with project_github_env(cwd, child_env()) as env:
@@ -2122,13 +2122,37 @@ async def watch_and_finish(  # noqa: PLR0911, PLR0915 - merge-gate human-stop (#
     }
 
 
-def _artifact_lines(prov: object) -> list[str]:
+_SCOPE_GIT_TIMEOUT_S = 10
+_SCOPE_BUDGET_S = 30
+
+
+def _within_scope_budget(runner: Runner) -> Runner:
+    """*runner* under one deadline for all git calls of a scope check.
+
+    A call never starts after the deadline. The default runner is also cut off
+    at the deadline, so a hung git cannot hold the pull request back.
+    """
+    deadline = time.monotonic() + _SCOPE_BUDGET_S
+
+    def run(argv: list[str], cwd: str | None = None) -> CmdResult:
+        left = deadline - time.monotonic()
+        if left <= 0:
+            raise subprocess.TimeoutExpired(argv, _SCOPE_BUDGET_S)
+        if runner is _default_runner:
+            return _default_runner(argv, cwd, timeout=min(_SCOPE_GIT_TIMEOUT_S, left))
+        return runner(argv, cwd)
+
+    return run
+
+
+def _artifact_paths(prov: object) -> dict[str, str]:
+    """``{stage: path}`` for the first valid source artifact of each stage."""
     if not isinstance(prov, dict):
-        return []
+        return {}
     items = prov.get("source_artifacts")
     if not isinstance(items, list):
-        return []
-    lines = []
+        return {}
+    paths: dict[str, str] = {}
     for stage in ("intent", "spec", "plan"):
         for item in items:
             if not isinstance(item, dict) or item.get("stage") != stage:
@@ -2139,9 +2163,53 @@ def _artifact_lines(prov: object) -> list[str]:
                 and _ARTIFACT_PATH.fullmatch(path)
                 and path.startswith(f"{stage}/")
             ):
-                lines.append(f"- {stage}: `{path}`")
+                paths[stage] = path
                 break
-    return lines
+    return paths
+
+
+def _artifact_lines(prov: object) -> list[str]:
+    return [f"- {stage}: `{path}`" for stage, path in _artifact_paths(prov).items()]
+
+
+def run_scope_check(  # noqa: PLR0913 - one record per PR head
+    spec_dir: Path,
+    spec_id: str,
+    base: str,
+    worktree: Path,
+    head: str | None,
+    runner: Runner = _default_runner,
+) -> dict[str, Any] | None:
+    """Report the declared-scope check (#2277) for the commit about to be published.
+
+    ``None``, with nothing run or recorded, only for a paused task. Never raises:
+    an unexpected error gives an unmeasured result.
+    """
+
+    def provenance() -> tuple[str | None, object]:
+        try:
+            req = json.loads((spec_dir / "requirements.json").read_text())
+        except FileNotFoundError:
+            return None, None
+        prov = req.get("provenance") if isinstance(req, dict) else None
+        approved = prov.get("approved_head_sha") if isinstance(prov, dict) else None
+        return _artifact_paths(prov).get("plan"), approved
+
+    try:
+        if _paused(spec_dir):
+            return None
+        return scope_check.check(
+            spec_dir,
+            spec_id,
+            base,
+            worktree,
+            head,
+            read_provenance=provenance,
+            runner=_within_scope_budget(runner),
+        )
+    except Exception as exc:  # noqa: BLE001 - report only: never stop the pull request
+        logger.warning("[pr-endgame] scope check failed: %s", type(exc).__name__)
+        return scope_check.unmeasured(head, exc)
 
 
 def _pr_title_body(spec_dir: Path, spec_id: str) -> tuple[str, str]:
@@ -2747,6 +2815,10 @@ async def run_pr_endgame(  # noqa: PLR0911, PLR0912, PLR0915 - existing state ma
         return {"ok": False, "reason": "no_repo", "repo": repo}
     owner, name = parts
 
+    scope = await asyncio.to_thread(
+        run_scope_check, spec_dir, spec_id, base, worktree, expected_head, runner
+    )
+
     if adopted_pr:
         # The build handoff owns the leased push; PR endgame only observes origin.
         try:
@@ -2788,6 +2860,9 @@ async def run_pr_endgame(  # noqa: PLR0911, PLR0912, PLR0915 - existing state ma
             f"{body}\n\n> {PATH_RISK_FLOOR_NOTE} "
             f"{_describe_tier(review_tier)} -> {_describe_tier(review_tier_floor)}."
         )
+    note = scope_check.scope_note(scope)
+    if note:
+        body = f"{body}\n\n{note}"
     try:
         pr = await asyncio.to_thread(
             lambda: create_pr(
