@@ -319,9 +319,23 @@ def _project_git_url(spec_dir: Path) -> str | None:
 
 def _remote_tip(
     repo: Path, push_url: str, branch: str, env: dict[str, str] | None = None
-) -> str:
-    """The commit ``origin`` currently has for ``branch`` (``ls-remote``), or ""."""
-    line = _git_stdout(repo, ["ls-remote", push_url, f"refs/heads/{branch}"], env=env)
+) -> str | None:
+    """``origin``'s commit for ``branch``: "" if it has none, None if not readable."""
+    try:
+        res = subprocess.run(  # noqa: S603
+            ["git", "ls-remote", push_url, f"refs/heads/{branch}"],  # noqa: S607
+            cwd=str(repo),
+            env=env if env is not None else child_env(),
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
+        return None
+    if res.returncode:
+        return None
+    line = res.stdout.strip()
     return line.split()[0] if line else ""
 
 
@@ -368,6 +382,148 @@ def _locate_build_commit(spec_dir: Path, spec_id: str) -> tuple[Path, str] | Non
     return None
 
 
+class RemoteBranchMoved(ValueError):  # noqa: N818 - a state
+    """The hand-over push was refused: origin's branch is not ours to move (#2421)."""
+
+    def __init__(self, branch: str, *, adopted: bool = False) -> None:
+        self.detail = (
+            f"Not pushed: origin/{branch}, the branch of this pull request, is no "
+            "longer at the approved commit (changed or deleted). Do not delete it. "
+            "Restore it if it was deleted, or have the task approved again on the "
+            "pull request's present head."
+            if adopted
+            else f"Not pushed: origin/{branch} is not where this task left it. "
+            f"Bring the commits of origin/{branch} into the task's local branch, "
+            "or delete it on origin if it is an old attempt, then send to "
+            "TFactory again."
+        )
+        super().__init__(self.detail)
+
+
+def _task_had_commit(repo: Path, branch: str, commit: str, sha: str) -> bool:
+    """True when ``commit`` is in ``sha`` or in anything local ``branch`` pointed at."""
+    if commit == sha:
+        return True
+    past = _git_stdout(repo, ["log", "-g", "--format=%H", f"refs/heads/{branch}", "--"])
+    # "0" only: an unknown commit is a git error, which prints nothing.
+    args = ["rev-list", "--count", commit, "--not", sha, *past.split(), "--"]
+    return _git_stdout(repo, args) == "0"
+
+
+class PushFailed(ValueError):  # noqa: N818 - a state
+    """Origin is not known to hold the task's commit, so nothing is sent (#2421)."""
+
+    def __init__(self, branch: str) -> None:
+        self.detail = (
+            f"Not sent: the push of {branch} to origin failed, or origin could not "
+            "be read. Check the access to the repository and the network, then "
+            "send to TFactory again."
+        )
+        super().__init__(self.detail)
+
+
+def _is_ancestor(
+    repo: Path, old: str, new: str, env: dict[str, str] | None = None
+) -> bool:
+    res = subprocess.run(  # noqa: S603
+        ["git", "merge-base", "--is-ancestor", old, new],  # noqa: S607
+        cwd=str(repo),
+        env=env if env is not None else child_env(),
+        capture_output=True,
+        timeout=60,
+        check=False,
+    )
+    return res.returncode == 0
+
+
+def _recorded_hand_over(
+    spec_dir: Path, spec_id: str, adopted: dict[str, Any] | None
+) -> tuple[str | None, str | None, str] | None:
+    """``(url, branch, sha)`` when the recorded build commit settles the hand-over.
+
+    Origin already holds it, so nothing is fetched or pushed. ``None`` means push
+    the local branch: there is no record, origin is elsewhere, or the local branch
+    has newer commits on top of the record. An adopted pull request never pushes
+    over a record.
+    """
+    if not (recorded := _recorded_build_sha(spec_id)):
+        return None
+    if not (url := _project_git_url(spec_dir)):
+        return (None, None, "") if adopted else None
+    branch = adopted["source_branch"] if adopted else _build_branch(spec_id, spec_dir)
+    with authed_push_url(url) as (push_url, git_env):
+        tip = _remote_tip(_project_dir(spec_dir), push_url, branch, env=git_env)
+    if tip is None:
+        raise PushFailed(branch)
+    if tip != recorded:
+        if adopted:
+            raise RemoteBranchMoved(branch, adopted=True)
+        return None
+    if not adopted:
+        local = _locate_build_commit(spec_dir, spec_id)
+        if (
+            local
+            and local[1] != recorded
+            and _is_ancestor(local[0], recorded, local[1])
+        ):
+            return None
+    return url, branch, recorded
+
+
+def _push_with_lease(
+    repo: Path,
+    remote: tuple[str, dict[str, str] | None],
+    branch: str,
+    sha: str,
+    adopted: dict[str, Any] | None,
+) -> bool:
+    """Push ``sha`` only over a head this task knows; True once origin shows it.
+
+    False: git reported success but origin cannot be read back. A head that is not
+    ours raises ``RemoteBranchMoved``, any other failure ``PushFailed``.
+    """
+    push_url, git_env = remote
+    before = _remote_tip(repo, push_url, branch, env=git_env)
+    if before is None:
+        raise PushFailed(branch)
+    if adopted:
+        if before != adopted["approved_head_sha"] and (
+            not before or not _is_ancestor(repo, before, sha, git_env)
+        ):
+            raise RemoteBranchMoved(branch, adopted=True)
+    elif before and not _task_had_commit(repo, branch, before, sha):
+        raise RemoteBranchMoved(branch)
+    try:
+        code = subprocess.run(  # noqa: S603
+            [  # noqa: S607
+                "git",
+                "push",
+                # Explicit value; "" means the branch must not exist yet.
+                f"--force-with-lease=refs/heads/{branch}:{before}",
+                "--",
+                push_url,
+                f"{sha}:refs/heads/{branch}",
+            ],
+            cwd=str(repo),
+            env=git_env,
+            capture_output=True,
+            text=True,
+            timeout=120,
+        ).returncode
+    except subprocess.TimeoutExpired:
+        code = 1
+    # Verify origin actually carries the built commit: a swallowed push failure
+    # sending TFactory to a stale tree was the whole #1007 bug.
+    after = _remote_tip(repo, push_url, branch, env=git_env)
+    if after == sha:
+        return True
+    if after not in (before, None):  # moved, or deleted
+        raise RemoteBranchMoved(branch, adopted=bool(adopted))
+    if after is None and code == 0:
+        return False
+    raise PushFailed(branch)
+
+
 def handover_commit(spec_dir: Path, spec_id: str) -> str | None:
     """The commit a hand-over of this task would verify, or None (#2171).
 
@@ -404,7 +560,10 @@ def handover_commit(spec_dir: Path, spec_id: str) -> str | None:
 
 
 def _git_info_and_push(  # noqa: PLR0911 - explicit push failure outcomes
-    spec_dir: Path, spec_id: str, adopted: dict[str, Any] | None = None
+    spec_dir: Path,
+    spec_id: str,
+    adopted: dict[str, Any] | None = None,
+    handed: list[str] | None = None,
 ) -> tuple[str | None, str | None]:
     """Return ``(git_url, source_branch)`` for the build, pushing the BUILD BRANCH
     to origin so TFactory (separate PVC) can fetch the built code.
@@ -417,30 +576,20 @@ def _git_info_and_push(  # noqa: PLR0911 - explicit push failure outcomes
     pre-flight then rejects the missing symbols and the run reads as an ordinary
     failure (#1007, the "verify the wrong tree" class, cf. TFactory #729).
 
-    The build-owned ``aifactory/<spec>`` branch uses ``--force``; an adopted
-    branch uses ``--force-with-lease`` so a concurrent update is preserved. We
-    then VERIFY origin carries the built commit; if it still does not, return the
-    branch as unusable (``(url, None)``) and log, rather than claim a stale tree
-    is verifiable.
+    A recorded build commit that origin already holds is handed over without a
+    push (``_recorded_hand_over``), and written to ``handed``. Otherwise the push
+    never overwrites a head the task does not know (``_push_with_lease``, #2421).
+    A push git calls successful that cannot be read back returns ``(url, None)``.
 
-    Best-effort and never raises: returns ``(None, None)`` when nothing local holds
-    the build branch (the caller then falls back to the branch convention).
+    Raises ``RemoteBranchMoved`` or ``PushFailed``, so that nothing is handed
+    over. Other errors give ``(None, None)``, as does a task with no local build
+    branch (the caller then falls back to the branch convention).
     """
-    if adopted and (recorded := _recorded_build_sha(spec_id)):
-        url = _project_git_url(spec_dir)
-        if url:
-            with authed_push_url(url) as (push_url, git_env):
-                if (
-                    _remote_tip(
-                        _project_dir(spec_dir),
-                        push_url,
-                        adopted["source_branch"],
-                        env=git_env,
-                    )
-                    == recorded
-                ):
-                    return url, adopted["source_branch"]
-        return url, None
+    if settled := _recorded_hand_over(spec_dir, spec_id, adopted):
+        url, branch, sha = settled
+        if branch and handed is not None:
+            handed.append(sha)
+        return url, branch
     located = _locate_build_commit(spec_dir, spec_id)
     if adopted:
         located = next(
@@ -488,48 +637,10 @@ def _git_info_and_push(  # noqa: PLR0911 - explicit push failure outcomes
                     err[:200],
                 )
                 return url, None
-            expected = adopted["approved_head_sha"] if adopted else ""
-            if adopted:
-                remote_before = _remote_tip(repo, push_url, build_branch, env=git_env)
-                if remote_before != expected:
-                    if (
-                        not remote_before
-                        or subprocess.run(  # noqa: S603
-                            ["git", "merge-base", "--is-ancestor", remote_before, sha],  # noqa: S607
-                            cwd=str(repo),
-                            env=git_env,
-                            capture_output=True,
-                            timeout=60,
-                            check=False,
-                        ).returncode
-                        != 0
-                    ):
-                        return url, None
-                    expected = remote_before
-            subprocess.run(
-                [
-                    "git",
-                    "push",
-                    f"--force-with-lease=refs/heads/{build_branch}:{expected}"
-                    if adopted
-                    else "--force"
-                    if build_branch == f"aifactory/{spec_id}"
-                    else "--force-with-lease",
-                    "--",
-                    push_url,
-                    f"{sha}:refs/heads/{build_branch}",
-                ],
-                cwd=str(repo),
-                env=git_env,
-                capture_output=True,
-                text=True,
-                timeout=120,
+            landed = _push_with_lease(
+                repo, (push_url, git_env), build_branch, sha, adopted
             )
-            # Verify origin actually carries the built commit now — a swallowed
-            # push failure sending TFactory to a stale tree was the whole #1007
-            # bug.
-            remote_tip = _remote_tip(repo, push_url, build_branch, env=git_env)
-        if remote_tip != sha:
+        if not landed:
             _log.warning(
                 "[handoff] build commit %s did not land on origin/%s after push; "
                 "refusing the branch so TFactory does not verify a stale tree (#1007)",
@@ -538,6 +649,8 @@ def _git_info_and_push(  # noqa: PLR0911 - explicit push failure outcomes
             )
             return url, None
         return url, build_branch
+    except (RemoteBranchMoved, PushFailed):
+        raise  # logged, or answered to the person, by the caller
     except Exception:  # noqa: BLE001 - handoff prep must never break the build
         return None, None
 
@@ -943,13 +1056,10 @@ def build_ingest_payload(  # noqa: PLR0912, PLR0915 - existing payload matrix
             )
         ):
             raise ValueError("adopted handoff differs from trusted contract")
-    git_url, source_branch = (
-        _git_info_and_push(spec_dir, spec_id, adopted)
-        if adopted
-        else _git_info_and_push(spec_dir, spec_id)
-    )
+    handed: list[str] = []  # set when the recorded build commit is handed over
+    git_url, source_branch = _git_info_and_push(spec_dir, spec_id, adopted, handed)
     if adopted and not source_branch:
-        raise ValueError("adopted build commit was not confirmed on origin")
+        raise PushFailed(adopted["source_branch"])
     # Fall back to the known branch convention + project repo when the local build
     # worktree is absent or not a valid git checkout (RFC-0017 packed build repacks
     # outputs via MinIO, leaving no git-valid worktree on the control plane). The
@@ -977,6 +1087,8 @@ def build_ingest_payload(  # noqa: PLR0912, PLR0915 - existing payload matrix
     located = _locate_build_commit(spec_dir, spec_id)
     if located:
         payload["source_sha"] = located[1]
+    if handed:
+        payload["source_sha"] = handed[0]
     if adopted:
         recorded = _recorded_build_sha(spec_id)
         if recorded:
@@ -986,7 +1098,11 @@ def build_ingest_payload(  # noqa: PLR0912, PLR0915 - existing payload matrix
                 _project_dir(spec_dir), push_url, adopted["source_branch"], env=git_env
             )
         if not confirmed or confirmed != payload.get("source_sha"):
-            raise ValueError("adopted source SHA is not confirmed on origin")
+            raise (
+                PushFailed(adopted["source_branch"])
+                if confirmed is None
+                else RemoteBranchMoved(adopted["source_branch"], adopted=True)
+            )
         payload["source_sha"] = confirmed
         payload["source_branch"] = adopted["source_branch"]
         payload["pr_number"] = adopted["pr_number"]
@@ -1652,6 +1768,12 @@ async def maybe_auto_handoff_tfactory(
             task_id=task_id,
         )
         result = await send_handoff(payload)
+    except (RemoteBranchMoved, PushFailed) as refused:
+        # No marker: an earlier hand-over's record stays as it is.
+        _log.warning("[handoff] %s", refused.detail)
+        moved = isinstance(refused, RemoteBranchMoved)
+        reason = "remote_branch_moved" if moved else "push_failed"
+        return {"sent": False, "reason": reason, "detail": refused.detail}
     except Exception as exc:  # noqa: BLE001 — must never break task completion
         return {"sent": False, "reason": "error", "error": str(exc)[:300]}
     # Record a local marker so the UI / operator can see the handoff outcome.

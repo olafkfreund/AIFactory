@@ -1000,6 +1000,11 @@ async def handoff_to_tfactory(
 
     Returns the send result plus the TFactory spec/project id + the pushed branch
     so the caller can poll TFactory for the verdict.
+
+    Answers 409, and hands nothing over, when the branch on origin holds commits
+    this task does not have, or an adopted pull request's branch was changed or
+    deleted. The push uses an explicit ``--force-with-lease``. Answers 502, and
+    hands nothing over, when the push fails or origin cannot be read.
     """
     if ":" not in task_id:
         raise HTTPException(
@@ -1029,16 +1034,30 @@ async def handoff_to_tfactory(
             status_code=status.HTTP_404_NOT_FOUND, detail="Task/spec not found"
         )
 
-    from pfactory.tfactory_client import build_ingest_payload, send_handoff
+    from pfactory.tfactory_client import (
+        PushFailed,
+        RemoteBranchMoved,
+        build_ingest_payload,
+        send_handoff,
+    )
 
     # Off the event loop: it pushes the build branch (LFS upload up to 600 s).
-    payload = await asyncio.to_thread(
-        build_ingest_payload,
-        spec_dir,
-        spec_id,
-        contract=handoff_contract(spec_dir, await lookup(spec_dir)),
-        task_id=f"{project_id}:{spec_id}",
-    )
+    try:
+        payload = await asyncio.to_thread(
+            build_ingest_payload,
+            spec_dir,
+            spec_id,
+            contract=handoff_contract(spec_dir, await lookup(spec_dir)),
+            task_id=f"{project_id}:{spec_id}",
+        )
+    except RemoteBranchMoved as moved:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT, detail=moved.detail
+        ) from None
+    except PushFailed as failed:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY, detail=failed.detail
+        ) from None
     result = await send_handoff(payload)
     try:
         (spec_dir / "tfactory_handoff.json").write_text(json.dumps(result, indent=2))

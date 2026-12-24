@@ -392,9 +392,11 @@ def test_the_old_file_stays_when_writing_the_new_one_fails(
     local = ws_merge._local_changes
     checkout = ws_merge._checkout_from_ref
 
-    def changed_under_the_run(project_dir: Path, paths: list[str]) -> list[str]:
+    def changed_under_the_run(
+        project_dir: Path, paths: list[str], *replaced: frozenset[str]
+    ) -> list[str]:
         # The first look, over all files, passes; the one before the copy not.
-        return paths if paths == ["new.txt"] else local(project_dir, paths)
+        return paths if paths == ["new.txt"] else local(project_dir, paths, *replaced)
 
     def failing(project_dir: Path, ref: str, path: str, pins: list[str]) -> None:
         if path == "new.txt":
