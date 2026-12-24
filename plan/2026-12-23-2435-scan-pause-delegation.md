@@ -163,3 +163,7 @@ the old code. No data change.
 - agy-plan r3: 2 findings
 - agy-plan r3 F1 [blocker] HIGH [plan/2026-12-23-2435-scan-pause-delegation.md:64-65,73-75], [spec/2026-12-23-2435-scan-pause-delegation.md:20-26], [apps/web-server/server/services/delegation_runne => fixed (1bd3e12e91)
 - agy-plan r3 F2 MEDIUM [plan/2026-12-23-2435-scan-pause-delegation.md:77-79], [spec/2026-12-23-2435-scan-pause-delegation.md:52-54], [apps/web-server/server/services/agent_kubejob.py:113 => fixed (1bd3e12e91)
+- agy-diff r1: 3 findings
+- agy-diff r1 F1 MEDIUM [agent_kubejob.py:112-118]: `_pause_confirmed` reads `old = verdict.read_bytes() if verdict.is_file() else b""` and restores it only when `if not blocks and old:`. => fixed (95a4ee742d)
+- agy-diff r1 F2 LOW [test_scan_pause_delegation.py:406-425]: `test_a_task_built_before_the_hold_is_released_by_recover_then_approval` (2 cases) passes without this change because it neve => fixed (95a4ee742d)
+- agy-diff r1 F3 LOW [plan/2026-12-23-2435-scan-pause-delegation.md:19,98,112,140]: Minor test-count mismatch in the plan metadata/evidence: line 19 says `27 tests` in `test_scan_pause_de => fixed (95a4ee742d)
