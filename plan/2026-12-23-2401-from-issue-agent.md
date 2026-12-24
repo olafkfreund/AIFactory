@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 2401
 spec: spec/2026-12-23-2401-from-issue-agent.md
 tiers:
@@ -176,3 +176,10 @@ None yet.
 ## Evidence
 
 ## Review triage
+
+- agy-plan r1: 4 findings
+- agy-plan r1 F1 [blocker] a requested agent can move to another provider after a failure => fixed (f84efb6403)
+- agy-plan r1 F2 the audit row is lost without a signed-in user => rejected: the draft already wrote it, a test now proves it
+- agy-plan r1 F3 a login counts at intake that a cluster build never receives => fixed (f84efb6403)
+- agy-plan r1 F4 a bad AIFACTORY_RUNTIMES value could answer 500 => rejected: the draft already refused it, a test now proves it
+- agy-plan r2: 0 findings
