@@ -1137,7 +1137,37 @@ def _only_planned(task: Task) -> bool:
         return False
 
 
+async def _overlay_queued(tasks: list[Task]) -> None:
+    """Set ``queued`` from the queue itself (#2448). Never raises.
+
+    Not from the control status: a drain can start a build and leave it ``queued``.
+    Only a Backlog task can be queued, so a list without one is not read for.
+    """
+    waiting = [task for task in tasks if task.status == "backlog"]
+    if not waiting:
+        return
+    try:
+        from ..services.agent_service import get_agent_service
+
+        queued = await get_agent_service().queued_task_ids()
+    except Exception as e:  # noqa: BLE001 - a task list must not 500 on this
+        logger.warning("could not read the build queue: %s", sanitize_log(e))
+        return
+    for task in waiting:
+        task.queued = task.id in queued
+
+
 async def overlay_durable_status(tasks: list[Task]) -> None:
+    """Apply what spec_to_task cannot see: durable status, then the build queue.
+
+    The queue comes last: a task the durable status moved out of Backlog is not
+    queued (#2448). Best-effort -- never raises.
+    """
+    await _overlay_lifecycle(tasks)
+    await _overlay_queued(tasks)
+
+
+async def _overlay_lifecycle(tasks: list[Task]) -> None:
     """Correct a stale ``backlog`` status from the authoritative durable store.
 
     On the packed / out-of-band execution path the agent writes task_logs.json
@@ -1427,13 +1457,15 @@ def task_to_dict(task: Task) -> dict:
         "branchName": task.branch_name,
         "reviewReason": task.review_reason,
         "reviewDetail": task.review_detail,
+        "queued": task.queued,
         "specsPath": specs_path,  # Path to spec directory for Files tab
     }
 
     if hold_note:
         result["contractHold"] = hold_note
 
-    if execution_progress:
+    # A queued retry still has the last run's task_logs.json (as in GET /status).
+    if execution_progress and not task.queued:
         result["executionProgress"] = execution_progress
 
     # Include task metadata (settings from requirements.json)

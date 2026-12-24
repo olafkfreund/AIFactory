@@ -31,7 +31,9 @@ create task ─▶ SPEC (3–8 phases) ─▶ PLAN (implementation_plan.json)
   takes it out of the queue. Moving it to In Progress, pressing Start or
   approving its plan keeps its place, and it stays queued. These requests answer 503 if the queue cannot be read. To take it out
   from the board, press Stop: the card already is in Backlog, so dragging it
-  there does nothing.
+  there does nothing. The card, the task dialog and Mission Control show "Queued" and offer Stop
+  (the task's `queued` field); after Stop the card stays in Backlog and offers
+  Start again.
 
 ---
 

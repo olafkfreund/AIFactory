@@ -113,6 +113,13 @@ class QueueMixin:
             return True
         return state is not None and state.get("lifecycle_state") == "queued"
 
+    async def queued_task_ids(self) -> set[str]:
+        """Every task parked here or in a queued store row. A failure raises."""
+        ids = {q.task_id for q in self._task_queue}
+        if self._store_enabled:
+            ids.update(await self._store().get_queued_job_ids())
+        return ids
+
     async def admitted_task_ids(self) -> set[str]:
         """Every task parked here, or queued or running in the store. A failure raises.
 

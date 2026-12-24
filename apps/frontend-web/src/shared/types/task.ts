@@ -308,6 +308,7 @@ export interface Task {
   title: string;
   description: string;
   status: TaskStatus;
+  queued?: boolean;  // The build waits in the build queue for a free slot (#2448)
   reviewReason?: ReviewReason;  // Why task needs human review (only set when status is 'human_review')
   reviewDetail?: string;  // One sentence explaining reviewReason, when the server sends one (#2341); display only
   contractHold?: string;  // Why the task contract was held (#1709); display only
