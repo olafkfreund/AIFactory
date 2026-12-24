@@ -136,7 +136,7 @@ raises. `get_agent_service` is mocked in older tests, so defer only when
      cannot wait on itself.
    - Add `planner_overdue(job_id)`, `drop_delegation(task_id)` (never raises)
      and `continue_delegation(job_id, active=None)`: return if
-     `job_id in active`; claim; return if no mark or
+     `active` is given and holds `job_id` (`None` means unknown); claim; return if no mark or
      `delegation_issue(...) != mark["issue"]`;
      `workspace_fetch.maybe_fetch_plan`; `run_delegation(planned=True,
      provider=_provider_for(project_id))`. On any exception, log it and add
@@ -157,7 +157,7 @@ raises. `get_agent_service` is mocked in older tests, so defer only when
      row failed, `await continue_delegation(task_id)`.
    - `agent_service.py`, top of `stop_task`: `drop_delegation(task_id)`.
    - `routes/plan_approval.py`, `reject_plan`: `task_control.claim_delegation`.
-   - `routes/projects.py`, `archive_tasks`: `drop_delegation` per task.
+   - `routes/projects.py`, `archive_tasks`: `drop_delegation(f"{project_id}:{spec_id}")` per task.
    - `routes/execution.py`, `dispatch_task_to_copilot`: `drop_delegation`
      after the checks, before the dispatch call.
    - Check: `python -m pytest --asyncio-mode=auto tests/test_kubejob_delegation.py -k "failed_job or stepped_in or reject_archive or unreadable_planning or cannot_start or planner_paused"`
@@ -244,3 +244,13 @@ the old code; press **Start** on such a task.
 ## Evidence
 
 ## Review triage
+
+- agy-plan r1: 8 findings
+- agy-plan r1 F1 [blocker] high apps/web-server/server/services/agent_kubejob.py:77,473-501 & apps/web-server/server/services/question_guards.py:21-25: Calling `continue_delegation` in the review-p => fixed (2c9b915a8b)
+- agy-plan r1 F2 [blocker] high apps/web-server/server/services/question_answers.py:552-563: Missing caller update and missing `files:` entry. When a human answers a `needs_input` question on a del => fixed (2c9b915a8b)
+- agy-plan r1 F3 medium apps/web-server/server/routes/plan_approval.py:254-282: `approve_plan` calls `run_delegation(...)` and unconditionally sets `delegated = True` and returns `"messag => fixed (2c9b915a8b)
+- agy-plan r1 F4 medium apps/web-server/server/services/agent_kubejob.py:732-735,1112-1120 & apps/web-server/server/services/job_state_store.py:428-430,478-485: `_expire_delegated_planner => fixed (2c9b915a8b)
+- agy-plan r1 F5 medium apps/web-server/server/services/agent_kubejob.py:515-541 & apps/web-server/server/services/delegation_runner.py:183,248-286: Single-process double-post / double-as => fixed (2c9b915a8b)
+- agy-plan r1 F6 low apps/web-server/server/routes/projects.py:1966-1977: `archive_tasks` accepts bare `spec_id` strings (without `project_id:`) in `request.taskIds`. Plan Step 3 says to  => fixed (2c9b915a8b)
+- agy-plan r1 F7 low apps/web-server/server/routes/execution.py:1003-1007 & apps/web-server/server/services/agent_kubejob.py:1249-1267: `POST /api/tasks/{task_id}/stop` checks `is_running => fixed (2c9b915a8b)
+- agy-plan r1 F8 low plan/2026-12-23-2422-delegation-waits-for-planning-job.md:88-97,120,162: Three small spec/plan details to tighten before implementation: (1) `Done when` for O2 omits  => fixed (2c9b915a8b)
