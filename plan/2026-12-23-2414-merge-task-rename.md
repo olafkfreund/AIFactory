@@ -204,13 +204,14 @@ Revert the commit. No stored data or format changes.
 
 ## Evidence
 
-Trial copy of f96d499b, not the branch: the new file, the followups and the
-other seven merge test files give 279 passed. On the old code the new file and
-followups give 33 failed, 28 passed; the two new tests that pass there are the
-delete-plus-add ones, which guard against a naive fix. The case tests fail there
-partly because the disk check does not exist yet. Each of 16 guards, removed
-alone on a copy, makes a test fail. Default ruff is clean;
-`standards/ruff.toml` gives the same findings as before.
+- 1 red: `pytest tests/test_cli_merge_task_rename.py tests/test_cli_merge_followups.py` on dev without this change → 34 failed, 28 passed
+- 1: `pytest tests/test_cli_merge_task_rename.py` → 35 passed
+- 1: `pytest tests/test_cli_merge*.py tests/test_merge*.py tests/test_parallel_merge*.py tests/test_worktree_merge_dirty.py` → 466 passed
+- 1: `scripts/cq_ratchet.py` with ruff and with mypy → nothing regressed
+- O1: `pytest tests/test_cli_merge_task_rename.py -k test_a_rename_is_applied` → passed
+- O2: `pytest tests/test_cli_merge_task_rename.py` → 35 passed
+- O3: `pytest tests/test_cli_merge_task_rename.py -k "same_rename or same_case_only"` → passed
+- O4: `pytest tests/test_cli_merge_task_rename.py -k case` → passed
 
 ## Review triage
 
