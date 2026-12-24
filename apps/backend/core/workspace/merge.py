@@ -982,6 +982,16 @@ def _resolve_git_conflicts_with_ai(
                     {"file": file_path, "reason": reason, "severity": "high"}
                 )
 
+    def listed(ref: str, path: str) -> bool:
+        """True when ``ref`` has an entry at ``path``, or cannot be asked."""
+        entry = subprocess.run(
+            ["git", "ls-tree", ref, "--", path],
+            cwd=project_dir,
+            capture_output=True,
+            text=True,
+        )
+        return entry.returncode != 0 or bool(entry.stdout)
+
     # Categorize conflicting files for processing
     files_needing_ai_merge: list[ParallelMergeTask] = []
     simple_merges: list[
@@ -1020,8 +1030,20 @@ def _resolve_git_conflicts_with_ai(
                     project_dir, merge_base, file_path
                 )
 
+            # No text is not proof of absence: a submodule is in the tree
+            # but cannot be shown, and neither can a failed listing.
+            if (main_content is None and listed(base_branch, target_file_path)) or (
+                worktree_content is None and listed(spec_branch, file_path)
+            ):
+                reason = "a submodule or unreadable entry, not merged"
+                print(error(f"    ✗ {file_path}: {reason}"))  # noqa: T201
+                remaining_conflicts.append(
+                    {"file": file_path, "reason": reason, "severity": "high"}
+                )
+                continue
+
             if main_content is None and worktree_content is None:
-                # File doesn't exist in either - skip
+                # Deleted on both sides - skip
                 continue
 
             if main_content is None:
