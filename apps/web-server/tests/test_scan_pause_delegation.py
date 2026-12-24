@@ -59,7 +59,13 @@ def _approve(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     )
     monkeypatch.setattr(agent_service, "get_agent_service", lambda: idle)
     client = _client(tmp_path, monkeypatch, plan_approval)
-    response = client.post(f"{URL}/approve-plan", json={"auto_restart": False})
+    # As the task page does: name the warning it shows (#2471).
+    body = {"auto_restart": False}
+    spec_dir = tmp_path / "repo" / ".aifactory" / "specs" / SPEC
+    if question_guards.scan_held(spec_dir, task_control.read_control(spec_dir)):
+        verdict = spec_dir / "injection_scan.json"
+        body["scan_digest"] = task_control.approval_digest(verdict)
+    response = client.post(f"{URL}/approve-plan", json=body)
     assert response.status_code == 200, response.text
 
 

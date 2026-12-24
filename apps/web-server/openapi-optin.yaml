@@ -1304,8 +1304,8 @@ components:
           - type: string
           - type: 'null'
           title: Scan Digest
-          description: '``scanHold.digest`` of the content-scan warning the person read. Approval is refused
-            if the warning has changed since.'
+          description: '``scanHold.digest`` of the content-scan warning the person read. Required while
+            the scan holds the task. Approval is refused if the warning has changed since.'
       type: object
       title: ApprovePlanRequest
       description: Request to approve a plan.

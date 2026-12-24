@@ -28,7 +28,7 @@ from server.error_ref import client_error
 from server.project_registry import load_projects
 from server.services.audit_service import ACTION_TASK_APPROVE_PLAN, audit_task_action
 from server.services.build_backend import BuildBackendUnavailableError
-from server.services.question_guards import require_approval_clear
+from server.services.question_guards import require_approval_clear, scan_held
 from server.services.tfactory_route import SpecRoutingError
 from server.specpath import safe_spec_component
 
@@ -46,7 +46,8 @@ class ApprovePlanRequest(BaseModel):
     scan_digest: str | None = Field(
         None,
         description="``scanHold.digest`` of the content-scan warning the person "
-        "read. Approval is refused if the warning has changed since.",
+        "read. Required while the scan holds the task. Approval is refused if the "
+        "warning has changed since.",
     )
 
 
@@ -63,19 +64,35 @@ class RejectPlanRequest(BaseModel):
     )
 
 
-def _require_plan_review(spec_dir: Path, scan_digest: str | None = None) -> None:
+def _require_plan_review(spec_dir: Path, scan_digest: str | None = None) -> str | None:
+    """Refuse a task that cannot be approved; return the scan digest it checked."""
     require_approval_clear(spec_dir)
+    # Read before the checks: a warning written later is not approved (#2471).
+    current = task_control.approval_digest(spec_dir / "injection_scan.json")
     allowed = [None, "", "plan_review"]
     if scan_digest is not None:
         # A scan pause is approvable only by naming the warning on disk (#2447).
-        current = task_control.approval_digest(spec_dir / "injection_scan.json")
         if scan_digest != current or current == "missing":
             raise HTTPException(
                 409, "the content scan result changed; reload the task and read it"
             )
         allowed.append("injection_scan")
-    if task_control.read_control(spec_dir).get("reviewReason") not in allowed:
+    control = task_control.read_control(spec_dir)
+    reason = control.get("reviewReason")
+    # Also on a scan pause, so a caller with no digest learns what to do (#2471).
+    if (
+        scan_digest is None
+        and reason in [*allowed, "injection_scan"]
+        and scan_held(spec_dir, control)
+    ):
+        raise HTTPException(
+            409,
+            "the content scan holds this task: a person must read the findings on "
+            "the task page and approve there",
+        )
+    if reason not in allowed:
         raise HTTPException(409, "task is not awaiting plan review")
+    return current
 
 
 @router.post("/{task_id}/approve-plan")
@@ -123,7 +140,7 @@ async def approve_plan(
             detail="Task not found",
         )
 
-    _require_plan_review(spec_dir, request.scan_digest)
+    seen = _require_plan_review(spec_dir, request.scan_digest)
 
     # Import ReviewState from backend
     import sys
@@ -140,7 +157,7 @@ async def approve_plan(
     # may still be waiting for; write no status, start and delegate nothing.
     if await keeps_queued_place(task_id, "in_progress", get_agent_service()):
         ReviewState.load(spec_dir).approve(spec_dir, approved_by="web_user")
-        task_control.record_plan_approval(spec_dir, "web_user")
+        task_control.record_plan_approval(spec_dir, "web_user", scan=seen)
         await audit_task_action(_access, ACTION_TASK_APPROVE_PLAN, task_id)
         return {
             "success": True,
@@ -193,7 +210,7 @@ async def approve_plan(
     review_state.approve(spec_dir, approved_by="web_user")
     # Control-plane record of the human approval; StartTask trusts this, not
     # the agent-writable review_state.json (#1922).
-    task_control.record_plan_approval(spec_dir, "web_user")
+    task_control.record_plan_approval(spec_dir, "web_user", scan=seen)
 
     # Update implementation_plan.json status back to in_progress
     plan_file = spec_dir / "implementation_plan.json"
