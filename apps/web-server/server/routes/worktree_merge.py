@@ -1915,7 +1915,7 @@ async def abort_worktree_merge(
     worktree_path = project_path / ".aifactory" / "worktrees" / "tasks" / spec_id
 
     # A build may own the open merge (#2449).
-    from ..services.agent_service import get_agent_service  # noqa: PLC0415
+    from server.services.agent_service import get_agent_service  # noqa: PLC0415
 
     if await get_agent_service().is_running_anywhere(task_id):
         return {"success": False, "error": "Task is running; stop it first"}

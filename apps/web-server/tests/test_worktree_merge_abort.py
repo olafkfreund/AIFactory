@@ -35,7 +35,7 @@ def _flags(client: TestClient) -> tuple[bool, bool]:
 
 def _blocked(client: TestClient) -> bool:
     preview = client.get(f"{URL}/merge-preview").json()["data"]["preview"]
-    return preview["gitConflicts"]["abortMergeBlocked"]
+    return bool(preview["gitConflicts"]["abortMergeBlocked"])
 
 
 def test_worktree_merge_is_reported_and_aborted(
