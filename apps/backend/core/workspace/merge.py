@@ -1075,7 +1075,8 @@ def _resolve_git_conflicts_with_ai(
             text=True,
             check=True,
         )
-        return dict(line.split("\t")[1:] for line in diff.stdout.splitlines())
+        rows = (line.split("\t") for line in diff.stdout.splitlines())
+        return {old: new for _, old, new in rows}
 
     moved = renames(base_branch) if merge_base else {}
     renamed = renames(spec_branch) if merge_base else {}
