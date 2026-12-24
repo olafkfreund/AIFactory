@@ -906,10 +906,13 @@ def _resolve_git_conflicts_with_ai(
         (f, s) for f, s in changed_files if s == "A" and f not in conflicting_files
     ]
 
-    targets = {
-        _apply_path_mapping(f, path_mappings)
-        for f in [*(f for f, _ in changed_files), *conflicting_files]
-    }
+    added = {f for f, s in changed_files if s == "A"}
+
+    def mapped(path: str) -> str:
+        """The base's name of ``path``. One the task added has no earlier name."""
+        return path if path in added else _apply_path_mapping(path, path_mappings)
+
+    targets = {mapped(f) for f in [*(f for f, _ in changed_files), *conflicting_files]}
     blocked = _local_changes(project_dir, sorted(targets))
     if blocked:
         reason = (
@@ -931,7 +934,7 @@ def _resolve_git_conflicts_with_ai(
     quoted = {
         f
         for f in [*(f for f, _ in changed_files), *conflicting_files]
-        if '"' in (f[:1], _apply_path_mapping(f, path_mappings)[:1])
+        if '"' in (f[:1], mapped(f)[:1])
     }
     for file_path in sorted(quoted):
         reason = "git quotes this name, so it was not applied"
@@ -943,7 +946,7 @@ def _resolve_git_conflicts_with_ai(
     # shortcut: one rename is followed, so a second one is only reported.
     twice = set()
     for file_path, _ in changed_files:
-        target = _apply_path_mapping(file_path, path_mappings)
+        target = mapped(file_path)
         if file_path not in quoted and target != file_path and target in path_mappings:
             twice.add(file_path)
             reason = "the base renamed it more than once, so it was not applied"
@@ -1017,16 +1020,26 @@ def _resolve_git_conflicts_with_ai(
         return "" if entry.startswith("040000") else entry
 
     for file_path, _ in changed_files:
-        if not merge_base or file_path in skipped:
+        if not merge_base or file_path in skipped or file_path in resolved_files:
             continue
         before = file_at(merge_base, file_path)
-        if not before:
-            continue  # new in the task: there is nothing to have deleted
-        target = _apply_path_mapping(file_path, path_mappings)
+        target = mapped(file_path)
         ours = file_at(base_branch, target)
         theirs = file_at(spec_branch, file_path)
+        link = "120000" in (ours[:6], theirs[:6])
         if "?" in (before, ours, theirs):
             reason = "git could not list it, so it was not applied"
+        elif (
+            link
+            and ours
+            and theirs
+            and ours != theirs
+            and (before not in (ours, theirs) or target != file_path)
+        ):
+            # Merged as text, a link would become a file that holds its target.
+            reason = "a symbolic link changed on both sides, not merged"
+        elif not before:
+            continue  # new in the task: there is nothing to have deleted
         elif not ours and target != file_path and file_at(base_branch, file_path):
             # The mapping is stale: every branch below would follow it to nowhere.
             reason = "the base took a rename of it back, so it was not applied"
@@ -1060,7 +1073,7 @@ def _resolve_git_conflicts_with_ai(
         if file_path in skipped:
             continue
         # Apply path mapping to get the target path in the current branch
-        target_file_path = _apply_path_mapping(file_path, path_mappings)
+        target_file_path = mapped(file_path)
         debug(
             MODULE,
             f"Categorizing conflicting file: {file_path}"
@@ -1302,7 +1315,7 @@ def _resolve_git_conflicts_with_ai(
     for file_path, status in non_conflicting:
         try:
             # Apply path mapping for renamed/moved files
-            target_file_path = _apply_path_mapping(file_path, path_mappings)
+            target_file_path = mapped(file_path)
 
             if target_file_path != file_path and status != "D":
                 # File was renamed/moved - needs AI merge to incorporate changes
