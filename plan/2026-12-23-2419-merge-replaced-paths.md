@@ -249,20 +249,16 @@ Revert the one commit. No data or setting changes.
 
 ## Evidence
 
-Trial on a copy of dev with #2414, 2026-12-24:
-
-- Old code: 11 failed, 37 passed (the two files of step 1's red command).
-- New code: 486 passed (the verify command). The patch applies to a second
-  fresh copy.
-- Each of these, removed alone, fails a test: `mapped(f) == f`; regular file;
-  base unchanged; names under `f/`; both `lstrip('"')`; the `replaced`
-  exemption; the quoted-name check; adding `f` and the names to `skipped`;
-  report once; the second local-changes check; the folder check before
-  `rmtree`; the index reset; the submodule's own `.git`; the ref check; both
-  gitlink checks; the quoting of the path and of the fetch command.
-- mypy on `merge.py`: no new finding. Standards ruff: no new kind; `ARG001` on
-  `worktree_path` is gone; the two size findings grow (branches 78 to 80,
-  statements 295 to 301).
+- 1 red: `pytest tests/test_cli_merge_replaced_paths.py tests/test_cli_merge_not_a_file.py` on origin/dev → 12 failed, 38 passed
+- 1: `pytest tests/test_cli_merge*.py tests/test_merge*.py tests/test_parallel_merge*.py tests/test_worktree_merge_dirty.py` → 492 passed
+- 1: `ruff check; ruff format --check; scripts/cq_ratchet.py (ruff and mypy)` → clean, no regression
+- 1: `each guard removed alone on a copy` → at least one test fails for each
+- 2: apps/backend/README.md
+- 2: CHANGELOG.md
+- O1: `pytest tests/test_cli_merge_replaced_paths.py -k "taken_over or worktree_has or uninitialised or kind"` → passed within the 492
+- O2: `pytest tests/test_cli_merge_replaced_paths.py -k local_changes` → passed within the 492
+- O3: `pytest tests/test_cli_merge_replaced_paths.py -k is_merged` → passed within the 492
+- O4: `pytest tests/test_cli_merge_replaced_paths.py -k "stays or restored or case or not_swapped or plainly"` → passed within the 492
 
 ## Review triage
 
@@ -276,3 +272,6 @@ Trial on a copy of dev with #2414, 2026-12-24:
 - agy-plan r2 F1 The printed worktree path can be relative and then fails after -C => fixed (8bc62264)
 - agy-plan r2 F2 The chained fetch runs although the first update succeeded => fixed (8bc62264)
 - agy-plan r2 F3 --cacheinfo with commas splits a path that holds a comma => rejected: git splits at the first two commas only and takes the rest as the path
+- agy-diff r1: 2 findings
+- agy-diff r1 F1 The file is removed when only conflicting paths lie under the new folder => fixed (ab8822c5)
+- agy-diff r1 F2 The printed fetch can go into the superproject when nothing was cloned => fixed (ab8822c5)
