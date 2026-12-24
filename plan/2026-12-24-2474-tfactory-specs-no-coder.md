@@ -81,7 +81,7 @@ The table of every starter, today and after, is in the spec.
 
 | Outcome | Proven by | When |
 |---|---|---|
-| O1 No web-server path starts the coder on a TFactory spec | `test_coder_refused`, `test_unreadable_labels_refuse`, `test_durable_admission_refused_before_the_store`, `test_queue_drain`, `test_refused_approval_resume_says_why`, `test_recover_does_not_restart_the_coder`, `test_refused_auto_fix_leaves_no_queue_item`, `test_auto_fix_import_of_a_tfactory_issue_never_starts_the_coder`, `test_a_relabelled_spec_is_not_retried`, `test_refused_auto_start_is_not_recorded_completed`, `test_without_the_backend_client_admission_decides`, `test_coder_specs_still_start`, `test_issue_labels_do_not_override_the_github_labels` | pre-merge |
+| O1 No web-server path starts the coder on a TFactory spec | `test_coder_refused`, `test_unreadable_labels_refuse`, `test_durable_admission_refused_before_the_store`, `test_queue_drain`, `test_refused_approval_resume_says_why`, `test_recover_does_not_restart_the_coder`, `test_refused_auto_fix_leaves_no_queue_item`, `test_auto_fix_import_of_a_tfactory_issue_never_starts_the_coder`, `test_a_relabelled_spec_is_not_retried`, `test_refused_auto_start_is_not_recorded_completed`, `test_without_the_backend_client_nothing_runs_on_a_tfactory_spec`, `test_coder_specs_still_start`, `test_issue_labels_do_not_override_the_github_labels` | pre-merge |
 | O2 One answer, at most one recorded hand-over that worked | `test_answer_handed_to_tfactory_is_sent_once` (also the failed send: stays `inboxed`, sent again), `test_handover_is_not_resent_after_a_lost_receipt`, `test_retained_claim_is_replayed_unless_handed_over` (coder spec, failed send, record from before the claim, record without id, crash before the record, unreadable labels) | pre-merge |
 
 ## Steps
@@ -165,7 +165,7 @@ are ignored by the old code.
 - 1 red: `pytest` over the four test files of steps 1 and 2 in apps/web-server with the code of dev → 22 failed, 79 passed
 - 1: 52369327
 - 1: `pytest --asyncio-mode=auto tests` in apps/web-server → 2787 passed, 1 skipped
-- 1: `pytest` over the files in tests/ about start, recover, Auto-Fix, import and delegation, and tests/audit, with an unreachable DATABASE_URL → 1741 passed, 4 skipped, 2 failed (test_security_event_coverage, which fail on dev too)
+- 1: `pytest` over the files in tests/ about start, recover, Auto-Fix, import and delegation, and tests/audit, with an unreachable DATABASE_URL → 1741 passed, 4 skipped, 2 failed (test_security_event_coverage: the same two fail in the same run on dev, and pass alone on both)
 - 2 red: `pytest` over the four test files of steps 1 and 2 in apps/web-server with the code of dev → 22 failed, 79 passed
 - 2: 52369327
 - 2: `pytest pfactory/test_*.py` in apps/backend → 101 passed
@@ -188,3 +188,5 @@ are ignored by the old code.
 - agy-plan r2 F1 [blocker] without the client module a TFactory spec without a plan file still reaches the coder => fixed (apps/web-server/server/routes/execution.py)
 - agy-plan r2 F2 a start that fails after the hand-over drops the claim and sends again => fixed (apps/web-server/server/services/question_answers.py)
 - agy-plan r2 F3 the retry of a spec creation has no spec id => fixed (apps/web-server/server/services/agent_credential.py)
+- agy-diff r1: 1 finding
+- agy-diff r1 F1 the O1 row names a test that was renamed => fixed (plan/2026-12-24-2474-tfactory-specs-no-coder.md)
