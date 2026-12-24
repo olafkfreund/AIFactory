@@ -126,6 +126,12 @@ Revert the one commit.
 
 ## Evidence
 
+- 1 red: `pytest tests/test_base_image_pins.py` with the old Dockerfile → 1 failed, 6 passed
+- 1: `pytest tests/test_base_image_pins.py` → 7 passed
+- O1: `pytest tests/test_base_image_pins.py -k refusal` → two 429 answers, then the file
+- O2: `pytest tests/test_base_image_pins.py -k refusal` → one request for a 404, curl exits 22
+- O3: `git diff origin/dev -- Dockerfile` → only the two curl lines changed
+
 ## Review triage
 
 - agy-plan r1: 4 findings
@@ -133,3 +139,6 @@ Revert the one commit.
 - agy-plan r1 F2 The expected test count is not explained => fixed (5359c8c9e0)
 - agy-plan r1 F3 The check does not see a time limit of 0 => fixed (5359c8c9e0)
 - agy-plan r1 F4 The plan does not say how the test finds the downloads => fixed (5359c8c9e0)
+- agy-diff r1: 2 findings
+- agy-diff r1 F1 A weaker retry count is not noticed => fixed (64db8d4f)
+- agy-diff r1 F2 A new kind of address would be downloaded for real => fixed (64db8d4f)
