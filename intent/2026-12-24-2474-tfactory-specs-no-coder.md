@@ -21,6 +21,9 @@ The root cause of the first is that the check sits in one route, not where all
 coder starts pass. The second is that `_admit_delivery` does not know the
 `routed_to: tfactory` response.
 
+Also reproduced: an Auto-Fix import of a TFactory issue is not recognised,
+because Auto-Fix records the labels under `issue.labels`, which nothing reads.
+
 ## Proposed outcome
 
 - O1 No web-server path starts the coder on a spec that belongs to TFactory.
@@ -45,3 +48,4 @@ None. Settled below, decided by the manager on the owner's pre-approval of
 - Only Start (and so the answered question) hands a spec over. Other paths
   refuse; they do not send by themselves.
 - A failed send does not deliver the answer. It is retried as today.
+- A sent hand-over is recognised by an id in the record, not by file time.

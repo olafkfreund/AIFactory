@@ -12,20 +12,27 @@ Decided by the manager on the owner's pre-approval of 2026-12-23.
 
 1. New `services/tfactory_route.py`: `tfactory_route(spec_dir)` is the only
    reader of the labels (it uses `classify_requirements` and `routing_target`).
-   `start_task` uses it instead of its inline read.
+   `start_task` uses it instead of its inline read. When `githubIssue` and
+   `metadata` give no label result it reads `issue.labels`, where Auto-Fix
+   writes them. Changing `classify_requirements` or the writer would also move
+   governance of other specs, and a writer change would miss old imports.
 2. `AgentService.start_task_execution` calls `refuse_tfactory_spec` first and
    raises `SpecRoutingError` (an `HTTPException`, 409). It covers TFactory specs
-   and unreadable labels. Every coder start and every queue admission passes
-   here. Existing `except HTTPException: raise` clauses pass it through.
+   and unreadable labels. Every queue admission and every start through the
+   service passes here. The two retry functions that start `run.py` directly
+   (model fallback, profile failover) check too and give up. Existing `except HTTPException: raise` clauses pass it through.
    `_start_build_unit` calls it too, because both queue drains go straight
    there: this stops builds queued before the deploy and specs relabelled
    while queued. A refused card that reads `queued` is set to `backlog`.
 3. Recover reports the refusal text in `autoRestartError`, plan approval in its
-   `message`. Auto-Fix's `_queued` takes its queue item back on the refusal.
+   `message`. Auto-Fix's `_queued` takes its queue item back on the refusal. A
+   refused auto-start after spec creation sets `backlog`, not completed.
 4. Answers: `routed_to: tfactory` with `transport.sent` true delivers the
-   answer. `_admitted` also accepts a `tfactory_handoff.json` with `sent: true`,
-   written after the claim, on a spec that belongs to TFactory, so a lost
-   receipt (crash, write error) does not send again.
+   answer. `write_handoff_record` gives every write a new `record_id`; the claim
+   keeps the one it saw. `_admitted` also accepts a record with `sent: true` and
+   another `record_id`, on a spec that belongs to TFactory, so a lost receipt
+   (crash, write error) does not send again. A record without `record_id` is
+   not proof. File times are not used.
 
 A failed send (`sent: false`, including `not_configured`) leaves the answer
 `inboxed`. The claim is dropped and the checker retries with its doubling
@@ -39,8 +46,9 @@ delay up to its cap, with no attempt limit, as for any failed start.
 | Answered question (through `start_task`) | no, but sends again at every retry | one hand-over |
 | Recover with auto-restart | yes | refused, `autoRestartError` says why |
 | Plan approval resume | yes | refused, `message` says why, task parked, approval kept |
+| Model or profile retry of a running build | yes (spec relabelled mid-run) | refused, not retried |
 | Auto-continuation after a round | yes (spec relabelled mid-run) | refused, logged |
-| Auto-start after spec creation | yes (spec relabelled mid-run) | refused, logged |
+| Auto-start after spec creation | yes (spec relabelled mid-run) | refused, card `backlog` |
 | from-issue | yes | 409; spec stays; Start hands over |
 | from-plan | yes, but it writes no labels | unchanged |
 | Auto-Fix | yes | refused; queue item removed; reported in the poll errors |
@@ -55,6 +63,8 @@ delay up to its cap, with no attempt limit, as for any failed start.
 - A check in each caller: the next caller would miss it.
 - A check only at spawn: a new build would be queued, and would fail later.
 - Every caller hands over itself: more senders, so more ways to send twice.
+- File time of `tfactory_handoff.json` against the claim time: needs a slack
+  window, and a send just before the claim would pass.
 - A per-answer idempotency key sent to TFactory: needs a TFactory change.
 
 ## Risks
@@ -74,6 +84,6 @@ delay up to its cap, with no attempt limit, as for any failed start.
 
 ## Verification
 
-`apps/web-server/tests/test_tfactory_never_coder.py` and the new tests in
-`test_questions_api.py`, plus the whole web-server suite compared with
-origin/dev.
+`apps/web-server/tests/test_tfactory_never_coder.py`, the new tests in
+`test_questions_api.py` and the changed tests named in the plan, plus the test
+files of every changed module, compared with origin/dev.
