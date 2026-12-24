@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 2401
 intent: intent/2026-12-23-2401-from-issue-agent.md
 ---
