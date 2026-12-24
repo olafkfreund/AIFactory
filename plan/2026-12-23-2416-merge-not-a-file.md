@@ -3,11 +3,13 @@ status: draft
 issue: 2416
 tiers:
   1: "standard - a one-line check in three readers, with regression tests"
+  2: "standard - one more refusal in an existing check, with regression tests"
 reviewers:
   - agy  # plan review, before approval
   - agy  # diff review; Claude implements
 files:
   - plan/2026-12-23-2416-merge-not-a-file.md
+  - apps/backend/core/workspace/merge.py
   - apps/backend/merge/file_evolution/modification_tracker.py
   - apps/backend/merge/timeline_git.py
   - apps/backend/merge/timeline_tracker.py
@@ -42,7 +44,9 @@ folder and records none of the files after it.
 - **O1.** A changed submodule, link to a folder, or folder in place of a file
   does not stop the smart merge.
 - **O2.** A changed submodule in a conflicting merge is still left for the user.
-- **O3.** Links merge as before.
+- **O3.** A link changed only by the task merges as a link, as before.
+- **O4.** A path that both sides changed, and that is a symbolic link on either
+  side, is left for the user with a reason. It is never written as text.
 
 ## Design
 
@@ -57,7 +61,16 @@ Decided by the manager on the owner's pre-approval of 2026-12-23:
   content.
 - `baseline_capture.py` needs no change: `storage.read_file_content` already
   catches the error and the path is skipped.
-- `core/workspace/merge.py` is not touched (#2411 is changing it).
+- `core/workspace/merge.py` gets one more refusal, in the check #2411 added
+  before the conflict route. When both sides changed a path to different
+  entries and either entry has mode 120000, the path is skipped and reported:
+  "a symbolic link changed on both sides, not merged". Without it, the route
+  reads the link's target as text, merges it with the other side's text and
+  writes a regular file, and reports success. Tried: four of four cases where
+  the task made the link lost it, for a link to a folder and to a file. For a
+  link to a file this can happen on dev already; for a link to a folder the old
+  crash hid it.
+- This branch builds on #2411 and is built after that is merged.
 
 Known limits, checked, when the branches also conflict (the smart merge is now
 reached):
@@ -71,6 +84,11 @@ reached):
   files are staged and the reason given is "a folder is in the way". The old pin
   stays; no merge commit is pending, so the task branch keeps its pin. Before,
   nothing was written. Fixing this is in `merge.py`: a follow-up.
+- The same holds for a submodule that both sides repinned: sibling files of the
+  task can be staged although the merge ends as not done, as with every other
+  conflict that is left for the user since #2411. No commit is made.
+- Two readers of a file at a ref (`timeline_git.py`, `git_utils.py`) raise on a
+  submodule path. Not reproduced here; recorded in #2419.
 - New submodules and links, and a file turned into one, are merged and staged.
 
 Not changed: the by-ref branch of `refresh_from_git` reads git, not the
@@ -90,6 +108,7 @@ describes this behaviour.
 | O1 no smart merge error | `pytest tests/test_cli_merge_not_a_file.py` | pre-merge |
 | O2 submodule left for the user | `pytest tests/test_cli_merge_not_a_file.py -k submodule` | pre-merge |
 | O3 links as before | `pytest tests/test_cli_merge_not_a_file.py -k link` | pre-merge |
+| O4 link conflict left for the user | `pytest tests/test_cli_merge_not_a_file.py -k both_sides` | pre-merge |
 
 ## Steps
 
@@ -113,6 +132,21 @@ describes this behaviour.
    Traps: the submodule test needs `-c protocol.file.allow=always`. The refresh
    records only paths with a baseline, so its test captures baselines first.
    Run tests with a temporary `HOME`.
+   Skills: none
+
+2. In `apps/backend/core/workspace/merge.py`, in the loop over the changed
+   files that #2411 added, refuse a path that both sides changed differently
+   when either side is a link. The "git could not list it" reason stays first.
+   Add `test_a_link_changed_on_both_sides_is_left_for_the_user` to
+   `tests/test_cli_merge_not_a_file.py`: the link made by the task or by the
+   base, to a folder or a file, on a file both know or a new one. The base's
+   entry must be unchanged, and where the task made the link the merge must
+   report the path.
+   -> verify: `pytest tests/test_cli_merge*.py --asyncio-mode=auto` passes; the
+   cases where the task made the link fail without this step.
+   Deps: 1
+   Traps: `_apply_path_mapping` gives the base's name of a renamed file; use the
+   entries the loop already read.
    Skills: none
 
 ## Post-merge
