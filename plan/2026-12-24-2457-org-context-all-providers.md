@@ -13,9 +13,10 @@ files:
   - apps/backend/providers/claude.py
   - apps/backend/providers/copilot_agentic.py
   - apps/backend/providers/opencode_agentic.py
-  - apps/backend/providers/ollama.py
-  - apps/backend/providers/ollama_agentic.py
-  - apps/backend/providers/openai_compatible.py
+  - apps/backend/providers/types.py
+  - apps/backend/providers/_ollama_http.py
+  - apps/backend/providers/_openai_headers.py
+  - apps/backend/providers/openai_compatible_agentic.py  # capped through its mixin; no edit expected
   - apps/backend/qa/loop.py
   - apps/backend/spec/pipeline/agent_runner.py
   - tests/test_org_context_providers.py
@@ -70,20 +71,40 @@ Decided by the manager on the owner's pre-approval of 2026-12-23.
 - `ClaudeProvider` sets `_org_context_in_system_prompt = True`.
 - Command line (Copilot `-p`, OpenCode positional argument): Linux refuses one
   argument of 128 KiB. The pack can be about 80 KB. The size is measured after
-  the PII scrub, which can lengthen the text. When pack plus prompt is over
-  128,000 bytes, send the prompt alone (scrubbed as before) and log a warning.
-  The session then behaves as today. The text is visible in the process list
-  inside the pod, as the prompt already is; the pack is redacted repository
-  text. This is a byte limit only: OpenCode pointed at a local small-context
-  model still gets the full pack, because the provider cannot tell.
+  the PII scrub, which can lengthen the text. It is measured in UTF-8 bytes,
+  not characters. When pack plus prompt is over 128,000 bytes, send the prompt
+  alone (scrubbed as before) and log a warning. No warning when there was no
+  pack. The session then behaves as today. The text is visible in the process
+  list inside the pod, as the prompt already is; the pack is redacted
+  repository text. This is a byte limit only: OpenCode pointed at a local
+  small-context model still gets the full pack, because the provider cannot
+  tell.
 - Codex, Codex CLI, Antigravity and Gemini send the prompt over stdin or
-  MCP on stdin; OpenAI-compatible over HTTP. No limit needed.
-- Ollama (`num_ctx` 32768 by default) and OpenAI-compatible (LM Studio, vLLM,
-  LocalAI): the pack's file text is capped at 16,000 bytes through the existing
-  `max_bytes` argument, about 4k tokens. Header and ADR titles come on top.
-  OpenAI-compatible also serves hosted large models, which therefore get the
-  smaller pack too. A window of 4k to 8k tokens can still be too small; no
-  real server was run.
+  MCP on stdin; OpenAI-compatible over HTTP. No command-line limit needed.
+
+Decided by the manager on the owner's pre-approval of 2026-12-23:
+
+- Small context: Ollama (`num_ctx` 32768 by default) and OpenAI-compatible
+  (LM Studio, vLLM, LocalAI), text and agentic, cap the pack's file text at
+  16,000 bytes through the existing `max_bytes` argument, about 4k tokens.
+- One place for the cap: the constant `SMALL_CONTEXT_PACK_BYTES` in
+  `providers/types.py`, set as `_org_context_max_bytes` on the two HTTP mixins
+  (`OllamaHTTPMixin`, `OpenAICompatibleHeadersMixin`). Four classes inherit it,
+  so `OpenAICompatibleAgenticProvider` needs no edit of its own.
+- A test walks both registries. Every class must have the small cap or be
+  named in the test's `FULL_PACK` set. A new provider without either fails.
+- The cap covers file text only. Header, tags, omission markers and up to 50
+  ADR titles come on top. Measured worst case (three large files, 50 ADRs with
+  long titles): 27,926 bytes with the small cap, 76,572 with the full one. We
+  accept this and do not edit `factory_common/`. A window of 4k to 8k tokens
+  can still be too small; no real server was run.
+- OpenAI-compatible also serves hosted large models. They get the smaller pack
+  too.
+- The audit flag `_outbound_prompt_scrubbed` compares the text before and after
+  the scrub of the same text (pack plus prompt, or the prompt alone in the
+  fallback). It never compares with the caller's prompt. So it can be true
+  when only the pack text was redacted.
+
 - The LLM audit record of the OpenAI-compatible provider keeps the caller's
   prompt (`_outbound_prompt_raw`), so it does not show the pack that was sent.
   No change here.
@@ -97,25 +118,38 @@ passing the prompt by file to Copilot and OpenCode (changes how they run).
 
 ## Done when
 
-| Outcome | Proven by | When |
+All tests are in `tests/test_org_context_providers.py`.
+
+| Outcome | Proven by (`pytest tests/test_org_context_providers.py -k ...`) | When |
 |---|---|---|
-| O1 all providers, once | `pytest tests/test_org_context_providers.py -k "gets_marked_pack_once or text_provider or context_dir or names_the_checkout"` | pre-merge |
-| O2 Claude not twice | `pytest tests/test_org_context_providers.py -k claude` | pre-merge |
-| O3 off is unchanged | `pytest tests/test_org_context_providers.py -k flag_off` | pre-merge |
-| O4 limits | `pytest tests/test_org_context_providers.py -k "command_line or too_long or smaller"` | pre-merge |
+| O1 all providers, once | `"gets_marked_pack_once or text_provider or context_dir or names_the_checkout"` | pre-merge |
+| O2 Claude not twice | `claude` | pre-merge |
+| O3 off is unchanged | `"flag_off or without_the_files or without_the_factory or no_warning"` | pre-merge |
+| O4 limits | `"command_line or too_long or smaller or capped_or_listed"` | pre-merge |
+| Audit record stays true | `"audit or scrubbed_flag"` | pre-merge |
 
 ## Steps
 
-1. Add the test, then the wrapper method, the factory line, the class
-   attributes on Claude, Copilot, OpenCode, the two Ollama classes and
-   OpenAI-compatible, the two
-   `context_dir` callers, the `AIFACTORY_ORG_CONTEXT` row in
-   `docs/docs/environment-reference.md` and one `### Fixed` changelog line.
+1. Add the test first and see it fail. Then make these changes.
+   - `providers/__init__.py`: the `_with_org_context` method, the class
+     attributes on `BaseLLMProvider`, the argument-size fallback, and the
+     flag compared with the sent text.
+   - `providers/types.py` and the two mixins: the cap.
+   - `providers/factory.py`: `_org_context_dir` and `context_dir`.
+   - `claude.py`: `_org_context_in_system_prompt`. `copilot_agentic.py` and
+     `opencode_agentic.py`: `_prompt_in_argv`.
+   - `qa/loop.py` and `spec/pipeline/agent_runner.py`: pass `context_dir`.
+   - The `AIFACTORY_ORG_CONTEXT` row in
+     `docs/docs/environment-reference.md` and one `### Fixed` changelog line.
+
+   red: `pytest tests/test_org_context_providers.py` on the old code.
    Check: the commands in the table and the Tests section.
    Deps: none
    Traps: pass `context_dir`, not a new `working_dir`, to the text HTTP
    providers: their constructors take no `working_dir`. `_instantiate` must pop
-   `context_dir` before the constructor. Do not edit `factory_common/`.
+   `context_dir` before the constructor. Each mixin must stay left of
+   `BaseLLMProvider` in the class bases, or its cap is lost. Do not edit
+   `factory_common/`.
    Skills: none
 
 ## Post-merge
@@ -141,11 +175,17 @@ None yet.
 
 Trial run on a scratch copy, 2026-12-24.
 
-- New tests plus `test_org_context_prompt.py`: 41 passed.
-- Related files: 609 passed, 3 skipped.
-- New tests on old code: 23 failed, 12 passed.
-- Without the two `context_dir` callers: 3 failed. Without the text Ollama and
-  OpenAI-compatible caps: 2 failed.
-- `gen_autonomy_matrix.py --check` and ruff on the changed files: ok.
+- New tests (46) plus `test_org_context_prompt.py` (6): 52 passed. The patch
+  applies to a fresh copy of the branch and passes the same 52 there.
+- New tests on old code: 28 failed, 18 passed.
+- Related files: 571 passed, 3 skipped. Five more QA correction, QA evidence
+  and spec phase files: 47 passed.
+- Each guard removed alone on a copy makes at least one test fail: the two
+  "no pack" returns, the two Claude guards, the flag check, the empty pack,
+  the cap (argument, `None` case, each mixin), the three command-line
+  conditions, both argv attributes, bytes against characters, measuring after
+  the scrub, the flag comparison, the fallback reset, the kept caller's prompt,
+  the three factory parts and the three `context_dir` callers.
+- `gen_autonomy_matrix.py --check`, ruff check and format: ok. mypy was not run.
 
 ## Review triage
