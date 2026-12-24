@@ -31,7 +31,7 @@ import sys
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Literal
 from urllib.parse import urlparse
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
@@ -43,6 +43,7 @@ from server.database.engine import get_db
 from server.error_ref import client_error
 from server.routes.git import run_git_command
 from server.routes.project_authz import authorize_project_for_user, guarded_by
+from server.services.audit_service import ACTION_TASK_CREATE, audit_task_action
 from server.services.build_backend import BuildBackendUnavailableError
 from server.services.completion import correlation_key, read_issue_repo
 from server.services.originator import issue_originator, principal_attribution
@@ -63,6 +64,11 @@ from trusted_plan import apply_execution_profile  # noqa: E402
 logger = logging.getLogger(__name__)
 
 router = APIRouter()
+
+
+# #2401: the only agents a caller may name, and the model the server runs for
+# each. "claude" has no entry: it keeps the tier's Claude model.
+_AGENT_MODELS = {"codex": "codex", "antigravity": "antigravity"}
 
 
 class FromIssueRequest(BaseModel):
@@ -96,6 +102,61 @@ class FromIssueRequest(BaseModel):
     )
     auto_continue: bool = Field(True, description="Auto-continue to next phase")
     base_branch: str | None = Field(None, description="Base branch for the worktree")
+    agent: Literal["claude", "codex", "antigravity"] | None = Field(
+        None,
+        description=(
+            "Coding agent for this build's planning, coding and QA-fix phases. "
+            "Omitted: the tier's model, as before. codex and antigravity need "
+            "AIFACTORY_RUNTIMES and a login, else 422 agent_unavailable."
+        ),
+    )
+
+
+def _require_agent_available(agent: str) -> None:
+    """422 unless ``agent`` is operator-enabled and logged in (#2401).
+
+    claude is always enabled, and its login comes from the profile pool and is
+    checked by the build's own auth pre-flight, so it is not checked here.
+    """
+    model = _AGENT_MODELS.get(agent)
+    if model is None:
+        return
+    from core.runtime_gating import is_runtime_enabled
+    from qa.independence import is_configured
+
+    from ..services.build_backend import build_receives_login
+
+    try:
+        enabled = is_runtime_enabled(agent)
+    except ValueError:  # bad AIFACTORY_RUNTIMES: the build would refuse it too
+        enabled = False
+    if not enabled:
+        reason = "is not enabled on this deployment (AIFACTORY_RUNTIMES)"
+    elif not (is_configured(model) and build_receives_login(agent)):
+        reason = "has no CLI, or no login a build would receive"
+    else:
+        return
+    raise HTTPException(
+        status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+        detail={
+            "error": "agent_unavailable",
+            "message": f"Agent '{agent}' {reason}.",
+        },
+    )
+
+
+def _apply_agent(execution: dict, agent: str) -> None:
+    """Run planning, coding and QA-fix on ``agent`` (#2401).
+
+    ``model`` stays a Claude model: it is what QA reviews on, and what keeps the
+    non-Claude-to-Sonnet retry (process_monitor) from swapping the agent out.
+    """
+    from phase_config import infer_provider_from_model
+
+    if infer_provider_from_model(execution["model"]) != "claude":
+        execution["model"] = "sonnet"  # e.g. an ollama low tier
+    model = _AGENT_MODELS.get(agent, execution["model"])
+    execution["phase_models"] = dict.fromkeys(("planning", "coding", "qa_fixer"), model)
 
 
 def _normalize_issue(payload: dict | None, issue_number: int | None = None) -> dict:
@@ -483,7 +544,13 @@ async def create_from_issue(
             projects_path, issue_number, repo_ref or None
         )
         if existing_spec_id is not None:
+            from phase_config import load_task_metadata
+
+            existing_dir = projects_path / ".aifactory" / "specs" / existing_spec_id
+            # The existing task's agent, not this request's; only when asked.
+            stored = (load_task_metadata(existing_dir) or {}).get("requestedAgent")
             return {
+                **({"agent": stored} if request.agent else {}),
                 "success": True,
                 "task_id": f"{request.project_id}:{existing_spec_id}",
                 "spec_id": existing_spec_id,
@@ -493,15 +560,16 @@ async def create_from_issue(
                 "correlation_key": correlation_key(
                     f"{request.project_id}:{existing_spec_id}",
                     issue_number,
-                    read_issue_repo(
-                        projects_path / ".aifactory" / "specs" / existing_spec_id
-                    ),
+                    read_issue_repo(existing_dir),
                 ),
                 "message": (
                     f"Issue #{issue_number} already ingested as spec "
                     f"{existing_spec_id}; not creating a duplicate."
                 ),
             }
+
+    if request.agent:
+        _require_agent_available(request.agent)
 
     # Label override (e.g. from a webhook) takes precedence over the issue's own.
     if request.labels is not None:
@@ -529,6 +597,8 @@ async def create_from_issue(
         parallel=parallel,
         workers=workers,
     )
+    if request.agent:
+        _apply_agent(execution, request.agent)
 
     # 4. Create the spec + apply the profile + start the build.
     project_path = projects_path
@@ -551,6 +621,16 @@ async def create_from_issue(
         _set_task_metadata_flag(spec_dir, "base_branch", request.base_branch)
 
     task_id = f"{request.project_id}:{spec_id}"
+    if request.agent:
+        _set_task_metadata_flag(spec_dir, "requestedAgent", request.agent)
+        if raw_request is not None:
+            await audit_task_action(
+                getattr(raw_request.state, "user", None) or {"id": None},
+                ACTION_TASK_CREATE,
+                task_id,
+                raw_request,
+                details={"agent": request.agent},
+            )
     await _start_build(
         task_id=task_id,
         project_path=project_path,
@@ -566,11 +646,15 @@ async def create_from_issue(
         "spec_id": spec_id,
         "tier": tier.value,
         "execution": execution,
+        **({"agent": request.agent} if request.agent else {}),
         "issue_number": issue.get("number"),
         "correlation_key": correlation_key(
             task_id, issue.get("number"), repo_ref or None
         ),
-        "message": f"Ingested issue as {tier.value}-tier build ({execution['model']}).",
+        "message": (
+            f"Ingested issue as {tier.value}-tier build "
+            f"({request.agent or execution['model']})."
+        ),
     }
 
 
