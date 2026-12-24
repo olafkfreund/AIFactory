@@ -6,6 +6,7 @@
 
 ### Fixed
 
+- A project link opens the same project in every browser when its slug is unique: old entries in the browser no longer override the server's slug. `/p/constructor` works too (#2439).
 - The image build stops when a copy of `foundry-local-sdk` is left after its removal. Before, the check printed the folder and the build went on (#2436).
 - The image build stops when the rmux download, its checksum or its unpacking fails. Before, a wrong checksum printed an error and the archive was installed anyway (#2429).
 - A command-line merge with conflicts now takes over a submodule that only the task moved: the new commit is staged, the submodule's folder is not touched, and you are told to run `git submodule update`; if your submodule does not have that commit, the merge is not reported as a success and prints how to fetch it from the task worktree. A file that the task made a folder is now merged when the base neither changed nor renamed the file; if the new files cannot be written, the file stays. (#2419)
