@@ -12,6 +12,7 @@
 
 ### Fixed
 
+- With `AIFACTORY_ORG_CONTEXT` on, every provider now gets the org context pack. Before, only Claude sessions did. Other providers get it in front of the prompt, still marked as reference material; Ollama and OpenAI-compatible endpoints get a smaller pack, and Copilot and OpenCode get none when the prompt would no longer fit on the command line. With the setting off nothing changes (#2457).
 - KMS root rotation (`python -m server.crypto rotate-root`) now also re-wraps the audit signing keys, the encrypted database columns, the project settings and the sealed JSON stores, not only the per-organization data keys, and reports each. A second run finishes a partial one. It prints the data folder it used and takes `--data-dir`. If you rotated before and still have the old key, run it again before retiring that key. (#2451)
 - Both `answer_question` MCP tools tell an agent to pass on what a person said and not to answer by itself (#2454).
 - Stop now works on a task that waits in the build queue: it leaves the queue, goes back to `backlog` and never starts by itself. Before, `POST /api/tasks/{id}/stop` (and the MCP `stop_task` tools) answered 404 and the task started later. Deleting or archiving a queued task also removes it from the queue, and is refused if the queue cannot be read (503). Deleting or archiving a running task is now refused too: delete answers 409 and archive lists it in `errors`. Removing a project that has a queued task answers 409, as for a running one (#2434).

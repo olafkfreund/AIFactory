@@ -158,6 +158,7 @@ class AgentRunner:
             provider_kwargs = {
                 "model": self.model,
                 "working_dir": self.spec_dir,
+                "context_dir": self.project_dir,
                 **get_provider_extra_kwargs(provider_name, self.model),
             }
             client = get_provider(
