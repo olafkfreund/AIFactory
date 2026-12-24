@@ -213,7 +213,7 @@ connections stay so; users create them again.
 - 1: `pytest tests/test_oidc_bind_revoke.py` → 13 passed
 - 2 red: `pytest tests/test_oidc_bind_revoke.py` on origin/dev → 10 failed, 3 passed
 - 2: `pytest tests` in apps/web-server → 2593 passed, 1 skipped
-- 3: `helm template x charts/aifactory --set oidc.enabled=true --set oidc.realmOmitsEmailVerified=true` → the configmap holds APP_OIDC_REALM_OMITS_EMAIL_VERIFIED
+- 3: `helm template x . --set oidc.enabled=true --set oidc.realmOmitsEmailVerified=true` on a chart copy without the litellm dependency → APP_OIDC_REALM_OMITS_EMAIL_VERIFIED: "true"; absent when off; a string value is refused by the schema
 - O1: `pytest tests/test_oidc_bind_revoke.py` → 13 passed
 - O2: `pytest tests/test_oidc_bind_revoke.py` → 13 passed
 - O3: `pytest tests/test_oidc_bind_revoke.py tests/audit/test_access_review.py` → 19 passed

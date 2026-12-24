@@ -169,12 +169,13 @@ async def _end_in_flight_access(db: AsyncSession, user_id: str) -> None:
     from server.auth import close_sockets_from_before_bind  # noqa: PLC0415
     from server.routes.email import forget_pending_connects  # noqa: PLC0415
 
+    forget_pending_connects(user_id)
     # A request that passed auth before the commit may have written since.
     # shortcut: one still running after this sweep is missed; closing that needs
     # the writing routes to lock the user row.
     await _stop_held_access(db, user_id)
     await db.commit()
-    forget_pending_connects(user_id)
+    # Last: closing waits for the client.
     await close_sockets_from_before_bind(user_id)
 
 
