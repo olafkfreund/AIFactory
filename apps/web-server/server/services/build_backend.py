@@ -778,6 +778,30 @@ def cred_files_for_models(
     return tuple((k, rel) for k, rel in _CLI_CRED_FILES if k in keys)
 
 
+# #2401: the login env names a Job gets (_PASSTHROUGH_BUILD_ENV). CODEX_API_KEY
+# is not forwarded, so it does not count.
+_LOGIN_ENV: dict[str, tuple[str, ...]] = {
+    "codex": ("OPENAI_API_KEY",),
+    "antigravity": ("GEMINI_API_KEY", "GOOGLE_API_KEY"),
+}
+
+
+def build_receives_login(provider: str) -> bool:
+    """False when a Job build would get no login for ``provider`` (#2401).
+
+    A local build inherits the web server's env and HOME, so the server's own
+    check covers it. A Job only gets the forwarded env names and the files the
+    cli-creds secret seeds.
+    """
+    if not kubejob_enabled():
+        return True
+    if any(os.environ.get(n) for n in _LOGIN_ENV[provider]):
+        return True
+    cred = dict(_CLI_CRED_FILES)[_PROVIDER_CRED_KEY[provider]]
+    seeded = bool(os.environ.get(_ENV_CLI_CREDS_SECRET, "").strip())
+    return seeded and (Path.home() / cred).exists()
+
+
 def _run_phase_models(spec_dir: Path) -> list[str]:
     """The model every phase of a build resolves to (task metadata, then defaults)."""
     from phase_config import _resolve_phase_model  # noqa: PLC0415

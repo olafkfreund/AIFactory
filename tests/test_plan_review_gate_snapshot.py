@@ -64,6 +64,7 @@ async def _drive(
     next_subtask: dict | None = None,
     source_spec_dir: Path | None = None,
     extra: dict | None = None,
+    stop_after_planning: bool = False,
 ) -> AsyncMock:
     """Run run_autonomous_agent; ``planner`` acts as the first agent session."""
     import agents.coder as coder
@@ -125,6 +126,7 @@ async def _drive(
             model="claude-sonnet-4-5",
             max_iterations=2,
             source_spec_dir=source_spec_dir,
+            stop_after_planning=stop_after_planning,
         )
     return session_mock
 
@@ -456,3 +458,41 @@ async def test_coder_model_comes_from_source_not_worktree_metadata(
     assert m.await_count == 2
     assert phase_config.resolve_model_id("haiku") not in models
     assert phase_config.get_thinking_budget("low") not in budgets
+
+
+@pytest.mark.asyncio
+async def test_delegation_with_a_plan_runs_no_session(tmp_path: Path) -> None:
+    """#2399: --stop-after-planning never codes, also when the plan exists."""
+    spec_dir = _make_spec(tmp_path)
+    _write_plan(spec_dir, PLAN_A)
+
+    session = await _drive(
+        spec_dir,
+        tmp_path,
+        lambda _d: None,
+        next_subtask={"id": "1", "description": "d"},
+        stop_after_planning=True,
+    )
+
+    session.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_delegated_solo_task_only_plans(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#2399: a solo session would plan and build; delegation uses the planner."""
+    monkeypatch.delenv("AIFACTORY_SOLO_MODE", raising=False)  # undo _solo_off
+    spec_dir = _make_spec(tmp_path, {"soloMode": True})
+    prompt = MagicMock(return_value="PLANNER_PROMPT")
+
+    session = await _drive(
+        spec_dir,
+        tmp_path,
+        lambda d: _write_plan(d, PLAN_A),
+        extra={"generate_planner_prompt": prompt},
+        stop_after_planning=True,
+    )
+
+    assert session.await_count == 1
+    prompt.assert_called_once()

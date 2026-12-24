@@ -49,6 +49,8 @@ from server.services.question_guards import (
     approval_rejected,
     close_approval_rejection,
     require_approval_clear,
+    require_recover_clear,
+    require_unpaused,
 )
 from server.services.task_branch import record_branch
 from server.services.trusted_contract import handoff_contract, resolve_contract
@@ -72,8 +74,10 @@ from .from_issue import (
 from .github import _bound_github_repo, _github_repo_identity
 from .project_authz import (
     ProjectAccess,
+    ProjectAccessChecker,
     _auth_disabled,
     accessible_project_ids,
+    guarded_by,
     require_project_access,
     require_task_access,
 )
@@ -321,6 +325,7 @@ _DB_DEP = Depends(get_db)
 
 
 @router.get("/running", response_model=RunningTasksResponse)
+@guarded_by(accessible_project_ids)
 async def get_running_tasks(
     request: Request = None,  # type: ignore[assignment]
     db: AsyncSession = _DB_DEP,
@@ -884,20 +889,13 @@ async def start_task(
     # Copilot delegation AND the project's git provider is GitHub AND we
     # know which issue this task came from, hand off to the shared
     # delegation runner instead of running the local coder/QA pipeline.
-    settings = projects[project_id].get("settings") or {}
-    provider_type = (settings.get("gitProvider") or "github").lower()
-    wants_delegation = bool(task_metadata.get("enableDelegation"))
-    issue_number = task_metadata.get("githubIssueNumber")
-    if isinstance(issue_number, str) and issue_number.isdigit():
-        issue_number = int(issue_number)
+    from server.services.delegation_runner import delegation_issue  # noqa: PLC0415
 
-    if (
-        wants_delegation
-        and provider_type in ("github", "gitlab")
-        and isinstance(issue_number, int)
-    ):
-        from ..services.auto_fix_service import _provider_for
-        from ..services.delegation_runner import run_delegation
+    issue_number = delegation_issue(project_id, projects[project_id], spec_dir)
+
+    if issue_number is not None:
+        from server.services.auto_fix_service import _provider_for  # noqa: PLC0415
+        from server.services.delegation_runner import run_delegation  # noqa: PLC0415
 
         try:
             provider = _provider_for(project_id)
@@ -905,10 +903,10 @@ async def start_task(
                 project_id=project_id,
                 project_path=project_path,
                 spec_id=spec_id,
-                issue_number=int(issue_number),
+                issue_number=issue_number,
                 provider=provider,
             )
-        except BuildBackendUnavailableError:
+        except (BuildBackendUnavailableError, HTTPException):
             raise
         except Exception as e:
             logger.exception(
@@ -928,13 +926,6 @@ async def start_task(
             "copilotAssigned": result["copilotAssigned"],
         }
 
-    if wants_delegation and not isinstance(issue_number, int):
-        logger.warning(
-            "[StartTask] Task %s has enableDelegation=true but no githubIssueNumber "
-            "in metadata — falling through to local execution",
-            sanitize_log(task_id),
-        )
-
     try:
         proc = await agent_service.start_task_execution(
             task_id=task_id,
@@ -948,7 +939,7 @@ async def start_task(
             parallel=effective_parallel,
             workers=effective_workers,
         )
-    except BuildBackendUnavailableError:
+    except (BuildBackendUnavailableError, HTTPException):
         raise
     except Exception as e:
         raise HTTPException(
@@ -1128,6 +1119,23 @@ async def _refuse_recovery_while_running(
     )
 
 
+def _plan_or_empty(plan_file: Path, task_id: str) -> dict[str, Any]:
+    """The plan Recover rebuilds from: ``{}`` when it is absent or unreadable."""
+    if not plan_file.exists():
+        return {}
+    try:
+        plan = json.loads(plan_file.read_text())
+    except (OSError, ValueError, RecursionError) as e:
+        logger.warning(
+            "[RecoverTask] Failed to read implementation_plan.json for %s, "
+            "starting from empty: %s",
+            sanitize_log(task_id),
+            sanitize_log(e),
+        )
+        return {}
+    return plan if isinstance(plan, dict) else {}
+
+
 @router.post("/{task_id}/recover")
 async def recover_task(
     task_id: str,
@@ -1175,7 +1183,7 @@ async def recover_task(
             detail="Task/spec not found",
         )
 
-    require_approval_clear(spec_dir)
+    require_recover_clear(spec_dir)
 
     # Clean up from running_tasks if present
     agent_service = get_agent_service()
@@ -1203,25 +1211,21 @@ async def recover_task(
             del agent_service.running_tasks[task_id]
 
     # Sync from worktree to main spec first to preserve progress
-    sync_worktree_to_main_spec(project_path, spec_id)
+    sync_worktree_to_main_spec(project_path, spec_id, replace_damaged=True)
 
     # Reset status in implementation_plan.json
     plan_file = spec_dir / "implementation_plan.json"
-    plan = {}
-    if plan_file.exists():
-        try:
-            plan = json.loads(plan_file.read_text())
-        except json.JSONDecodeError as e:
-            logger.warning(
-                "[RecoverTask] Failed to read implementation_plan.json for %s, "
-                "starting from empty: %s",
-                sanitize_log(task_id),
-                sanitize_log(e),
-            )
+    plan = _plan_or_empty(plan_file, task_id)
 
     # Reset status from request body or default to backlog
     reset_status = request.targetStatus or "backlog"
-    auto_restart = request.autoRestart
+    # A delegated task is never built here (#2399); Start delegates it again.
+    from server.services.delegation_runner import delegation_issue  # noqa: PLC0415
+
+    auto_restart = (
+        request.autoRestart
+        and delegation_issue(project_id, projects[project_id], spec_dir) is None
+    )
     auto_restarted = False
     auto_restart_error = None
 
@@ -1263,6 +1267,8 @@ async def recover_task(
                 clear_review_reason=True,
                 updated_by="web_server",
             )
+        except task_control.ControlUnreadableError:
+            raise
         except Exception as e:
             # If auto-restart fails, still return success for recovery
 
@@ -1328,6 +1334,7 @@ def _create_and_run_metadata(
 
 
 @router.post("/create-and-run")
+@guarded_by(ProjectAccessChecker)
 async def create_and_run_task(
     project_id: str,
     title: str,
@@ -1654,6 +1661,7 @@ def _submitted_spec(
 
 
 @router.post("/from-plan")
+@guarded_by(ProjectAccessChecker)
 async def create_from_trusted_plan(  # noqa: PLR0912, PLR0913 - ordered trust gates before allocation; FastAPI route params
     project_id: str,
     title: str,
@@ -1856,7 +1864,7 @@ async def create_from_trusted_plan(  # noqa: PLR0912, PLR0913 - ordered trust ga
             workers=eff_workers,
         )
         await emit_task_status(task_id, "in_progress")
-    except BuildBackendUnavailableError:
+    except (BuildBackendUnavailableError, HTTPException):
         raise
     except Exception as e:
         raise HTTPException(
@@ -1916,7 +1924,9 @@ async def apply_task_correction(
     fixer: Callable[[Path], Awaitable[dict[str, Any]]] | None = (
         dispatch_correction_fixer if use_job else None
     )
+    retry = False
     if request.confirm and approval_rejected(spec_dir):
+        retry = True  # #2178: a rejected-approval retry skips the stale check
         retry_fixer = fixer or _default_fixer
 
         async def retry_after_rejection(directory: Path) -> dict[str, Any]:
@@ -1935,6 +1945,7 @@ async def apply_task_correction(
         correlation_key=request.correlation_key,
         tfactory_task_id=request.tfactory_task_id,
         tested_sha=request.tested_sha,
+        retry=retry,
     )
     # A confirm=False preview and a rejected triage write nothing: not an action.
     if result.get("success") and result.get("confirm") and result.get("started"):
@@ -2000,6 +2011,7 @@ async def dispatch_task_to_copilot(
         _bound_github_repo, load_projects().get(project_id, {})
     )
     require_approval_clear(spec_dir)
+    require_unpaused(spec_dir)
     if not bound_repo or _github_repo_identity(request.repo_full_name) != bound_repo:
         raise HTTPException(status_code=404, detail="Project not found")
     task_metadata_path = spec_dir / "task_metadata.json"

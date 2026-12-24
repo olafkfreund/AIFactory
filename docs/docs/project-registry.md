@@ -24,6 +24,22 @@ The path and settings of a project are not part of its identity and stay as they
 - `POST /api/projects` accepts an optional `slug`.
 - `DELETE /api/projects/{id}` archives the project: it disappears from lists and lookups, files and history stay. It answers 409 while a task of the project is running.
 
+## Which repository a task reports
+
+Task rows (`repo`) and completion events (`correlation.repo`) follow one rule,
+because CFactory decides from the value who may see a work item:
+
+- Only the project's repository records count, and only a record with status
+  `ok` on `github.com`, `gitlab.com` or `dev.azure.com`. GitHub is reported as
+  `owner/name`, the others as `gitlab:...` or `azure_devops:...`.
+- The task's issue repository is reported when it is one of those records.
+  Otherwise the primary record is reported.
+- With no usable record the field is empty. Settings (`gitRepo`, `gitOrg`, ...)
+  and clone URLs are never read, and a self-hosted instance reports nothing.
+- Worker events, sent from the agent process, carry no repository.
+
+The completion event's `correlation_key` still uses the issue repository as sent.
+
 ## Import and rollback
 
 On first start the server imports an existing `projects.json` (new ids only, ids and all other fields preserved) and renames it to `projects.json.imported`. Running it again changes nothing.

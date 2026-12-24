@@ -535,6 +535,9 @@ async def run_autonomous_agent(  # noqa: PLR0911 - distinct terminal states exit
 
     # Check if this is a fresh start or continuation
     first_run = is_first_run(spec_dir)
+    # Delegation plans only (#2399): with a plan already there, nothing is left.
+    if stop_after_planning and not first_run:
+        return None
 
     # Solo mode (#276): a single self-directed agent plans + implements +
     # verifies in one streamlined flow. When enabled, the first session uses
@@ -554,7 +557,10 @@ async def run_autonomous_agent(  # noqa: PLR0911 - distinct terminal states exit
     # so independent subtasks can run concurrently in waves; trivial plans then
     # fall through to the serial loop. Solo behaviour is unchanged with parallel
     # off, and solo still skips the plan-review gate / QA loop either way.
-    solo_plans_inline = solo_session_plans_inline(solo, parallel)
+    # Never inline for delegation: that session would plan and build (#2399).
+    solo_plans_inline = not stop_after_planning and solo_session_plans_inline(
+        solo, parallel
+    )
     if solo and parallel:
         print_status(
             "Solo + parallel: authoring the plan first so independent subtasks "
@@ -1188,6 +1194,7 @@ async def run_autonomous_agent(  # noqa: PLR0911 - distinct terminal states exit
                         "cache_creation_input_tokens": usage_payload.get(
                             "cache_creation_tokens", 0
                         ),
+                        "context_tokens": usage_payload.get("context_tokens", 0),
                     },
                     cost_usd=usage_payload.get("cost_usd", 0.0),
                 )
@@ -1318,6 +1325,8 @@ async def run_autonomous_agent(  # noqa: PLR0911 - distinct terminal states exit
                             attempt=_noop_attempt,
                             project_dir=project_dir,
                             max_attempts=1,
+                            # None only for --direct, which runs in the user's checkout.
+                            isolated=source_spec_dir is not None,
                         )
                         if outcome is not None:
                             status_str = outcome.status

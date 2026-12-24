@@ -178,6 +178,8 @@ async def request(method: str, path: str, **kwargs: Any) -> dict[str, Any] | lis
     token = _read_token()
     headers = dict(kwargs.pop("headers", {}) or {})
     headers["Authorization"] = f"Bearer {token}"
+    tenant = os.environ.get("AIFACTORY_TENANT")
+    headers.update({"X-Tenant-Id": tenant} if tenant is not None else {})
 
     # Rewrite ``/api/...`` → ``/api/mcp-stdio/...`` so every stdio MCP call
     # hits the scope-gated proxy. Paths already under the proxy prefix

@@ -18,6 +18,7 @@ land in subsequent P3 chunks (P3.3 / P3.4 / P3.5).
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import secrets as _secrets
 from datetime import UTC, datetime, timedelta
@@ -226,7 +227,11 @@ async def oidc_callback(request: Request, db: AsyncSession = Depends(get_db)):
     try:
         user = await jit_provision_user(db, userinfo)
     except OIDCBindRefused as exc:
-        logger.warning("OIDC account bind refused for sub=%s: %s", sub, exc)
+        logger.warning(
+            "OIDC account bind refused for sub_hash=%s: %s",
+            hashlib.sha256(str(sub).encode()).hexdigest()[:12],
+            exc,
+        )
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail=OIDC_BIND_REFUSED_DETAIL,

@@ -49,7 +49,9 @@
     "approvalRejected": "Approval rejected",
     "prOpen": "PR Open",
     "prClosed": "PR Closed",
-    "noWork": "No Work Produced"
+    "noWork": "No Work Produced",
+    "handbackRefused": "TFactory refused",
+    "reviewStalled": "Review stalled"
   },
   "needsInput": {
     "title": "Needs input",
@@ -251,7 +253,8 @@
   "tokenUsage": {
     "title": "Token Usage",
     "empty": "No token usage data yet. Start the task to begin tracking.",
-    "cache": "Cache: {{read}} read · {{written}} written · {{rate}}% hit"
+    "cache": "Cache: {{read}} read · {{written}} written · {{rate}}% hit",
+    "context": "Context: {{used}} / {{max}} ({{pct}}%)"
   },
   "resourceUsage": {
     "title": "Resource Usage",

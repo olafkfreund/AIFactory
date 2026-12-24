@@ -13,8 +13,9 @@ Every task in the portal has an **Observability** tab (Task detail → *Observab
 
 A breakdown of the task's context-window spend, by category, with cost:
 
-- A header line — total tokens **/ context window (percent used)** and **total USD cost** — e.g. `3.19M / 200.0k (100%) · $1.88`.
-- A stacked bar, then a per-category table: **System / CLAUDE.md / AGENTS.md**, **User messages**, **Team / coordination context**, **Tool outputs**, **Thinking + assistant output** — each with its token count, share of the window, and cost.
+- A header line — **total tokens** (cumulative over every model call) and **total USD cost** — e.g. `1.98M · $1.13`.
+- A context line and bar — the input of the latest model call against that model's context window — e.g. `Context: 150.0k / 200.0k (75%)`. It is hidden when the share is unknown (records written before this was measured, or providers that report no per-call usage).
+- A per-category table: **System / CLAUDE.md / AGENTS.md**, **Cache reads (context re-read)**, **User messages**, **Team / coordination context**, **Tool outputs**, **Thinking + assistant output** — each with its token count, share of the total, and cost.
 
 This is per-category **token monitoring**: it makes an over-large system prompt or a runaway tool-output category obvious at a glance. The panel also survives context compaction — token attribution is recovered after a compact rather than resetting to zero.
 

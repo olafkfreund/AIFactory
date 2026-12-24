@@ -348,6 +348,7 @@ class KubejobMixin:
         # endgame or #1407 marker).
         pause = await _kubejob_review_reason(job_id)
         if pause is not None:
+            announce = True
             try:
                 task_control.write_control(
                     pause[0],
@@ -355,14 +356,18 @@ class KubejobMixin:
                     review_reason=pause[1],
                     updated_by="kubejob_review_pause",
                 )
+            except task_control.ControlUnreadableError as e:
+                _log.error("kubejob review pause not recorded: %s", e.detail)
+                announce = False  # never saved, so never announced
             except Exception:  # noqa: BLE001
                 _log.exception(
                     "[AgentService] kubejob review-pause record failed for %s (ignored)",
                     sanitize_log(job_id),
                 )
             # The board must leave running/planning now, not at the next poll.
-            await self._safe_emit_task_status(job_id, "human_review", pause[1])
-            if pause[1] == "needs_input":
+            if announce:
+                await self._safe_emit_task_status(job_id, "human_review", pause[1])
+            if announce and pause[1] == "needs_input":
                 question_pause.on_question_open(job_id)
             await _report_orphaned_worktrees(job_id, await self._active_job_ids())
             await self._drain_queue()

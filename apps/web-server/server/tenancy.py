@@ -14,15 +14,19 @@ from __future__ import annotations
 import json
 import logging
 import os
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Any
 
 from factory_common.logsafe import sanitize_log
+from starlette.requests import HTTPConnection
+from starlette.types import ASGIApp, Receive, Scope, Send
 
 logger = logging.getLogger(__name__)
 
 DEFAULT_TENANT = "default"
 TENANT_HEADER = "X-Tenant-Id"
+_request_tenant: ContextVar[str | None] = ContextVar("request_tenant", default=None)
 
 # The deployment-wide default org (#319). Defined here rather than in
 # ``database.engine`` because ``project_registry.save_projects`` stamps it onto
@@ -56,6 +60,44 @@ def resolve_tenant(request: Any = None) -> str:
         return (request.headers.get(TENANT_HEADER) or "").strip() or DEFAULT_TENANT
     except AttributeError:
         return DEFAULT_TENANT
+
+
+def current_request_tenant() -> str | None:
+    """Return the tenant of the active HTTP request or WebSocket."""
+    return _request_tenant.get()
+
+
+class RequestTenantMiddleware:
+    """Keep tenant context active through the response stream or socket."""
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] not in {"http", "websocket"} or not multi_tenant_enabled():
+            await self.app(scope, receive, send)
+            return
+        token = _request_tenant.set(resolve_tenant(HTTPConnection(scope)))
+        try:
+            await self.app(scope, receive, send)
+        finally:
+            _request_tenant.reset(token)
+
+
+def tenant_matches(project_tenant: str | None, tenant: str | None) -> bool:
+    """Whether a project stamped ``project_tenant`` belongs to ``tenant``.
+
+    An unstamped project belongs to ``DEFAULT_TENANT``. Always True when
+    multi-tenant mode is off.
+    """
+    if not multi_tenant_enabled():
+        return True
+    return (project_tenant or DEFAULT_TENANT) == tenant
+
+
+def project_in_tenant(project_tenant: str | None, request: Any) -> bool:
+    """Whether a project stamped ``project_tenant`` is in the request's tenant."""
+    return tenant_matches(project_tenant, resolve_tenant(request))
 
 
 # Returned by :func:`spec_tenant` when ``task_metadata.json`` exists but could

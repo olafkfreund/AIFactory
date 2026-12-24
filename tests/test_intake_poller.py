@@ -23,6 +23,7 @@ from intake.poller import (
     QUEUED_LABEL,
     IntakeIssue,
     PollerDeps,
+    ProjectMissingError,
     RepoConfig,
     TerminalIntakeError,
     poll_once,
@@ -258,6 +259,31 @@ def test_fetch_error_one_repo_does_not_kill_pass(world):
     c = poll_once([bad, CFG], deps)
     assert c["fetch-errors"] == 1
     assert c["routed"] == 1  # the good repo still processed
+
+
+def test_a_missing_project_is_reported_to_the_caller_not_logged(world, caplog):
+    """#2390: one traceback per pass hid the dead entry in noise."""
+    gone = RepoConfig("github", "gone/repo", "p")
+    broken = RepoConfig("github", "broken/repo", "p")
+    world.add(10, ["factory:low"])
+
+    def fetch(cfg):
+        if cfg is gone:
+            raise ProjectMissingError("Project p not found")
+        if cfg is broken:
+            raise ValueError("unrelated")
+        return world.fetch(cfg)
+
+    deps = world.deps()
+    deps.fetch_issues = fetch
+    found: dict[int, bool] = {}
+    c = poll_once([gone, broken, CFG], deps, project_found=found)
+
+    assert (c["fetch-errors"], c["routed"]) == (2, 1)
+    assert found == {0: False, 2: True}  # an unrelated error says nothing
+    failures = [r for r in caplog.records if "intake fetch failed" in r.getMessage()]
+    assert [r.args for r in failures] == [("broken/repo",)]
+    assert failures[0].exc_info
 
 
 # ── #870: a crashed route (claimed, never confirmed) is reclaimed ───────────

@@ -37,6 +37,7 @@ python run.py --spec 001
 ## Requirements
 
 - Python 3.10+
+- Git 2.38+ (merging a build checks it first with `git merge-tree --write-tree`)
 - Claude API token
 
 ## Commands

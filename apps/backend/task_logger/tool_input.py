@@ -1,25 +1,21 @@
 """One redacted, short description of a tool call's input for the task log."""
 
 import json
-import re
 
-from factory_common.secrets import redact
+from factory_common.secrets import SECRET_PATTERNS, redact
 
 MAX_LEN = 100
 _SECRET_KEYS = ("password", "token", "secret", "key", "authorization", "credential")
-_PEM = re.compile(
-    r"-----BEGIN (?P<type>(?:RSA |EC |OPENSSH |DSA |PGP )?PRIVATE KEY)-----"
-    r".*?-----END (?P=type)-----",
-    re.DOTALL,
-)
 _PREFERRED = ("command", "pattern", "file_path", "path", "url", "query")
+# The hub's rule, run first: other masking can damage a key's header.
+_PRIVATE_KEY = next(p.regex for p in SECRET_PATTERNS if p.name == "private-key-block")
 
 
 def scrub(text: str | None) -> str | None:
-    """Remove whole PEM private keys, then known secret shapes."""
+    """Remove known secret shapes, private keys first."""
     if text is None:
         return None
-    return str(redact(_PEM.sub("***REDACTED***", text)))
+    return str(redact(_PRIVATE_KEY.sub("***REDACTED***", text)))
 
 
 def _mask(value: object) -> object:

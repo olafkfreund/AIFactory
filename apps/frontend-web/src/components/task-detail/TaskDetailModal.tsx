@@ -36,7 +36,7 @@ import { cn } from '../../lib/utils';
 import { calculateProgress } from '../../lib/utils';
 import { startTask, stopTask, submitReview, recoverStuckTask, deleteTask, persistTaskStatus } from '../../stores/task-store';
 import { useProjectStore } from '../../stores/project-store';
-import { reviewReasonBadge, showsMergeReview, TASK_STATUS_LABELS } from '../../shared/constants';
+import { reviewReasonBadge, REVIEW_REASONS_WITH_DETAIL, showsMergeReview, TASK_STATUS_LABELS } from '../../shared/constants';
 import { TaskEditDialog } from '../TaskEditDialog';
 import { useTaskDetail } from './hooks/useTaskDetail';
 import { TaskMetadata } from './TaskMetadata';
@@ -147,8 +147,14 @@ function TaskDetailModalContent({ open, task, onOpenChange, onSwitchToTerminals,
   const { reviewBadgeVariant, reviewLabel } = useMemo(() => {
     const badge = reviewReasonBadge(task.reviewReason);
     if (!badge) return { reviewBadgeVariant: null, reviewLabel: null };
-    return { reviewBadgeVariant: badge.variant, reviewLabel: badge.label };
-  }, [task.reviewReason]);
+    return { reviewBadgeVariant: badge.variant, reviewLabel: t(badge.labelKey) };
+  }, [task.reviewReason, t]);
+
+  const reviewBadge = task.status === 'human_review' && reviewBadgeVariant && reviewLabel && (
+    <Badge variant={reviewBadgeVariant} className="text-xs">
+      {reviewLabel}
+    </Badge>
+  );
 
   // Memoize showTaskReview to ensure TaskReview section appears when:
   // 1. Task is in human_review status (needsReview)
@@ -433,6 +439,8 @@ function TaskDetailModalContent({ open, task, onOpenChange, onSwitchToTerminals,
                             <AlertTriangle className="h-3 w-3" />
                             Incomplete
                           </Badge>
+                          {/* #2370: a stalled review keeps its badge next to Incomplete */}
+                          {task.reviewReason === 'review_stalled' && reviewBadge}
                         </>
                       ) : (
                         <>
@@ -442,14 +450,7 @@ function TaskDetailModalContent({ open, task, onOpenChange, onSwitchToTerminals,
                           >
                             {statusLabel}
                           </Badge>
-                          {task.status === 'human_review' && reviewBadgeVariant && reviewLabel && (
-                            <Badge
-                              variant={reviewBadgeVariant}
-                              className="text-xs"
-                            >
-                              {reviewLabel}
-                            </Badge>
-                          )}
+                          {reviewBadge}
                         </>
                       )}
                       {/* Quick mode badge */}
@@ -470,6 +471,9 @@ function TaskDetailModalContent({ open, task, onOpenChange, onSwitchToTerminals,
                       )}
                     </div>
                   </DialogPrimitive.Description>
+                  {task.status === 'human_review' && task.reviewReason !== undefined && REVIEW_REASONS_WITH_DETAIL.has(task.reviewReason) && task.reviewDetail && (
+                    <p className="mt-2 text-xs text-destructive break-words">{task.reviewDetail}</p>
+                  )}
                 </div>
                 <div className="flex items-center gap-1 shrink-0 electron-no-drag">
                   {onExpandMissionControl && (

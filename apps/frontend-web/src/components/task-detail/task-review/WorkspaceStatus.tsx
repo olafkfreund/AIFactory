@@ -16,6 +16,18 @@ import {
   Terminal,
   XCircle
 } from 'lucide-react';
+import { useTranslation } from 'react-i18next';
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+  AlertDialogTrigger,
+} from '../../ui/alert-dialog';
 import { Button } from '../../ui/button';
 import { Checkbox } from '../../ui/checkbox';
 import { cn, isWebMode } from '../../../lib/utils';
@@ -206,7 +218,12 @@ export function WorkspaceStatus({
     }
   };
 
+  const { t } = useTranslation('taskReview');
   const hasGitConflicts = mergePreview?.gitConflicts?.hasConflicts;
+  // Not while our own merge runs: abort would pull the checkout out from under it.
+  const showAbortMerge = Boolean(
+    onAbortMerge && mergePreview?.gitConflicts?.mergeInProgress && mergeStep === 'idle' && !isMerging
+  );
   const hasUncommittedChanges = mergePreview?.uncommittedChanges?.hasChanges;
   const uncommittedCount = mergePreview?.uncommittedChanges?.count || 0;
   const hasAIConflicts = mergePreview && mergePreview.conflicts.length > 0;
@@ -333,6 +350,45 @@ export function WorkspaceStatus({
           <div className="flex items-start gap-2 p-2.5 rounded-lg bg-destructive/10 border border-destructive/20">
             <AlertTriangle className="h-4 w-4 text-destructive mt-0.5 flex-shrink-0" />
             <p className="text-sm text-destructive">{workspaceError}</p>
+          </div>
+        )}
+
+        {/* Open merge - abort, after saying what is lost */}
+        {showAbortMerge && (
+          <div className="flex items-center justify-between gap-2 p-2.5 rounded-lg bg-warning/10 border border-warning/20">
+            <p className="text-sm text-foreground">{t('merge.abort.notice')}</p>
+            <AlertDialog>
+              <AlertDialogTrigger asChild>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={isAbortingMerge}
+                  className="h-7 text-xs flex-shrink-0 hover:text-destructive hover:bg-destructive/10 hover:border-destructive/30"
+                >
+                  {isAbortingMerge ? (
+                    <Loader2 className="h-3 w-3 mr-1 animate-spin" />
+                  ) : (
+                    <XCircle className="h-3 w-3 mr-1" />
+                  )}
+                  {t(isAbortingMerge ? 'merge.abort.aborting' : 'merge.abort.button')}
+                </Button>
+              </AlertDialogTrigger>
+              <AlertDialogContent>
+                <AlertDialogHeader>
+                  <AlertDialogTitle>{t('merge.abort.title')}</AlertDialogTitle>
+                  <AlertDialogDescription>{t('merge.abort.description')}</AlertDialogDescription>
+                </AlertDialogHeader>
+                <AlertDialogFooter>
+                  <AlertDialogCancel>{t('merge.abort.cancel')}</AlertDialogCancel>
+                  <AlertDialogAction
+                    onClick={onAbortMerge}
+                    className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+                  >
+                    {t('merge.abort.confirm')}
+                  </AlertDialogAction>
+                </AlertDialogFooter>
+              </AlertDialogContent>
+            </AlertDialog>
           </div>
         )}
 
@@ -520,28 +576,6 @@ export function WorkspaceStatus({
                   {mergeStep === 'resolving_git_conflicts' && 'Resolving git merge conflicts...'}
                   {mergeStep === 'merging' && `Merging to ${worktreeStatus.baseBranch || 'main'}...`}
                 </span>
-                {workspaceError && onAbortMerge && (
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    onClick={onAbortMerge}
-                    disabled={isAbortingMerge}
-                    className="h-6 text-xs text-muted-foreground hover:text-destructive hover:bg-destructive/10 hover:border-destructive/30"
-                    title="Abort merge and reset git state"
-                  >
-                    {isAbortingMerge ? (
-                      <>
-                        <Loader2 className="h-3 w-3 mr-1 animate-spin" />
-                        Aborting...
-                      </>
-                    ) : (
-                      <>
-                        <XCircle className="h-3 w-3 mr-1" />
-                        Abort Merge
-                      </>
-                    )}
-                  </Button>
-                )}
               </div>
               <div className="flex items-center gap-1.5">
                 {(['resolving_uncommitted', 'resolving_git_conflicts', 'merging'] as const).map((step, idx) => {

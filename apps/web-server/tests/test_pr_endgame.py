@@ -687,6 +687,75 @@ def test_adopted_pr_ready_after_exact_head_verdict(tmp_path, monkeypatch):
     assert not runner.saw("pr create") and not runner.saw("pr merge")
 
 
+_A, _B = "a" * 40, "b" * 40
+_FLIPPED_TWICE = [("gate", _A), "ready", "undo", ("gate", _B), "ready"]
+
+
+@pytest.mark.parametrize(
+    ("heads", "undo", "polls", "ready", "events"),
+    [
+        # The head moved during the flip: back to draft, the new head is verified.
+        ([_A, _A, _B, _B, _B, _B], CmdResult(0, "", ""), 20, True, _FLIPPED_TWICE),
+        # Unreadable after the flip is treated as moved.
+        ([_A, _A, None, _B, _B, _B], CmdResult(0, "", ""), 20, True, _FLIPPED_TWICE),
+        # The undo fails or raises: needs-human, never done.
+        ([_A, _A, _B], CmdResult(1, "", "no"), 20, False, _FLIPPED_TWICE[:3]),
+        (
+            [_A, _A, _B],
+            subprocess.TimeoutExpired("gh", 1),
+            20,
+            False,
+            _FLIPPED_TWICE[:3],
+        ),
+        # Last poll: the PR stays in draft for a human (accepted bounded outcome).
+        ([_A, _A, _B], CmdResult(0, "", ""), 0, False, _FLIPPED_TWICE[:3]),
+    ],
+)
+def test_adopted_pr_head_change_during_ready_flip(  # noqa: PLR0913
+    tmp_path, monkeypatch, heads, undo, polls, ready, events
+):
+    """#2178: a head that moves while the PR is flipped ready is re-verified."""
+    seen: list[Any] = []
+    labels: list[str] = []
+
+    def runner(argv: list[str], _cwd: str | None) -> CmdResult:
+        assert argv[:3] == ["gh", "pr", "ready"], argv
+        if "--undo" not in argv:
+            seen.append("ready")
+            return CmdResult(0, "", "")
+        seen.append("undo")
+        if isinstance(undo, Exception):
+            raise undo
+        return undo
+
+    def gate(head: str) -> bool:
+        seen.append(("gate", head))
+        return True
+
+    async def label(*args):
+        labels.append(args[-1])
+
+    async def no_sleep(_seconds):
+        return None
+
+    monkeypatch.setattr(pe.asyncio, "sleep", no_sleep)
+    monkeypatch.setattr(pe, "_MAX_POLL_MINUTES", polls)
+    monkeypatch.setattr(pe, "_pr_head", lambda *_a: heads.pop(0))
+    monkeypatch.setattr(pe, "_adopted_issue_label", label)
+
+    result = asyncio.run(
+        pe._finish_adopted_pr(tmp_path, "p", "o", "r", 27, gate, runner)
+    )
+    assert seen == events
+    if ready:
+        assert result == {"pr": 27, "ready": True, "merged": False}
+        assert labels.count("factory:done") == 1
+    else:
+        assert result["ready"] is False
+        assert labels[-1] == "factory:needs-human"
+        assert "factory:done" not in labels
+
+
 def test_adopted_identity_requires_both_local_copies_to_match(tmp_path, monkeypatch):
     from server.services import trusted_contract  # noqa: PLC0415
 

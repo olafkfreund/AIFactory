@@ -241,6 +241,7 @@ Read across `apps/backend/` (`routing_policy.py`, `core/model_config.py`,
 | `QUICK_MODE` | off | no | Shorter prompts / quick path (`prompts_pkg/prompts.py`, `spec/pipeline/agent_runner.py`). |
 | `BMAD_SESSION_SEGMENTATION` | off | no | Per-story session segmentation for large tasks. |
 | `USE_CLAUDE_MD` | off | no | Inject the repo `CLAUDE.md` into the agent context (`core/client.py`). |
+| `AIFACTORY_ORG_CONTEXT` | off | no | Inject the repository's org context pack (CONTRIBUTING, CODEOWNERS, AGENTS.md, CLAUDE.md, PR and issue templates, ADRs) into the agent context as reference material (`core/client.py`). While on it replaces the `USE_CLAUDE_MD` injection: `CLAUDE.md` is included even when `USE_CLAUDE_MD` is unset, is cut at 16,000 bytes, is redacted and tag-escaped, and appears under `# Project Context` instead of `# Project Instructions`. |
 | `DELEGATE_BY_DEFAULT` | off | no | Delegate the coder phase by default (per-project `.aifactory/.env`). |
 | `AIFACTORY_AGENT_STALL_TIMEOUT` | `600` | no | Seconds before an agent with no output is considered stalled. |
 | `AIFACTORY_FIRST_TOKEN_TIMEOUT` | `120` | no | Seconds to wait for the agent's first token (`agents/session.py`). |
@@ -345,7 +346,7 @@ Read in `apps/web-server/server/services/intake_poller.py`,
 | Variable | Default | Required | Purpose |
 |----------|---------|----------|---------|
 | `AIFACTORY_INTAKE_POLLER` | off | no | Enable the background issue-intake poller. |
-| `AIFACTORY_INTAKE_REPOS` | `""` | conditional | Comma-separated repos the poller watches. |
+| `AIFACTORY_INTAKE_REPOS` | `""` | conditional | JSON list of the repos the poller watches: `[{"provider": "github", "repo": "owner/name", "project_id": "<AIFactory project id>"}]`. `base_branch` and `change_mode` are optional per entry. |
 | `AIFACTORY_INTAKE_INTERVAL_S` | `30` | no | Poll interval (min 5s). |
 | `AIFACTORY_INTAKE_REQUEUE_AFTER_S` | `600` | no | Requeue a stuck in-flight issue after N seconds (min 60). |
 | `AIFACTORY_INTAKE_DB` | (data dir) | no | Override the processed-issue store path (`intake/processed_store.py`). |
@@ -354,6 +355,27 @@ Read in `apps/web-server/server/services/intake_poller.py`,
 | `AIFACTORY_URL` | `""` | conditional | AIFactory base URL for poller callbacks. |
 | `PFACTORY_TOKEN` | (none) | no | PFactory token for ingest (falls back to `APP_API_TOKEN`). |
 | `PFACTORY_INGEST_URL` | `""` | no | PFactory ingest endpoint the poller posts to. |
+
+`POST /api/tasks/from-issue` takes an optional `agent`: `claude`, `codex` or
+`antigravity` (any other value is a 422). It runs that build's planning, coding
+and QA-fix phases on the agent; the tier still sets planning, review and
+autonomy, and QA stays on the Claude model. `codex` and `antigravity` must be in
+`AIFACTORY_RUNTIMES` and logged in, or the request is refused with 422
+`agent_unavailable`; no other provider is substituted. A build that runs as a
+Kubernetes Job needs `OPENAI_API_KEY` or the seeded `codex-auth.json` for
+`codex` (`CODEX_API_KEY` is not forwarded), and `GEMINI_API_KEY`,
+`GOOGLE_API_KEY` or the seeded `gemini-oauth_creds.json` for `antigravity`.
+`claude` uses the tier's Claude model (`sonnet` when the tier's model is not a
+Claude one). A subtask `model` in the plan that belongs to another agent is
+ignored, and a task with a requested agent gets no fallback model: it fails with
+the reason in its log. A redelivered issue returns the existing task unchanged.
+When the request carries `agent`, the response does too: the one the task was
+created with, or null. Compare it with what you sent.
+
+`GET /api/health` reports the poller as `intake`: `enabled`, `watched` (repos in
+the list) and `missing_projects` (watched repos whose project no longer exists).
+Issues in those repos are not picked up. The server log names them once, when it
+first notices.
 
 ## PR endgame, deploy & Copilot
 
@@ -400,6 +422,7 @@ Read in `apps/web-server/server/mcp_remote/*`, `routes/copilot_mcp.py`,
 | `AIFACTORY_MCP_LOOPBACK_URL` | `http://localhost:3101` | no | Loopback URL MCP tools call back into. |
 | `AIFACTORY_MCP_SECRET` | `""` | conditional | Shared secret for the Copilot MCP endpoint. |
 | `AIFACTORY_MCP_KEY` | `""` | no | Scoped MCP key (`acw_`) the agent HTTP client presents. |
+| `AIFACTORY_TENANT` | _(unset)_ | no | Tenant the agent HTTP client (stdio MCP) sends as `X-Tenant-Id`. Set it when the server runs with `AIFACTORY_MULTI_TENANT` and your projects are not in the default tenant; unset means the default tenant. |
 | `AIFACTORY_API_URL` | `http://localhost:3101` | no | Base URL the agent tools call the web server on. |
 | `AIFACTORY_API_TOKEN_FILE` | `~/.aifactory/.token` | no | File the agent tools read the API token from. |
 | `AIFACTORY_SPEC_DIR` | (none) | no | Spec directory the MCP server serves (`mcp_server/aifactory_server.py`). |
@@ -504,7 +527,7 @@ Read in `apps/web-server/server/tenancy.py`, `services/tenant_reconciler.py`,
 
 | Variable | Default | Required | Purpose |
 |----------|---------|----------|---------|
-| `AIFACTORY_MULTI_TENANT` | off | no | Enable multi-tenant isolation (`tenancy.py`). |
+| `AIFACTORY_MULTI_TENANT` | off | no | Enable multi-tenant isolation (`tenancy.py`). Precondition: the ingress must overwrite any client-sent `X-Tenant-Id` header. Every tenant check trusts it, including the tenant stamped on a new service key. Service keys minted while it was off have no tenant: once it is on they can neither read nor be listed or revoked through the API, so revoke them before turning it on. Every project route, task route, MCP tool and WebSocket answers `404 Project not found` for a project of another tenant (AIFactory#2314). |
 | `TENANT_ISOLATION_ENABLED` | off | no | Gate tenant-teardown isolation logic. |
 | `TENANT_NAMESPACE_PREFIX` | `aifactory-tenant` | no | Namespace prefix for per-tenant namespaces. |
 | `TENANT_DELETION_GRACE_DAYS` | `30` | no | Grace period before tenant deletion. |

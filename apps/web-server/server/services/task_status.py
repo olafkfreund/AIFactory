@@ -55,7 +55,8 @@ def read_plan(plan_file: Path) -> tuple[dict[str, Any], str | None]:
             sanitize_log(exc.msg),
         )
         return {}, f"invalid JSON at line {exc.lineno} column {exc.colno}: {exc.msg}"
-    except (OSError, ValueError) as exc:  # unreadable file / undecodable bytes
+    except (OSError, ValueError, RecursionError) as exc:
+        # unreadable file / undecodable bytes / nested too deep
         logger.error(
             "%s could not be read: %s", sanitize_log(plan_file), sanitize_log(exc)
         )
@@ -101,11 +102,11 @@ def write_status(
     if not plan_file.is_file():
         return None
 
-    try:
-        plan = json.loads(plan_file.read_text())
-    except (OSError, ValueError) as exc:
-        logger.warning("could not read the plan file to record status: %s", exc)
-        return f"{plan_file.name} is unreadable ({exc}); task_control.json was updated"
+    plan, error = read_plan(plan_file)
+    if error:
+        return (
+            f"{plan_file.name} is unreadable ({error}); task_control.json was updated"
+        )
 
     plan["status"] = status
     plan["reviewReason"] = reason
