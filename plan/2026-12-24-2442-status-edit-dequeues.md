@@ -199,7 +199,10 @@ Revert the commit. No data or schema change.
 
 ## Deviations
 
-None yet.
+- `routes/questions.py` checks the answer before the queue is touched, so a
+  malformed or replayed rejection keeps the place (code review, F3).
+- `test_merge_paused_guard.py`: the fake service got `is_running_anywhere`, which
+  the abort route of #2449 calls.
 
 ## Evidence
 
@@ -233,3 +236,8 @@ None yet.
 - agy-plan r2: 2 findings
 - agy-plan r2 F1 [blocker] HIGH [plan_approval.py:65-77,154-274], [agent_queue.py:70-75], [spec/2026-12-24-2442-status-edit-dequeues.md:27-39]: `POST /api/tasks/{task_id}/approve-plan` (`approve_pl => fixed (3830c974bd)
 - agy-plan r2 F2 MEDIUM [plan/2026-12-24-2442-status-edit-dequeues.md:70-93], [tasks.py:790-880], [test_merge_paused_guard.py:15]: Placing `keeps_queued_place` in `routes/tasks.py` and ca => fixed (3830c974bd)
+- agy-diff r1: 4 findings
+- agy-diff r1 F1 MEDIUM [apps/web-server/server/routes/tasks.py:418], [apps/web-server/openapi.yaml:4165-4166]: `response_model=Task` was removed from `@router.patch("/{task_id}/status")` => fixed (5a44314d)
+- agy-diff r1 F2 LOW [tests/test_status_edit_queued.py:456-474]: `test_in_progress_never_writes_over_a_drained_build` passes without the change (and would also pass if `move("in_progress" => fixed (5a44314d)
+- agy-diff r1 F3 LOW [apps/web-server/server/routes/questions.py:214-218]: `answer_question` calls `keeps_queued_place(task_id, "human_review")` before `question_answers.record_answer` va => fixed (5a44314d)
+- agy-diff r1 F4 LOW [CHANGELOG.md:15]: States "A move to `in_progress` or Start on a queued task keeps its place, writes nothing and answers `queued`", whereas `PATCH /api/tasks/{id}/sta => fixed (5a44314d)
