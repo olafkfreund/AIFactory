@@ -1816,7 +1816,7 @@ class KubeJobBuildBackend:
         try:
             outcome, job = await self._read_job(batch, namespace, job_name)
             # An unreadable Job reads "running" with no object, so no owner.
-            if outcome != "running" or job_owner(job) != job_id:
+            if job is None or outcome != "running" or job_owner(job) != job_id:
                 return False
             await batch.delete_namespaced_job(
                 job_name,

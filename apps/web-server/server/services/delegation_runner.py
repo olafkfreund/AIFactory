@@ -381,7 +381,11 @@ async def _post_and_assign(
     project_id: str, spec_dir: Path, issue_number: int, provider: Any, plan_md: str
 ) -> dict[str, Any]:
     """Post the plan once, assign the provider's agent, record the delegation."""
-    from ..websockets.events import broadcast_event, emit_task_status
+    from server.websockets.events import (  # noqa: PLC0415 - import cycle
+        broadcast_event,
+        emit_task_status,
+    )
+
     from .auto_fix_service import mark_delegated  # noqa: PLC0415 - import cycle
 
     spec_id = spec_dir.name
