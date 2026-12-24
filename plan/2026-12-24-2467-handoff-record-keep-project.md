@@ -170,6 +170,18 @@ Revert the commit. Old code ignores `last_sent_project_id`.
 
 ## Evidence
 
+- 1 red: `pytest tests/test_tfactory_handoff_record.py` in apps/web-server with the code of dev → 3 failed, 23 passed
+- 1: 44e96de9
+- 1: `pytest pfactory/test_tfactory_*.py` in apps/backend → 101 passed
+- 2: 44e96de9
+- 2: `pytest` over the files that use revert_pr, specpath, server.paths or TFactory → 910 passed, 1 skipped in apps/web-server/tests; 199 passed in tests/
+- 3: CHANGELOG.md
+- O1: `pytest tests/test_tfactory_handoff_record.py tests/test_handoff_tfactory_route.py` in apps/web-server → 29 passed
+- O2: `pytest tests/test_tfactory_handoff_record.py` → passed
+- O3: `pytest tests/test_tfactory_handoff_record.py` → passed
+- O4: `grep -rn migrate_legacy_data apps tests` → 0 matches
+- O5: `pytest tests/test_tfactory_handoff_record.py` → passed
+
 ## Review triage
 
 Two checks of the draft and trial fix, 2026-12-24:
