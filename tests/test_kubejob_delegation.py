@@ -11,6 +11,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
+from kubernetes_asyncio.client import ApiException
 
 sys.path.insert(0, str(Path(__file__).parent.parent / "apps" / "web-server"))
 sys.path.insert(0, str(Path(__file__).parent.parent / "apps" / "backend"))
@@ -146,14 +147,16 @@ def _cluster(
     owner: str = TASK,
     error: Exception | None = None,
     job_name: str | None = "job-1",
+    delete_error: Exception | None = None,
 ) -> SimpleNamespace:
     """The real Job backend over a fake Kubernetes client, one active row."""
     job = SimpleNamespace(
         status=SimpleNamespace(succeeded=status[0], failed=status[1]),
-        metadata=SimpleNamespace(annotations={JOB_ID_ANNOTATION: owner}),
+        metadata=SimpleNamespace(annotations={JOB_ID_ANNOTATION: owner}, uid="uid-1"),
     )
     batch = SimpleNamespace(
         read_namespaced_job=AsyncMock(return_value=job, side_effect=error),
+        delete_namespaced_job=AsyncMock(side_effect=delete_error),
         api_client=None,
     )
     row = {"job_id": TASK, "job_name": job_name, "namespace": "ns"}
@@ -163,7 +166,7 @@ def _cluster(
     )
     backend = KubeJobBuildBackend(store)
     monkeypatch.setattr(backend, "_batch_api", AsyncMock(return_value=batch))
-    monkeypatch.setattr(backend, "delete_job", AsyncMock())
+    backend.batch = batch
     monkeypatch.setattr(backend, "sweep_orphan_jobs", AsyncMock())
     monkeypatch.setattr(backend, "reap_vanished_jobs", AsyncMock(return_value=[]))
     monkeypatch.setattr(env.svc, "_store", lambda: store)
@@ -191,10 +194,12 @@ async def test_a_job_over_the_time_limit_is_ended_and_posted(
     backend = _cluster(env, monkeypatch)
     _dispatched(env, 400)  # over the planner's own limit, not over the Job's
     await env.svc.reap_kubejob_builds()
-    backend.delete_job.assert_not_awaited()
+    backend.batch.delete_namespaced_job.assert_not_awaited()
     _dispatched(env, 901)
     await env.svc.reap_kubejob_builds()
-    backend.delete_job.assert_awaited_once_with(TASK)
+    call = backend.batch.delete_namespaced_job.await_args
+    assert call.args == ("job-1", "ns")
+    assert call.kwargs["body"].preconditions.uid == "uid-1"
     _posted(env, 1)
 
 
@@ -216,7 +221,20 @@ async def test_the_time_limit_ends_only_a_job_seen_running(
     backend = _cluster(env, monkeypatch, **cluster)
     _dispatched(env, 9000)
     await env.svc.reap_kubejob_builds()
-    backend.delete_job.assert_not_awaited()
+    backend.batch.delete_namespaced_job.assert_not_awaited()
+    _posted(env, 0)
+
+
+@pytest.mark.parametrize("status", [404, 409])
+async def test_a_job_replaced_before_the_delete_is_left_alone(
+    env, monkeypatch: pytest.MonkeyPatch, status: int
+) -> None:
+    await env.delegate()
+    backend = _cluster(env, monkeypatch, delete_error=ApiException(status=status))
+    _dispatched(env, 9000)
+    await env.svc.reap_kubejob_builds()
+    backend.batch.delete_namespaced_job.assert_awaited_once()
+    backend._store.mark_terminal.assert_not_awaited()
     _posted(env, 0)
 
 
@@ -228,7 +246,7 @@ async def test_no_time_limit_after_a_failed_reaper_pass(
     backend.reap_vanished_jobs.side_effect = RuntimeError("api down")
     _dispatched(env, 9000)
     await env.svc.reap_kubejob_builds()
-    backend.delete_job.assert_not_awaited()
+    backend.batch.delete_namespaced_job.assert_not_awaited()
 
 
 async def test_the_clock_starts_when_the_job_is_dispatched(env) -> None:
@@ -405,6 +423,17 @@ async def test_a_failed_post_is_written_to_the_task_log(env) -> None:
     assert "Press Start to retry" in log
 
 
+async def test_a_task_paused_meanwhile_says_so(env) -> None:
+    await env.delegate()
+    env.plan()
+    task_control.write_control(env.k.spec_dir, review_reason="needs_input")
+    await env.svc._on_kubejob_build_done(TASK)
+    _posted(env, 0)
+    log = (env.k.spec_dir / "task_logs.json").read_text()
+    assert "task is paused: needs_input" in log
+    assert "Press Start to retry" not in log
+
+
 @pytest.mark.parametrize("act", ["reject", "archive", "copilot"])
 async def test_reject_archive_and_manual_dispatch_drop_it(
     env, monkeypatch: pytest.MonkeyPatch, act: str
@@ -566,4 +595,4 @@ async def test_a_start_during_the_post_does_not_post_twice(env) -> None:
     await asyncio.wait_for(fetching.wait(), 5)  # the Job's end is posting
     await env.delegate()
     await first
-    assert env.p.add_comment.await_count == 1
+    _posted(env, 1)

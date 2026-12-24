@@ -109,6 +109,7 @@ import subprocess
 import time
 from collections.abc import Iterable
 from datetime import UTC
+from http import HTTPStatus
 from pathlib import Path
 from typing import Any
 
@@ -1798,11 +1799,16 @@ class KubeJobBuildBackend:
                 if api is not None:
                     await api.close()
 
-    async def job_still_running(
+    async def delete_running_job(
         self, job_id: str, job_name: str, namespace: str, batch: Any = None
     ) -> bool:
-        """True only when this task's Job was read now and has not ended."""
+        """Delete this task's Job if it was read now and has not ended (#2422).
+
+        False when there was nothing to end. The delete names the uid that was
+        read, so a Job of a newer run with the same name stays.
+        """
         from core.job_dispatch import job_owner  # noqa: PLC0415
+        from kubernetes_asyncio import client  # noqa: PLC0415
 
         owns_client = batch is None
         if owns_client:
@@ -1810,7 +1816,21 @@ class KubeJobBuildBackend:
         try:
             outcome, job = await self._read_job(batch, namespace, job_name)
             # An unreadable Job reads "running" with no object, so no owner.
-            return outcome == "running" and job_owner(job) == job_id
+            if outcome != "running" or job_owner(job) != job_id:
+                return False
+            await batch.delete_namespaced_job(
+                job_name,
+                namespace,
+                body=client.V1DeleteOptions(
+                    preconditions=client.V1Preconditions(uid=job.metadata.uid)
+                ),
+                propagation_policy="Background",
+            )
+            return True
+        except client.ApiException as exc:
+            if exc.status in (HTTPStatus.NOT_FOUND, HTTPStatus.CONFLICT):
+                return False
+            raise
         finally:
             if owns_client:
                 api = getattr(batch, "api_client", None)

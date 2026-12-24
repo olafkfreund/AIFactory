@@ -26,8 +26,8 @@ import asyncio
 import contextlib
 import json
 import logging
-import weakref
 from datetime import UTC, datetime, timedelta
+from http import HTTPStatus
 from pathlib import Path
 from typing import Any
 
@@ -56,10 +56,8 @@ ENRICHMENT_MARKER = "## ✨ AIFactory enrichment"
 # accept a degraded comment over an indefinite hang.
 PLANNER_TIMEOUT_SECONDS = 300
 
-# One poster per task in this process.
-_post_locks: weakref.WeakValueDictionary[str, asyncio.Lock] = (
-    weakref.WeakValueDictionary()
-)
+# The running post per task in this process: a second caller shares it (#2422).
+_posting: dict[str, asyncio.Task[dict[str, Any]]] = {}
 
 
 def _require_not_paused(
@@ -203,7 +201,10 @@ async def continue_delegation(job_id: str, active: set[str] | None = None) -> No
             provider=_provider_for(project_id),
             planned=True,
         )
-    except Exception:  # Start retries
+    except Exception as exc:  # Start retries
+        note = "Delegation did not finish. Press Start to retry."
+        if isinstance(exc, HTTPException) and exc.status_code == HTTPStatus.CONFLICT:
+            note = f"Not delegated, {exc.detail}. Resume it, then press Start."
         logger.exception(
             "[delegation_runner] delegation after the planning Job failed task=%s",
             sanitize_log(job_id),
@@ -213,7 +214,7 @@ async def continue_delegation(job_id: str, active: set[str] | None = None) -> No
                 spec_id,
                 TaskPhase.PLANNING,
                 "info",
-                "Delegation did not finish. Press Start to retry.",
+                note,
             )
 
 
@@ -324,8 +325,7 @@ async def _delegate(  # noqa: PLR0913 - mirrors run_delegation
     degraded but the flow still completed (e.g. comment failed to post but
     Copilot was assigned).
     """
-    from ..websockets.events import broadcast_event, emit_task_status
-    from .auto_fix_service import mark_delegated  # noqa: PLC0415 - import cycle
+    from ..websockets.events import emit_task_status
     from .delegation_formatter import render_plan_as_comment
 
     task_id = f"{project_id}:{spec_id}"
@@ -367,31 +367,47 @@ async def _delegate(  # noqa: PLR0913 - mirrors run_delegation
     _require_not_paused(spec_dir, question_answers.PausedAfterPlanningError)
     # Posting now, so a still pending Job end must not post or assign again.
     task_control.claim_delegation(spec_dir)
+    post = _posting.get(task_id)
+    if post is None:
+        post = asyncio.create_task(
+            _post_and_assign(project_id, spec_dir, issue_number, provider, plan_md)
+        )
+        _posting[task_id] = post
+        post.add_done_callback(lambda _done: _posting.pop(task_id, None))
+    return await asyncio.shield(post)
+
+
+async def _post_and_assign(
+    project_id: str, spec_dir: Path, issue_number: int, provider: Any, plan_md: str
+) -> dict[str, Any]:
+    """Post the plan once, assign the provider's agent, record the delegation."""
+    from ..websockets.events import broadcast_event, emit_task_status
+    from .auto_fix_service import mark_delegated  # noqa: PLC0415 - import cycle
+
+    spec_id = spec_dir.name
+    task_id = f"{project_id}:{spec_id}"
     posted = False
     skipped_dup = False
-    # A Start during the Job-end post waits, then sees the comment (#2422).
-    lock = _post_locks.get(task_id) or _post_locks.setdefault(task_id, asyncio.Lock())
-    async with lock:
-        try:
-            existing = await _existing_enrichment_comment(provider, issue_number)
-            if existing is not None:
-                logger.info(
-                    "[delegation_runner] enrichment comment already exists on "
-                    "issue=%s (id=%s) — skipping re-post",
-                    sanitize_log(issue_number),
-                    sanitize_log(existing),
-                )
-                skipped_dup = True
-            else:
-                await provider.add_comment(issue_number, plan_md)
-                posted = True
-        except Exception as e:
-            logger.warning(
-                "[delegation_runner] comment post failed project=%s issue=%s err=%s",
-                sanitize_log(project_id),
+    try:
+        existing = await _existing_enrichment_comment(provider, issue_number)
+        if existing is not None:
+            logger.info(
+                "[delegation_runner] enrichment comment already exists on "
+                "issue=%s (id=%s) — skipping re-post",
                 sanitize_log(issue_number),
-                sanitize_log(e),
+                sanitize_log(existing),
             )
+            skipped_dup = True
+        else:
+            await provider.add_comment(issue_number, plan_md)
+            posted = True
+    except Exception as e:
+        logger.warning(
+            "[delegation_runner] comment post failed project=%s issue=%s err=%s",
+            sanitize_log(project_id),
+            sanitize_log(issue_number),
+            sanitize_log(e),
+        )
 
     # ------------------------------------------------------------------
     # 4. Assign Copilot.

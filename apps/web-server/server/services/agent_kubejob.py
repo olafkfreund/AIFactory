@@ -1169,16 +1169,15 @@ class KubejobMixin:
                 # it would let the later worker ref set it running again.
                 if not row["job_name"] or not planner_overdue(job_id):
                     continue
-                if not await self._build_backend().job_still_running(
+                if not await self._build_backend().delete_running_job(
                     job_id, row["job_name"], row["namespace"]
                 ):
-                    continue  # ended or unreadable: the reaper decides
-                self._cancel_kubejob_log_stream(job_id)
-                await self._reap_kubejob_console(job_id)
-                await self._build_backend().delete_job(job_id)
+                    continue  # ended, replaced or unreadable: the reaper decides
                 await self._store().mark_terminal(
                     job_id, "failed", error="planner timed out"
                 )
+                self._cancel_kubejob_log_stream(job_id)
+                await self._reap_kubejob_console(job_id)
                 await self._on_kubejob_build_failed(job_id, "planner timed out")
             except Exception:  # noqa: BLE001 - retry on the next tick
                 _log.exception(
