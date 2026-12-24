@@ -591,16 +591,12 @@ function TaskDetailModalContent({ open, task, onOpenChange, onSwitchToTerminals,
                       {/* Metadata */}
                       <TaskMetadata task={task} />
 
-                      {/* Plan Review Section - shown when waiting for plan approval */}
-                      {task.status === 'human_review' && task.reviewReason === 'plan_review' && (
-                        <>
-                          <Separator />
-                          <PlanReviewSection
-                            task={task}
-                            onResume={handleStartStop}
-                          />
-                        </>
-                      )}
+                      {/* Plan Review Section - waiting for plan approval, or held by the content scan */}
+                      <PlanReviewSection
+                        task={task}
+                        before={<Separator />}
+                        onResume={handleStartStop}
+                      />
 
                       {/* Human Review Section - shown for post-build review (merge/discard)
                           Uses memoized showTaskReview for proper reactivity when reviewReason is set */}

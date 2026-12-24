@@ -12,6 +12,7 @@
 
 ### Fixed
 
+- A task held by the content scan can be approved on its task page: the page lists what the scan found and approves exactly that warning (`scanHold` on `GET /api/tasks/{id}`, `scan_digest` on approve-plan). Before, the board offered no approve button. With the default backend a build the scan stops now waits paused (`injection_scan`) instead of showing as completed or in plan review, so approve-plan without `scan_digest` answers 409 (#2447)
 - A pull request is attached to the TFactory project recorded when the build was handed over. Before, `TFACTORY_PROJECT_ID` or the project name was used even when TFactory had filed the build elsewhere, so the verdict did not reach the pull request (#2450).
 - KMS root rotation (`python -m server.crypto rotate-root`) now also re-wraps the audit signing keys, the encrypted database columns, the project settings and the sealed JSON stores, not only the per-organization data keys, and reports each. A second run finishes a partial one. It prints the data folder it used and takes `--data-dir`. If you rotated before and still have the old key, run it again before retiring that key. (#2451)
 - Both `answer_question` MCP tools tell an agent to pass on what a person said and not to answer by itself (#2454).

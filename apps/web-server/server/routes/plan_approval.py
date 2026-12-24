@@ -41,6 +41,11 @@ class ApprovePlanRequest(BaseModel):
     """Request to approve a plan."""
 
     auto_restart: bool = Field(True, description="Auto-restart task after approval")
+    scan_digest: str | None = Field(
+        None,
+        description="``scanHold.digest`` of the content-scan warning the person "
+        "read. Approval is refused if the warning has changed since.",
+    )
 
 
 class RejectPlanRequest(BaseModel):
@@ -56,13 +61,18 @@ class RejectPlanRequest(BaseModel):
     )
 
 
-def _require_plan_review(spec_dir: Path) -> None:
+def _require_plan_review(spec_dir: Path, scan_digest: str | None = None) -> None:
     require_approval_clear(spec_dir)
-    if task_control.read_control(spec_dir).get("reviewReason") not in (
-        None,
-        "",
-        "plan_review",
-    ):
+    allowed = [None, "", "plan_review"]
+    if scan_digest is not None:
+        # A scan pause is approvable only by naming the warning on disk (#2447).
+        current = task_control.approval_digest(spec_dir / "injection_scan.json")
+        if scan_digest != current or current == "missing":
+            raise HTTPException(
+                409, "the content scan result changed; reload the task and read it"
+            )
+        allowed.append("injection_scan")
+    if task_control.read_control(spec_dir).get("reviewReason") not in allowed:
         raise HTTPException(409, "task is not awaiting plan review")
 
 
@@ -111,7 +121,7 @@ async def approve_plan(
             detail="Task not found",
         )
 
-    _require_plan_review(spec_dir)
+    _require_plan_review(spec_dir, request.scan_digest)
 
     # Import ReviewState from backend
     import sys
@@ -156,7 +166,7 @@ async def approve_plan(
                 status_code=status.HTTP_409_CONFLICT,
                 detail="Task is already running (possibly on another replica)",
             )
-        _require_plan_review(spec_dir)
+        _require_plan_review(spec_dir, request.scan_digest)
 
     # Approve the plan
     review_state = ReviewState.load(spec_dir)

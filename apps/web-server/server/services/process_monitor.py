@@ -31,8 +31,10 @@ from . import question_pause, task_control
 from .agent_service import (
     TaskPhase,
     TaskProgress,
+    _control_or_none,
     is_failed_build,
 )
+from .question_guards import scan_held
 from .task_log_writer import TaskLogWriter
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
@@ -488,13 +490,25 @@ async def monitor_process(
             claimed = question_pause.local_pause_claimed(spec_dir)
             needs_input = claimed and question_pause.confirm_local(spec_dir) is not None
 
+            # A content-scan hold exits 0 and may have no review_state.json: park it
+            # like a question, never record it as completed (#2447). The reason must
+            # not be plan_review: that write drops the approval record that keeps an
+            # older approval from covering this warning. A person's stop still wins.
+            control = _control_or_none(spec_dir)
+            held = (
+                task_id not in service._task_stopped
+                and control is not None
+                and scan_held(spec_dir, control)
+            )
+            pause = "needs_input" if needs_input else "injection_scan" if held else None
+
             # If review_state.json exists with approved=false, task is waiting for human review
-            if needs_input or (not claimed and review_state_file.exists()):
+            if pause or (not claimed and review_state_file.exists()):
                 try:
                     review_data = (
-                        {} if needs_input else json.loads(review_state_file.read_text())
+                        {} if pause else json.loads(review_state_file.read_text())
                     )
-                    if needs_input or (
+                    if pause or (
                         review_data.get("reason") != "needs_input"
                         and not review_data.get("approved", False)
                     ):
@@ -523,21 +537,22 @@ async def monitor_process(
                                 )
                             del service._task_log_writers[task_id]
 
-                        if needs_input:
+                        if pause:
                             try:
                                 task_control.write_control(
                                     spec_dir,
                                     status="human_review",
-                                    review_reason="needs_input",
-                                    updated_by="needs_input_pause",
+                                    review_reason=pause,
+                                    updated_by=f"{pause}_pause",
                                 )
                             except task_control.ControlUnreadableError as e:
-                                logger.error("needs_input not recorded: %s", e.detail)
+                                logger.error("%s not recorded: %s", pause, e.detail)
                             else:
                                 await service._safe_emit_task_status(
-                                    task_id, "human_review", "needs_input"
+                                    task_id, "human_review", pause
                                 )
-                                question_pause.on_question_open(task_id)
+                                if needs_input:
+                                    question_pause.on_question_open(task_id)
                         else:
                             written = await service._update_plan_status(
                                 project_path, spec_id, "human_review", task_id
@@ -556,7 +571,7 @@ async def monitor_process(
                         service._task_subtask_states.pop(task_id, None)
                         service._spec_dirs.pop(task_id, None)
 
-                        if needs_input:
+                        if pause:
                             return
 
                         # Determine emit phase based on what phase the task was actually in
