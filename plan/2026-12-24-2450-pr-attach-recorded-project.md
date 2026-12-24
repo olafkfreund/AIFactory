@@ -170,17 +170,14 @@ None yet.
 
 ## Evidence
 
-Trial on a copy of the branch, not committed.
-
-- Old code with the new tests: 5 failed, 68 passed. The failures are the
-  recorded-project case, `.` and `..` through `_task_request`, and `.` and `..`
-  through `send_handoff`.
-- Fixed code: `pfactory/` 101 passed; root files 156 passed; web-server files
-  286 passed. `ruff check` and `ruff format --check` pass.
-- Each guard removed alone, on a copy, makes a test fail: the `.`/`..`
-  lookahead (and each half), the character set, the length limit, the shared
-  regex at write and at read, the `sent` check, the record in `send_pr_attach`,
-  the override, the name fallback, and the hand-over not reading the record.
+- 1 red: `pytest pfactory/test_tfactory_pr_attach.py pfactory/test_tfactory_verdict.py` with the code of dev → 5 failed, 68 passed
+- 1: 36f6259256
+- 1: `pytest pfactory/` in apps/backend → 101 passed
+- 1: `pytest` on the nine root test files → 156 passed
+- 1: `pytest --asyncio-mode=auto` on the six web-server test files → 286 passed
+- 2: docs/docs/environment-reference.md
+- O1: `pytest pfactory/` in apps/backend → 101 passed
+- O2: `pytest pfactory/` in apps/backend → 101 passed
 
 ## Review triage
 
