@@ -108,6 +108,21 @@ def test_approve_delegates(tmp_path, monkeypatch):
     assert [run.get("stop_after_planning") for run in runs] == [True]
 
 
+@pytest.mark.parametrize("answer", ["planning", "started"])
+def test_approve_does_not_say_delegated_before_it_is(tmp_path, monkeypatch, answer):
+    _delegated(tmp_path)
+    outcome = {"status": answer, "copilotAssigned": False}
+    monkeypatch.setattr(
+        delegation_runner, "run_delegation", AsyncMock(return_value=outcome)
+    )
+    response, _, _ = _approve(tmp_path, monkeypatch)
+    body = response.json()
+    assert body["delegated"] is False
+    assert body["autoRestarted"] is True  # the portal shows no "not started"
+    said = "planning runs first" if answer == "planning" else "already running"
+    assert said in body["message"]
+
+
 def test_approve_of_a_written_plan_starts_no_process(tmp_path, monkeypatch):
     spec_dir = _delegated(tmp_path)
     (spec_dir / "implementation_plan.json").write_text(json.dumps(PLANNED))

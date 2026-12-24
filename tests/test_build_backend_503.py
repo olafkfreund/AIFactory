@@ -28,6 +28,9 @@ _KEY = "super-secret-cfactory-key"
 
 
 class _RefusingAgentService:
+    def _kubejob_backend_enabled(self) -> bool:
+        return False
+
     async def is_running_anywhere(self, _task_id: str) -> bool:
         return False
 

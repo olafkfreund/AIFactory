@@ -288,15 +288,22 @@ async def approve_plan(
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
                 detail=client_error(logger, "Plan approved, but delegation failed", e),
             ) from e
-        delegated = True
+        # "planning"/"started": a run goes first and delegation follows its end.
+        delegated = outcome["status"] == "delegated"
+        auto_restarted = not delegated
         copilot_assigned = outcome["copilotAssigned"]
 
+    message = "Plan approved" + (" and task restarted" if auto_restarted else "")
+    if delegated:
+        message += " and task delegated"
+    elif issue_number is not None:
+        message = "Plan approved; planning runs first, then the task is delegated"
+        if outcome["status"] == "started":
+            message = "Plan approved; a build is already running, not delegated yet"
     return {
         "success": True,
         "task_id": task_id,
-        "message": "Plan approved"
-        + (" and task restarted" if auto_restarted else "")
-        + (" and task delegated" if delegated else ""),
+        "message": message,
         "autoRestarted": auto_restarted,
         "delegated": delegated,
         "copilotAssigned": copilot_assigned,
@@ -359,6 +366,7 @@ async def reject_plan(
     review_state = ReviewState.load(spec_dir)
     review_state.reject(spec_dir)
     task_control.clear_plan_approval(spec_dir)
+    task_control.claim_delegation(spec_dir)  # rejected: nothing is posted (#2422)
     if request.feedback:
         review_state.add_feedback(request.feedback, spec_dir=spec_dir)
 
