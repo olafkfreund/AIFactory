@@ -186,6 +186,7 @@ Capture the role-id + secret-id into a Kubernetes Secret named `aifactory-vault-
    kubectl -n <namespace> delete pod kms-rotate
    kubectl -n <namespace> delete secret kms-rotate-key
    kubectl -n <namespace> scale deployment/<name> --replicas=<n>
+   kubectl -n <namespace> rollout status deployment/<name>
    ```
 
    Copy rotated files into the new web pod with the loop from step 4 (use

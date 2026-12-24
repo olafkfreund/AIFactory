@@ -42,7 +42,7 @@ import os
 import sys
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Iterator
+from typing import Any, Iterator
 
 from sqlalchemy.engine import URL, make_url
 from sqlalchemy.ext.asyncio import create_async_engine
@@ -85,7 +85,7 @@ def _async_url(db_url: str) -> URL:
     return url.set(drivername=drivers.get(url.get_backend_name(), url.drivername))
 
 
-async def _rotate(db_url: str, **kwargs) -> RotationReport:
+async def _rotate(db_url: str, **kwargs: Any) -> RotationReport:
     """Run the synchronous ``rotate_root`` over the async driver."""
     # hide_parameters: keep wrapped values out of error messages.
     engine = create_async_engine(_async_url(db_url), hide_parameters=True)

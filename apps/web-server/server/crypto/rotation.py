@@ -301,6 +301,8 @@ def rotate_root(  # noqa: PLR0913 - keyword-only after the engine
     Returns:
       A ``RotationReport`` with per-table and per-file outcomes.
     """
+    if batch_size < 1:  # LIMIT 0 would read no row and still report success
+        raise ValueError("batch_size must be at least 1")
     started_at = datetime.now(UTC).replace(tzinfo=None)
     report = RotationReport(started_at=started_at, new_kms_key_id=new_kms_key_id)
 

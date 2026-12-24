@@ -117,6 +117,11 @@ def test_every_wrapped_column_moves_to_the_new_root(env) -> None:
     assert _read(engine, "kms_data_keys", "rotated_at") is not None
 
 
+def test_an_empty_batch_size_is_refused(env) -> None:
+    with pytest.raises(ValueError, match="at least 1"):
+        _rotate(*env, batch_size=0)
+
+
 def test_second_run_finishes_and_loses_nothing(env) -> None:
     """A run that stopped half way: some values are already on the new root."""
     engine, old, new = env
