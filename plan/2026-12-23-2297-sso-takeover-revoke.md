@@ -223,3 +223,6 @@ connections stay so; users create them again.
 
 - agy-plan r1: 1 finding
 - agy-plan r1 F1 low spec/2026-12-23-2297-sso-takeover-revoke.md:62: The spec states "The chart runs one replica, so a registry in the process is enough", but charts/aifactory/values.yaml => fixed (8975e6fedf)
+- agy-diff r1: 2 findings
+- agy-diff r1 F1 low apps/web-server/server/oidc/provisioning.py:176-179: `_end_in_flight_access` runs the second `_stop_held_access` sweep before `forget_pending_connects(user_id)` and ` => fixed (f74d210213)
+- agy-diff r1 F2 low apps/web-server/server/oidc/provisioning.py:362-363: During two concurrent first-time OIDC sign-ins for the same subject on a local account, the losing request return => rejected: the second of two first sign-ins at the same moment may have to sign in once more; waiting for the first would hold a request open
