@@ -233,3 +233,6 @@ Revert the commit. The field is additive and nothing is stored.
 - agy-diff r2 F1 [blocker] late events of an earlier run clear the flag or move the card => fixed (apps/frontend-web/src/stores/task-store.ts)
 - agy-diff r2 F2 phases that are not work, such as completed and plan_review, move the card => fixed (apps/frontend-web/src/stores/task-store.ts)
 - agy-diff r2 F3 only idle and planning were tested on a queued card => fixed (apps/frontend-web/src/components/TaskCard.queued.test.tsx)
+- agy-diff r3: 2 findings
+- agy-diff r3 F1 a slot that frees before the page handles the Start answer can leave a running build shown as Queued => deferred: #2476
+- agy-diff r3 F2 the first phase of a drained build shows one tick late => rejected: the card already says In Progress, and the next event sets the phase
