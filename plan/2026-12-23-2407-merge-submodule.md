@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 2407
 tiers:
   1: "standard - one local branch in conflict handling, with a regression test"
@@ -147,10 +147,8 @@ Revert the one commit. No data or setting changes.
 ## Evidence
 
 ## Review triage
-- Design review, major, one-sided submodule read as a delete: confirmed by two
-  new tests, fixed in step 1.
-- Proof review, major, half of the check could be removed unnoticed:
-  confirmed, one-sided and failing-listing cases added.
-- Proof review, major, a task submodule over a base edit: same defect as the
-  design finding, fixed.
-- Proof review, minor, test files not named: listed under Tests.
+
+- agy-plan r1: 3 findings
+- agy-plan r1 F1 the five cases are not named and the -- before the path is missing => fixed (bc35770211)
+- agy-plan r1 F2 the pathspec flag and the mapped path are untested => fixed (tests/test_cli_merge_submodule.py)
+- agy-plan r1 F3 a submodule change outside the conflict list can still be left out => rejected: a known limit in the plan
