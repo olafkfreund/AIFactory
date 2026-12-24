@@ -67,4 +67,8 @@ None yet.
 
 ## Evidence
 
+- 1: 25f454e1c0
+- 1: `grep -c 'curl -fsSL -o' .github/workflows/ci.yml .github/workflows/secret-scan.yml` → 0 and 0, before the change 2 and 2
+- O1: `grep -c 'curl -fsSL -o' .github/workflows/ci.yml .github/workflows/secret-scan.yml` → 0 and 0, before the change 2 and 2
+
 ## Review triage
