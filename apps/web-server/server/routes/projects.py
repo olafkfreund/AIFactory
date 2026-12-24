@@ -1697,9 +1697,8 @@ async def list_project_tasks(
     tasks = [tasks_module.spec_to_task(project_id, spec_dir) for spec_dir in spec_dirs]
 
     # W5 (Factory #218): stamp the target repo on every task for cross-portal tracking.
-    repo = tasks_module.project_repo(projects[project_id])
-    for task in tasks:
-        task.repo = repo
+    for task, spec_dir in zip(tasks, spec_dirs, strict=True):
+        task.repo = tasks_module.task_repo(spec_dir, projects[project_id])
 
     # W2 (Factory #218): correct any task left at the stale ``backlog`` default
     # with the authoritative durable lifecycle so the portal mirrors CFactory.
