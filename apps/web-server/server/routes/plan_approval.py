@@ -29,6 +29,7 @@ from server.project_registry import load_projects
 from server.services.audit_service import ACTION_TASK_APPROVE_PLAN, audit_task_action
 from server.services.build_backend import BuildBackendUnavailableError
 from server.services.question_guards import require_approval_clear, scan_held
+from server.services.tfactory_route import SpecRoutingError
 from server.specpath import safe_spec_component
 
 from ..services import task_control
@@ -256,6 +257,7 @@ async def approve_plan(
     await emit_task_status(task_id, "in_progress")
 
     auto_restarted = False
+    refusal = ""
     delegated = False
     copilot_assigned = False
 
@@ -293,6 +295,8 @@ async def approve_plan(
                 auto_restarted = True
         except task_control.ControlUnreadableError:
             raise
+        except SpecRoutingError as e:
+            refusal = f". {e.detail}"  # fixed text: say why (#2474)
         except Exception as e:
             # If auto-restart fails, still return success for approval
             logging.getLogger(__name__).warning(
@@ -339,7 +343,7 @@ async def approve_plan(
         auto_restarted = not delegated
         copilot_assigned = outcome["copilotAssigned"]
 
-    message = "Plan approved" + (" and task restarted" if auto_restarted else "")
+    message = "Plan approved" + (" and task restarted" if auto_restarted else refusal)
     if delegated:
         message += " and task delegated"
     elif issue_number is not None:

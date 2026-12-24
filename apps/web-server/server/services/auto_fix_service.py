@@ -40,6 +40,7 @@ from server.error_ref import InputRejectedError
 from server.services import task_control
 from server.services.git_base_url import safe_git_base_url  # #1360
 from server.services.question_guards import require_unpaused
+from server.services.tfactory_route import SpecRoutingError
 from server.specpath import spec_dir_for
 
 logger = logging.getLogger(__name__)
@@ -171,7 +172,7 @@ def delegation_closed(project_id: str, spec_id: str) -> bool:
 
 @contextlib.contextmanager
 def _queued(project_id: str, item: dict[str, Any]) -> Iterator[None]:
-    """Record ``item``; take that back if the pause state refuses admission."""
+    """Record ``item``; take that back if the pause state or routing refuses."""
     key = (item["issueNumber"], item.get("repo", ""))
 
     def same(q: dict[str, Any]) -> bool:
@@ -181,7 +182,7 @@ def _queued(project_id: str, item: dict[str, Any]) -> Iterator[None]:
     _upsert_queue_item(project_id, item)
     try:
         yield
-    except task_control.ControlUnreadableError:
+    except (task_control.ControlUnreadableError, SpecRoutingError):
         if next((q for q in get_queue(project_id) if same(q)), None) != item:
             raise  # another writer has moved it on since
         if previous is None:

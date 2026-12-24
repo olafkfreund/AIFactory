@@ -24,6 +24,7 @@ from agents.questions import (
 )
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
+from pfactory.tfactory_client import write_handoff_record
 from server import auth, project_registry
 from server.database.engine import get_db
 from server.mcp_remote import auth as key_auth
@@ -720,3 +721,127 @@ async def test_concurrent_advance_has_one_admission(app: QuestionApp) -> None:
         await first
     assert first.result()["delivery"] == "launched"
     app.start.assert_awaited_once()
+
+
+def _handover(*, sent: bool) -> dict[str, object]:
+    return {
+        "success": True,
+        "routed_to": "tfactory",
+        "transport": {"sent": sent, "reason": None if sent else "http_error"},
+    }
+
+
+async def test_answer_handed_to_tfactory_is_sent_once(app: QuestionApp) -> None:
+    qid = app.ask()
+    app.start.side_effect = [_handover(sent=False), _handover(sent=True)]
+    response = app.answer(qid, {"answer": "UTC"})
+    assert response.json()["question"]["delivery"] == "inboxed"
+
+    result = await question_answers.advance_delivery(app.spec, TASK_ID, qid)
+    assert result["delivery"] == "launched"
+    await question_answers.advance_delivery(app.spec, TASK_ID, qid)
+    assert app.start.await_count == 2
+
+
+def _send(app: QuestionApp, *, sent: bool) -> None:
+    write_handoff_record(app.spec, {"sent": sent})
+
+
+@pytest.mark.parametrize("earlier", [False, True])
+async def test_handover_is_not_resent_after_a_lost_receipt(
+    app: QuestionApp, monkeypatch: pytest.MonkeyPatch, earlier: bool
+) -> None:
+    qid = app.ask()
+    (app.spec / "requirements.json").write_text(
+        json.dumps({"githubIssue": {"labels": ["handoff:tfactory"]}})
+    )
+    if earlier:
+        _send(app, sent=True)
+    finish = question_answers._finish_delivery
+
+    async def start(*_args: object) -> dict[str, object]:
+        _send(app, sent=True)
+        return _handover(sent=True)
+
+    def crash(*_args: object) -> None:
+        raise OSError("simulated crash at admission receipt")
+
+    app.start.side_effect = start
+    monkeypatch.setattr(question_answers, "_finish_delivery", crash)
+    app.answer(qid, {"answer": "UTC"})
+    monkeypatch.setattr(question_answers, "_finish_delivery", finish)
+    monkeypatch.setattr(question_answers, "CLAIM_GRACE_SECONDS", 0)
+
+    result = await question_answers.advance_delivery(app.spec, TASK_ID, qid)
+
+    assert result["delivery"] == "launched"
+    app.start.assert_awaited_once()
+
+
+async def test_a_start_that_fails_after_the_send_is_not_repeated(
+    app: QuestionApp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    qid = app.ask()
+    (app.spec / "requirements.json").write_text(
+        json.dumps({"githubIssue": {"labels": ["handoff:tfactory"]}})
+    )
+
+    async def start(*_args: object) -> dict[str, object]:
+        _send(app, sent=True)
+        raise RuntimeError("failed after the hand-over")
+
+    app.start.side_effect = start
+    monkeypatch.setattr(question_answers, "CLAIM_GRACE_SECONDS", 0)
+    app.answer(qid, {"answer": "UTC"})
+
+    result = await question_answers.advance_delivery(app.spec, TASK_ID, qid)
+
+    assert result["delivery"] == "launched"
+    app.start.assert_awaited_once()
+
+
+# (label, record before the claim, record written by the interrupted Start)
+_SENT = {"sent": True, "record_id": "a"}
+
+
+@pytest.mark.parametrize(
+    ("label", "before", "during"),
+    [
+        (None, None, True),  # "Send to TFactory" of a coder spec
+        ("handoff:tfactory", None, False),  # the send failed
+        ("handoff:tfactory", _SENT, None),  # sent before this claim
+        ("handoff:tfactory", {"sent": True}, None),  # written by an older version
+        ("handoff:tfactory", None, None),  # crash between the send and the record
+        ("{", None, True),  # requirements.json cannot be read
+    ],
+)
+async def test_retained_claim_is_replayed_unless_handed_over(
+    app: QuestionApp,
+    monkeypatch: pytest.MonkeyPatch,
+    label: str | None,
+    before: dict[str, object] | None,
+    during: bool | None,
+) -> None:
+    qid = app.ask()
+    if label:
+        (app.spec / "requirements.json").write_text(
+            label if label == "{" else json.dumps({"githubIssue": {"labels": [label]}})
+        )
+    if before:
+        (app.spec / "tfactory_handoff.json").write_text(json.dumps(before))
+
+    async def start(*_args: object) -> dict[str, object]:
+        if during is not None:
+            _send(app, sent=during)
+        # Re-raised by the delivery, so the claim stays for the next check.
+        raise task_control.ControlUnreadableError("simulated")
+
+    app.start.side_effect = start
+    app.answer(qid, {"answer": "UTC"})
+    app.start.side_effect = None
+    app.start.return_value = _handover(sent=True)
+    monkeypatch.setattr(question_answers, "CLAIM_GRACE_SECONDS", 0)
+
+    await question_answers.advance_delivery(app.spec, TASK_ID, qid)
+
+    assert app.start.await_count == 2

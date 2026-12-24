@@ -42,6 +42,7 @@ from .build_log_stream import PlanSync
 from .delegation_runner import continue_delegation, drop_delegation, planner_overdue
 from .task_log_writer import TaskLogWriter
 from .task_phase import TaskPhase
+from .tfactory_route import SpecRoutingError, refuse_tfactory_spec
 from .worktree_cleanup import cleanup_orphaned_worktrees
 
 if TYPE_CHECKING:
@@ -699,8 +700,18 @@ class KubejobMixin:
         An unrunnable backend config refuses the launch (#1932) instead of
         falling back to the in-pod subprocess.
         """
-        if question_guards.approval_blocked(spec_dir_for(project_path, spec_id)):
+        spec_dir = spec_dir_for(project_path, spec_id)
+        if question_guards.approval_blocked(spec_dir):
             raise GatedTaskRefusedError(question_guards.APPROVAL_PENDING)
+        try:  # the drains come here without passing start_task_execution (#2474)
+            refuse_tfactory_spec(spec_dir)
+        except SpecRoutingError:
+            # A drain drops the build: the card must not keep reading "queued".
+            with _best_effort("unqueue", task_id):
+                if task_control.read_control(spec_dir).get("status") == "queued":
+                    task_control.write_control(spec_dir, status="backlog")
+                    await self._safe_emit_task_status(task_id, "backlog")
+            raise
         if problem := backend_config_error(self._store_enabled):
             raise BuildBackendUnavailableError(f"Builds refused: {problem}")
         if self._kubejob_backend_enabled():

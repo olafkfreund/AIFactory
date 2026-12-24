@@ -53,6 +53,11 @@ from server.services.question_guards import (
     require_unpaused,
 )
 from server.services.task_branch import record_branch
+from server.services.tfactory_route import (
+    LABELS_UNREADABLE,
+    SpecRoutingError,
+    tfactory_route,
+)
 from server.services.trusted_contract import handoff_contract, resolve_contract
 from server.services.trusted_contract_store import (
     TrustedContractStore,
@@ -486,28 +491,28 @@ async def start_task(  # noqa: PLR0911 - refusals precede the writes they guard
     # as a marker on the spec and return early; the coder is never spawned.
     if str(_BACKEND_DIR) not in sys.path:
         sys.path.insert(0, str(_BACKEND_DIR))
-    route_to_tfactory = False
+    route = None
     try:
-        from pfactory.metadata import load_pfactory_metadata
-        from pfactory.routing import TFACTORY, routing_target
-        from pfactory.taxonomy import classify_requirements
-        from pfactory.tfactory_client import (
-            build_handoff_payload,
-            send_handoff,
-            write_handoff_record,
-        )
-
-        _req_file = spec_dir / "requirements.json"
-        if _req_file.exists():
-            _req = json.loads(_req_file.read_text())
-            _classification = classify_requirements(_req)
-            route_to_tfactory = routing_target(_classification) == TFACTORY
+        route = tfactory_route(spec_dir)
+        if route is not None:
+            from pfactory.metadata import load_pfactory_metadata
+            from pfactory.tfactory_client import (
+                build_handoff_payload,
+                send_handoff,
+                write_handoff_record,
+            )
     except ImportError as e:
         logger.warning(
             "[StartTask] PFactory routing check failed for %s: %s",
             sanitize_log(task_id),
             sanitize_log(e),
         )
+        # Going on would reach the coder: spec creation runs it by itself (#2474).
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="The code that hands a task to TFactory cannot be loaded; "
+            "nothing was started.",
+        ) from None
     except (OSError, ValueError) as e:
         # Unread labels may say TFactory: refuse rather than guess (#1081, #2470).
         logger.warning(
@@ -515,16 +520,11 @@ async def start_task(  # noqa: PLR0911 - refusals precede the writes they guard
             sanitize_log(task_id),
             sanitize_log(e),
         )
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail=(
-                "requirements.json cannot be read, so it is unknown where this "
-                "task should run. Fix the file and start again."
-            ),
-        ) from None
+        raise SpecRoutingError(LABELS_UNREADABLE) from None
 
     # Outside the try: no error here may fall through to the coder (#2470).
-    if route_to_tfactory:
+    if route is not None:
+        _req, _classification = route
         # Outbound transport (#337): POST the spec + pfactory:meta to
         # TFactory. Graceful — when TFACTORY_BASE_URL is unset this is a
         # no-op ("not_configured") and we still record the local marker.
@@ -1358,6 +1358,8 @@ async def recover_task(  # noqa: PLR0912 - refusals precede the writes they guar
                 )
         except task_control.ControlUnreadableError:
             raise
+        except SpecRoutingError as e:
+            auto_restart_error = e.detail  # fixed text: say why (#2474)
         except Exception as e:
             # If auto-restart fails, still return success for recovery
 

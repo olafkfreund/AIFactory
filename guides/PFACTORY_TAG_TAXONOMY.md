@@ -103,3 +103,16 @@ Start records the outcome in the spec's `tfactory_handoff.json`, as "Send to
 TFactory" does. Once a spec has been sent, the coder is not started for that
 request, even if the send or a later write fails. If `requirements.json` cannot
 be read, Start is refused with 409: its labels decide where the task runs.
+
+Only Start hands a spec over (the Start button, the MCP start tool, and the
+restart after an answered question). Every other way of starting the coder
+refuses such a spec, and one with an unreadable `requirements.json`: Recover
+with auto-restart, resuming after a plan approval, from-issue, Auto-Fix,
+planning for delegation, and the build queue when a queued build's turn comes.
+An answer counts as delivered once the hand-over is sent; a failed send is
+retried with a growing delay. The hand-over does not carry the answer text.
+If the server stops between the send and the write of `tfactory_handoff.json`,
+the spec is sent once more.
+
+Auto-Fix imports record the labels under `issue.labels`; they route the spec the
+same way. A model or profile retry of a running build is refused too.
