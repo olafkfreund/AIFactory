@@ -175,7 +175,9 @@ None yet.
 - 1: `pytest pfactory/` in apps/backend → 101 passed
 - 1: `pytest` on the nine root test files → 156 passed
 - 1: `pytest --asyncio-mode=auto` on the six web-server test files → 286 passed
+- 1: `ruff check` and `ruff format --check` on apps/backend, apps/web-server, scripts and tests → clean
 - 2: docs/docs/environment-reference.md
+- 2: CHANGELOG.md
 - O1: `pytest pfactory/` in apps/backend → 101 passed
 - O2: `pytest pfactory/` in apps/backend → 101 passed
 
