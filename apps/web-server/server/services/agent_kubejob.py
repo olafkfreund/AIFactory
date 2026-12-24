@@ -38,6 +38,7 @@ from .build_backend import (
     kubejob_enabled,
 )
 from .build_log_stream import PlanSync
+from .delegation_runner import continue_delegation, drop_delegation, planner_overdue
 from .task_log_writer import TaskLogWriter
 from .task_phase import TaskPhase
 from .worktree_cleanup import cleanup_orphaned_worktrees
@@ -320,6 +321,7 @@ class KubejobMixin:
         await self._drain_queue()
         # Last: the usage fetch is an object-store GET that can stall for minutes,
         # and must not delay the queue drain (#1633).
+        await continue_delegation(job_id, await self._active_job_ids())
         await self._report_kubejob_usage(job_id, "failed")
 
     async def _record_kubejob_terminal(self, job_id: str, status: str) -> None:
@@ -404,6 +406,9 @@ class KubejobMixin:
         # endgame or #1407 marker).
         pause = await _kubejob_review_reason(job_id)
         if pause is not None:
+            # Any pause: nothing is posted, Start retries. Before the pause is
+            # recorded, so an answer's new mark is never the one dropped (#2422).
+            drop_delegation(job_id)
             announce = True
             try:
                 task_control.write_control(
@@ -453,6 +458,7 @@ class KubejobMixin:
             )
         await _report_orphaned_worktrees(job_id, await self._active_job_ids())
         await self._drain_queue()
+        await continue_delegation(job_id, await self._active_job_ids())
 
     async def _finish_planning_only_job(self, job_id: str, spec_dir: Path) -> None:
         """A planning-only Job is not a build (#2408): no completion, no handoff.
@@ -484,6 +490,7 @@ class KubejobMixin:
             )
         await _report_orphaned_worktrees(job_id, await self._active_job_ids())
         await self._drain_queue()
+        await continue_delegation(job_id, await self._active_job_ids())
         await self._report_kubejob_usage(job_id, "backlog", always=True)
 
     async def _active_job_ids(self) -> set[str] | None:
@@ -708,6 +715,11 @@ class KubejobMixin:
                 base_branch=base_branch,
                 mode=mode,
             )
+            if stop_after_planning:  # dispatched: the planner's time limit starts
+                with _best_effort("planner clock", task_id):
+                    task_control.start_planner_clock(
+                        spec_dir_for(project_path, spec_id)
+                    )
             return None
         if problem := inpod_agent_refusal():
             raise BuildBackendUnavailableError(f"Builds refused: {problem}")
@@ -1111,10 +1123,12 @@ class KubejobMixin:
         """
         if not self._kubejob_backend_enabled():
             return []
+        clean = False
         try:
             reaped = await self._build_backend().reap_vanished_jobs(
                 deadline_seconds=deadline_seconds
             )
+            clean = True
         except Exception:  # noqa: BLE001 - reaper must never crash the loop
             _log.exception("[AgentService] kubejob reaper failed")
             reaped = []
@@ -1123,6 +1137,8 @@ class KubejobMixin:
             for job_id in reaped:
                 self._release_task_credential(job_id)
             await self._drain_queue()
+        if clean:  # else a finished Job may still read as running
+            await self._expire_delegated_planners()
         for task_id in list(self._held_credentials):
             try:
                 if await self._build_backend().job_gone(task_id):
@@ -1138,6 +1154,37 @@ class KubejobMixin:
         except Exception:  # noqa: BLE001 - sweep must never crash the loop
             _log.exception("[AgentService] kubejob orphan sweep failed")
         return reaped
+
+    async def _expire_delegated_planners(self) -> None:
+        """End a delegated planning Job at the local planner's time limit (#2422)."""
+        try:
+            rows = await self._store().get_active_kubejobs()
+        except Exception:  # noqa: BLE001 - reaper must never crash the loop
+            _log.exception("[AgentService] planner time limit: store read failed")
+            return
+        for row in rows:
+            job_id = row["job_id"]
+            try:
+                # A pending row (no Job name) is still being dispatched: expiring
+                # it would let the later worker ref set it running again.
+                if not row["job_name"] or not planner_overdue(job_id):
+                    continue
+                if not await self._build_backend().job_still_running(
+                    job_id, row["job_name"], row["namespace"]
+                ):
+                    continue  # ended or unreadable: the reaper decides
+                self._cancel_kubejob_log_stream(job_id)
+                await self._reap_kubejob_console(job_id)
+                await self._build_backend().delete_job(job_id)
+                await self._store().mark_terminal(
+                    job_id, "failed", error="planner timed out"
+                )
+                await self._on_kubejob_build_failed(job_id, "planner timed out")
+            except Exception:  # noqa: BLE001 - retry on the next tick
+                _log.exception(
+                    "[AgentService] planner time limit failed for %s",
+                    sanitize_log(job_id),
+                )
 
     # Frontend statuses that claim a live build. A task at one of these with no
     # live build behind it is stranded and lists as "running" forever (#1001).

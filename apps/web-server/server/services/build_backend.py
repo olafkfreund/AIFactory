@@ -1798,6 +1798,25 @@ class KubeJobBuildBackend:
                 if api is not None:
                     await api.close()
 
+    async def job_still_running(
+        self, job_id: str, job_name: str, namespace: str, batch: Any = None
+    ) -> bool:
+        """True only when this task's Job was read now and has not ended."""
+        from core.job_dispatch import job_owner  # noqa: PLC0415
+
+        owns_client = batch is None
+        if owns_client:
+            batch = await self._batch_api()
+        try:
+            outcome, job = await self._read_job(batch, namespace, job_name)
+            # An unreadable Job reads "running" with no object, so no owner.
+            return outcome == "running" and job_owner(job) == job_id
+        finally:
+            if owns_client:
+                api = getattr(batch, "api_client", None)
+                if api is not None:
+                    await api.close()
+
     async def job_gone(self, job_id: str, batch: Any = None) -> bool:
         """Return true only when the reconstructed Job lookup returns 404."""
         job_name, namespace = _reconstructed_ref(job_id)

@@ -1942,6 +1942,8 @@ async def archive_tasks(
     project_path = Path(projects[project_id]["path"])
     specs_dir = project_path / ".aifactory" / "specs"
 
+    from server.services.delegation_runner import drop_delegation  # noqa: PLC0415
+
     archived_count = 0
     errors = []
 
@@ -1975,6 +1977,7 @@ async def archive_tasks(
                 plan = {}
 
         # Add archive metadata
+        drop_delegation(f"{project_id}:{spec_id}")  # archived: nothing is posted
         plan["archivedAt"] = datetime.now(UTC).isoformat()
         if request.version:
             plan["archivedInVersion"] = request.version

@@ -168,3 +168,7 @@ class QueueMixin:
                         "[AgentService] could not free durable slot for %s",
                         task_id,
                     )
+                # A planner that could not start counts as a failed one (#2422).
+                from .delegation_runner import continue_delegation  # noqa: PLC0415
+
+                await continue_delegation(task_id)

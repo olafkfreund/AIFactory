@@ -26,7 +26,8 @@ import asyncio
 import contextlib
 import json
 import logging
-from datetime import UTC, datetime
+import weakref
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -34,7 +35,12 @@ from factory_common.logsafe import sanitize_log
 from fastapi import HTTPException
 
 from server.services import question_answers, question_pause, task_control
+from server.services.build_backend import (
+    _SWEEP_GRACE_SECONDS as JOB_START_GRACE_SECONDS,
+)
 from server.services.question_guards import paused_reason
+from server.services.task_log_writer import TaskLogWriter
+from server.services.task_phase import TaskPhase
 from server.specpath import spec_dir_for
 
 logger = logging.getLogger(__name__)
@@ -49,6 +55,11 @@ ENRICHMENT_MARKER = "## ✨ AIFactory enrichment"
 # 5 min covers the 95p planner runtime; longer is rare enough that we
 # accept a degraded comment over an indefinite hang.
 PLANNER_TIMEOUT_SECONDS = 300
+
+# One poster per task in this process.
+_post_locks: weakref.WeakValueDictionary[str, asyncio.Lock] = (
+    weakref.WeakValueDictionary()
+)
 
 
 def _require_not_paused(
@@ -127,13 +138,93 @@ async def park_and_announce(task_id: str, spec_dir: Path) -> None:
         await emit_task_status(task_id, "backlog")
 
 
-async def run_delegation(
+def _job_spec_dir(job_id: str) -> Path:
+    from server.project_registry import resolve_project_path  # noqa: PLC0415
+
+    project_id, _, spec_id = job_id.partition(":")
+    return spec_dir_for(resolve_project_path(project_id), spec_id)
+
+
+def planner_overdue(job_id: str) -> bool:
+    """True when a delegated planning Job has passed the planner's time limit."""
+    marker = task_control.read_control(_job_spec_dir(job_id)).get("delegation")
+    started = (marker or {}).get("startedAt")
+    # A Job also has to be scheduled, pull its image and unpack first.
+    limit = timedelta(seconds=JOB_START_GRACE_SECONDS + PLANNER_TIMEOUT_SECONDS)
+    return (
+        bool(started)
+        and datetime.now(UTC) - datetime.fromisoformat(str(started)) > limit
+    )
+
+
+def drop_delegation(task_id: str) -> None:
+    """Forget a pending delegation: the task was stopped. Never raises."""
+    try:
+        task_control.claim_delegation(_job_spec_dir(task_id))
+    except Exception:  # noqa: BLE001 - a stop must not fail over this
+        logger.warning(
+            "[delegation_runner] could not drop delegation task=%s",
+            sanitize_log(task_id),
+            exc_info=True,
+        )
+
+
+async def continue_delegation(job_id: str, active: set[str] | None = None) -> None:
+    """The planner's Job has ended: post the plan and assign (#2422). Never raises.
+
+    The pending mark is taken before any await, so a second call does nothing.
+    ``active`` holds the running or queued job ids: a newer run keeps the mark.
+    """
+    if job_id in (active or ()):
+        return
+    project_id, _, spec_id = job_id.partition(":")
+    try:
+        spec_dir = _job_spec_dir(job_id)
+        marker = task_control.claim_delegation(spec_dir)
+        if marker is None:
+            return
+        from core import (  # type: ignore[import-not-found,unused-ignore]  # noqa: PLC0415
+            workspace_fetch,
+        )
+
+        from server.project_registry import load_projects  # noqa: PLC0415
+
+        from .auto_fix_service import _provider_for  # noqa: PLC0415 - import cycle
+
+        project = load_projects()[project_id]
+        if delegation_issue(project_id, project, spec_dir) != marker.get("issue"):
+            return  # turned off, declined or changed meanwhile
+        await asyncio.to_thread(workspace_fetch.maybe_fetch_plan, spec_dir, spec_id)
+        await run_delegation(
+            project_id=project_id,
+            project_path=spec_dir.parents[2],
+            spec_id=spec_id,
+            issue_number=marker["issue"],
+            provider=_provider_for(project_id),
+            planned=True,
+        )
+    except Exception:  # Start retries
+        logger.exception(
+            "[delegation_runner] delegation after the planning Job failed task=%s",
+            sanitize_log(job_id),
+        )
+        with contextlib.suppress(Exception):  # the log line above is the fallback
+            TaskLogWriter(_job_spec_dir(job_id), project_id).add_entry(
+                spec_id,
+                TaskPhase.PLANNING,
+                "info",
+                "Delegation did not finish. Press Start to retry.",
+            )
+
+
+async def run_delegation(  # noqa: PLR0913 - keyword-only call record
     *,
     project_id: str,
     project_path: Path,
     spec_id: str,
     issue_number: int,
     provider: Any,  # GitProvider — typed loosely to avoid the import dance
+    planned: bool = False,
 ) -> dict[str, Any]:
     """Delegate, then leave the task in a status that claims no local process."""
     try:
@@ -143,6 +234,7 @@ async def run_delegation(
             spec_id=spec_id,
             issue_number=issue_number,
             provider=provider,
+            planned=planned,
         )
     except Exception:
         await park_and_announce(
@@ -153,13 +245,77 @@ async def run_delegation(
         _park(spec_dir_for(project_path, spec_id))
 
 
-async def _delegate(
+async def _plan_first(
+    task_id: str, project_path: Path, spec_id: str, issue_number: int
+) -> str | None:
+    """Run the planner. None: post the plan now. Else the status to answer."""
+    from ..services.agent_service import get_agent_service
+
+    agent_service = get_agent_service()
+    spec_dir = spec_dir_for(project_path, spec_id)
+    # A Job returns no process: its end calls continue_delegation (#2422).
+    deferred = agent_service._kubejob_backend_enabled() is True
+    pending = task_control.read_control(spec_dir).get("delegation")
+    if deferred:
+        task_control.record_delegation(spec_dir, issue_number)
+    try:
+        proc = await agent_service.start_task_execution(
+            task_id=task_id,
+            project_path=project_path,
+            spec_id=spec_id,
+            auto_continue=True,
+            force=True,
+            stop_after_planning=True,
+        )
+    except ValueError as e:
+        # Keep the mark while queued: a build that launches from the queue drops it.
+        if deferred and "already queued" in str(e):
+            return "planning"
+        if "already running" not in str(e):
+            if not pending:
+                drop_delegation(task_id)
+            raise
+        if deferred:
+            control = task_control.read_control(spec_dir)
+            if pending or control.get("planningOnly"):
+                return "planning"
+            drop_delegation(task_id)  # a full build runs: its end is not a plan
+            return "started"
+        # "Already running" → another caller is already planning. Wait for
+        # the running process to finish before reading the plan file.
+        proc = agent_service.running_tasks.get(task_id)
+    except Exception:
+        if not pending:  # an earlier planner may still be waiting on its mark
+            drop_delegation(task_id)
+        raise
+
+    if deferred:
+        return "planning"
+    if proc is not None:
+        try:
+            await asyncio.wait_for(proc.wait(), timeout=PLANNER_TIMEOUT_SECONDS)
+        except TimeoutError:
+            logger.warning(
+                "[delegation_runner] planner timed out after %ss task=%s — "
+                "posting comment with whatever was written so far",
+                sanitize_log(PLANNER_TIMEOUT_SECONDS),
+                sanitize_log(task_id),
+            )
+            # ponytail: process may have exited on its own between the timeout
+            # and the kill attempt.
+            with contextlib.suppress(ProcessLookupError):
+                proc.kill()
+    return None
+
+
+async def _delegate(  # noqa: PLR0913 - mirrors run_delegation
     *,
     project_id: str,
     project_path: Path,
     spec_id: str,
     issue_number: int,
     provider: Any,  # GitProvider — typed loosely to avoid the import dance
+    planned: bool,
 ) -> dict[str, Any]:
     """Execute the Copilot delegation flow for the given spec + issue.
 
@@ -168,7 +324,6 @@ async def _delegate(
     degraded but the flow still completed (e.g. comment failed to post but
     Copilot was assigned).
     """
-    from ..services.agent_service import get_agent_service
     from ..websockets.events import broadcast_event, emit_task_status
     from .auto_fix_service import mark_delegated  # noqa: PLC0415 - import cycle
     from .delegation_formatter import render_plan_as_comment
@@ -180,41 +335,21 @@ async def _delegate(
     # 1. Spawn the planner-only subprocess and AWAIT it (gap #3).
     # ------------------------------------------------------------------
     _require_not_paused(spec_dir)  # before announcing planning
-    await emit_task_status(task_id, "planning")
+    if not planned:
+        await emit_task_status(task_id, "planning")
     # An existing plan needs no planner: no run, on either build backend (#2399).
-    if not _has_subtasks(spec_dir):
-        agent_service = get_agent_service()
-        try:
-            proc = await agent_service.start_task_execution(
-                task_id=task_id,
-                project_path=project_path,
-                spec_id=spec_id,
-                auto_continue=True,
-                force=True,
-                stop_after_planning=True,
-            )
-        except ValueError as e:
-            # "Already running" → another caller is already planning. Wait for
-            # the running process to finish before reading the plan file.
-            if "already running" in str(e):
-                proc = agent_service.running_tasks.get(task_id)
-            else:
-                raise
-
-        if proc is not None:
-            try:
-                await asyncio.wait_for(proc.wait(), timeout=PLANNER_TIMEOUT_SECONDS)
-            except TimeoutError:
-                logger.warning(
-                    "[delegation_runner] planner timed out after %ss task=%s — "
-                    "posting comment with whatever was written so far",
-                    sanitize_log(PLANNER_TIMEOUT_SECONDS),
-                    sanitize_log(task_id),
-                )
-                # ponytail: process may have exited on its own between the timeout
-                # and the kill attempt.
-                with contextlib.suppress(ProcessLookupError):
-                    proc.kill()
+    if not planned and not _has_subtasks(spec_dir):
+        waiting = await _plan_first(task_id, project_path, spec_id, issue_number)
+        if waiting:
+            return {
+                "specId": spec_id,
+                "taskId": task_id,
+                "status": waiting,
+                "delegatedAt": None,
+                "commentPosted": False,
+                "commentSkippedAsDuplicate": False,
+                "copilotAssigned": False,
+            }
 
         # ------------------------------------------------------------------
         # 2. Render the enrichment comment.
@@ -230,28 +365,33 @@ async def _delegate(
     # ------------------------------------------------------------------
     # The planner may have stopped to ask.
     _require_not_paused(spec_dir, question_answers.PausedAfterPlanningError)
+    # Posting now, so a still pending Job end must not post or assign again.
+    task_control.claim_delegation(spec_dir)
     posted = False
     skipped_dup = False
-    try:
-        existing = await _existing_enrichment_comment(provider, issue_number)
-        if existing is not None:
-            logger.info(
-                "[delegation_runner] enrichment comment already exists on "
-                "issue=%s (id=%s) — skipping re-post",
+    # A Start during the Job-end post waits, then sees the comment (#2422).
+    lock = _post_locks.get(task_id) or _post_locks.setdefault(task_id, asyncio.Lock())
+    async with lock:
+        try:
+            existing = await _existing_enrichment_comment(provider, issue_number)
+            if existing is not None:
+                logger.info(
+                    "[delegation_runner] enrichment comment already exists on "
+                    "issue=%s (id=%s) — skipping re-post",
+                    sanitize_log(issue_number),
+                    sanitize_log(existing),
+                )
+                skipped_dup = True
+            else:
+                await provider.add_comment(issue_number, plan_md)
+                posted = True
+        except Exception as e:
+            logger.warning(
+                "[delegation_runner] comment post failed project=%s issue=%s err=%s",
+                sanitize_log(project_id),
                 sanitize_log(issue_number),
-                sanitize_log(existing),
+                sanitize_log(e),
             )
-            skipped_dup = True
-        else:
-            await provider.add_comment(issue_number, plan_md)
-            posted = True
-    except Exception as e:
-        logger.warning(
-            "[delegation_runner] comment post failed project=%s issue=%s err=%s",
-            sanitize_log(project_id),
-            sanitize_log(issue_number),
-            sanitize_log(e),
-        )
 
     # ------------------------------------------------------------------
     # 4. Assign Copilot.

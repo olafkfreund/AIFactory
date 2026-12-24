@@ -589,7 +589,7 @@ async def start_auto_fix(project_id: str, issue_number: int) -> dict[str, Any]:
             from .delegation_runner import run_delegation
 
             provider = _provider_for(project_id)
-            await run_delegation(
+            outcome = await run_delegation(
                 project_id=project_id,
                 project_path=project_path,
                 spec_id=spec_id,
@@ -600,7 +600,7 @@ async def start_auto_fix(project_id: str, issue_number: int) -> dict[str, Any]:
             return {
                 "specId": spec_id,
                 "taskId": task_id,
-                "status": "delegated",
+                "status": outcome["status"],
             }
 
         # ----------------------------------------------------------------------
