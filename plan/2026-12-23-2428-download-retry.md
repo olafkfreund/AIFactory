@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 2428
 tiers:
   1: "standard - a build change, outside the light size, with a regression test"
@@ -127,3 +127,9 @@ Revert the one commit.
 ## Evidence
 
 ## Review triage
+
+- agy-plan r1: 4 findings
+- agy-plan r1 F1 O3 has no check => fixed (5359c8c9e0)
+- agy-plan r1 F2 The expected test count is not explained => fixed (5359c8c9e0)
+- agy-plan r1 F3 The check does not see a time limit of 0 => fixed (5359c8c9e0)
+- agy-plan r1 F4 The plan does not say how the test finds the downloads => fixed (5359c8c9e0)
