@@ -63,6 +63,9 @@ class _CountingStore:
         self.calls.append(job_id)
         raise RuntimeError("db down")
 
+    async def remove_queued(self, _job_id: str) -> bool:
+        return False
+
 
 @pytest.fixture
 async def pair(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):

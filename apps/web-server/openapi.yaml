@@ -4162,8 +4162,7 @@ paths:
           description: Successful Response
           content:
             application/json:
-              schema:
-                $ref: '#/components/schemas/Task'
+              schema: {}
         '422':
           description: Validation Error
           content:

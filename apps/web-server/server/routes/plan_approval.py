@@ -33,6 +33,7 @@ from server.specpath import safe_spec_component
 
 from ..services import task_control
 from .project_authz import require_task_access
+from .task_service import keeps_queued_place
 
 router = APIRouter()
 
@@ -131,6 +132,24 @@ async def approve_plan(
         sys.path.insert(0, str(backend_path))
 
     from review import ReviewState
+
+    from server.services.agent_service import get_agent_service  # noqa: PLC0415
+
+    # A queued task keeps its place (#2442): record the approval, which its build
+    # may still be waiting for; write no status, start and delegate nothing.
+    if await keeps_queued_place(task_id, "in_progress", get_agent_service()):
+        ReviewState.load(spec_dir).approve(spec_dir, approved_by="web_user")
+        task_control.record_plan_approval(spec_dir, "web_user")
+        await audit_task_action(_access, ACTION_TASK_APPROVE_PLAN, task_id)
+        return {
+            "success": True,
+            "task_id": task_id,
+            "status": "queued",
+            "message": "Plan approved; the task is queued and starts when a slot frees",
+            "autoRestarted": False,
+            "delegated": False,
+            "copilotAssigned": False,
+        }
 
     # A delegated task goes to Copilot, as on /start (#2399). Everything that
     # can fail is checked here, before anything is written.
@@ -373,6 +392,7 @@ async def reject_plan(
     from review.state import ReviewState
 
     task_control.read_control(spec_dir)  # refuse before anything is written
+    await keeps_queued_place(task_id, "rejected")
     review_state = ReviewState.load(spec_dir)
     review_state.reject(spec_dir)
     task_control.clear_plan_approval(spec_dir)

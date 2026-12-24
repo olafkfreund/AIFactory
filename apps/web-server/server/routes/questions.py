@@ -28,7 +28,7 @@ from server.services import question_answers
 from server.specpath import safe_spec_component
 
 from .project_authz import ProjectAccess, TaskAccessChecker
-from .task_service import _resolve_task
+from .task_service import _resolve_task, keeps_queued_place
 
 logger = logging.getLogger(__name__)
 _CONFIRM_TTL_SECONDS = 300
@@ -210,6 +210,9 @@ async def answer_question(
         channel="mcp" if key_id else "portal",
         auth=f"key:{key_id}" if key_id else "session",
     )
+    # A rejected approval moves the card to Human Review: leave the queue first (#2442).
+    if record["needs_approval"] and payload.get("decision") == "reject":
+        await keeps_queued_place(task_id, "human_review")
     record = question_answers.record_answer(
         spec_dir, qid, payload, identity, token_digest=digest
     )

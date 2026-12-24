@@ -111,6 +111,7 @@ def _start(tmp_path: Path) -> tuple[Any, AsyncMock]:
     svc = MagicMock()
     svc.stop_stale_spec_creation = AsyncMock()
     svc.is_running_anywhere = AsyncMock(return_value=False)
+    svc.is_queued_anywhere = AsyncMock(return_value=False)
     svc.start_task_execution = AsyncMock(return_value=SimpleNamespace(pid=1))
     projects = {"p": {"path": str(tmp_path / "repo")}}
     with (

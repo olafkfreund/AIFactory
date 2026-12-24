@@ -375,6 +375,8 @@ def _dispatch_service(start: AsyncMock) -> MagicMock:
     return MagicMock(
         start_task_execution=start,
         is_running_anywhere=AsyncMock(return_value=False),
+        is_queued_anywhere=AsyncMock(return_value=False),
+        remove_queued=AsyncMock(return_value=False),
         stop_stale_spec_creation=AsyncMock(),
         running_tasks={},
     )
@@ -987,6 +989,8 @@ def test_board_move_with_a_non_object_plan(
     worktree.mkdir(parents=True)
     (worktree / "implementation_plan.json").write_text(tree)
     _quiet(monkeypatch)
+    service = MagicMock(remove_queued=AsyncMock(return_value=False))
+    monkeypatch.setattr(agent_service, "get_agent_service", lambda: service)
     client = _client(tmp_path, monkeypatch, tasks)
 
     response = client.patch(f"{URL}/status", json={"status": "done"})
