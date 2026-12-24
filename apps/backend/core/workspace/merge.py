@@ -1008,15 +1008,25 @@ def _resolve_git_conflicts_with_ai(
             check=True,
         )
         moved = {line.split("\t")[1] for line in diff.stdout.splitlines()}
+
+    def file_at(ref: str, path: str) -> str:
+        """``listed``, but a directory in the file's place is not the file."""
+        entry = listed(ref, path)
+        return "" if entry.startswith("040000") else entry
+
     for file_path, _ in changed_files:
         if not merge_base or file_path in skipped:
             continue
-        before = listed(merge_base, file_path)
+        before = file_at(merge_base, file_path)
         if not before:
             continue  # new in the task: there is nothing to have deleted
         target = _apply_path_mapping(file_path, path_mappings)
-        ours = listed(base_branch, target)
-        theirs = listed(spec_branch, file_path)
+        ours = file_at(base_branch, target)
+        if not ours and target != file_path and file_at(base_branch, file_path):
+            # The base undid this rename, so nothing below may follow it.
+            del path_mappings[file_path]
+            target, ours = file_path, file_at(base_branch, file_path)
+        theirs = file_at(spec_branch, file_path)
         if "?" in (before, ours, theirs):
             reason = "git could not list it, so it was not applied"
         elif not theirs and (
@@ -1027,6 +1037,8 @@ def _resolve_git_conflicts_with_ai(
             how = "moved" if file_path in moved else "deleted"
             reason = f"{how} on the base, changed by the task"
         else:
+            if not ours and not theirs:
+                skipped.add(file_path)  # deleted on both sides: nothing to do
             continue
         skipped.add(file_path)
         print(error(f"    ✗ {file_path}: {reason}"))  # noqa: T201

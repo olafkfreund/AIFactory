@@ -198,17 +198,24 @@ Revert the commit. No data, schema or setting changes.
 
 ## Deviations
 
-None yet.
+- After the diff review, step 1 differs in three points. A directory in the
+  file's place counts as "no file" (`file_at`). A rename the base took back is
+  dropped from `path_mappings`, so the file is compared and merged under its own
+  name. A file gone on both sides is skipped, so a directory that replaced it is
+  left alone. Three tests cover this.
+- The counts under Why and Tests are from the trial run (14 tests). The file now
+  holds 19.
+
 
 ## Evidence
 
-- 1 red: `pytest tests/test_cli_merge_delete_conflict.py --asyncio-mode=auto` on the old code → 13 failed, 3 passed
-- 1: `pytest tests/test_cli_merge_delete_conflict.py --asyncio-mode=auto` → 16 passed
-- 1: the test files that touch merging or workspaces → 3589 passed, 44 skipped
+- 1 red: `pytest tests/test_cli_merge_delete_conflict.py --asyncio-mode=auto` on the old code → 16 failed, 3 passed
+- 1: `pytest tests/test_cli_merge_delete_conflict.py --asyncio-mode=auto` → 19 passed
+- 1: the test files that touch merging or workspaces → 3592 passed, 44 skipped
 - 1: `scripts/cq_ratchet.py`, ruff and mypy → 0 regressed
 - O1: `pytest -k "task and delete"` in that file → passed
 - O2: `pytest -k "base_delete or delete_against_change"` in that file → passed
-- O3: `pytest -k test_delete_of_an_untouched_file_is_a_success` → passed
+- O3: `pytest -k "untouched_file or both_sides"` in that file → passed
 
 ## Review triage
 
@@ -217,3 +224,7 @@ None yet.
 - agy-plan r1 F2 a file the base moved in two commits is called deleted => fixed (7f43baa109)
 - agy-plan r1 F3 one test may pass on the old code => rejected: the listing test asserts the new reason, and fails there
 - agy-plan r1 F4 a failing rename diff ends in a traceback => rejected: the merge then falls back to plain git merge, which refuses the conflict
+- agy-diff r1: 3 findings
+- agy-diff r1 F1 [blocker] a file deleted on both sides is refused when a directory replaced it => fixed (apps/backend/core/workspace/merge.py)
+- agy-diff r1 F2 [blocker] an edit is lost when the base took a rename back => fixed (apps/backend/core/workspace/merge.py)
+- agy-diff r1 F3 the test counts in the plan are out of date => fixed (plan/2026-12-23-2411-merge-delete-conflict.md)

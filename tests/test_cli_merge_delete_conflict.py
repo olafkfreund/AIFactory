@@ -217,3 +217,45 @@ def test_a_name_that_looks_like_git_magic_can_be_listed(
     assert (name, "deleted by the task, changed on the base") in [
         (c["file"], c["reason"]) for c in remaining
     ]
+
+
+def test_a_file_deleted_on_both_sides_may_become_a_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = _repo(tmp_path, **{"f": TEXT})
+    _task(repo, delete=["f"], **{"app.txt": "task\n"})
+    _git(repo, "rm", "-q", "--", "f")
+    _commit(repo, "base deletes", **{"app.txt": "base\n"})
+    _commit(repo, "base adds a directory", **{"f/a.txt": "new\n"})
+
+    _ok, remaining = _run(repo, monkeypatch)
+
+    assert "f" not in [c["file"] for c in remaining]
+    assert (repo / "f/a.txt").read_text() == "new\n"
+
+
+@pytest.mark.parametrize("task_deletes", [True, False], ids=["deleted", "edited"])
+def test_a_rename_the_base_took_back_is_not_followed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, task_deletes: bool
+) -> None:
+    repo = _repo(tmp_path, **{"f.txt": TEXT})
+    edit = {} if task_deletes else {"f.txt": TEXT + "task\n"}
+    _task(
+        repo, delete=["f.txt"] if task_deletes else [], **{"app.txt": "task\n"}, **edit
+    )
+    _commit(repo, "base edits", **{"app.txt": "base\n"})
+    _git(repo, "mv", "f.txt", "g.txt")
+    _git(repo, "commit", "-qm", "base renames")
+    _git(repo, "rm", "-q", "--", "g.txt")
+    _git(repo, "commit", "-qm", "base removes")
+    _commit(repo, "base writes it again", **{"f.txt": "base\n" + TEXT})
+
+    _ok, remaining = _run(repo, monkeypatch)
+
+    assert not (repo / "g.txt").exists()
+    lost = ("f.txt", "deleted by the task, changed on the base")
+    assert (lost in [(c["file"], c["reason"]) for c in remaining]) is task_deletes
+    if task_deletes:
+        assert (repo / "f.txt").read_text() == "base\n" + TEXT
+    else:
+        assert "deleted" not in str(remaining)
