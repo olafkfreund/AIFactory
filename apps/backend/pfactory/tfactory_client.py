@@ -215,6 +215,10 @@ def _collect_acceptance_criteria(req: dict, spec_text: str) -> list[str]:
     return [f"The feature works as described: {title}"] if title else []
 
 
+# A TFactory project id we accept: it goes into URL paths, so never "." or "..".
+_PROJECT_ID = re.compile(r"(?!\.\.?\Z)[A-Za-z0-9._-]{1,128}")
+
+
 def _aifactory_project_name(spec_dir: Path) -> str:
     """Derive the project name from the workspace layout
     (.../workspaces/<project>/.aifactory/specs/<spec_id>)."""
@@ -227,6 +231,15 @@ def _aifactory_project_name(spec_dir: Path) -> str:
         return Path(spec_dir).parents[2].name
     except IndexError:
         return ""
+
+
+def _tfactory_project(spec_dir: Path, recorded: str | None = None) -> str:
+    """The TFactory project for a spec; ``recorded`` is the hand-over's answer."""
+    return (
+        recorded
+        or os.environ.get("TFACTORY_PROJECT_ID")
+        or _aifactory_project_name(Path(spec_dir))
+    )
 
 
 def _project_dir(spec_dir: Path) -> Path:
@@ -934,9 +947,7 @@ def build_ingest_payload(  # noqa: PLR0912, PLR0915 - existing payload matrix
     when None no synthetic key is set, since ``af-<spec_id>`` would collide.
     """
     spec_dir = Path(spec_dir)
-    project_id = os.environ.get("TFACTORY_PROJECT_ID") or _aifactory_project_name(
-        spec_dir
-    )
+    project_id = _tfactory_project(spec_dir)
     spec_text = ""
     spec_md = spec_dir / "spec.md"
     if spec_md.exists():
@@ -1244,7 +1255,7 @@ async def send_handoff(
         "url": url,
     }
     v = result.get("workspace_project_id")
-    if ok and isinstance(v, str) and re.fullmatch(r"[A-Za-z0-9._-]{1,128}", v):
+    if ok and isinstance(v, str) and _PROJECT_ID.fullmatch(v):
         handoff["tfactory_project_id"] = v
     return handoff
 
@@ -1269,9 +1280,7 @@ async def send_pr_attach(
     if not base_url:
         return {"sent": False, "reason": "not_configured"}
 
-    project_id = os.environ.get("TFACTORY_PROJECT_ID") or _aifactory_project_name(
-        Path(spec_dir)
-    )
+    project_id = _tfactory_project(spec_dir, _recorded_tfactory_project(Path(spec_dir)))
     url = f"{base_url}/api/specs/{project_id}/{spec_id}/pr"
     headers = {"Content-Type": "application/json"}
     if config.get("token"):
@@ -1584,9 +1593,7 @@ def _recorded_tfactory_project(spec_dir: Path) -> str | None:
         marker = json.loads((spec_dir / "tfactory_handoff.json").read_text())
         if isinstance(marker, dict) and marker.get("sent") is True:
             project_id = marker.get("tfactory_project_id")
-            if isinstance(project_id, str) and re.fullmatch(
-                r"[A-Za-z0-9._-]{1,128}", project_id
-            ):
+            if isinstance(project_id, str) and _PROJECT_ID.fullmatch(project_id):
                 return project_id
     return None
 
@@ -1597,11 +1604,7 @@ def _task_request(
     config = tfactory_config()
     base_url = config.get("base_url")
     recorded = _recorded_tfactory_project(Path(spec_dir))
-    project_id = (
-        recorded
-        or os.environ.get("TFACTORY_PROJECT_ID")
-        or _aifactory_project_name(Path(spec_dir))
-    )
+    project_id = _tfactory_project(spec_dir, recorded)
     if not base_url or not project_id:
         return None
     headers = (
