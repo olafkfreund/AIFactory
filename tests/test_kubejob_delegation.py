@@ -489,6 +489,7 @@ async def test_reject_archive_and_manual_dispatch_drop_it(
         monkeypatch.setattr(plan_approval, "audit_task_action", AsyncMock())
         await plan_approval.reject_plan(TASK, plan_approval.RejectPlanRequest(), {})
     elif act == "archive":
+        env.svc.is_running_anywhere = AsyncMock(return_value=False)  # build is over
         monkeypatch.setattr(projects, "load_projects", lambda: found)
         await projects.archive_tasks(
             PROJECT, projects.ArchiveTasksRequest(taskIds=[TASK]), None
