@@ -12,6 +12,7 @@
 
 ### Fixed
 
+- `AIFACTORY_ORG_CONTEXT` reaches the build, spec, correction and PR review Jobs. Before, only sessions in the web pod got the org context pack (#2462).
 - With `AIFACTORY_ORG_CONTEXT` on, every provider now gets the org context pack. Before, only Claude sessions did. Other providers get it in front of the prompt, still marked as reference material; Ollama and OpenAI-compatible endpoints get a smaller pack, and Copilot and OpenCode get none when the prompt would no longer fit on the command line. With the setting off nothing changes (#2457).
 - A task held by the content scan can be approved on its task page: the page lists what the scan found and approves exactly that warning (`scanHold` on `GET /api/tasks/{id}`, `scan_digest` on approve-plan). Before, the board offered no approve button. With the default backend a build the scan stops now waits paused (`injection_scan`) instead of showing as completed or in plan review, so approve-plan without `scan_digest` answers 409 (#2447)
 - A pull request is attached to the TFactory project recorded when the build was handed over. Before, `TFACTORY_PROJECT_ID` or the project name was used even when TFactory had filed the build elsewhere, so the verdict did not reach the pull request (#2450).
