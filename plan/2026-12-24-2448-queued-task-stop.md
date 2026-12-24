@@ -193,15 +193,23 @@ Revert the commit. The field is additive and nothing is stored.
 
 ## Evidence
 
-Trial copy of the worktree head with the fix applied.
-
-- Each guard was removed alone on a second copy, and at least one test failed.
-  One line survived: `task.queued` in the dependency list of the card's action
-  memo. `handleStartStop` in the same list already changes with it. The lint
-  rule wants it.
-- `apps/web-server/tests` files that concern the change fail in the same places
-  with and without the fix, both when run together and with an unreachable
-  database.
+- 1 red: `pytest tests/test_task_queued_flag.py` with the code of dev → 6 failed
+- 1: e306f54e
+- 1: `pytest` over the files in tests/ that use the queue or the task payload, and tests/audit, without and with an unreachable DATABASE_URL → 290 passed both times
+- 1: `pytest --asyncio-mode=auto` over the matching files in apps/web-server/tests → 876 passed
+- 2 red: `npx vitest run src/components/TaskCard.queued.test.tsx` with the code of dev → 10 failed, 1 passed
+- 2: e306f54e
+- 2: `npx vitest run` → 511 passed, 6 skipped
+- 2: `npx tsc --noEmit -p .` → no errors
+- 2: `npm run lint` → 0 errors
+- 3: CHANGELOG.md
+- 3: docs/docs/task-lifecycle.md
+- O1: `pytest tests/test_task_queued_flag.py` → 6 passed
+- O2: `npx vitest run src/components/TaskCard.queued.test.tsx` → 11 passed
+- O3: `npx vitest run src/components/TaskCard.queued.test.tsx` → 11 passed
+- O4: `npx vitest run src/components/TaskCard.queued.test.tsx` → 11 passed
+- O5: `pytest tests/test_task_queued_flag.py` → 6 passed
+- O6: `pytest tests/test_task_queued_flag.py` → 6 passed
 
 ## Review triage
 
