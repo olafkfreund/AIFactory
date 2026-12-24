@@ -186,3 +186,10 @@ None yet.
 ## Evidence
 
 ## Review triage
+
+- agy-plan r1: 5 findings
+- agy-plan r1 F1 [blocker] HIGH [process_monitor.py:591-593], [task_control.py:224-226], [question_guards.py:42-53]: Parking a held subprocess build as `human_review`/`plan_review` silently lifts t => fixed (59170cc729)
+- agy-plan r1 F2 [blocker] HIGH [process_monitor.py:591-593], [agent_service.py:560-618], [coder.py:1572-1583]: Routing a held subprocess build through `service._update_plan_status(project_path, sp => fixed (59170cc729)
+- agy-plan r1 F3 [blocker] HIGH [plan/2026-12-24-2447-scan-hold-board-approve.md:54-60] vs [spec/2026-12-24-2447-scan-hold-board-approve.md:14-18]: `scan_warning` only returns `digest: None` on `OS => fixed (59170cc729)
+- agy-plan r1 F4 MEDIUM [process_monitor.py:610-632, 725]: In the waiting-for-review branch, if `actual_phase` is `CODING`/`QA_REVIEW`/`QA_FIXING`/`COMPLETED`, `process_monitor` emits `Ta => fixed (59170cc729)
+- agy-plan r1 F5 LOW [plan/2026-12-24-2447-scan-hold-board-approve.md:56-58]: `scan_warning` should explicitly check `isinstance(matched, list)` and `isinstance(item["pattern"], str) and  => fixed (59170cc729)
