@@ -40,6 +40,11 @@ copied.
 
 Rejected: a local fix. The drift gate would fail, and four repos would differ.
 
+Between the old and the new pin only this file changed in
+`shared/factory-github`. The new pin is on hub `main`, as the gate demands.
+The changelog line is the one addition to what the issue names: users notice
+this fix.
+
 Risk: a GitLab token that may not read `/api/v4/users` now gets `none` where it
 got a role before. That is the safe side; the log says "GitLab user lookup".
 
@@ -47,8 +52,8 @@ got a role before. That is the safe side; the log says "GitLab user lookup".
 
 | Outcome | Proven by | When |
 |---|---|---|
-| O1 The copy is byte-identical to the hub's file | `check_factory_github_drift.py` against the pinned commit | pre-merge |
-| O2 The provider tests pass | the tests that name GitLab or the providers | pre-merge |
+| O1 The copy is byte-identical to the hub's file | `python3 check_factory_github_drift.py --canonical <hub tree> --service apps/backend/runners/github`, the drift gate | pre-merge |
+| O2 The provider tests pass | `pytest tests/test_git_providers_assign.py tests/test_git_provider_base_url_guard.py tests/test_github_tenant_token_provider.py tests/test_provider_enable_auto_merge.py` and, in `apps/web-server`, `pytest tests/test_pause_publish_guard.py` (a regression check) | pre-merge |
 
 ## Steps
 
@@ -69,7 +74,7 @@ got a role before. That is the safe side; the log says "GitLab user lookup".
 
 ## Tests
 
-The hub's drift checker, and the tests that name GitLab or the providers. 
+The hub's drift checker, and `pytest tests/test_git_providers_assign.py tests/test_git_provider_base_url_guard.py tests/test_github_tenant_token_provider.py tests/test_provider_enable_auto_merge.py` and, in `apps/web-server`, `pytest tests/test_pause_publish_guard.py`. 
 
 ## Rollback
 
