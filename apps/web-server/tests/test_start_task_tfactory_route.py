@@ -65,7 +65,7 @@ def _start(
                     SimpleNamespace(state=SimpleNamespace()),
                 )
             )
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001 - the tests assert on it
             result = e
     return result, svc
 
@@ -149,7 +149,7 @@ def test_without_the_backend_client_nothing_runs_on_a_tfactory_spec(
 ):
     # Without a plan file Start runs the spec creation, which goes on to the
     # coder by itself and never asks admission (#2474).
-    import pfactory.tfactory_client  # noqa: F401 - _start patches it
+    import pfactory.tfactory_client  # noqa: F401, PLC0415 - _start patches it
 
     monkeypatch.setitem(sys.modules, "pfactory.tfactory_client", None)
     if not planned:
@@ -164,7 +164,7 @@ def test_without_the_backend_client_nothing_runs_on_a_tfactory_spec(
 
 
 def test_without_the_backend_client_a_coder_spec_starts(spec_dir, monkeypatch):
-    import pfactory.tfactory_client  # noqa: F401 - _start patches it
+    import pfactory.tfactory_client  # noqa: F401, PLC0415 - _start patches it
 
     monkeypatch.setitem(sys.modules, "pfactory.tfactory_client", None)
     (spec_dir / "requirements.json").write_text(

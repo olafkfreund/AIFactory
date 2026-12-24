@@ -142,9 +142,10 @@ def test_refused_auto_fix_leaves_no_queue_item() -> None:
             "_set_queue",
             lambda _p, q: items.__setitem__(slice(None), q),
         ),
+        pytest.raises(SpecRoutingError),
+        auto_fix_service._queued("p", item),
     ):
-        with pytest.raises(SpecRoutingError), auto_fix_service._queued("p", item):
-            raise SpecRoutingError("refused")
+        raise SpecRoutingError("refused")
 
     assert items == []
 
