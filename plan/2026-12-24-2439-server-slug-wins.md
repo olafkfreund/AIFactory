@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 2439
 tiers:
   1: "standard - local logic in one frontend file, with regression tests"
