@@ -31,7 +31,7 @@ import sys
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 from urllib.parse import urlparse
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
@@ -112,19 +112,19 @@ class FromIssueRequest(BaseModel):
     )
 
 
-def _require_agent_available(agent: str) -> None:
-    """422 unless ``agent`` is operator-enabled and logged in (#2401).
+def _require_agent_available(agent: str | None) -> None:
+    """422 unless a requested ``agent`` is operator-enabled and logged in (#2401).
 
     claude is always enabled, and its login comes from the profile pool and is
     checked by the build's own auth pre-flight, so it is not checked here.
     """
-    model = _AGENT_MODELS.get(agent)
-    if model is None:
+    model = _AGENT_MODELS.get(agent or "")
+    if agent is None or model is None:
         return
-    from core.runtime_gating import is_runtime_enabled
-    from qa.independence import is_configured
+    from core.runtime_gating import is_runtime_enabled  # noqa: PLC0415
+    from qa.independence import is_configured  # noqa: PLC0415
 
-    from ..services.build_backend import build_receives_login
+    from server.services.build_backend import build_receives_login  # noqa: PLC0415
 
     try:
         enabled = is_runtime_enabled(agent)
@@ -145,18 +145,37 @@ def _require_agent_available(agent: str) -> None:
     )
 
 
-def _apply_agent(execution: dict, agent: str) -> None:
+def _apply_agent(execution: dict[str, Any], agent: str | None) -> None:
     """Run planning, coding and QA-fix on ``agent`` (#2401).
 
     ``model`` stays a Claude model: it is what QA reviews on, and what keeps the
     non-Claude-to-Sonnet retry (process_monitor) from swapping the agent out.
     """
-    from phase_config import infer_provider_from_model
+    if agent is None:
+        return
+    from phase_config import infer_provider_from_model  # noqa: PLC0415
 
     if infer_provider_from_model(execution["model"]) != "claude":
         execution["model"] = "sonnet"  # e.g. an ollama low tier
     model = _AGENT_MODELS.get(agent, execution["model"])
     execution["phase_models"] = dict.fromkeys(("planning", "coding", "qa_fixer"), model)
+
+
+async def _record_agent(
+    spec_dir: Path, task_id: str, agent: str | None, raw_request: Request | None
+) -> None:
+    """Keep the requested agent with the task and write the audit row (#2401)."""
+    if agent is None:
+        return
+    _set_task_metadata_flag(spec_dir, "requestedAgent", agent)
+    if raw_request is not None:
+        await audit_task_action(
+            getattr(raw_request.state, "user", None) or {"id": None},
+            ACTION_TASK_CREATE,
+            task_id,
+            raw_request,
+            details={"agent": agent},
+        )
 
 
 def _normalize_issue(payload: dict | None, issue_number: int | None = None) -> dict:
@@ -544,7 +563,7 @@ async def create_from_issue(
             projects_path, issue_number, repo_ref or None
         )
         if existing_spec_id is not None:
-            from phase_config import load_task_metadata
+            from phase_config import load_task_metadata  # noqa: PLC0415
 
             existing_dir = projects_path / ".aifactory" / "specs" / existing_spec_id
             # The existing task's agent, not this request's; only when asked.
@@ -568,8 +587,7 @@ async def create_from_issue(
                 ),
             }
 
-    if request.agent:
-        _require_agent_available(request.agent)
+    _require_agent_available(request.agent)
 
     # Label override (e.g. from a webhook) takes precedence over the issue's own.
     if request.labels is not None:
@@ -597,8 +615,7 @@ async def create_from_issue(
         parallel=parallel,
         workers=workers,
     )
-    if request.agent:
-        _apply_agent(execution, request.agent)
+    _apply_agent(execution, request.agent)
 
     # 4. Create the spec + apply the profile + start the build.
     project_path = projects_path
@@ -621,16 +638,7 @@ async def create_from_issue(
         _set_task_metadata_flag(spec_dir, "base_branch", request.base_branch)
 
     task_id = f"{request.project_id}:{spec_id}"
-    if request.agent:
-        _set_task_metadata_flag(spec_dir, "requestedAgent", request.agent)
-        if raw_request is not None:
-            await audit_task_action(
-                getattr(raw_request.state, "user", None) or {"id": None},
-                ACTION_TASK_CREATE,
-                task_id,
-                raw_request,
-                details={"agent": request.agent},
-            )
+    await _record_agent(spec_dir, task_id, request.agent, raw_request)
     await _start_build(
         task_id=task_id,
         project_path=project_path,
