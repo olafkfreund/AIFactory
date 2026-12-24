@@ -136,12 +136,13 @@ def test_downloads_retry_a_temporary_refusal_but_not_a_404(
     try:
         url = f"http://127.0.0.1:{server.server_port}/file"
         for argv in commands:
-            if "--retry" in argv:
-                assert argv[argv.index("--retry-max-time") + 1] == "300"
+            if any(a.startswith("--retry") for a in argv):
+                assert "--retry 5 --retry-max-time 300 " in shlex.join(argv)
             seen.clear()
             out = tmp_path / "download"
             out.unlink(missing_ok=True)
             argv = [url if a == "$url" or a.startswith("https://") else a for a in argv]
+            assert url in argv, "the test must not download from the internet"
             argv[argv.index("-o") + 1] = str(out)
             result = subprocess.run(
                 [*argv, "--noproxy", "*"], capture_output=True, timeout=60
