@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 2471
 intent: intent/2026-12-24-2471-scan-warning-named.md
 ---
