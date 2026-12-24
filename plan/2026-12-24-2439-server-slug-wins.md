@@ -27,7 +27,7 @@ reserved: `/p/constructor` finds nothing.
 
 ## Proposed outcome
 
-- **O1.** When the server's slugs are present and unique, a browser with old
+- **O1.** When a project's server slug is unique in the list, a browser with old
   reservations and a fresh browser open the same project for a slug that a
   project holds now.
 - **O2.** `/p/constructor` opens the project with that slug.
@@ -38,18 +38,19 @@ reserved: `/p/constructor` finds nothing.
 
 Decided by the manager on the owner's pre-approval of 2026-12-23.
 
-`serverOwned(projects)` is true when every project has a slug and all slugs
-differ, without regard to case. Then:
+A slug counts as the server's when exactly one project has it and that project's
+`slug` field is set. This is judged per slug, not for the whole list, so a
+collision between two other projects changes nothing for this one. Then:
 
-- `projectSlugs` returns the server's slugs unchanged. It still records
-  slug to id in localStorage, last one wins, for O3.
-- `isBareSlugChooser` ignores the stored collision mark. A slug held by two
-  projects cannot occur here.
+- `projectSlugs` records the present holder in the reservations, over an older
+  entry or a collision mark. The rest of the function then gives that project its
+  bare slug, as it does today for a first visit.
+- `isBareSlugChooser` ignores the stored collision mark for such a slug.
 - `findProjectByRef` is unchanged: it looks at the current slugs first and only
-  then at the reservations. So the reservations cannot override a current slug.
+  then at the reservations.
 
-In every other case (a slug missing, or the same slug in two organisations) the
-present behaviour stays.
+A project without a slug, and a slug held by two projects (two organisations),
+keep the present behaviour.
 
 `reservations()` reads into an object without a prototype, as TFactory and
 PFactory do.
@@ -65,14 +66,14 @@ today.
 
 | Outcome | Proven by | When |
 |---|---|---|
-| O1 old and fresh browsers agree | vitest `server-stored slug beats browser history` (removed twin, old collision) | pre-merge |
-| O2 `/p/constructor` works | vitest `a slug named constructor` | pre-merge |
-| O3 an old link still opens its project | vitest `an old slug nobody holds still opens its project` | pre-merge |
+| O1 old and fresh browsers agree | vitest `server-stored slug beats browser history` (removed twin, old collision, and both again beside an unrelated collision) | pre-merge |
+| O2 `/p/constructor` works | vitest `a project named constructor`, with a server slug and without one | pre-merge |
+| O3 an old link still opens its project | vitest `an old slug nobody holds still opens its project` (a guard: it passes before the change too) | pre-merge |
 
 ## Steps
 
 1. `apps/frontend-web/src/lib/project-route.ts:26-85`: add the tests to
-   `src/lib/__tests__/project-route.test.ts` and see them fail, then make the
+   `src/lib/__tests__/project-route.test.ts` and see those of O1 and O2 fail, then make the
    change above. Verify by the test command below.
    Deps: none
    Traps: `projectSlugs` runs during render; it must not throw when storage is blocked.
