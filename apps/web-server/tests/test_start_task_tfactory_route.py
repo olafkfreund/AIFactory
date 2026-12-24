@@ -7,7 +7,9 @@ been sent the AIFactory coder is never started, whatever fails afterwards.
 import asyncio
 import json
 import sys
+from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -37,7 +39,7 @@ def spec_dir(tmp_path):
     return spec
 
 
-def _start(spec_dir, send):
+def _start(spec_dir: Path, send: AsyncMock) -> tuple[Any, MagicMock]:
     """Run Start. Returns (response or raised exception, agent service mock)."""
     svc = MagicMock()
     svc.stop_stale_spec_creation = AsyncMock()
@@ -64,7 +66,7 @@ def _start(spec_dir, send):
     return result, svc
 
 
-def _record(spec_dir):
+def _record(spec_dir: Path) -> Any:
     return json.loads((spec_dir / "tfactory_handoff.json").read_text())
 
 
@@ -137,7 +139,7 @@ def test_unreadable_labels_refuse_the_start(spec_dir, content):
 
 def test_without_the_backend_client_the_coder_starts(spec_dir, monkeypatch):
     # Kept behaviour: nothing can be sent, so the import failure only warns.
-    import pfactory.tfactory_client  # noqa: F401 - _start patches it by name
+    import pfactory.tfactory_client  # noqa: F401, PLC0415 - _start patches it
 
     monkeypatch.setitem(sys.modules, "pfactory.tfactory_client", None)
 
@@ -150,7 +152,7 @@ def test_a_coder_spec_still_starts_the_coder(spec_dir):
     (spec_dir / "requirements.json").write_text("{}")
     send = AsyncMock(return_value=SENT)
 
-    result, svc = _start(spec_dir, send)
+    _, svc = _start(spec_dir, send)
 
     send.assert_not_awaited()
     svc.start_task_execution.assert_awaited_once()
