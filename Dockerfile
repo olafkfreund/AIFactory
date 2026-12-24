@@ -227,7 +227,8 @@ ARG RMUX_VERSION=0.3.1
 # SHA-256 of rmux-v0.3.1-x86_64-unknown-linux-gnu.tar.gz from upstream
 # SHA256SUMS file.  Bump together with RMUX_VERSION on upgrades.
 ARG RMUX_SHA256_AMD64=511d3caceea4fcbc1458877a192efffcde5ceb1455f040f1a79c63ab00804cf8
-RUN if [ "$WITH_RMUX" = "true" ]; then \
+RUN set -eu; \
+    if [ "$WITH_RMUX" = "true" ]; then \
       arch="$(uname -m)"; \
       case "$arch" in \
         x86_64) \
