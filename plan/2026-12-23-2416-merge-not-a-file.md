@@ -181,7 +181,7 @@ Revert the one commit. No data or setting changes.
 
 ## Evidence
 
-- 1 red: `pytest tests/test_cli_merge_not_a_file.py tests/test_cli_merge_submodule.py` on the old code → 16 failed, 14 passed
+- 1 red: `pytest tests/test_cli_merge_not_a_file.py tests/test_cli_merge_submodule.py` on the old code → 17 failed, 15 passed
 - 1: `pytest tests/test_cli_merge*.py tests/test_merge*.py tests/test_worktree_merge_dirty.py apps/backend/merge/test_merge_policy.py` → 451 passed
 - 1: `pytest` on the three web-server merge files → 13 passed
 - 2 red: `pytest tests/test_cli_merge_not_a_file.py -k both_sides` with step 1 only → 4 failed, 4 passed; `-k "renamed or unrelated"` before the review fix → 3 failed
@@ -203,3 +203,7 @@ Revert the one commit. No data or setting changes.
 - agy-diff r1 F1 [blocker] A link in place of a file the base renamed is merged as text into the renamed file => fixed (b8498b191d)
 - agy-diff r1 F2 A new path is mapped through an unrelated rename of the base => fixed (b8498b191d)
 - agy-diff r1 F3 The could-not-list reason is skipped for a new path => fixed (b8498b191d)
+- agy-diff r2: 3 findings
+- agy-diff r2 F1 [blocker] A new file of the task is still mapped through an unrelated rename in other places and can overwrite that file => fixed (60752833fc)
+- agy-diff r2 F2 A new file already copied is later reported as not applied when git cannot list it => fixed (60752833fc)
+- agy-diff r2 F3 The unrelated-rename test does not check the merge's result => fixed (60752833fc)
