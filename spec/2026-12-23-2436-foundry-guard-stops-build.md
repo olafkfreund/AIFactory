@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 2436
 intent: intent/2026-12-23-2436-foundry-guard-stops-build.md
 ---
