@@ -206,3 +206,6 @@ None yet.
 ## Evidence
 
 ## Review triage
+
+- agy-plan r1: 1 finding
+- agy-plan r1 F1 low spec/2026-12-23-2297-sso-takeover-revoke.md:62: The spec states "The chart runs one replica, so a registry in the process is enough", but charts/aifactory/values.yaml => fixed (8975e6fedf)
