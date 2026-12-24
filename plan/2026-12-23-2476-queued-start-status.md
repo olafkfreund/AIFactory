@@ -135,16 +135,19 @@ terminal and need nothing.
 
 ## Evidence
 
-Trial run on a copy of dev, before implementation.
-
-- Red on dev: server 17 of 21 fail, page 6 of 7 fail. All pass with the fix.
-- Each guard removed alone, one test or more fails: 13 server guards, and the
-  page's late-answer checks, task filter and both unsubscribes.
-- Related test files (43 root, 35 web-server), with and without the dead
-  `DATABASE_URL`: the web-server failures have the same test ids as on dev.
-  The root run found two tests in `test_status_edit_queued.py` to update;
-  after the update that file passes (74 tests).
-- Page: full `vitest run` 518 passed, 6 skipped; `tsc --noEmit` clean.
+- 1 red: `pytest --asyncio-mode=auto tests/test_queue_start_status.py` in apps/web-server with the code of dev → 19 failed, 3 passed
+- 1: 1310fd40
+- 1: `pytest --asyncio-mode=auto tests` in apps/web-server → 2823 passed, 1 skipped
+- 1: `pytest` over the files in tests/ about the queue, admission, recover and start → 1341 passed, 4 skipped
+- 1: the same files and tests/audit with an unreachable DATABASE_URL: `pytest` → 1420 passed, 4 skipped, 2 failed (test_security_event_coverage: order-dependent, the same two fail on dev in a large run)
+- 2 red: `npx vitest run src/stores/task-store.queued.test.ts` with the code of dev → 7 failed, 1 passed
+- 2: 1310fd40
+- 2: `npx vitest run` → 519 passed, 6 skipped
+- 2: `npx tsc --noEmit -p .` and `npm run lint` → 0 errors
+- 3: CHANGELOG.md
+- O1: `pytest --asyncio-mode=auto tests/test_queue_start_status.py` → 22 passed
+- O2: `pytest --asyncio-mode=auto tests/test_queue_start_status.py` → 22 passed
+- O3: `pytest --asyncio-mode=auto tests/test_queue_start_status.py` → 22 passed
 
 ## Review triage
 
