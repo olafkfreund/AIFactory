@@ -870,9 +870,8 @@ export const webAPI: API & { _isWebMode: boolean } = {
     post(`/projects/${projectId}/changelog/done-tasks`, { tasks }),
   loadTaskSpecs: (projectId: string, taskIds: string[]) =>
     post(`/projects/${projectId}/changelog/specs`, { taskIds }),
-  generateChangelog: (request: ChangelogGenerationRequest) => {
-    post(`/projects/${request.projectId}/changelog/generate`, request);
-  },
+  generateChangelog: (request: ChangelogGenerationRequest) =>
+    post(`/projects/${request.projectId}/changelog/generate`, request),
   saveChangelog: (request: ChangelogSaveRequest) =>
     post(`/projects/${request.projectId}/changelog/save`, request),
   readExistingChangelog: (projectId: string) => get(`/projects/${projectId}/changelog`),
