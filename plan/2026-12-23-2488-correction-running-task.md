@@ -67,8 +67,11 @@ The tried change is `aif2488.patch` in the manager's wave4 folder.
      `busy: Callable[[], Awaitable[bool]] | None = None`; the poll loop waits
      when `_paused(spec_dir) or (busy is not None and await busy())`.
    - `services/completion_orchestration.py`: pass
-     `busy=lambda: get_agent_service().is_running_anywhere(task_id)` to
-     `run_pr_endgame`.
+     `busy=lambda: _task_has_build(task_id)` to `run_pr_endgame`. The new
+     module function asks `is_queued_anywhere`, then `is_running_anywhere`. It
+     imports `get_agent_service` inside, because of the import cycle with
+     `agent_service.py`.
+   - The watcher's log line says "paused or building".
    - New `tests/test_running_task_correction.py` with a fake fixer and runner.
    - Stub `execution.get_agent_service` with an idle `is_running_anywhere` next to
      the existing `keeps_queued_place` stubs in
@@ -96,7 +99,7 @@ The tried change is `aif2488.patch` in the manager's wave4 folder.
 `pytest tests/test_running_task_correction.py`: 5 fail and 3 pass before the
 change, 8 pass after it. The related set is every test file that names the PR
 endgame or terminal completion, plus `tests/test_queued_second_worker.py`,
-`tests/test_stop_queued_task.py`, `test_question_guards.py`,
+`tests/test_stop_queued_task.py`, `apps/web-server/tests/test_question_guards.py`,
 `tests/test_mcp_task_control.py`, `tests/test_mcp_stdio_task_access.py` and the
 four stubbed files: 1318 passed, 1 skipped. Run the queue tests also with
 `DATABASE_URL=postgresql+asyncpg://nobody@127.0.0.1:1/none`. With that

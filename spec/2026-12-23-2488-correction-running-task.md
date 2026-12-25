@@ -29,7 +29,8 @@ can start (Start or Recover, no Stop needed).
 
 So the watcher gets an optional `busy` hook, asked next to `_paused` on each
 poll. `completion_orchestration.py` passes
-`is_running_anywhere(task_id)`. While it is true the watcher reads no verdict
+`is_queued_anywhere(task_id)` first, then `is_running_anywhere(task_id)`: a
+queued build can be promoted at any moment. While either is true the watcher reads no verdict
 and starts no fixer, rebase, push or merge, and no fix cycle is used. One check
 in the watcher also covers the rebase, which runs before the conflict fixer.
 
@@ -58,7 +59,8 @@ Auto-Fix and delegation do not call `apply_correction`.
   `_fix_fn` then pushes HEAD. This needs a per-task claim (follow-up).
 - A build longer than the watcher's 20 minutes ends it as `paused_timeout`: the
   findings are not fixed by that watcher and it does not merge. The new build
-  runs its own endgame.
+  starts no endgame of its own (`.pr_endgame_done` is there), so the pull
+  request stays open for a person.
 - A job row left at `running`, or an unreadable store, holds the watcher the
   same way (fail closed).
 - Kubernetes builds were not tested: the watcher may wait some extra polls
