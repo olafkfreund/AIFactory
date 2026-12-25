@@ -26,11 +26,15 @@ Decided by the manager on the owner's pre-approval of 2026-12-23.
   `helm upgrade --reuse-values` still renders.
 - README section with the copy-out and copy-in commands and the limits.
   CHANGELOG entry under Unreleased, Fixed.
-- The README upgrade starts from `helm get values`, so earlier `--set` values
+- The README upgrade starts from `helm get values -o yaml`, so earlier `--set` values
   (`postgres.bundled=true` in the quick start) are not dropped by `-f`.
 - The README copy commands pick the pod by `component=server`: the Deployment's
   selector also matches the bundled Postgres pod. The upgrade block waits for
   the old pod to be deleted before the copy back.
+- After the copy back the block restarts the Deployment and waits for it. The
+  new pod booted on the empty volume and caches the token, JWT secret and MCP
+  files it found then. The archive leaves out the volume root, so its setgid
+  bit and `OnRootMismatch` are unaffected.
 - The archive may be the only copy: the copy-out block sets `set -C`, and the
   README says to resume a stopped upgrade without re-running that block.
 - With several server pods each has its own folder: the operator picks one by
@@ -62,4 +66,5 @@ Decided by the manager on the owner's pre-approval of 2026-12-23.
 - O1: chart tests for the claim, the existing claim and the change policy.
 - O2: the default-render test, and a hash of `helm template` before and after.
 - O3: chart tests for the replica rule.
-- O4: a test runs the README's own copy commands with BusyBox.
+- O4: a test runs the README's own copy commands with BusyBox and checks the
+  volume root keeps its mode; another checks the restart follows the copy back.
