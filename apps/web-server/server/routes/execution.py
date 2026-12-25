@@ -10,6 +10,7 @@ import logging
 import sys
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
+from http import HTTPStatus
 from pathlib import Path
 from typing import Any
 
@@ -44,6 +45,7 @@ from server.services.build_backend import (
 )
 from server.services.github_app import project_github_token
 from server.services.handback_receipt_store import record as record_handback_receipt
+from server.services.http_verdict import honest_status
 from server.services.originator import principal_attribution
 from server.services.question_answers import answered_ids
 from server.services.question_guards import (
@@ -111,6 +113,7 @@ from core.commit_trailers import (  # noqa: E402 — needs sys.path above (#2109
 from qa.correction import (  # noqa: E402 — needs sys.path above
     _default_fixer,
     apply_correction,
+    has_task_worktree,
     on_fixer_task,
 )
 from review.state import ReviewState  # noqa: E402 — needs sys.path above (#1922)
@@ -431,7 +434,91 @@ async def is_task_running(
     }
 
 
+async def _record_handoff(
+    spec_dir: Path,
+    result: dict[str, Any],
+    carried: Any,
+    access: Any,
+    task_id: str,
+) -> None:
+    """Keep a hand-over's outcome, and audit it when it was sent."""
+    from pfactory.tfactory_client import write_handoff_record  # noqa: PLC0415
+
+    # The spec may already be sent: a failed write must not fail the request.
+    try:
+        write_handoff_record(spec_dir, result, carried)
+    except OSError as e:
+        logger.warning(
+            "[Handoff] Failed to persist tfactory_handoff.json for %s: %s",
+            sanitize_log(task_id),
+            sanitize_log(e),
+        )
+    if result.get("sent"):  # send_handoff reports failure, it doesn't raise
+        await audit_task_action(access, ACTION_TASK_HANDOFF, task_id)
+
+
+def _not_sent_message(transport: dict[str, Any]) -> str:
+    """Why Start did not hand over, in words for the person who pressed it."""
+    reason = transport.get("reason")
+    code = transport.get("status")
+    if reason == "not_configured":
+        why = "TFactory is not configured (TFACTORY_BASE_URL is unset)."
+    elif reason == "auth_preflight_failed":
+        why = str(transport.get("detail") or "the sign-in check failed.")
+    elif transport.get("unreached"):
+        why = "TFactory could not be reached."
+    elif reason == "http_error" and code == HTTPStatus.CONFLICT:
+        why = (
+            "TFactory did not take it (HTTP 409). If an earlier send is still "
+            "arriving, try again shortly."
+        )
+    elif reason == "http_error" and (code or 500) < HTTPStatus.INTERNAL_SERVER_ERROR:
+        why = f"TFactory refused it (HTTP {code})."
+    else:  # a timeout or a 5xx: TFactory may be working on it
+        return (
+            "No confirmation from TFactory, so it may or may not have the spec. "
+            "Start again to check: it does not take the same spec twice."
+        )
+    return f"Not sent to TFactory: {why}"
+
+
+async def _move_card(  # noqa: PLR0913 - the fields of write_control, plus its guard
+    spec_dir: Path,
+    task_id: str,
+    status: str,
+    reason: str | None = None,
+    *,
+    detail: str | None = None,
+    only_from: str | None = None,
+) -> bool:
+    """Write and announce the card's status after Start. True when it was moved.
+
+    A task paused for an answer is left to the answer delivery (#2479): it
+    clears the pause once the answers are across.
+    """
+    try:
+        control = task_control.read_control(spec_dir)
+        if control.get("reviewReason") == "needs_input":
+            return False
+        if only_from and control.get("status") != only_from:
+            return False
+        task_control.write_control(
+            spec_dir, status=status, review_reason=reason, review_detail=detail
+        )
+    except (OSError, task_control.ControlUnreadableError) as e:
+        logger.warning(
+            "[StartTask] Failed to move %s to %s: %s",
+            sanitize_log(task_id),
+            status,
+            sanitize_log(e),
+        )
+        return False
+    await emit_task_status(task_id, status, reason)
+    return True
+
+
 @router.post("/{task_id}/start")
+@honest_status
 @audit_task_route(ACTION_TASK_START)
 async def start_task(  # noqa: PLR0911 - refusals precede the writes they guard
     task_id: str,
@@ -443,6 +530,10 @@ async def start_task(  # noqa: PLR0911 - refusals precede the writes they guard
 
     The task must already exist (have a spec directory).
     This will run the planner, coder, and QA agents.
+
+    A spec that belongs to TFactory is handed over instead. When TFactory has
+    it, the task moves to Human Review. When it was not sent, the answer is 409
+    with the reason in ``message`` and the task is left as it was.
     """
 
     logger = logging.getLogger(__name__)
@@ -508,7 +599,6 @@ async def start_task(  # noqa: PLR0911 - refusals precede the writes they guard
                 build_handoff_payload,
                 handoff_refusal,
                 send_handoff,
-                write_handoff_record,
             )
     except ImportError as e:
         logger.warning(
@@ -563,15 +653,11 @@ async def start_task(  # noqa: PLR0911 - refusals precede the writes they guard
             raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=refusal)
         transport = await send_handoff(_payload)
 
-        # The spec has been sent: a failed write must not fail the start.
-        try:
-            write_handoff_record(spec_dir, transport, _carried)
-        except OSError as e:
-            logger.warning(
-                "[StartTask] Failed to persist tfactory_handoff.json for %s: %s",
-                sanitize_log(task_id),
-                sanitize_log(e),
-            )
+        # The background answer retry has no access: the answerer is the actor.
+        actor = _access
+        if actor is None:
+            actor = getattr(raw_request.state, "user", None)
+        await _record_handoff(spec_dir, transport, _carried, actor, task_id)
         marker = spec_dir / "TFACTORY_HANDOFF.md"
         try:
             marker.write_text(
@@ -595,16 +681,45 @@ async def start_task(  # noqa: PLR0911 - refusals precede the writes they guard
             f"(coder not started); transport sent={sanitize_log(transport.get('sent'))} "
             f"reason={sanitize_log(transport.get('reason'))}"
         )
-        return {
+        response = {
             "success": True,
             "task_id": task_id,
             "routed_to": "tfactory",
             "transport": transport,
-            "message": (
-                "Routed to TFactory for test generation; the AIFactory "
-                "coder was not started."
-            ),
         }
+        sent = bool(transport.get("sent"))
+        # "spec already exists": an earlier send arrived and its answer was lost.
+        if not sent and not transport.get("spec_taken"):
+            # A card already In progress has nothing running: give it back.
+            stranded = not await get_agent_service().is_running_anywhere(task_id)
+            if stranded and await _move_card(
+                spec_dir, task_id, "backlog", only_from="in_progress"
+            ):
+                response["status"] = "backlog"
+            # `message` first: the MCP remote tool shows only the body's start.
+            return {
+                "success": False,
+                "message": _not_sent_message(transport),
+                **{k: v for k, v in response.items() if k != "success"},
+            }
+        message = (
+            "Routed to TFactory for test generation; the AIFactory coder was "
+            "not started."
+            if sent
+            else "TFactory already has a spec with this id; it was not sent again."
+        )
+        detail = None if sent else message
+        if await _move_card(
+            spec_dir, task_id, "human_review", "handed_to_tfactory", detail=detail
+        ):
+            response |= {
+                "status": "human_review",
+                "reviewReason": "handed_to_tfactory",
+            }
+            if detail:
+                response["reviewDetail"] = detail
+        response["message"] = message
+        return response
 
     # Fix 3: Check if a VALID implementation_plan.json exists - if not, run spec creation first
     # This handles the case where projects.py created the spec directory but spec_runner.py hasn't run yet
@@ -1112,7 +1227,6 @@ async def handoff_to_tfactory(
         RemoteBranchMoved,
         build_ingest_payload,
         send_handoff,
-        write_handoff_record,
     )
 
     carried = answered_ids(spec_dir)
@@ -1134,16 +1248,7 @@ async def handoff_to_tfactory(
             status_code=status.HTTP_502_BAD_GATEWAY, detail=failed.detail
         ) from None
     result = await send_handoff(payload)
-    try:
-        write_handoff_record(spec_dir, result, carried)
-    except OSError as e:
-        logger.warning(
-            "[SendToTFactory] Failed to persist tfactory_handoff.json for %s: %s",
-            sanitize_log(task_id),
-            sanitize_log(e),
-        )
-    if result.get("sent"):  # send_handoff reports failure, it doesn't raise
-        await audit_task_action(_access, ACTION_TASK_HANDOFF, task_id)
+    await _record_handoff(spec_dir, result, carried, _access, task_id)
     return {
         **result,
         "tfactory_spec_id": payload.get("spec_id"),
@@ -2029,6 +2134,23 @@ def _correction_busy() -> HTTPException:
     )
 
 
+def _require_note_target(spec_dir: Path, human: bool) -> None:
+    """Refuse a person's Request Changes before anything is written (#2503)."""
+    if not human:
+        return
+    # A paused task keeps the note with the person. A rejected approval is not
+    # refused here: apply-correction is how it is retried.
+    if not approval_rejected(spec_dir):
+        require_unpaused(spec_dir)
+    # Without it the fixer would edit the main checkout's branch.
+    if not has_task_worktree(spec_dir):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="This task has no local worktree, so requested changes "
+            "cannot be applied here. Make the change on the task's branch.",
+        )
+
+
 @router.post("/{task_id}/apply-correction")
 async def apply_task_correction(
     task_id: str,
@@ -2040,7 +2162,9 @@ async def apply_task_correction(
     Writes ``QA_FIX_REQUEST.md`` onto the original spec and runs the QA Fixer.
     Confirm-first: ``confirm=false`` previews; ``confirm=true`` writes + runs.
     Part of the bidirectional AIFactory ↔ TFactory loop (#317).
-    With APP_REQUIRE_CORRECTION_TRIAGE on, a request without ``triage`` is a 422.
+    With APP_REQUIRE_CORRECTION_TRIAGE on, a request without ``triage`` is a 422,
+    except the portal's Request Changes (``source="human_review"``, no
+    ``tfactory_task_id``).
     A confirmed correction is a 409 while the task runs, waits in the build
     queue or has a fixer working.
     """
@@ -2048,7 +2172,13 @@ async def apply_task_correction(
     if request.confirm:
         require_approval_clear(spec_dir, retry_rejected=True)
 
-    if get_settings().REQUIRE_CORRECTION_TRIAGE and request.triage is None:
+    # #2503: a person's Request Changes note has no triage report; TFactory's does.
+    human = request.source == "human_review" and not request.tfactory_task_id
+    if (
+        get_settings().REQUIRE_CORRECTION_TRIAGE
+        and request.triage is None
+        and not human
+    ):
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail="A triage report is required (APP_REQUIRE_CORRECTION_TRIAGE); "
@@ -2070,6 +2200,7 @@ async def apply_task_correction(
         use_job = correction_kubejob_enabled()
         if not use_job and (problem := inpod_agent_refusal()):
             raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=problem)
+        _require_note_target(spec_dir, human)
 
     fixer: Callable[[Path], Awaitable[dict[str, Any]]] | None = (
         dispatch_correction_fixer if use_job else None
@@ -2105,6 +2236,7 @@ async def apply_task_correction(
             tfactory_task_id=request.tfactory_task_id,
             tested_sha=request.tested_sha,
             retry=retry,
+            human_note=human,
         )
     finally:
         if claim is not None:

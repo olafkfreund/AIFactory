@@ -27,6 +27,7 @@ from server.routes import execution  # noqa: E402
 from server.services import agent_job_backend as ajb  # noqa: E402
 from server.services import job_s3_scope  # noqa: E402
 from server.services import spec_job_backend as sj  # noqa: E402
+from server.services import task_control  # noqa: E402
 from server.services.build_backend import (  # noqa: E402
     BuildBackendUnavailableError,
     KubeJobBuildBackend,
@@ -246,9 +247,23 @@ def test_handoff_workspace_checks_out_task_branch(monkeypatch, tmp_path) -> None
     subprocess.run(["git", "-C", str(proj), "push", "origin", branch], check=True)
     (spec / ".task_branch").write_text(branch + "\n")
     (spec / "handback_received.json").write_text('{"tfactory_task_id":"tf-1"}')
+    tree = proj / ".aifactory/worktrees/tasks/001-x"
+    subprocess.run(
+        ["git", "-C", str(proj), "worktree", "add", "-q", "-b", "other", str(tree)],
+        check=True,
+    )
     _capture_pack(monkeypatch)
+    calls: list[list[str]] = []
+    real_git = ajb.build_backend._git
+    monkeypatch.setattr(
+        ajb.build_backend,
+        "_git",
+        lambda args, **kw: calls.append(args) or real_git(args, **kw),
+    )
 
     ajb._prepare_correction_workspace(spec, "job1")
+    clone_call = next(c for c in calls if c[0] == "clone")
+    assert clone_call[-2] == str(proj)  # a hand-back still clones the project
     clone = proj / ".aifactory/worktrees/corrections/job1"
     assert (
         subprocess.run(
@@ -343,7 +358,7 @@ def job(monkeypatch, tmp_path):
 
     monkeypatch.setattr(KubeJobBuildBackend, "_job_outcome", staticmethod(succeeded))
 
-    def fetch(project, fetch_id, cancel=None):
+    def fetch(project, fetch_id, cancel=None, applied_paths=None):
         fetches.append((project, fetch_id))
         return True
 
@@ -551,3 +566,177 @@ async def test_route_dispatch_failure_propagates_without_fallback(
             _access={},
         )
     assert (tmp_path / "QA_FIX_REQUEST.md").exists()  # request kept; nothing ran
+
+
+def _git(cwd: Path, *args: str) -> str:
+    return subprocess.run(
+        ["git", "-C", str(cwd), *args],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+
+
+def _note_repo(proj: Path) -> tuple[Path, Path, str, str]:
+    """A task worktree with a pushed branch and one staged file."""
+    tree = proj / ".aifactory/worktrees/tasks/001-x"
+    _git(proj, "worktree", "add", "-q", "-b", "factory/001-x", str(tree))
+    (tree / "task.py").write_text("y = 1\n")
+    odd = "[id].py"  # a pathspec would also match i.py
+    (tree / odd).write_text("a = 1\n")
+    (tree / "i.py").write_text("b = 1\n")
+    _git(tree, "add", "task.py", "i.py", ":(literal)[id].py")
+    _git(tree, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "task")
+    main_head = _git(proj, "rev-parse", "HEAD")
+    remote = proj.parent / "remote.git"
+    subprocess.run(["git", "init", "--bare", "-q", str(remote)], check=True)
+    _git(proj, "remote", "add", "origin", str(remote))
+    _git(proj, "push", "-q", "origin", "factory/001-x")  # an open PR's branch
+    (tree / "staged.py").write_text("z = 1\n")
+    _git(tree, "add", "staged.py")
+    return tree, remote, odd, main_head
+
+
+@pytest.mark.parametrize(
+    "case",
+    ["lands", "paused", "unreadable", "guard_refuses", "guard_skipped", "tree_gone"],
+)
+async def test_human_correction_works_on_the_task_worktree(
+    monkeypatch: pytest.MonkeyPatch, job: tuple, case: str
+) -> None:
+    """#2503: a person's note makes the Job clone, fill and commit the task's tree."""
+    _batch, spec, fetches = job
+    (spec / "handback_received.json").write_text('{"human_note": true}')
+    proj = spec.parent.parent.parent
+    tree, remote, odd, main_head = _note_repo(proj)
+    guarded: list[tuple[Path, str]] = []
+
+    def guard(_spec: Path, workspace: Path) -> dict:
+        guarded.append((workspace, _git(remote, "rev-parse", "factory/001-x")))
+        if case == "guard_skipped":  # the guard could not do its check
+            return {"ok": True, "skipped": "error"}
+        return {"ok": case != "guard_refuses"}
+
+    monkeypatch.setattr("qa.correction.check_fix_cycle_assertions", guard)
+    pushed_head = _git(remote, "rev-parse", "factory/001-x")
+    if case == "tree_gone":  # removed while the Job runs
+
+        async def removed(*_args: object) -> str:
+            _git(proj, "worktree", "remove", "--force", str(tree))
+            return "succeeded"
+
+        monkeypatch.setattr(KubeJobBuildBackend, "_job_outcome", staticmethod(removed))
+    seen = _capture_pack(monkeypatch)
+
+    def fetch(
+        target: Path,
+        fetch_id: str,
+        cancel: object = None,
+        applied_paths: list[str] | None = None,
+    ) -> bool:
+        fetches.append((target, fetch_id))
+        (Path(target) / "task.py").write_text("y = 2\n")
+        (Path(target) / odd).write_text("a = 2\n")
+        (Path(target) / "i.py").write_text("b = 2\n")  # not part of the fix
+        applied_paths.extend(["task.py", odd])
+        if case == "paused":
+            task_control.write_control(
+                spec, status="human_review", review_reason="approval_rejected"
+            )
+        if case == "unreadable":
+            task_control.control_file_path(spec).write_text("{")
+        return True
+
+    monkeypatch.setattr("core.workspace_fetch.fetch_correction", fetch)
+    await ajb.dispatch_correction_fixer(spec)
+    await asyncio.gather(*list(ajb._CORRECTION_WAITERS))
+
+    assert "task.py" in seen["files"]
+    if case == "tree_gone":  # nothing fetched, so no folder is recreated
+        assert not fetches and not tree.exists()
+        assert _git(proj, "rev-parse", "HEAD") == main_head
+        assert _git(remote, "rev-parse", "factory/001-x") == pushed_head
+        return
+    assert fetches[0][0] == tree
+    assert _git(proj, "rev-parse", "HEAD") == main_head
+    assert guarded[0] == (tree, pushed_head)  # the guard runs before any push
+    assert "staged.py" in _git(tree, "diff", "--cached", "--name-only")
+    assert _git(tree, "show", "HEAD:i.py") == "b = 1"
+    if case.startswith("guard"):
+        assert _git(tree, "show", "HEAD:task.py") == "y = 1"
+    else:
+        assert _git(tree, "show", "HEAD:task.py") == "y = 2"
+        assert _git(tree, "show", "HEAD:[id].py") == "a = 2"
+    if case == "lands":
+        assert _git(remote, "show", "factory/001-x:task.py") == "y = 2"
+    else:
+        assert _git(remote, "rev-parse", "factory/001-x") == pushed_head
+
+
+async def test_a_second_job_note_cannot_pass_a_refused_guard(
+    monkeypatch: pytest.MonkeyPatch, job: tuple
+) -> None:
+    """#2503: the refused files stay in the tree and are not the new baseline."""
+    _batch, spec, _fetches = job
+    (spec / "handback_received.json").write_text('{"human_note": true}')
+    tree, _remote, _odd, _main = _note_repo(spec.parent.parent.parent)
+    (tree / "test_a.py").write_text("def test_a():\n    assert 1\n    assert 2\n")
+    _git(tree, "add", "test_a.py")
+    _git(tree, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "test")
+    head = _git(tree, "rev-parse", "HEAD")
+    edits = [("test_a.py", "def test_a():\n    assert 1\n"), ("task.py", "y = 3\n")]
+
+    def fetch(
+        target: Path,
+        fetch_id: str,
+        cancel: object = None,
+        applied_paths: list[str] | None = None,
+    ) -> bool:
+        name, text = edits.pop(0)
+        (Path(target) / name).write_text(text)
+        applied_paths.append(name)
+        return True
+
+    monkeypatch.setattr("core.workspace_fetch.fetch_correction", fetch)
+    for _ in range(2):
+        await ajb.dispatch_correction_fixer(spec)
+        await asyncio.gather(*list(ajb._CORRECTION_WAITERS))
+        assert _git(tree, "rev-parse", "HEAD") == head
+
+
+async def test_human_correction_is_not_dispatched_without_a_worktree(
+    job: tuple,
+) -> None:
+    """#2503: the worktree may go after the route checked it."""
+    _batch, spec, fetches = job
+    (spec / "handback_received.json").write_text('{"human_note": true}')
+    (spec.parent.parent.parent / ".aifactory/worktrees/tasks/001-x").mkdir(parents=True)
+    with pytest.raises(BuildBackendUnavailableError, match="worktree"):
+        await ajb.dispatch_correction_fixer(spec)
+    assert not fetches
+
+
+def test_unreadable_control_file_counts_as_paused(tmp_path: Path) -> None:
+    """#2503: nothing is pushed and nothing raises when the pause cannot be read."""
+    from qa.correction import land_correction  # noqa: PLC0415 - new in #2503
+
+    spec = tmp_path / "spec"
+    path = task_control.control_file_path(spec)
+    path.parent.mkdir(parents=True)
+    path.write_text("{")
+    tree = tmp_path / "tree"
+    tree.mkdir()
+    _git(tree, "init", "-q", "-b", "t")
+    # An unborn HEAD would fail before the pause is read.
+    who = ("-c", "user.name=t", "-c", "user.email=t@t")
+    _git(tree, *who, "commit", "-qm", "base", "--allow-empty")
+    base = _git(tree, "rev-parse", "HEAD")
+    remote = tmp_path / "remote.git"
+    subprocess.run(["git", "init", "--bare", "-q", str(remote)], check=True)
+    _git(tree, "remote", "add", "origin", str(remote))
+    _git(tree, "push", "-q", "origin", "t")
+    (tree / "fix.py").write_text("x = 1\n")
+
+    assert land_correction(spec, tree) is False
+    assert _git(tree, "show", "HEAD:fix.py") == "x = 1"  # committed here
+    assert _git(remote, "rev-parse", "t") == base  # and not pushed

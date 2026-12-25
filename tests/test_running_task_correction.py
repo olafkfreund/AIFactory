@@ -205,6 +205,8 @@ async def test_endgame_leaves_a_building_worktree_alone(
     def runner(argv, cwd=None, **_kw):  # no real git or gh: the merge is refused
         if "merge" in argv:
             touched.append("merge")
+        if "view" in argv:  # #2502: GitHub says the refused merge is a conflict
+            return pr_endgame.CmdResult(0, '{"mergeStateStatus": "DIRTY"}', "")
         return pr_endgame.CmdResult(1, "", "conflict")
 
     await service.start_task_execution(

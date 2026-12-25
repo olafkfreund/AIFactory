@@ -4206,7 +4206,14 @@ paths:
 
         The task must already exist (have a spec directory).
 
-        This will run the planner, coder, and QA agents.'
+        This will run the planner, coder, and QA agents.
+
+
+        A spec that belongs to TFactory is handed over instead. When TFactory has
+
+        it, the task moves to Human Review. When it was not sent, the answer is 409
+
+        with the reason in ``message`` and the task is left as it was.'
       operationId: start_task_api_tasks__task_id__start_post
       parameters:
       - name: task_id
@@ -4475,7 +4482,11 @@ paths:
 
         Part of the bidirectional AIFactory ↔ TFactory loop (#317).
 
-        With APP_REQUIRE_CORRECTION_TRIAGE on, a request without ``triage`` is a 422.
+        With APP_REQUIRE_CORRECTION_TRIAGE on, a request without ``triage`` is a 422,
+
+        except the portal''s Request Changes (``source="human_review"``, no
+
+        ``tfactory_task_id``).
 
         A confirmed correction is a 409 while the task runs, waits in the build
 
@@ -5629,7 +5640,11 @@ paths:
 
         (``existing: true``) without pushing, so calling this again is safe and
 
-        works after the worktree was cleaned up (CFactory#457).'
+        works after the worktree was cleaned up (CFactory#457). A merged PR that
+
+        lacks newer commits on the branch is not returned: a new one is opened
+
+        (#2502).'
       operationId: create_pr_from_task_api_tasks__task_id__worktree_create_pr_post
       parameters:
       - name: task_id

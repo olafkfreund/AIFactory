@@ -237,7 +237,7 @@ def test_many_return_routes_carry_the_decorator_under_honest_status(
 @pytest.mark.parametrize(
     ("fn", "action"),
     [
-        (execution.handoff_to_tfactory, "ACTION_TASK_HANDOFF"),
+        (execution._record_handoff, "ACTION_TASK_HANDOFF"),  # Start and Send
         (execution.recover_task, "ACTION_TASK_RECOVER"),
         (execution.create_and_run_task, "ACTION_TASK_CREATE"),
         (execution.create_from_trusted_plan, "ACTION_TASK_CREATE"),

@@ -13,7 +13,7 @@ When ``settings.WORKSPACE_S3_URI_BASE`` is empty, the store is a
 no-op: ``is_remote()`` returns False, ``upload_project`` /
 ``download_project`` short-circuit, all behavior matches v1.0 PVC-only
 exactly. Setting a non-empty fsspec URI (``s3://``, ``gs://``,
-``azure://``) enables the snapshot path.
+``az://``) enables the snapshot path.
 
 ## Per-project keying
 
