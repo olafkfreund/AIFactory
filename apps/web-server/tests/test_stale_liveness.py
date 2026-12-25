@@ -49,7 +49,10 @@ def spec_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 def _sweep(*, dry_run: bool = False) -> dict[str, Any]:
     result = stale.sweep(hours=4, dry_run=dry_run)
-    return asyncio.run(result) if inspect.iscoroutine(result) else result
+    report: dict[str, Any] = (
+        asyncio.run(result) if inspect.iscoroutine(result) else result
+    )
+    return report
 
 
 def _listed() -> list[str]:
@@ -57,7 +60,9 @@ def _listed() -> list[str]:
 
 
 def _status(spec_dir: Path) -> str:
-    return json.loads((spec_dir / "implementation_plan.json").read_text())["status"]
+    plan = json.loads((spec_dir / "implementation_plan.json").read_text())
+    status: str = plan["status"]
+    return status
 
 
 class _Store:

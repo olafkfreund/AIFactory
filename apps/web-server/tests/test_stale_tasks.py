@@ -304,10 +304,10 @@ def test_cron_exits_nonzero_when_a_reap_failed(
     cron = pytest.importorskip("server.services.stale_reaper")
     monkeypatch.setenv("DATABASE_URL", "postgresql://unused")
 
-    async def _failed(**_: object) -> dict:
+    async def _failed(**_: object) -> dict[str, object]:
         return {"stale_count": 1, "failed_to_reap": ["x: EACCES"]}
 
-    async def _clean(**_: object) -> dict:
+    async def _clean(**_: object) -> dict[str, object]:
         return {"stale_count": 0}
 
     monkeypatch.setattr(cron, "sweep", _failed)
