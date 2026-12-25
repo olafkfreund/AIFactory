@@ -128,6 +128,17 @@ None yet.
 
 ## Evidence
 
+- 1 red: `pytest tests/test_workspace_store_nonblocking.py` with dev's code → 5 failed, 3 passed
+- 1: `pytest tests/test_workspace_store*.py` → 28 passed, 2 skipped
+- 1: `pytest` over the storage, setting and event tests → 465 passed, 1 failed (test_network_check_accepts_chart_and_rejects_broad_policies, which needs a chart that is not on this computer)
+- 1: the four lint and type gates against dev → 0 regressed
+- 2: 8b360123
+- 2: `pytest tests/helm/test_workspace_storage_toggle.py` → 11 passed
+- O1: `pytest tests/test_workspace_store_nonblocking.py` → passed
+- O2: `pytest tests/test_workspace_store_nonblocking.py` → passed
+- O3: `pytest tests/test_workspace_store_nonblocking.py` → passed
+- O4: docs/docs/concepts/workspace-storage.md
+
 ## Review triage
 
 - agy-plan r1: 5 findings
