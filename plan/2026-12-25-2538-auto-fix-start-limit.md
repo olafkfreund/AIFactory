@@ -173,7 +173,8 @@ a project is harmless.
 
 ## Deviations
 
-None yet.
+- The search for an issue's task folder compares the parts of the name instead of building
+  a pattern from the number, because the code scanner reports that. Same matches.
 
 ## Evidence
 
