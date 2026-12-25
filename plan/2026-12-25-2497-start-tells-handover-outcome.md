@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 2497
 tiers:
   1: "standard - route outcome, status write and answer delivery, each with a regression test"
