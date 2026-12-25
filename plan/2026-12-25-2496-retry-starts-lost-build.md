@@ -180,6 +180,8 @@ Revert the merge commit. No data or schema to undo.
   regenerated, because the script records line numbers of the changed files.
 - Lint: `_create_job` was split out of the Kubernetes start in `build_backend.py`.
   The behaviour is the same.
+- Step 1: the two spec-path joins in `from_issue.py` go through `safe_spec_component`,
+  as `tests/test_spec_id_path_traversal.py` requires of every route. CI found it.
 
 ## Evidence
 

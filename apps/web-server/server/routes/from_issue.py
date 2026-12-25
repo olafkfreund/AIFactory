@@ -50,6 +50,7 @@ from server.services.build_backend import BuildBackendUnavailableError
 from server.services.completion import correlation_key, read_issue_repo
 from server.services.originator import issue_originator, principal_attribution
 
+from ..specpath import safe_spec_component
 from ..tenancy import resolve_tenant, stamp_spec_tenant
 
 # Add the backend dir to sys.path so backend seams resolve (mirrors execution.py).
@@ -506,7 +507,7 @@ def _has_build_records(spec_dir: Path, *, worktree: bool = True) -> bool:
 
 def _start_was_lost(project_path: Path, spec_id: str) -> bool:
     """True for a spec from-issue wrote whose build left no record (#2496)."""
-    spec_dir = project_path / ".aifactory" / "specs" / spec_id
+    spec_dir = project_path / ".aifactory" / "specs" / safe_spec_component(spec_id)
     try:
         requirements = json.loads((spec_dir / "requirements.json").read_text())
     except (OSError, json.JSONDecodeError):
@@ -789,7 +790,7 @@ async def _start_build(
     # skip_planning fast path => force past the plan-review gate; hard keeps it.
     skip_planning = bool(execution.get("skip_planning"))
     try:
-        spec_dir = project_path / ".aifactory" / "specs" / spec_id
+        spec_dir = project_path / ".aifactory" / "specs" / safe_spec_component(spec_id)
         prior = await agent_service.prior_build(task_id)
         if prior == "live" or _has_build_records(spec_dir, worktree=retry):
             return
