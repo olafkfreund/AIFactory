@@ -64,24 +64,6 @@ class TestGHClient:
         with pytest.raises((GHCommandError, GHTimeoutError)):
             await client.issue_list()
 
-    @pytest.mark.asyncio
-    async def test_timeout_ends_with_a_detached_child(
-        self, client, tmp_path, monkeypatch
-    ):
-        """A child that keeps the pipe open cannot hang the timeout (#2494)."""
-        gh = tmp_path / "bin" / "gh"
-        gh.parent.mkdir()
-        gh.write_text("#!/bin/sh\n(setsid sleep 8 &)\nexec sleep 8\n")
-        gh.chmod(0o755)
-        monkeypatch.setenv("PATH", f"{gh.parent}{os.pathsep}{os.environ['PATH']}")
-        monkeypatch.setattr("core.proc_tree._REAP_SECONDS", 0.2)
-        client.max_retries = 1
-
-        began = asyncio.get_running_loop().time()
-        with pytest.raises(GHTimeoutError):
-            await client.run(["api", "/x"], timeout=0.2)
-        assert asyncio.get_running_loop().time() - began < 4
-
 
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])

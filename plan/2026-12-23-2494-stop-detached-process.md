@@ -123,6 +123,11 @@ Revert the commit. No data, schema or setting changes.
   regenerated, because `agent_service.py` now imports `core.proc_tree`, which the
   script counts.
 
+- Step 3 without `gh_client.py` and its test: that file is a copy of the hub's and
+  must stay equal to it, so the fix goes there first (Factory#4068). Until then a
+  timed-out `gh` call can still wait on a detached child. The evidence lines about
+  `test_gh_client.py` describe the earlier state of this branch.
+
 ## Evidence
 
 - 1 red: `pytest tests/test_stop_detached_process.py` on dev → 23 failed, 1 passed
