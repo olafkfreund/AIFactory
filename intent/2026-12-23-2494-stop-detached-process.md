@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 2494
 author: Olaf Krasicki-Freund
 ---
