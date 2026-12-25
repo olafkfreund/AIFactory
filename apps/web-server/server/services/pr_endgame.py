@@ -2839,7 +2839,9 @@ def _push_gitlab_branch(  # noqa: PLR0911, PLR0913 - linear refusals, called onc
         merge_driver_pins(worktree)  # raises when the git config drifted
         # Push only to the project this checkout came from.
         if not _same_https_repo(git("config", "--get", "remote.origin.url")[1], url):
-            logger.info("[pr-endgame] gitlab push skipped: origin is not %s", repo)
+            logger.info(
+                "[pr-endgame] gitlab push skipped: origin is not %s", sanitize_log(repo)
+            )
             return
         rev = f"{expected_head or 'refs/heads/' + branch}^{{commit}}"
         rc, sha, _ = git("rev-parse", "--verify", "--quiet", "--end-of-options", rev)

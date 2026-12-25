@@ -692,6 +692,7 @@ async def test_push_never_overwrites_the_remote_branch(comounted):
     _git(w.wt, "push", "-q", str(w.remote), BRANCH)
     _git(w.wt, "reset", "-q", "--hard", w.head)
     res = await _run(w, worktree=w.wt, expected_head=w.head)
+    assert len(w.pushes) == 1  # tried, and git refused it
     assert _remote_tip(w) == newer
     assert res["ready"] is True  # the fake MR still reports w.head
 
