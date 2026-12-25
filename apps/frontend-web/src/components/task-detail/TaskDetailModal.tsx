@@ -34,7 +34,7 @@ import {
 } from 'lucide-react';
 import { cn } from '../../lib/utils';
 import { calculateProgress } from '../../lib/utils';
-import { startTask, stopTask, submitReview, recoverStuckTask, deleteTask, persistTaskStatus } from '../../stores/task-store';
+import { startTask, stopTask, recoverStuckTask, deleteTask, persistTaskStatus } from '../../stores/task-store';
 import { useProjectStore } from '../../stores/project-store';
 import { reviewReasonBadge, REVIEW_REASONS_WITH_DETAIL, showsMergeReview, TASK_STATUS_LABELS } from '../../shared/constants';
 import { TaskEditDialog } from '../TaskEditDialog';
@@ -245,16 +245,6 @@ function TaskDetailModalContent({ open, task, onOpenChange, onSwitchToTerminals,
       toast({ variant: 'destructive', title: t('labels.recoveryFailed'), description: result.message || 'Failed to recover task' });
     }
     state.setIsRecovering(false);
-  };
-
-  const handleReject = async () => {
-    if (!state.feedback.trim()) {
-      return;
-    }
-    state.setIsSubmitting(true);
-    await submitReview(task.id, false, state.feedback);
-    state.setIsSubmitting(false);
-    state.setFeedback('');
   };
 
   const handleDelete = async () => {
@@ -639,7 +629,7 @@ function TaskDetailModalContent({ open, task, onOpenChange, onSwitchToTerminals,
                             mergeStep={state.mergeStep}
                             phaseLogs={state.phaseLogs ?? undefined}
                             onFeedbackChange={state.setFeedback}
-                            onReject={handleReject}
+                            onReject={state.requestChanges}
                             onMerge={handleMerge}
                             onCreatePR={handleCreatePR}
                             isCreatingPR={isCreatingPR}
