@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 2516
 tiers:
   1: "standard - one branch in the Done check and its two callers, with a regression test"
