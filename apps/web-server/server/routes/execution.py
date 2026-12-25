@@ -90,8 +90,10 @@ from .project_authz import (
     require_task_access,
 )
 from .task_service import (
+    drop_finished_run,
     hold_worktree,
     keeps_queued_place,
+    map_backend_status_to_frontend,
     refuse_while_fixing,
 )
 from .tasks import (
@@ -1413,6 +1415,10 @@ async def recover_task(  # noqa: PLR0912 - refusals precede the writes they guar
 
     await _refuse_recovery_while_running(task_id, agent_service, force=request.force)
     await refuse_while_fixing(task_id, agent_service)
+    # targetStatus is free text; "planning" or "cancelled" show as Backlog too.
+    await drop_finished_run(
+        task_id, map_backend_status_to_frontend(target), agent_service
+    )
     if task_id in agent_service.running_tasks:
         try:
             proc = agent_service.running_tasks[task_id]
