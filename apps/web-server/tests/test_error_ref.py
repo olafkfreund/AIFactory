@@ -42,8 +42,10 @@ LEAKS = (CREDENTIALS_FILE, INTERNAL_HOST, INTERNAL_PORT, "RuntimeError", "Traceb
 
 
 def _assert_no_leak(text: str) -> None:
+    # The reference id is random hex and can spell the port (#2517).
+    checked = REF.sub("", text)
     for fragment in LEAKS:
-        assert fragment not in text, f"leaked {fragment!r} in: {text!r}"
+        assert fragment not in checked, f"leaked {fragment!r} in: {text!r}"
 
 
 class _Capture(logging.Handler):
@@ -69,6 +71,12 @@ def _ref_in(message: str) -> str:
     match = REF.search(message)
     assert match is not None, f"no correlation id in: {message!r}"
     return match.group()
+
+
+def test_a_reference_id_that_spells_the_port_is_not_a_leak() -> None:
+    _assert_no_leak("Failed (ref a5432bcdef01)")
+    with pytest.raises(AssertionError):
+        _assert_no_leak(f"port {INTERNAL_PORT} (ref a5432bcdef01)")
 
 
 def test_the_client_message_carries_no_exception_detail(logs: _Capture) -> None:

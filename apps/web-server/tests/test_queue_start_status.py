@@ -365,6 +365,7 @@ async def test_recover_does_not_say_queued_for_a_drained_build(
         is_running_anywhere=no,
         fixer_works=no,
         remove_queued=no,
+        remove_finished_run=no,
         running_tasks={},
         start_task_execution=park,
     )
