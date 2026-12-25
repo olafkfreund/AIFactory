@@ -579,7 +579,7 @@ export interface API {
   // Changelog operations
   getChangelogDoneTasks: (projectId: string, tasks?: Task[]) => Promise<IPCResult<ChangelogTask[]>>;
   loadTaskSpecs: (projectId: string, taskIds: string[]) => Promise<IPCResult<TaskSpecContent[]>>;
-  generateChangelog: (request: ChangelogGenerationRequest) => void; // Async with progress events
+  generateChangelog: (request: ChangelogGenerationRequest) => Promise<IPCResult>; // Async with progress events
   saveChangelog: (request: ChangelogSaveRequest) => Promise<IPCResult<ChangelogSaveResult>>;
   readExistingChangelog: (projectId: string) => Promise<IPCResult<ExistingChangelog>>;
   suggestChangelogVersion: (
@@ -670,7 +670,7 @@ export interface API {
   // File explorer operations
   listDirectory: (dirPath: string) => Promise<IPCResult<FileNode[] | DirectoryListing>>;
   readFile: (filePath: string) => Promise<IPCResult<FileReadResult>>;
-  writeFile: (filePath: string, content: string) => Promise<IPCResult<{ success: boolean }>>;
+  writeFile: (projectId: string, filePath: string, content: string) => Promise<IPCResult<{ success: boolean }>>;
 
   // Project discovery
   discoverProjects: (basePath: string, maxDepth?: number) => Promise<IPCResult<DiscoveredProject[]>>;

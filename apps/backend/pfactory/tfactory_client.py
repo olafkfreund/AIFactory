@@ -1351,7 +1351,11 @@ async def send_handoff(
     try:
         result = await poster(url, payload, headers)
     except Exception as exc:  # noqa: BLE001 — transport must never crash routing
-        return {"sent": False, "reason": "error", "error": str(exc)[:300]}
+        failed = {"sent": False, "reason": "error", "error": str(exc)[:300]}
+        # Nothing left this process; any other error may follow a received spec.
+        if type(exc).__name__ in ("ConnectError", "ConnectTimeout"):
+            failed["unreached"] = True
+        return failed
 
     ok = bool(result.get("ok"))
     handoff = {

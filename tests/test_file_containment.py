@@ -151,3 +151,50 @@ async def test_write_normal_file_ok(project):
     )
     assert res["success"] is True
     assert (project / "src" / "new.py").read_text() == "x=1"
+
+
+# ── the editor's read and write (#2504) ────────────────────────────────────
+
+
+async def test_write_absolute_path_inside_project_keeps_crlf(project):
+    target = project / "src" / "a.py"
+    target.write_bytes(b"a\r\nb\r\n")
+
+    res = await read_file_direct(path=str(target), **_auth())
+    assert res["content"] == "a\r\nb\r\n"
+
+    await write_file(
+        project_id="p",
+        path=str(target),
+        file_data=FileWrite(content=res["content"] + "c\r\n"),
+        _access={},
+    )
+    assert target.read_bytes() == b"a\r\nb\r\nc\r\n"
+
+
+async def test_write_refuses_to_reencode_a_non_utf8_file(project):
+    target = project / "src" / "a.py"
+    target.write_bytes(b"caf\xe9\n")
+
+    with pytest.raises(HTTPException) as exc:
+        await write_file(
+            project_id="p",
+            path=str(target),
+            file_data=FileWrite(content="x"),
+            _access={},
+        )
+    assert exc.value.status_code == 409
+    assert target.read_bytes() == b"caf\xe9\n"
+
+
+async def test_write_absolute_path_outside_project_is_403(project):
+    outside = project.parent / "outside.txt"
+    with pytest.raises(HTTPException) as exc:
+        await write_file(
+            project_id="p",
+            path=str(outside),
+            file_data=FileWrite(content="x"),
+            _access={},
+        )
+    assert exc.value.status_code == 403
+    assert not outside.exists()

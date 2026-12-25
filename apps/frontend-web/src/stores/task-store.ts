@@ -239,6 +239,9 @@ export const useTaskStore = create<TaskState>((set, get) => ({
                 phaseProgress: 100,
                 overallProgress: 100
               };
+            } else if (effectiveReviewReason === 'handed_to_tfactory') {
+              // Nothing is building: drop the phase the optimistic start set.
+              executionProgress = { phase: 'idle' as ExecutionPhase, phaseProgress: 0, overallProgress: 0 };
             } else if (effectiveReviewReason === 'plan_review') {
               // Task is waiting for plan approval, set phase to 'plan_review'
               executionProgress = {
@@ -618,6 +621,7 @@ function watchStatus(taskId: string, task: Task | undefined) {
   });
   return {
     outdates: (answer: string) => answer === 'queued' && (announced ?? answer) !== answer,
+    latest: () => announced as TaskStatus | undefined,
     stop: () => stop?.()
   };
 }
@@ -644,15 +648,25 @@ export async function startTask(taskId: string, options?: { parallel?: boolean; 
     const startResult = await window.API.startTask(taskId, options);
     if (!startResult.success) throw new Error(startResult.error || 'Failed to start task');
     // Parked at the build cap: show it now, the status event may not arrive.
-    const parked = (startResult as { status?: string }).status === 'queued';
-    if (parked && !watch.outdates('queued')) {
+    const answer = startResult as { status?: string; reviewReason?: ReviewReason; reviewDetail?: string; routed_to?: string };
+    if (answer.status === 'queued' && !watch.outdates('queued')) {
       store.updateTaskStatus(taskId, 'queued' as TaskStatus);
+    } else if (answer.routed_to === 'tfactory' && answer.status) {
+      // Handed to TFactory instead of built: no AIFactory build is running.
+      store.updateTaskStatus(taskId, answer.status as TaskStatus, answer.reviewReason);
+      // Also drops the sentence an earlier hand-over left.
+      store.updateTask(taskId, { reviewDetail: answer.reviewDetail });
     }
   } catch (error) {
     // A queued task wrote no status, and moving it to backlog would take it out of the queue.
-    if (statusUpdated && !task?.queued) await window.API.updateTaskStatus(taskId, previousStatus).catch(() => undefined);
+    // A card that was already In progress is the server's to move: it gives back
+    // one that a failed TFactory hand-over left with nothing running (#2497).
+    const wasInProgress = previousStatus === 'in_progress';
+    if (statusUpdated && !task?.queued && !wasInProgress) await window.API.updateTaskStatus(taskId, previousStatus).catch(() => undefined);
     // Rollback on failure - restore previous status
-    store.updateTaskStatus(taskId, statusBefore(task) ?? previousStatus);
+    store.updateTaskStatus(taskId, (wasInProgress ? watch?.latest() : undefined) ?? statusBefore(task) ?? previousStatus);
+    // A refusal's body does not reach the page: unannounced, ask where the card is.
+    if (wasInProgress && task && !watch?.latest()) void loadTasks(task.projectId);
     if (window.DEBUG) {
       console.error('Failed to persist task status:', error);
     }
@@ -1030,6 +1044,8 @@ export function isIncompleteHumanReview(task: Task): boolean {
 
   // Plan review tasks legitimately have 0 completed subtasks - they're waiting for approval
   if (task.reviewReason === 'plan_review' || task.reviewReason === 'needs_input' || task.reviewReason === 'approval_rejected') return false;
+  // AIFactory built nothing for it: there is nothing to resume (#2497).
+  if (task.reviewReason === 'handed_to_tfactory') return false;
 
   // The merger recorded the PR state: the PR, not the subtask count, says
   // what this task needs (Factory#2586). "Needs resume" would be wrong advice.
