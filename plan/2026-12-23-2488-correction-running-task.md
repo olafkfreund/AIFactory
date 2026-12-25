@@ -116,19 +116,20 @@ Revert the commit. No data or schema changes.
   shared agent service with a database behind for later tests. On dev, running
   it before `test_worktree_merge_abort.py` fails too; the new stubs removed an
   earlier test that hid this.
+- The new test file has 13 cases, not 8: two tests were added in the reviews.
 
 ## Evidence
 
-- 1 red: `pytest tests/test_running_task_correction.py` with the code of dev → 9 failed, 3 passed
+- 1 red: `pytest tests/test_running_task_correction.py` with the code of dev → 10 failed, 3 passed
 - 1: 68881ced
-- 1: `pytest tests/test_running_task_correction.py` → 12 passed
+- 1: `pytest tests/test_running_task_correction.py` → 13 passed
 - 1: `pytest tests` in apps/web-server → 2837 passed, 1 skipped
 - 1: `pytest` on 156 related root test files with an unreachable database → 2423 passed, 26 skipped, 1 xpassed, 2 failed (test_merger_lifespan_wiring.py, which needs a database setting it can use: the same 2 fail on dev and pass without that setting)
 - 2: CHANGELOG.md
 - 2: apps/web-server/openapi.yaml
-- O1: `pytest tests/test_running_task_correction.py` → 12 passed
-- O2: `pytest tests/test_running_task_correction.py` → 12 passed
-- O3: `pytest tests/test_running_task_correction.py` → 12 passed
+- O1: `pytest tests/test_running_task_correction.py` → 13 passed
+- O2: `pytest tests/test_running_task_correction.py` → 13 passed
+- O3: `pytest tests/test_running_task_correction.py` → 13 passed
 
 ## Review triage
 
@@ -137,3 +138,7 @@ Revert the commit. No data or schema changes.
 - agy-plan r1 F2 a later build does not run its own endgame => fixed (6d251e9c)
 - agy-plan r1 F3 a test file is named with the wrong folder => fixed (6d251e9c)
 - agy-plan r1 F4 the import cycle and the log line are not mentioned => fixed (6d251e9c)
+- agy-diff r1: 3 findings
+- agy-diff r1 F1 a changed test file is not in the files list => rejected: it is listed under Deviations, as the workflow asks
+- agy-diff r1 F2 no test that the endgame hands the check to its watcher => fixed (tests/test_running_task_correction.py)
+- agy-diff r1 F3 the Tests section gives old counts => fixed (plan/2026-12-23-2488-correction-running-task.md)

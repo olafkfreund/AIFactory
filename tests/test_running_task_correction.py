@@ -131,6 +131,33 @@ async def _endgame_hooks(tmp_path: Path) -> dict:
     return end.call_args.kwargs
 
 
+async def test_the_endgame_hands_the_check_to_its_watcher(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    watch = AsyncMock(return_value={"merged": False})
+    busy = AsyncMock(return_value=False)
+    monkeypatch.setattr(pr_endgame, "watch_and_finish", watch)
+    monkeypatch.setattr(pr_endgame, "create_pr", lambda **_kw: 42)
+    monkeypatch.setattr(pr_endgame, "_pr_title_body", lambda *_a: ("t", "b"))
+
+    await pr_endgame.run_pr_endgame(
+        spec_dir=tmp_path,
+        spec_id="001-x",
+        worktree=tmp_path,
+        branch="aifactory/001-x",
+        base="main",
+        repo="owner/repo",
+        review_tier="auto",
+        reviewer="aifactory",
+        review_fn=lambda: pr_endgame.ReviewState("approved"),
+        background=False,
+        trusted=None,
+        busy=busy,
+    )
+
+    assert watch.await_args_list[0].kwargs["busy"] is busy
+
+
 @pytest.mark.parametrize("queued", [True, False])
 @pytest.mark.parametrize("running", [True, False])
 async def test_the_endgame_waits_for_a_queued_build_too(
