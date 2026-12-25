@@ -15,6 +15,7 @@ import asyncio
 import json
 import subprocess
 from pathlib import Path
+from unittest.mock import AsyncMock
 
 import pytest
 from pfactory import tfactory_client
@@ -260,6 +261,337 @@ async def test_non_adopted_handback_fixer_uses_project_without_linked_worktree(
 
 
 @pytest.mark.asyncio
+async def test_human_correction_fixer_uses_the_task_worktree(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    import phase_config
+    from core import client as client_module
+    from core import contract_trust
+    from qa import correction, fixer
+
+    spec = tmp_path / ".aifactory/specs/001"
+    spec.mkdir(parents=True)
+    (spec / "handback_received.json").write_text('{"human_note":true}')
+    tree = tmp_path / ".aifactory/worktrees/tasks/001"
+    remote = tmp_path / "remote.git"
+
+    def git(cwd: Path, *args: str) -> str:
+        return subprocess.run(
+            ["git", "-C", str(cwd), *args], check=True, capture_output=True, text=True
+        ).stdout.strip()
+
+    subprocess.run(["git", "init", "--bare", "-q", str(remote)], check=True)
+    subprocess.run(["git", "init", "-q", "-b", "factory/001", str(tree)], check=True)
+    identity = ("-c", "user.name=t", "-c", "user.email=t@t")
+    git(tree, *identity, "commit", "-q", "--allow-empty", "-m", "base")
+    git(tree, "remote", "add", "origin", str(remote))
+    git(tree, "push", "-q", "origin", "factory/001")
+    selected, guarded = [], []
+
+    class Client:
+        async def __aenter__(self) -> Client:
+            return self
+
+        async def __aexit__(self, *_args: object) -> None:
+            return None
+
+    def create(project_dir: Path, *_args: object, **_kwargs: object) -> Client:
+        selected.append(project_dir)
+        return Client()
+
+    async def run(*_args: object, **_kwargs: object) -> tuple[str, None]:
+        (tree / "fix.py").write_text("x = 1\n")  # left uncommitted by the agent
+        (tree / ".aifactory-status").write_text("{}")  # bookkeeping
+        return "fixed", None
+
+    monkeypatch.setattr(
+        correction,
+        "snapshot_correction_workspace",
+        lambda _spec, workspace: guarded.append(workspace),
+    )
+    uploaded: list[str] = []
+
+    def upload(_run: object, ref: str) -> None:
+        # Before the push: origin does not have the fix yet.
+        assert git(remote, "rev-parse", "factory/001") != git(tree, "rev-parse", ref)
+        uploaded.append(ref)
+
+    def guard(_spec: Path, workspace: Path) -> dict:
+        guarded.append(workspace)
+        return {"ok": True}
+
+    monkeypatch.setattr(correction, "lfs_upload", upload)
+    monkeypatch.setattr(correction, "check_fix_cycle_assertions", guard)
+    monkeypatch.setattr(
+        contract_trust, "trusted_contract", lambda *_a: ("legacy", None, "")
+    )
+    monkeypatch.setattr(client_module, "create_client", create)
+    monkeypatch.setattr(phase_config, "get_phase_model", lambda *_a: "claude")
+    monkeypatch.setattr(phase_config, "get_phase_thinking_budget", lambda *_a: None)
+    monkeypatch.setattr(phase_config, "infer_provider_from_model", lambda *_a: "claude")
+    monkeypatch.setattr(fixer, "run_qa_fixer_session", run)
+    assert await correction._run_fixer_bg(spec, human=True)
+    assert uploaded == ["HEAD"]
+    assert selected == [tree]  # #2503: never the main checkout
+    assert guarded == [tree, tree]  # baseline and check
+    assert git(tree, "status", "--porcelain") == "?? .aifactory-status"
+    assert git(remote, "ls-tree", "--name-only", "factory/001") == "fix.py"
+    assert git(remote, "show", "factory/001:fix.py") == "x = 1"
+
+
+@pytest.mark.asyncio
+async def test_refused_note_leaves_no_commit_and_a_second_note_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#2503: the fixer commits itself; a retry must not reset the guard."""
+    import phase_config
+    from core import client as client_module
+    from qa import correction, fixer
+
+    spec = tmp_path / ".aifactory/specs/001"
+    spec.mkdir(parents=True)
+    (spec / "handback_received.json").write_text('{"human_note":true}')
+    tree = tmp_path / ".aifactory/worktrees/tasks/001"
+
+    def git(*args: str) -> str:
+        return subprocess.run(
+            [
+                "git",
+                "-C",
+                str(tree),
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                *args,
+            ],
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout.strip()
+
+    strong = "def test_a():\n    assert 1\n    assert 2\n"
+    weak = "def test_a():\n    assert 1\n"
+    subprocess.run(["git", "init", "-q", "-b", "factory/001", str(tree)], check=True)
+    (tree / "test_a.py").write_text(strong)
+    git("add", "-A")
+    git("commit", "-qm", "base")
+    base = git("rev-parse", "HEAD")
+
+    class Client:
+        async def __aenter__(self) -> Client:
+            return self
+
+        async def __aexit__(self, *_args: object) -> None:
+            return None
+
+    edit: list[str | None] = [weak]
+    result = ["error"]
+
+    async def run(*_args: object, **_kwargs: object) -> tuple[str, None]:
+        if edit[0]:
+            (tree / "test_a.py").write_text(edit[0])
+        (tree / "fix.py").write_text("x = 1\n")
+        git("add", "-A")
+        git("commit", "-qm", "fix", "--allow-empty")  # as qa_fixer.md tells it to
+        return result[0], None
+
+    monkeypatch.setattr(client_module, "create_client", lambda *_a, **_k: Client())
+    monkeypatch.setattr(phase_config, "get_phase_model", lambda *_a: "claude")
+    monkeypatch.setattr(phase_config, "get_phase_thinking_budget", lambda *_a: None)
+    monkeypatch.setattr(phase_config, "infer_provider_from_model", lambda *_a: "claude")
+    monkeypatch.setattr(fixer, "run_qa_fixer_session", run)
+
+    # A guard that could not do its check refuses, like a failed check.
+    result[0] = "fixed"
+    with monkeypatch.context() as broken:
+        broken.setattr(
+            correction,
+            "check_fix_cycle_assertions",
+            lambda *_a: {"ok": True, "violations": [], "skipped": "error"},
+        )
+        assert not await correction._run_fixer_bg(spec, human=True)
+    assert git("rev-parse", "HEAD") == base
+
+    # A fixer that fails after committing is judged too.
+    result[0] = "error"
+    assert not await correction._run_fixer_bg(spec, human=True)
+    assert git("rev-parse", "HEAD") == base
+    assert (tree / "test_a.py").read_text() == weak  # the files stay
+
+    edit[0], result[0] = None, "fixed"  # the second note leaves the test as it is
+    assert not await correction._run_fixer_bg(spec, human=True)
+    assert git("rev-parse", "HEAD") == base
+
+    edit[0] = strong
+    assert await correction._run_fixer_bg(spec, human=True)
+    assert git("show", "HEAD:fix.py") == "x = 1"
+    assert not (spec / "note_assertion_baseline.json").exists()
+
+    # After a person commits or restores the tree, the baseline is fresh again.
+    (spec / "note_assertion_baseline.json").write_text('{"gone_test.py": 9}')
+    edit[0] = None
+    assert await correction._run_fixer_bg(spec, human=True)
+
+
+def test_land_correction_leaves_a_stopped_rebase_alone(tmp_path: Path) -> None:
+    """#2503: a commit there would replace the commit being replayed."""
+    from qa.correction import land_correction
+
+    def git(*args: str) -> str:
+        return subprocess.run(
+            ["git", "-C", str(tmp_path), "-c", "user.name=t", "-c", "user.email=t@t"]
+            + list(args),
+            check=False,
+            capture_output=True,
+            text=True,
+        ).stdout.strip()
+
+    git("init", "-q", "-b", "main")
+    (tmp_path / "f").write_text("base")
+    git("add", "f")
+    git("commit", "-qm", "base")
+    git("checkout", "-qb", "task")
+    (tmp_path / "f").write_text("task")
+    git("commit", "-qam", "feat: the task work")
+    git("checkout", "-q", "main")
+    (tmp_path / "f").write_text("main")
+    git("commit", "-qam", "main moves")
+    git("checkout", "-q", "task")
+    git("rebase", "main")
+    head = git("rev-parse", "HEAD")
+    (tmp_path / "f").write_text("resolved")
+
+    assert not land_correction(tmp_path, tmp_path)
+    assert git("rev-parse", "HEAD") == head
+    assert git("diff", "--cached", "--name-only", "--diff-filter=AMD") == ""
+
+
+@pytest.mark.asyncio
+async def test_other_fixer_runs_are_not_moved_or_committed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#2503: the PR watcher commits and pushes its own fixes, also after a note."""
+    import phase_config
+    from core import client as client_module
+    from qa import correction, fixer
+
+    spec = tmp_path / ".aifactory/specs/001"
+    spec.mkdir(parents=True)
+    (spec / "handback_received.json").write_text('{"human_note":true}')
+    tree = tmp_path / ".aifactory/worktrees/tasks/001"
+    tree.mkdir(parents=True)
+    selected: list[Path] = []
+    landed: list[object] = []
+
+    class Client:
+        async def __aenter__(self) -> Client:
+            return self
+
+        async def __aexit__(self, *_args: object) -> None:
+            return None
+
+    def create(project_dir: Path, *_args: object, **_kwargs: object) -> Client:
+        selected.append(project_dir)
+        return Client()
+
+    async def run(*_args: object, **_kwargs: object) -> tuple[str, None]:
+        return "fixed", None
+
+    monkeypatch.setattr(correction, "land_correction", landed.append)
+    monkeypatch.setattr(client_module, "create_client", create)
+    monkeypatch.setattr(phase_config, "get_phase_model", lambda *_a: "claude")
+    monkeypatch.setattr(phase_config, "get_phase_thinking_budget", lambda *_a: None)
+    monkeypatch.setattr(phase_config, "infer_provider_from_model", lambda *_a: "claude")
+    monkeypatch.setattr(fixer, "run_qa_fixer_session", run)
+    assert await correction._run_fixer_bg(spec)
+    assert selected == [tmp_path]
+    assert landed == []
+
+
+@pytest.mark.asyncio
+async def test_portal_fixer_is_told_it_runs_a_persons_note(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from qa import correction
+
+    (tmp_path / "handback_received.json").write_text('{"human_note":true}')
+    run = AsyncMock(return_value=True)
+    monkeypatch.setattr(correction, "_run_fixer_bg", run)
+    await correction._default_fixer(tmp_path)
+    await asyncio.sleep(0)
+    run.assert_awaited_once_with(tmp_path, human=True)
+
+
+@pytest.mark.asyncio
+async def test_default_fixer_without_a_note_is_not_run_as_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#2503: only a portal note is moved to the worktree and committed."""
+    from qa import correction
+
+    (tmp_path / "handback_received.json").write_text("{}")
+    run = AsyncMock(return_value=True)
+    monkeypatch.setattr(correction, "_run_fixer_bg", run)
+    await correction._default_fixer(tmp_path)
+    await asyncio.sleep(0)
+    run.assert_awaited_once_with(tmp_path)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("state", ["missing", "plain", "detached"])
+async def test_human_note_never_falls_back_to_the_main_checkout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, state: str
+) -> None:
+    """#2503: the worktree may go or change after the route checked it."""
+    from core import client as client_module
+    from qa import correction
+
+    subprocess.run(["git", "init", "-q", "-b", "main", str(tmp_path)], check=True)
+    spec = tmp_path / ".aifactory/specs/001"
+    spec.mkdir(parents=True)
+    (spec / "handback_received.json").write_text('{"human_note":true}')
+    (tmp_path / "loose.py").write_text("x = 1\n")
+    tree = tmp_path / ".aifactory/worktrees/tasks/001"
+    if state == "plain":
+        tree.mkdir(parents=True)
+    elif state == "detached":
+        subprocess.run(["git", "init", "-q", "-b", "t", str(tree)], check=True)
+        (tree / ".git/HEAD").write_text("0" * 40 + "\n")
+    created: list[object] = []
+    monkeypatch.setattr(
+        client_module, "create_client", lambda *a, **k: created.append(a)
+    )
+
+    assert not await correction._run_fixer_bg(spec, human=True)
+    assert not correction.land_correction(spec, tree)
+    assert created == []  # no agent session
+    staged = subprocess.run(
+        ["git", "-C", str(tmp_path), "diff", "--cached", "--name-only"],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    assert staged.stdout == ""
+
+
+def test_unrecorded_human_note_does_not_start(tmp_path: Path) -> None:
+    """#2503: without the record the fixer would treat it as any other run."""
+    from qa.correction import record_handback
+
+    with pytest.raises(OSError):
+        record_handback(
+            tmp_path / "gone",
+            source="human_review",
+            correlation_key=None,
+            manifest_hash=None,
+            failing_test_count=0,
+            triage_present=False,
+            human_note=True,
+        )
+
+
+@pytest.mark.asyncio
 async def test_nonadopted_fixer_checks_out_task_branch_before_editing(
     tmp_path, monkeypatch
 ):
@@ -296,9 +628,9 @@ async def test_nonadopted_fixer_checks_out_task_branch_before_editing(
     monkeypatch.setattr(
         client_module,
         "create_client",
-        lambda project, *_a, **_k: Client()
-        if project == worktree
-        else pytest.fail("wrong checkout"),
+        lambda project, *_a, **_k: (
+            Client() if project == worktree else pytest.fail("wrong checkout")
+        ),
     )
     monkeypatch.setattr(phase_config, "get_phase_model", lambda *_a: "claude")
     monkeypatch.setattr(phase_config, "get_phase_thinking_budget", lambda *_a: None)

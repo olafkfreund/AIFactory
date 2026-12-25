@@ -442,8 +442,12 @@ export const webAPI: API & { _isWebMode: boolean } = {
     log.info(`Stopping task: ${taskId}`);
     return post(`/tasks/${taskId}/stop`);
   },
-  submitReview: (taskId: string, approved: boolean, feedback?: string) =>
-    post(`/tasks/${taskId}/review`, { approved, feedback }),
+  submitReview: (taskId: string, feedback: string) =>
+    post(`/tasks/${taskId}/apply-correction`, {
+      fix_request_md: feedback,
+      source: 'human_review',
+      confirm: true,
+    }),
   updateTaskStatus: (taskId: string, status: TaskStatus, options?: { force?: boolean }) =>
     patch(`/tasks/${taskId}/status`, { status, ...(options?.force && { force: true }) }),
   recoverStuckTask: (taskId: string, options?: TaskRecoveryOptions) =>
