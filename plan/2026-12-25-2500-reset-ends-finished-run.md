@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 2500
 spec: spec/2026-12-25-2500-reset-ends-finished-run.md
 tiers:
