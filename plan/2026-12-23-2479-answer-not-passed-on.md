@@ -2,7 +2,7 @@
 status: draft
 issue: 2479
 tiers:
-  1: "standard - local record flag and hand-over marks with a regression check; sends nothing new"
+  1: "standard - local flag and one new finish condition with a regression check; sends nothing new"
   2: "standard - one notice on the task page, with a vitest check"
   3: "light - guide and changelog"
 reviewers:
@@ -48,8 +48,8 @@ Reproduced with the real Start route and a faked HTTP POST.
 - **O2.** The task page says the answer is saved, was not passed on, and what
   the person can do.
 - **O3.** Every other failure gets no mark.
-- **O4.** An answer that a successful Start or "hand off to TFactory" carried is
-  not reported as not passed on.
+- **O4.** An answer that a successful Start or "hand off to TFactory" carried
+  counts as delivered. It is not reported as lost, and the pause ends.
 
 ## Design
 
@@ -59,21 +59,47 @@ after the plan review:
 - `send_handoff` adds `spec_taken: true` when the status is `409` and the JSON
   `detail` starts with `spec already exists`. TFactory's other `409`s (wrong
   repository, identity mismatch, task busy, missing clone) do not match.
-- The record gets `not_passed_on: true`. `delivery` stays `inboxed` and the
-  retry checker goes on as today. The "needs input" pause stays.
+- `tfactory_handoff.json` gets `answer_ids`: the answers the last successful
+  hand-over carried (the first 10 answered, by file name). Start and "Send to
+  TFactory" pass them to `write_handoff_record`. A failed send writes the old
+  list again, so it cannot erase it. Today a failed send replaces the file.
+- No time is compared. An id can only be in the list if the answer existed when
+  the spec was sent, so the list says both "later" and "carried".
+- A hand-over never changes a question record. There is no `mark_handover`.
+- The decision is made in one place, `_admit_delivery`, only after `spec_taken`:
+  - Every answer of the batch is in the list: it was delivered.
+    `_finish_delivery` runs, so the answers are `launched` and the pause ends.
+  - Otherwise the answers not in the list get `not_passed_on: true`. The whole
+    batch stays `inboxed` and the retry goes on as today. The pause stays.
+- Nothing changes for a coder spec. Only Start's TFactory route returns
+  `spec_taken`. "Send to TFactory" on a coder spec records the ids, and nothing
+  reads them.
 - The API shows `not_passed_on` only when it is true and `delivery` is not
   `launched`. The published question shape does not change otherwise.
-- A successful hand-over through Start or `handoff-tfactory` marks the answers
-  it carried (the first 10 by file name) as `launched`. It does nothing when the
-  task folder is gone, so a deleted task stays deleted.
+- The page reloads the list when the answer comes back with `not_passed_on`,
+  because one send can mark several answers. It does not show the block under a
+  rejected approval, where nothing is retried. The text says AIFactory tries
+  "about every 15 minutes or sooner".
 - The next step named to the person, read in TFactory `origin/dev` (read only):
   TFactory's page lists only specs under `<project>/.tfactory/specs`, so it has
   no Delete button for a handed-over spec. `DELETE /api/tasks/{spec_id}` removes
   it, with its test results. The person asks whoever runs TFactory. The next
   retry then passes the answer on and the pause clears by itself.
 
+Why one file and no `heavy` tier:
+
+- Only `_finish_delivery` marks an answer `launched`, as today. It can be run
+  again after a crash: it first saves that the delivery was admitted.
+- The evidence is a list of ids, written in one atomic write after a confirmed
+  send. If it is missing, the answer is marked and retried. It is not lost and
+  not marked delivered.
+- A test breaks the finish step and checks that the retry completes it.
+
 Rejected:
 
+- Marking answers `launched` at the hand-over (`mark_handover`, the first
+  draft). A crash before `_finish_delivery` left the pause stuck for good. On a
+  coder spec it stopped the coder from getting the answer.
 - A terminal `not_passed_on` delivery value. The paused task cannot move to
   Backlog (`guard_task_status` answers `409`) and has no Start button, so it
   would stay stuck for good.
@@ -85,16 +111,16 @@ Rejected:
 
 Risks and known limits:
 
-- A manual Start before this change sent the answers without marking them. For
-  such a record the retry gets `409` and the page says "not passed on", although
-  TFactory has that answer.
-- The same if the reply to a successful send was lost.
-- The automatic hand-over after a build (`maybe_auto_handoff_tfactory`) does not
-  mark answers.
-- A hand-over made outside the answer delivery marks the answers but does not
-  clear the pause (as today).
-- Answers past the limit of 10, or with an empty spec text, are not in the spec.
-  The first are never marked. The second are (rare: no spec text).
+- A hand-over recorded before this change has no `answer_ids`. The retry gets
+  `409` and the page says "not passed on", although TFactory has that answer.
+- The same if the reply to a successful send, or the write of its record, was
+  lost.
+- A hand-over by hand does not end the pause at once. The next retry does.
+- A batch with one carried and one new answer stays `inboxed` as a whole until
+  the new one gets through. Only the new one is marked.
+- Answers past the limit of 10 are not in the spec and are marked. With more
+  than 10, one given while "Send to TFactory" builds can shift which 10 are
+  recorded. An answer with no spec text is counted as carried (rare).
 
 API: the answer and list routes can add `not_passed_on: true` to a question.
 Question objects are untyped in OpenAPI, so `apps/web-server/openapi.yaml` does
@@ -102,12 +128,14 @@ not change and needs no regeneration.
 
 ## Done when
 
-| Outcome | Proven by | When |
+| Outcome | Proven by (`tests/test_questions_api.py` unless named) | When |
 |---|---|---|
 | O1 marked, then passed on after a delete | `test_an_answer_tfactory_cannot_take_is_reported` | pre-merge |
-| O2 the page says so | `NeedsInputBanner.test.tsx`: "says on load ...", "after sending ...", "shows the decision ..." | pre-merge |
+| O2 the page says so | `NeedsInputBanner.test.tsx`: "says on load ...", "after sending ...", "does not promise a retry ...", "shows the decision ..." | pre-merge |
 | O3 other failures | `test_any_other_refusal_stays_retryable` | pre-merge |
-| O4 carried answers | `test_an_answer_a_hand_over_carried_is_not_reported_as_lost`, `test_a_later_hand_over_clears_the_report` (Start and hand-off route) | pre-merge |
+| O4 carried answers end the pause | `test_an_answer_a_later_hand_over_carried_is_delivered` (both routes) | pre-merge |
+| O4 nothing falsely delivered | `test_an_answer_no_hand_over_carried_is_not_taken_as_delivered`, `test_an_unreadable_carried_list_counts_as_nothing_carried`, `test_only_the_answers_a_payload_can_hold_count_as_carried` | pre-merge |
+| O4 survives a failed send and a crash | `test_a_failed_send_keeps_what_the_last_one_carried`, `test_a_crash_while_finishing_a_carried_answer_is_retried` | pre-merge |
 
 ## Steps
 
@@ -115,37 +143,44 @@ not change and needs no regeneration.
    and `handoff_to_tfactory`; only the HTTP POST, the payload build of the
    second route and its audit write are faked).
    - `pfactory/tfactory_client.py`: `_spec_taken(result)`; `send_handoff` sets
-     `handoff["spec_taken"]`.
-   - `services/question_answers.py`: add `answered_ids(spec_dir)` (first
-     `_QUESTIONS_MAX` answered records) and `mark_handover(spec_dir, ids)`:
-     nothing without ids or task folder; under `_lock`, set records in
-     `answered` or `inboxed` to `launched`; never raise.
-   - `_admit_delivery`: after `_start`, if `transport.spec_taken`, set
-     `not_passed_on` on the batch records, then go on as before.
+     `handoff["spec_taken"]`. Add `handed_over_answers(spec_dir)` (a list, or
+     empty when the file or the key is unreadable).
+     `write_handoff_record(spec_dir, result, answer_ids=())` writes
+     `answer_ids` when the send worked, else the old list.
+   - `services/question_answers.py`: add `answered_ids(spec_dir)`: the first
+     `_QUESTIONS_MAX` answered records, empty on a bad folder.
+   - `_admit_delivery`: after `_start`, if `spec_taken`, find the batch answers
+     not in `handed_over_answers`. None: `_finish_delivery`. Some: set
+     `not_passed_on` on exactly those, on the batch objects (the claim is one of
+     them, so the later save keeps it).
    - `routes/execution.py`, `start_task` and `handoff_to_tfactory`: take
-     `answered_ids` before the payload is built; if the send succeeded, mark
-     them.
-   - `routes/questions.py` `serialize_question`: add `not_passed_on` when true.
-   - Verify: `pytest --asyncio-mode=auto tests` in `apps/web-server`.
+     `answered_ids` before the payload is built and pass it to
+     `write_handoff_record`.
+   - `routes/questions.py` `serialize_question`: add `not_passed_on` when true
+     and not `launched`.
+   - red: `cd apps/web-server && pytest --asyncio-mode=auto
+     tests/test_questions_api.py` fails 8 of 52 on the old code.
+   - Verify: `pytest --asyncio-mode=auto tests/test_questions_api.py`.
    Deps: none
    Traps: keep #2474 (never send twice for one claim), #2482 (a refused start
-   delivers nothing), #2447 and #2476; do not change TFactory. `_lock` creates
-   the task folder.
+   delivers nothing), #2447, #2476 and #2484; do not change TFactory.
    Skills: none
 2. Frontend.
    - `lib/questions-api.ts`: add `not_passed_on?: boolean`.
-   - `NeedsInputBanner.tsx`: keep the answered question the API returns; show a
-     `role="status"` block for `not_passed_on` records with the question and the
-     saved answer (for an approval, the decision and the note), also when
-     nothing else is open.
+   - `NeedsInputBanner.tsx`: keep the answered question the API returns, and
+     reload the list when it has `not_passed_on`. Show a `role="status"` block
+     for those records with the question and the saved answer (for an approval,
+     the decision and the note), also when nothing else is open. Not when
+     `rejected`.
    - `en`, `fr`, `pt-BR` `tasks.json`: `needsInput.notPassedOn`, `savedAnswer`.
      English: "Saved, but not passed on: TFactory already has this spec and takes
      it only once. To give TFactory the answer, ask the person who runs TFactory
      to delete its task for this spec. TFactory's page has no button for this,
-     and the task's test results are deleted too. The answer is then sent again
-     by itself, within 15 minutes."
-   - Verify: `npx vitest run src/components/task-detail/NeedsInputBanner.test.tsx`
-     and `npx tsc --noEmit -p .`.
+     and the task's test results are deleted too. AIFactory then sends the answer
+     again by itself; it tries about every 15 minutes or sooner."
+   - red: `cd apps/frontend-web && npx vitest run
+     src/components/task-detail/NeedsInputBanner.test.tsx` fails 3 of 15.
+   - Verify: that command and `npx tsc --noEmit -p .`.
    Deps: 1
    Traps: all three locales.
    Skills: none
@@ -159,16 +194,20 @@ not change and needs no regeneration.
 
 Run Python tests with a temporary HOME. No browser, no live service.
 
-- `apps/web-server`: `pytest --asyncio-mode=auto tests`.
-- `apps/backend`: `pytest pfactory/`.
+- `apps/web-server`: `pytest --asyncio-mode=auto tests`. Trial run of the files
+  the change concerns (`test_q*`, `test_*tfactory*`, `test_approve_delegated`,
+  `test_plan_approval_resume`): 302 passed.
+- `apps/backend`: `pytest pfactory/`. Trial run: 113 passed.
 - Root: `tests/test_tfactory_*.py tests/test_pfactory*.py
   tests/test_from_issue_route.py tests/test_handoff_push_lease.py tests/audit`.
-- `apps/frontend-web`: the vitest file above and `tsc`.
+  Trial run: 302 passed.
+- `apps/frontend-web`: the vitest file (15 passed) and `tsc` (no errors).
 
 ## Rollback
 
-Revert the commit. The extra `not_passed_on` key in a record is ignored by the
-old code, and `delivery` keeps its old values.
+Revert the commit. The extra keys (`not_passed_on` in a record, `answer_ids` in
+`tfactory_handoff.json`) are ignored by the old code, and `delivery` keeps its
+old values.
 
 ## Deviations
 
