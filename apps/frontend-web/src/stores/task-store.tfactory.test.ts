@@ -67,9 +67,9 @@ describe('a Start that hands the spec to TFactory (#2497)', () => {
     window.API = {
       updateTaskStatus,
       onTaskStatusChange: (cb: typeof announce) => { announce = cb; return () => {}; },
-      startTask: async () => {
+      startTask: () => {
         announce('alpha:1', 'backlog');
-        return { success: false, error: 'Not sent to TFactory' };
+        return Promise.resolve({ success: false, error: 'Not sent to TFactory' });
       },
     } as unknown as typeof window.API;
     await expect(startTask('alpha:1')).rejects.toThrow();
