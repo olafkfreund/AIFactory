@@ -14,6 +14,7 @@ import importlib
 import inspect
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from server.routes import (
@@ -30,6 +31,19 @@ from server.services import audit_service
 pytestmark = pytest.mark.audit
 
 USER = {"id": "u-1", "org_id": "o-1"}
+
+
+@pytest.fixture(autouse=True)
+def _nothing_queued(monkeypatch):
+    """apply-correction reads the queue and the running builds: not a real store."""
+    monkeypatch.setattr(execution, "keeps_queued_place", AsyncMock(return_value=False))
+    idle = SimpleNamespace(
+        is_running_anywhere=AsyncMock(return_value=False),
+        claim_fixer=AsyncMock(
+            return_value=MagicMock(followed=False, release=AsyncMock())
+        ),
+    )
+    monkeypatch.setattr(execution, "get_agent_service", lambda: idle)  # #2488
 
 
 @pytest.fixture
@@ -104,9 +118,13 @@ def stoppable(monkeypatch):
     async def _running_anywhere(_t):
         return True
 
+    async def _not_queued(_t):
+        return False
+
     svc = SimpleNamespace(
         is_running=lambda _t: True,
         is_running_anywhere=_running_anywhere,
+        is_queued_anywhere=_not_queued,
         stop_task=_stop,
     )
     monkeypatch.setattr(execution, "get_agent_service", lambda: svc)
@@ -136,6 +154,14 @@ def test_rest_delete_writes_one_task_row(rows, monkeypatch, tmp_path):
     spec = tmp_path / ".aifactory" / "specs" / "001-x"
     spec.mkdir(parents=True)
     monkeypatch.setattr(tasks, "load_projects", lambda: {"p": {"path": str(tmp_path)}})
+    no = AsyncMock(return_value=False)
+    claim = AsyncMock(return_value=SimpleNamespace(release=AsyncMock()))
+    service = SimpleNamespace(
+        remove_queued=no, is_running_anywhere=no, claim_fixer=claim
+    )
+    monkeypatch.setattr(
+        "server.services.agent_service.get_agent_service", lambda: service
+    )
     _run(tasks.delete_task("p:001-x", _access=USER))
     assert not spec.exists()
     assert [(r["action"], r["resource_id"]) for r in rows] == [
@@ -251,6 +277,8 @@ def test_handoff_audits_only_a_sent_handoff(
         return {"sent": sent, "reason": None if sent else "not_configured"}
 
     monkeypatch.setattr(tc, "send_handoff", _send)
+    idle = SimpleNamespace(fixer_works=AsyncMock(return_value=False))
+    monkeypatch.setattr(execution, "get_agent_service", lambda: idle)
     _run(execution.handoff_to_tfactory("p:001", _access=USER))
     assert [r["action"] for r in rows] == ["task.handoff"] * expected
 

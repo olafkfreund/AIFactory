@@ -94,7 +94,46 @@ web-server environment:
 |-----|---------|
 | `TFACTORY_BASE_URL` | TFactory base URL — **required to send**; unset = disabled |
 | `TFACTORY_TOKEN` | bearer token (optional) |
-| `TFACTORY_HANDOFF_PATH` | endpoint path (default `/api/handoff`) |
+| `TFACTORY_HANDOFF_PATH` | endpoint path (default `/api/specs/ingest`) |
 
 Graceful: when unset, the routing decision still records a local
 `TFACTORY_HANDOFF.md` marker and the coder is skipped — nothing is sent.
+
+Start records the outcome in the spec's `tfactory_handoff.json`, as "Send to
+TFactory" does. Once a spec has been sent, the coder is not started for that
+request, even if the send or a later write fails. If `requirements.json` cannot
+be read, Start is refused with 409: its labels decide where the task runs.
+
+Only Start hands a spec over (the Start button, the MCP start tool, and the
+restart after an answered question). Every other way of starting the coder
+refuses such a spec, and one with an unreadable `requirements.json`: Recover
+with auto-restart, resuming after a plan approval, from-issue, Auto-Fix,
+planning for delegation, and the build queue when a queued build's turn comes.
+An answer counts as delivered once the hand-over is sent; a failed send is
+retried with a growing delay.
+Start sends TFactory's ingest what it requires: `project_id`, `spec_id` and
+`spec_text` (from `spec.md`, else the task's description or title). On the
+default path Start answers `409` and sends nothing when there is no readable
+spec text or no project. A custom path gets the same fields as before, plus
+these, and is never refused.
+Both Start and "Send to TFactory" put the answered questions at the end of the
+spec text (`spec_text`), one line per question and answer. TFactory reads that
+text; an answer is never used as a label or an acceptance criterion. Some
+recognised secret shapes are replaced, but not all (a typed password is not), so
+do not type secrets into answers.
+TFactory accepts a spec once (it replaces it only when that attempt's planning
+was stopped and failed). An answer given after TFactory already took the spec is
+not passed on: the hand-over gets `409` "spec already exists", the answer stays
+saved and marked `not_passed_on`, the task keeps waiting for input, and the task
+page says so. An answer that our last successful hand-over already carried
+(`answer_ids` in `tfactory_handoff.json`) counts as delivered instead, and the
+pause clears. The retry goes on as before (about every 15 minutes). To give
+TFactory the answer, an operator deletes TFactory's task for the spec with
+`DELETE /api/tasks/{spec_id}` on TFactory's API (TFactory's page has no button
+for a handed-over spec, and the test results are deleted too). The next retry
+then passes the answer on and the pause clears.
+If the server stops between the send and the write of `tfactory_handoff.json`,
+the spec is sent once more.
+
+Auto-Fix imports record the labels under `issue.labels`; they route the spec the
+same way. A model or profile retry of a running build is refused too.

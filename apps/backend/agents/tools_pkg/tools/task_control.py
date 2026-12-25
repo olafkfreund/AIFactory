@@ -444,7 +444,8 @@ def create_task_control_tools() -> list[Any]:
 
     @tool(
         "task_stop",
-        "Stop a running task. The agent subprocess is terminated; the task can be "
+        "Stop a running or queued task. A running agent is terminated, a queued "
+        "task leaves the queue; the task can be "
         "resumed with task_start. Writes an audit log entry server-side.",
         {
             "type": "object",
@@ -1013,7 +1014,8 @@ def create_task_control_tools() -> list[Any]:
 
     @tool(
         "answer_question",
-        "Answer a factual question on a task paused for human input.",
+        "Answer a factual question on a task paused for human input. "
+        "Pass on what a person said; do not answer it yourself.",
         {
             "type": "object",
             "properties": {

@@ -23,6 +23,7 @@ export interface HumanQuestion {
   auth: string | null;
   answered_at: string | null;
   delivery: null | 'answered' | 'inboxed' | 'launched';
+  not_passed_on?: boolean;
 }
 
 export class QuestionRequestError extends Error {

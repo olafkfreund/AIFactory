@@ -27,8 +27,10 @@ from agents.questions import (
 )
 from factory_common.logsafe import sanitize_log
 from fastapi import HTTPException, Request
+from pfactory.tfactory_client import _QUESTIONS_MAX, handed_over_answers
 
 from . import inbox_service, task_control
+from .tfactory_route import tfactory_route
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -323,9 +325,39 @@ def _attempt(spec_dir: Path) -> str | None:
     return attempt
 
 
+def _handoff_record(spec_dir: Path) -> dict[str, Any]:
+    try:
+        record = json.loads((spec_dir / "tfactory_handoff.json").read_text())
+    except (OSError, ValueError):
+        return {}
+    return record if isinstance(record, dict) else {}
+
+
+def _handed_over_since(spec_dir: Path, claim: dict[str, Any]) -> bool:
+    """True when a TFactory spec was sent after this claim: never send it twice."""
+    record = _handoff_record(spec_dir)
+    # Each write has its own id; a record without one says nothing about when.
+    seen = (None, claim.get("_launch_previous_handoff"))
+    if record.get("sent") is not True or record.get("record_id") in seen:
+        return False
+    # A hand-over by hand can start before the answer and end after the claim.
+    carried = record.get("answer_ids")
+    if isinstance(carried, list) and not all(
+        answer_id in carried for answer_id in claim.get("_launch_answer_ids", [])
+    ):
+        return False
+    try:
+        # "Send to TFactory" writes the same file for coder specs.
+        return tfactory_route(spec_dir) is not None
+    except (OSError, ValueError):
+        return False
+
+
 async def _admitted(task_id: str, spec_dir: Path, claim: dict[str, Any]) -> bool:
     from server.services.agent_service import get_agent_service  # noqa: PLC0415
 
+    if _handed_over_since(spec_dir, claim):
+        return True
     agent = get_agent_service()
     attempt = _attempt(spec_dir)
     changed = attempt != claim.get("_launch_previous_attempt")
@@ -397,6 +429,22 @@ def _blocks_launch(record: dict[str, Any]) -> bool:
     )
 
 
+class PausedAfterPlanningError(HTTPException):
+    """A delegated run paused again after its planner ran with the answers."""
+
+
+def answers_resuming(spec_dir: Path) -> bool:
+    """True while a claimed delivery restarts the task and no question blocks."""
+    try:
+        records = list(list_records(spec_dir, strict=True))
+    except (HTTPException, OSError, ValueError, RecursionError):
+        return False
+    return not any(map(_blocks_launch, records)) and any(
+        "_launch_claimed_at" in record and record.get("delivery") == "inboxed"
+        for record in records
+    )
+
+
 def _finish_delivery(
     spec_dir: Path, claim: dict[str, Any], batch: list[dict[str, Any]]
 ) -> None:
@@ -462,6 +510,32 @@ def _retire_launched_answers(spec_dir: Path, records: list[dict[str, Any]]) -> N
     )
 
 
+def answered_ids(spec_dir: Path) -> set[str]:
+    """The answers a hand-over built now would carry."""
+    try:
+        answered = [r for r in list_records(spec_dir) if r["status"] == "answered"]
+        return {str(record["answer_id"]) for record in answered[:_QUESTIONS_MAX]}
+    except (HTTPException, KeyError, OSError, ValueError, RecursionError):
+        return set()
+
+
+def _taken_with_answers(
+    spec_dir: Path, batch: list[dict[str, Any]], result: dict[str, Any]
+) -> bool:
+    """TFactory takes a spec once (#2479). Answers our last successful hand-over
+    carried are there; mark the ones that are not. Those are retried as before."""
+    if not result.get("transport", {}).get("spec_taken"):
+        return False
+    carried = handed_over_answers(spec_dir)
+    lost = [record for record in batch if record["answer_id"] not in carried]
+    if lost:
+        with _lock(spec_dir) as directory:
+            for record in batch:
+                record["not_passed_on"] = record in lost
+                _save(directory, record)
+    return not lost
+
+
 async def _admit_delivery(
     spec_dir: Path,
     task_id: str,
@@ -514,18 +588,36 @@ async def _admit_delivery(
         _retire_launched_answers(spec_dir, records)
         claim["_launch_claimed_at"] = time.time()
         claim["_launch_previous_attempt"] = _attempt(spec_dir)
+        claim["_launch_previous_handoff"] = _handoff_record(spec_dir).get("record_id")
         claim["_launch_answer_ids"] = [record["answer_id"] for record in batch]
         _save(directory, claim)
     try:
         result = await _start(task_id, claim["answered_by"], raw_request, access)
     except task_control.ControlUnreadableError:
         raise
+    except PausedAfterPlanningError:
+        # The answers were used. Left claimed, they would block the next answer.
+        result = {"success": True, "status": "delegated"}
     except Exception:  # noqa: BLE001 - durable answers survive every start failure
         logger.warning("Question resume failed for %s", sanitize_log(task_id))
         result = {}
-    if result.get("success") and (
-        result.get("status") == "queued"
-        or result.get("message") == "Task execution started"
+    # The start can fail after the hand-over was sent (#2474).
+    if (
+        _taken_with_answers(spec_dir, batch, result)
+        or _handed_over_since(spec_dir, claim)
+        or (
+            result.get("success")
+            and (
+                # "planning"/"started": a delegated task, its Job queued or dispatched.
+                result.get("status") in ("queued", "delegated", "planning", "started")
+                or result.get("message") == "Task execution started"
+                # Handed over instead of built (#2474). A failed send stays retryable.
+                or (
+                    result.get("routed_to") == "tfactory"
+                    and result.get("transport", {}).get("sent") is True
+                )
+            )
+        )
     ):
         _finish_delivery(spec_dir, claim, batch)
     elif _attempt(spec_dir) == claim["_launch_previous_attempt"]:
@@ -534,6 +626,7 @@ async def _admit_delivery(
                 _restore_pause(spec_dir)
             claim.pop("_launch_claimed_at")
             claim.pop("_launch_previous_attempt")
+            claim.pop("_launch_previous_handoff", None)
             claim.pop("_launch_answer_ids")
             _save(directory, claim)
 

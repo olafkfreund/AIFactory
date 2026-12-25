@@ -37,9 +37,40 @@ from server.services.review_redrive_service import (
 )
 
 from . import project_settings_store
+from .fixer_claim import MAX_FIXER_SECONDS
 from .task_control import ControlUnreadableError, write_control
 from .trusted_contract import handoff_contract
 from .trusted_contract_store import lookup
+
+
+async def _task_has_build(task_id: str) -> bool:
+    """A build of the task runs or waits for a slot (#2488)."""
+    from .agent_service import get_agent_service  # noqa: PLC0415 - import cycle
+
+    service = get_agent_service()
+    # Queued first: a task only moves from queued to running.
+    return (
+        await service.is_queued_anywhere(task_id)
+        or await service.is_running_anywhere(task_id)
+        or await service.fixer_works(task_id)  # #2489: a correction's fixer
+    )
+
+
+async def _run_fixer_limited(spec_dir: Path) -> None:
+    """Run the watcher's QA fixer, cancelled when it hangs (#2491).
+
+    Its caller's thread and claim end only after the cancelled agent has closed.
+    """
+    from qa.correction import _run_fixer_bg  # noqa: PLC0415
+
+    await asyncio.wait_for(_run_fixer_bg(spec_dir), MAX_FIXER_SECONDS)
+
+
+async def _claim_fixer(task_id: str) -> Any:
+    """The watcher's claim on the worktree for its own fixer (#2489)."""
+    from .agent_service import get_agent_service  # noqa: PLC0415 - import cycle
+
+    return await get_agent_service().claim_fixer(task_id)
 
 
 def _build_wrote_nothing(
@@ -328,9 +359,11 @@ async def run_terminal_completion(
                 from .merger import resolve_task_head  # noqa: PLC0415
                 from .pr_endgame import (
                     _default_runner,
+                    _is_gitlab,
                     _pr_head,
                     _split_repo,
                     gather_pr_context,
+                    gitlab_mr_head,
                     is_auto_merge_enabled,
                     is_auto_pr_enabled,
                     resolve_pr_reviewer,
@@ -368,13 +401,28 @@ async def run_terminal_completion(
                             else:
                                 os.close(fd)
 
+                        gitlab_head = None
+                        if (
+                            ctx
+                            and ctx.get("adopted_pr")
+                            and _is_gitlab(ctx.get("provider", "github"))
+                        ):
+                            gitlab_head = await gitlab_mr_head(
+                                task_id.split(":", 1)[0] if ":" in task_id else "",
+                                ctx["repo"],
+                                ctx["adopted_pr"],
+                            )
                         if ctx:
 
                             def _check_gate(
                                 context: dict[str, Any],
                             ) -> tuple[str | None, str | None]:
                                 adopted_pr = context.get("adopted_pr")
-                                if adopted_pr:
+                                if adopted_pr and _is_gitlab(
+                                    context.get("provider", "github")
+                                ):
+                                    head = gitlab_head
+                                elif adopted_pr:
                                     parts = _split_repo(context.get("repo", ""))
                                     head = (
                                         _pr_head(
@@ -490,7 +538,6 @@ async def run_terminal_completion(
                                         import asyncio as _aio
 
                                         from qa.correction import (
-                                            _run_fixer_bg,
                                             apply_correction,
                                         )
 
@@ -509,7 +556,7 @@ async def run_terminal_completion(
                                         # re-review — otherwise we'd re-review the
                                         # un-fixed code and waste the cycle budget.
                                         async def _fixer_to_completion(_spec):
-                                            await _run_fixer_bg(_spec)
+                                            await _run_fixer_limited(_spec)
                                             return {
                                                 "status": "qa_fixed",
                                                 "completed": True,
@@ -597,7 +644,6 @@ async def run_terminal_completion(
                                         import asyncio as _aio
 
                                         from qa.correction import (
-                                            _run_fixer_bg,
                                             apply_correction,
                                         )
 
@@ -614,7 +660,7 @@ async def run_terminal_completion(
                                         )
 
                                         async def _fixer_to_completion(_spec):
-                                            await _run_fixer_bg(_spec)
+                                            await _run_fixer_limited(_spec)
                                             return {
                                                 "status": "qa_fixed",
                                                 "completed": True,
@@ -659,8 +705,8 @@ async def run_terminal_completion(
                                 base=ctx["base"],
                                 repo=ctx["repo"],
                                 # RFC-0020 3.5: the tenant's declared host. The
-                                # endgame refuses off GitHub rather than running
-                                # `gh` against a repo that is not there.
+                                # endgame: GitLab gets its own draft-MR path;
+                                # other hosts are refused.
                                 provider=ctx.get("provider", "github"),
                                 auto_merge=is_auto_merge_enabled(project_path),
                                 # RFC-0011 tier (#1158) — read by
@@ -675,6 +721,8 @@ async def run_terminal_completion(
                                 review_fn=_review_fn,
                                 fix_fn=_fix_fn,
                                 conflict_fixer=_conflict_fixer,
+                                busy=lambda: _task_has_build(task_id),
+                                claim=lambda: _claim_fixer(task_id),
                                 on_pr_opened=_on_pr_opened,
                                 re_test=_re_test_sync,
                                 project_id=_proj_id or None,

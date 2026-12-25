@@ -28,7 +28,6 @@ Usage::
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import json
 import logging
 import re
@@ -39,6 +38,7 @@ from typing import Any
 
 from core.agent_home import AgentHome
 from core.child_env import child_env
+from core.proc_tree import kill_tree
 from providers import BaseLLMProvider
 from providers.types import AssistantMessage, TextBlock
 
@@ -309,15 +309,16 @@ class CodexAgenticProvider(BaseLLMProvider):
             stderr_task.cancel()
 
         if self._proc:
+            # A cancelled session: the server's shell commands must die too (#2491).
+            if exc_type is not None:
+                await kill_tree(self._proc)
             try:
                 if self._proc.stdin:
                     self._proc.stdin.close()
                 self._proc.terminate()
                 await asyncio.wait_for(self._proc.wait(), timeout=5.0)
             except (TimeoutError, ProcessLookupError):
-                # Process may have already exited between the timeout and kill.
-                with contextlib.suppress(ProcessLookupError):
-                    self._proc.kill()
+                await kill_tree(self._proc)
             finally:
                 self._proc = None
                 logger.debug("CodexAgenticProvider: MCP server stopped")

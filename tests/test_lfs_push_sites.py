@@ -87,7 +87,7 @@ def test_handoff_upload_precedes_push(monkeypatch, tmp_path, upload_fails):
     assert argv[upload][-1] == sha
     assert calls[upload][1]["timeout"] == 600
     assert all(call[1]["env"] is calls[upload][1]["env"] for call in calls[1:])
-    assert pushes == [upload + 1]
+    assert pushes == [upload + 2]  # the remote head is read in between (#2421)
 
 
 @pytest.mark.parametrize("has_filter", [False, True], ids=["raw-blobs", "filter-on"])

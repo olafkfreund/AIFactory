@@ -1,5 +1,6 @@
 """Control-plane guards for tasks paused on questions."""
 
+import hashlib
 import json
 from datetime import UTC, datetime
 from pathlib import Path
@@ -9,6 +10,7 @@ from core.file_utils import write_json_atomic
 from fastapi import HTTPException
 
 from .task_control import (
+    approval_digest,
     control_file_path,
     control_present,
     read_control,
@@ -16,18 +18,83 @@ from .task_control import (
 )
 
 APPROVAL_PENDING = "approval question pending: answer it in the portal"
+# The pauses a build can stop with; a Job may claim only these (#1984).
+REVIEW_PAUSE_REASONS = ("plan_review", "injection_scan", "needs_input")
 
 
 def paused_reason(control: dict[str, object]) -> str | None:
     reason = control.get("reviewReason")
-    if reason in ("needs_input", "approval_rejected", "plan_review"):
+    if reason in (*REVIEW_PAUSE_REASONS, "approval_rejected"):
         return str(reason)
     return None
 
 
+def scan_held(spec_dir: Path, control: dict[str, object]) -> bool:
+    """The content scan flagged the task and no approval covers it (#2435).
+
+    Subprocess mode records no scan pause in the control state, and the worktree
+    sync strips it from the plan, so this reads the scan's own verdict.
+    """
+    verdict = spec_dir / "injection_scan.json"
+    try:
+        result = json.loads(verdict.read_text(encoding="utf-8"))
+        if (result["verdict"], result["mode"]) != ("flagged", "on"):
+            return False
+    except FileNotFoundError:
+        return False
+    except (OSError, ValueError, KeyError, TypeError, RecursionError):
+        pass  # an unreadable verdict may be a flagged one
+    spec, scan = approval_digest(spec_dir / "spec.md"), approval_digest(verdict)
+    if spec is None or scan is None:
+        return True
+    # approve-plan covers the spec and the warning a person saw, nothing newer.
+    if "planApprovedScan" in control:
+        approved = (control.get("planApprovedSpec"), control["planApprovedScan"])
+        return approved != (spec, scan)
+    if spec == "missing":  # the review hash cannot tell one unread spec from another
+        return True
+    from review.state import ReviewState  # noqa: PLC0415 - backend path
+
+    return not ReviewState.load(spec_dir).is_approval_valid(spec_dir)
+
+
+def scan_warning(
+    spec_dir: Path, control: dict[str, object]
+) -> dict[str, object] | None:
+    """What a held task's scan found, for a person to read before approving (#2447).
+
+    ``digest`` is what approve-plan takes to approve exactly this warning.
+    """
+    if not scan_held(spec_dir, control):
+        return None
+    try:
+        text = (spec_dir / "injection_scan.json").read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return {"findings": [], "digest": None}
+    try:
+        matched = json.loads(text)["matched"]
+        findings = [{"pattern": m["pattern"], "file": m["file"]} for m in matched]
+        # The scanner never flags without a finding, or with anything but names.
+        if not findings or not all(
+            isinstance(value, str) for item in findings for value in item.values()
+        ):
+            raise TypeError("wrongly shaped verdict")
+    except (ValueError, KeyError, TypeError, RecursionError):
+        return {"findings": [], "digest": None}  # nothing to show: nothing to approve
+    # One read, hashed as ``approval_digest`` does: the list shown is this digest's.
+    return {"findings": findings, "digest": hashlib.sha256(text.encode()).hexdigest()}
+
+
+def held_reason(spec_dir: Path, control: dict[str, object]) -> str | None:
+    """``paused_reason``, or the content scan hold the control state cannot show."""
+    if reason := paused_reason(control):
+        return reason
+    return "injection_scan" if scan_held(spec_dir, control) else None
+
+
 def require_unpaused(spec_dir: Path) -> None:
     """Refuse with 409 while the task is paused for a person, or may be."""
-    if reason := paused_reason(read_control(spec_dir)):
+    if reason := held_reason(spec_dir, read_control(spec_dir)):
         raise HTTPException(409, f"task is paused: {reason}")
 
 

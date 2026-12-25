@@ -30,6 +30,7 @@ handlers ``merge_worktree`` / ``get_worktree_diff`` historically lived in
 import asyncio
 import logging
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -59,6 +60,12 @@ from server.specpath import safe_spec_component
 from server.utils.subprocess_env import child_env, merge_driver_pins
 
 from .project_authz import require_task_access
+from .task_service import (
+    hold_worktree,
+    holds_worktree,
+    keeps_queued_place,
+    refuse_while_fixing,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -334,10 +341,11 @@ async def get_worktree_merge_preview(  # noqa: PLR0911 - #1832 pins guard
     # Check if there's an active merge in progress (MERGE_HEAD exists)
     # This is different from the merge-tree dry run above - this means a real merge
     # is in progress with unresolved conflict markers in files
-    merge_in_progress = False
-    merge_head_file = project_path / ".git" / "MERGE_HEAD"
-    if merge_head_file.exists():
-        merge_in_progress = True
+    merge_in_progress = _git_path(project_path, "MERGE_HEAD").exists()
+    # Kept apart: only the project checkout's merge can be resolved (#2449).
+    merge, other = _git_state(worktree_path)
+    worktree_merge_in_progress = merge and other is None
+    abort_merge_blocked = _abort_refusal(project_path, worktree_path) is not None
 
     # Get commit counts
     try:
@@ -515,6 +523,8 @@ async def get_worktree_merge_preview(  # noqa: PLR0911 - #1832 pins guard
             "baseBranch": base_branch,
             "specBranch": worktree_branch,
             "mergeInProgress": merge_in_progress,
+            "worktreeMergeInProgress": worktree_merge_in_progress,
+            "abortMergeBlocked": abort_merge_blocked,
         },
         "uncommittedChanges": {
             "hasChanges": len(uncommitted_files) > 0,
@@ -645,31 +655,8 @@ def _require_own_merge(spec_dir: Path, repo: Path, token: str) -> None:
         raise HTTPException(409, "the merge in progress changed")
 
 
-@router.post("/{task_id}/worktree/resolve-conflicts")
-@honest_status
-async def resolve_worktree_conflicts(
-    task_id: str,
-    options: ConflictResolveOptions = None,
-    _access: dict = Depends(require_task_access("member")),
-):
-    """
-    Resolve merge conflicts between the worktree branch and the base branch using AI.
-
-    This endpoint performs a real git merge and resolves any conflict markers
-    using AI. Process:
-    1. Gets the worktree branch name
-    2. Starts a git merge of the worktree branch into the current branch
-    3. If conflicts arise, uses AI to resolve each conflicted file
-    4. Stages resolved files and commits the merge
-    """
-
-    logger = logging.getLogger(__name__)
-
-    if options is None:
-        options = ConflictResolveOptions()
-
-    # Parse task_id to get spec_id
-    # task_id could be "project_id:spec_id" or just "spec_id"
+def _task_paths(task_id: str) -> "tuple[Path, Path, Path] | dict":
+    """(project, spec dir, worktree) of ``project_id:spec_id``, or the refusal."""
     if ":" in task_id:
         project_id, spec_id = task_id.split(":", 1)
         # Barrier BEFORE spec_id reaches any path expression (#1056).
@@ -706,6 +693,342 @@ async def resolve_worktree_conflicts(
 
     spec_dir = project_path / ".aifactory" / "specs" / spec_id
     worktree_path = project_path / ".aifactory" / "worktrees" / "tasks" / spec_id
+    return project_path, spec_dir, worktree_path
+
+
+_BY_HAND = "resolve this conflict by hand and run git add"
+
+
+def _untouched_conflict(repo: Path, pins: list[str], path: str) -> bool:
+    """True if a side is missing, or the file is still exactly our version."""
+    listed = _git_bytes(
+        repo, *pins, "--literal-pathspecs", "ls-files", "-u", "-z", "--", path
+    )
+    # "<mode> <blob> <stage>\t<path>" per entry
+    stages = {
+        meta.split()[2]: meta.split()[1]
+        for meta in (entry.split(b"\t", 1)[0] for entry in listed.split(b"\0") if entry)
+    }
+    if not {b"2", b"3"} <= stages.keys():
+        return True
+    return _git_bytes(repo, *pins, "hash-object", "--", path).strip() == stages[b"2"]
+
+
+async def _finish_own_merge(
+    spec_dir: Path,
+    project_path: Path,
+    pins: list[str],
+    token: str,
+    worktree_branch: str,
+) -> dict:
+    """Resolve the conflicted files of the merge marked *token*, then commit it."""
+    logger = logging.getLogger(__name__)
+    # Get list of conflicted files
+    conflicted_files = []
+    try:
+        result = subprocess.run(  # noqa: S603 - fixed argv plus config pins
+            [
+                "git",
+                *pins,
+                "diff",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--name-only",
+                "--diff-filter=U",
+                "-z",  # unquoted: a non-ASCII name is otherwise escaped
+            ],
+            cwd=project_path,
+            capture_output=True,
+            text=True,
+            errors="replace",
+            env=child_env(),
+        )
+        if result.returncode == 0:
+            conflicted_files = [f for f in result.stdout.split("\0") if f]
+    except OSError:
+        # subprocess.run() above has no check=True, so it never raises
+        # CalledProcessError — the real failure mode is git itself missing.
+        # An empty conflicted_files here reads as "no conflicts" below and
+        # can lead to committing an unresolved merge, so log it.
+        logger.warning(
+            "git diff --diff-filter=U failed for %s",
+            sanitize_log(project_path),
+            exc_info=True,
+        )
+
+    # Fallback: check git status for unmerged files
+    if not conflicted_files:
+        try:
+            result = subprocess.run(  # noqa: S603 - fixed argv plus config pins
+                ["git", *pins, "status", "--porcelain"],
+                cwd=project_path,
+                capture_output=True,
+                text=True,
+                env=child_env(),
+            )
+            if result.returncode == 0:
+                for line in result.stdout.strip().split("\n"):
+                    if line and line[:2] in ("UU", "AA", "DD", "AU", "UA", "DU", "UD"):
+                        file_path = line[3:].strip()
+                        if file_path:
+                            conflicted_files.append(file_path)
+        except OSError:
+            logger.warning(
+                "git status --porcelain failed for %s",
+                sanitize_log(project_path),
+                exc_info=True,
+            )
+
+    if not conflicted_files:
+        # No conflicts found - the merge may have already been resolved. Try to
+        # commit, and READ THE RESULT (#1210): this used to discard it and report
+        # success whatever happened, so a hook rejection or a stale index.lock
+        # reached the caller as `success: true` with the merge uncommitted.
+        _require_own_merge(spec_dir, project_path, token)
+        commit = subprocess.run(
+            ["git", *pins, "commit", "--no-edit"],
+            cwd=project_path,
+            capture_output=True,
+            text=True,
+            env=child_env(),
+        )
+        # A non-zero exit is NOT automatically a failure here, and treating it as
+        # one would swap this bug for its mirror image. `git commit` exits 1 when
+        # there is nothing to commit, which is the EXPECTED state on this path:
+        # we got here because no conflicted files were found, so the merge was
+        # very often already committed by git itself. Reporting that as an error
+        # would turn the ordinary success case red.
+        #
+        # So the benign case is recognised by what git says, not by the exit
+        # code alone, and everything else is reported.
+        if commit.returncode != 0 and not _nothing_to_commit(commit):
+            detail = (commit.stderr or commit.stdout or "").strip()
+            logger.error(
+                "git commit --no-edit failed after a clean merge (rc=%s): %s",
+                commit.returncode,
+                detail,
+            )
+            return {
+                "success": False,
+                "error": (
+                    "merge had no conflicts but the commit failed, so the merge is "
+                    f"NOT committed: {detail}"
+                ),
+            }
+        return {
+            "success": True,
+            "data": {
+                "resolved": [],
+                "remaining": [],
+                "stats": {
+                    "message": (
+                        "No conflicted files found"
+                        if commit.returncode == 0
+                        else "No conflicted files found; nothing left to commit"
+                    )
+                },
+            },
+        }
+
+    logger.info(f"Found {len(conflicted_files)} conflicted files: {conflicted_files}")
+
+    # Resolve each conflicted file using AI
+    resolved_files = []
+    failed_files = []
+
+    from ..services.conflict_service import get_conflict_service
+
+    conflict_service = get_conflict_service(project_path)
+
+    for file_path in conflicted_files:
+        try:
+            full_path = project_path / file_path
+            if not full_path.exists():
+                logger.warning(f"Conflicted file not found: {full_path}")
+                failed_files.append({"file": file_path, "error": "File not found"})
+                continue
+
+            before = _read_regular(full_path)
+            if before is None:
+                failed_files.append({"file": file_path, "error": _NOT_REGULAR})
+                continue
+            content = before[0].decode().replace("\r\n", "\n")
+
+            if "<<<<<<< " not in content:
+                # Binary, -merge and modify/delete conflicts have no markers:
+                # staging the untouched file would drop one side's change.
+                if _untouched_conflict(project_path, pins, file_path):
+                    failed_files.append({"file": file_path, "error": _BY_HAND})
+                    continue
+                logger.info(f"File {file_path} has no conflict markers, staging")
+                _require_own_merge(spec_dir, project_path, token)
+                subprocess.run(  # noqa: S603 - fixed argv plus config pins
+                    ["git", *pins, "--literal-pathspecs", "add", "--", file_path],
+                    cwd=project_path,
+                    capture_output=True,
+                    text=True,
+                    env=child_env(),
+                )
+                resolved_files.append(file_path)
+                continue
+
+            # Use AI to resolve conflict markers
+            merge_result = await conflict_service.resolve_conflict_markers(
+                file_path=file_path,
+                content=content,
+            )
+            _require_own_merge(spec_dir, project_path, token)
+
+            if merge_result.get("success"):
+                resolved_content = merge_result.get("content", "")
+
+                # Clean up any remaining markers
+                if (
+                    "<<<<<<< " in resolved_content
+                    or "=======" in resolved_content
+                    or ">>>>>>> " in resolved_content
+                ):
+                    logger.warning(
+                        f"AI resolution for {file_path} still has markers, cleaning up"
+                    )
+                    resolved_content = _clean_conflict_markers(resolved_content)
+
+                _require_own_merge(spec_dir, project_path, token)
+                if _read_regular(full_path) != before:
+                    failed_files.append({"file": file_path, "error": _CHANGED})
+                    continue
+                full_path.write_text(resolved_content)
+                logger.info(f"Wrote resolved content to {full_path}")
+
+                _require_own_merge(spec_dir, project_path, token)
+                result = subprocess.run(  # noqa: S603 - fixed argv plus config pins
+                    ["git", *pins, "--literal-pathspecs", "add", "--", file_path],
+                    cwd=project_path,
+                    capture_output=True,
+                    text=True,
+                    env=child_env(),
+                )
+                if result.returncode == 0:
+                    resolved_files.append(file_path)
+                    logger.info(f"Staged resolved file: {file_path}")
+                else:
+                    failed_files.append(
+                        {
+                            "file": file_path,
+                            "error": f"Failed to stage: {result.stderr}",
+                        }
+                    )
+            else:
+                error_msg = merge_result.get("error", "AI resolution failed")
+                logger.error(f"AI resolution failed for {file_path}: {error_msg}")
+                failed_files.append({"file": file_path, "error": error_msg})
+
+        except HTTPException:
+            raise
+        except Exception as e:
+            logger.error(f"Failed to resolve {file_path}: {e}")
+            failed_files.append(
+                {
+                    "file": file_path,
+                    "error": client_error(
+                        logger, "resolve worktree conflicts failed", e
+                    ),
+                }
+            )
+
+    if failed_files:
+        remaining = [f["file"] for f in failed_files]
+        return {
+            "success": False,  # nothing is committed: the merge is still open
+            "data": {
+                "resolved": resolved_files,
+                "failed": failed_files,
+                "remaining": remaining,
+                "stats": {
+                    "message": f"Resolved {len(resolved_files)} files, {len(failed_files)} failed"
+                },
+            },
+            "error": (
+                f"{len(failed_files)} files could not be resolved, so the merge is "
+                f"NOT committed: {', '.join(remaining)}"
+            ),
+        }
+
+    # All conflicts resolved - commit the merge
+    try:
+        commit_msg = f"Merge {worktree_branch} (AI-resolved conflicts)"
+        _require_own_merge(spec_dir, project_path, token)
+        result = subprocess.run(
+            ["git", *pins, "commit", "-m", commit_msg],
+            cwd=project_path,
+            capture_output=True,
+            text=True,
+            env=child_env(),
+        )
+        if result.returncode != 0:
+            logger.warning(f"Merge commit failed: {result.stderr}")
+            return {
+                "success": False,
+                "error": f"The merge is NOT committed: {result.stderr.strip()}",
+                "data": {
+                    "resolved": resolved_files,
+                    "remaining": [],
+                    "stats": {
+                        "message": f"Resolved {len(resolved_files)} files but commit failed: {result.stderr.strip()}"
+                    },
+                },
+            }
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.warning(f"Merge commit failed: {e}")
+        return {
+            "success": False,
+            "error": "The merge is NOT committed: "
+            + client_error(logger, "merge commit failed", e),
+        }
+
+    return {
+        "success": True,
+        "data": {
+            "resolved": resolved_files,
+            "remaining": [],
+            "stats": {
+                "message": f"Successfully resolved and merged {len(resolved_files)} conflicting files"
+            },
+        },
+    }
+
+
+@router.post("/{task_id}/worktree/resolve-conflicts")
+@honest_status
+@holds_worktree
+async def resolve_worktree_conflicts(
+    task_id: str,
+    options: ConflictResolveOptions = None,
+    _access: dict = Depends(require_task_access("member")),
+):
+    """
+    Resolve merge conflicts between the worktree branch and the base branch using AI.
+
+    This endpoint performs a real git merge and resolves any conflict markers
+    using AI. Process:
+    1. Gets the worktree branch name
+    2. Starts a git merge of the worktree branch into the current branch
+    3. If conflicts arise, uses AI to resolve each conflicted file
+    4. Stages resolved files and commits the merge
+    """
+
+    logger = logging.getLogger(__name__)
+
+    if options is None:
+        options = ConflictResolveOptions()
+
+    paths = _task_paths(task_id)
+    if isinstance(paths, dict):
+        return paths
+    project_path, spec_dir, worktree_path = paths
+    spec_id = spec_dir.name
 
     if not spec_dir.exists():
         return {"success": False, "error": f"Task {task_id} not found"}
@@ -877,264 +1200,7 @@ async def resolve_worktree_conflicts(
             },
         }
 
-    # Get list of conflicted files
-    conflicted_files = []
-    try:
-        result = subprocess.run(  # noqa: S603 - fixed argv plus config pins
-            [
-                "git",
-                *pins,
-                "diff",
-                "--no-ext-diff",
-                "--no-textconv",
-                "--name-only",
-                "--diff-filter=U",
-            ],
-            cwd=project_path,
-            capture_output=True,
-            text=True,
-            env=child_env(),
-        )
-        if result.returncode == 0 and result.stdout.strip():
-            conflicted_files = [f for f in result.stdout.strip().split("\n") if f]
-    except OSError:
-        # subprocess.run() above has no check=True, so it never raises
-        # CalledProcessError — the real failure mode is git itself missing.
-        # An empty conflicted_files here reads as "no conflicts" below and
-        # can lead to committing an unresolved merge, so log it.
-        logger.warning(
-            "git diff --diff-filter=U failed for %s",
-            sanitize_log(project_path),
-            exc_info=True,
-        )
-
-    # Fallback: check git status for unmerged files
-    if not conflicted_files:
-        try:
-            result = subprocess.run(  # noqa: S603 - fixed argv plus config pins
-                ["git", *pins, "status", "--porcelain"],
-                cwd=project_path,
-                capture_output=True,
-                text=True,
-                env=child_env(),
-            )
-            if result.returncode == 0:
-                for line in result.stdout.strip().split("\n"):
-                    if line and line[:2] in ("UU", "AA", "DD", "AU", "UA", "DU", "UD"):
-                        file_path = line[3:].strip()
-                        if file_path:
-                            conflicted_files.append(file_path)
-        except OSError:
-            logger.warning(
-                "git status --porcelain failed for %s",
-                sanitize_log(project_path),
-                exc_info=True,
-            )
-
-    if not conflicted_files:
-        # No conflicts found - the merge may have already been resolved. Try to
-        # commit, and READ THE RESULT (#1210): this used to discard it and report
-        # success whatever happened, so a hook rejection or a stale index.lock
-        # reached the caller as `success: true` with the merge uncommitted.
-        _require_own_merge(spec_dir, project_path, token)
-        commit = subprocess.run(
-            ["git", *pins, "commit", "--no-edit"],
-            cwd=project_path,
-            capture_output=True,
-            text=True,
-            env=child_env(),
-        )
-        # A non-zero exit is NOT automatically a failure here, and treating it as
-        # one would swap this bug for its mirror image. `git commit` exits 1 when
-        # there is nothing to commit, which is the EXPECTED state on this path:
-        # we got here because no conflicted files were found, so the merge was
-        # very often already committed by git itself. Reporting that as an error
-        # would turn the ordinary success case red.
-        #
-        # So the benign case is recognised by what git says, not by the exit
-        # code alone, and everything else is reported.
-        if commit.returncode != 0 and not _nothing_to_commit(commit):
-            detail = (commit.stderr or commit.stdout or "").strip()
-            logger.error(
-                "git commit --no-edit failed after a clean merge (rc=%s): %s",
-                commit.returncode,
-                detail,
-            )
-            return {
-                "success": False,
-                "error": (
-                    "merge had no conflicts but the commit failed, so the merge is "
-                    f"NOT committed: {detail}"
-                ),
-            }
-        return {
-            "success": True,
-            "data": {
-                "resolved": [],
-                "remaining": [],
-                "stats": {
-                    "message": (
-                        "No conflicted files found"
-                        if commit.returncode == 0
-                        else "No conflicted files found; nothing left to commit"
-                    )
-                },
-            },
-        }
-
-    logger.info(f"Found {len(conflicted_files)} conflicted files: {conflicted_files}")
-
-    # Resolve each conflicted file using AI
-    resolved_files = []
-    failed_files = []
-
-    from ..services.conflict_service import get_conflict_service
-
-    conflict_service = get_conflict_service(project_path)
-
-    for file_path in conflicted_files:
-        try:
-            full_path = project_path / file_path
-            if not full_path.exists():
-                logger.warning(f"Conflicted file not found: {full_path}")
-                failed_files.append({"file": file_path, "error": "File not found"})
-                continue
-
-            before = _read_regular(full_path)
-            if before is None:
-                failed_files.append({"file": file_path, "error": _NOT_REGULAR})
-                continue
-            content = before[0].decode().replace("\r\n", "\n")
-
-            if "<<<<<<< " not in content:
-                logger.info(f"File {file_path} has no conflict markers, staging")
-                _require_own_merge(spec_dir, project_path, token)
-                subprocess.run(  # noqa: S603 - fixed argv plus config pins
-                    ["git", *pins, "add", file_path],
-                    cwd=project_path,
-                    capture_output=True,
-                    text=True,
-                    env=child_env(),
-                )
-                resolved_files.append(file_path)
-                continue
-
-            # Use AI to resolve conflict markers
-            merge_result = await conflict_service.resolve_conflict_markers(
-                file_path=file_path,
-                content=content,
-            )
-            _require_own_merge(spec_dir, project_path, token)
-
-            if merge_result.get("success"):
-                resolved_content = merge_result.get("content", "")
-
-                # Clean up any remaining markers
-                if (
-                    "<<<<<<< " in resolved_content
-                    or "=======" in resolved_content
-                    or ">>>>>>> " in resolved_content
-                ):
-                    logger.warning(
-                        f"AI resolution for {file_path} still has markers, cleaning up"
-                    )
-                    resolved_content = _clean_conflict_markers(resolved_content)
-
-                _require_own_merge(spec_dir, project_path, token)
-                if _read_regular(full_path) != before:
-                    failed_files.append({"file": file_path, "error": _CHANGED})
-                    continue
-                full_path.write_text(resolved_content)
-                logger.info(f"Wrote resolved content to {full_path}")
-
-                _require_own_merge(spec_dir, project_path, token)
-                result = subprocess.run(  # noqa: S603 - fixed argv plus config pins
-                    ["git", *pins, "add", file_path],
-                    cwd=project_path,
-                    capture_output=True,
-                    text=True,
-                    env=child_env(),
-                )
-                if result.returncode == 0:
-                    resolved_files.append(file_path)
-                    logger.info(f"Staged resolved file: {file_path}")
-                else:
-                    failed_files.append(
-                        {
-                            "file": file_path,
-                            "error": f"Failed to stage: {result.stderr}",
-                        }
-                    )
-            else:
-                error_msg = merge_result.get("error", "AI resolution failed")
-                logger.error(f"AI resolution failed for {file_path}: {error_msg}")
-                failed_files.append({"file": file_path, "error": error_msg})
-
-        except HTTPException:
-            raise
-        except Exception as e:
-            logger.error(f"Failed to resolve {file_path}: {e}")
-            failed_files.append(
-                {
-                    "file": file_path,
-                    "error": client_error(
-                        logger, "resolve worktree conflicts failed", e
-                    ),
-                }
-            )
-
-    if failed_files:
-        return {
-            "success": len(resolved_files) > 0,
-            "data": {
-                "resolved": resolved_files,
-                "failed": failed_files,
-                "remaining": [f["file"] for f in failed_files],
-                "stats": {
-                    "message": f"Resolved {len(resolved_files)} files, {len(failed_files)} failed"
-                },
-            },
-            "error": f"{len(failed_files)} files could not be resolved",
-        }
-
-    # All conflicts resolved - commit the merge
-    try:
-        commit_msg = f"Merge {worktree_branch} (AI-resolved conflicts)"
-        _require_own_merge(spec_dir, project_path, token)
-        result = subprocess.run(
-            ["git", *pins, "commit", "-m", commit_msg],
-            cwd=project_path,
-            capture_output=True,
-            text=True,
-            env=child_env(),
-        )
-        if result.returncode != 0:
-            logger.warning(f"Merge commit failed: {result.stderr}")
-            return {
-                "success": True,
-                "data": {
-                    "resolved": resolved_files,
-                    "remaining": [],
-                    "stats": {
-                        "message": f"Resolved {len(resolved_files)} files but commit failed: {result.stderr.strip()}"
-                    },
-                },
-            }
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.warning(f"Merge commit failed: {e}")
-
-    return {
-        "success": True,
-        "data": {
-            "resolved": resolved_files,
-            "remaining": [],
-            "stats": {
-                "message": f"Successfully resolved and merged {len(resolved_files)} conflicting files"
-            },
-        },
-    }
+    return await _finish_own_merge(spec_dir, project_path, pins, token, worktree_branch)
 
 
 # -- resolve-uncommitted (#2374) ---------------------------------------------
@@ -1423,6 +1489,7 @@ async def _merge_uncommitted_file(run: _Run, path: str) -> str | None:
 
 @router.post("/{task_id}/worktree/resolve-uncommitted")
 @honest_status
+@holds_worktree
 async def resolve_uncommitted_conflicts(
     task_id: str, _access: dict = Depends(require_task_access("member"))
 ):
@@ -1657,326 +1724,83 @@ async def resolve_uncommitted_conflicts(
 
 @router.post("/{task_id}/worktree/resolve-git-merge")
 @honest_status
-async def resolve_git_merge_conflicts(  # noqa: PLR0911 - #1832 pins guard
+@holds_worktree
+async def resolve_git_merge_conflicts(
     task_id: str, _access: dict = Depends(require_task_access("member"))
 ):
     """
-    Resolve files with git merge conflict markers using AI.
+    Finish a conflicted merge of this task's branch in the project checkout.
 
-    This endpoint handles the case where a git merge is in progress and files
-    contain conflict markers (<<<<<<< HEAD, =======, >>>>>>> branch).
-
-    Unlike resolve_uncommitted_conflicts (which merges uncommitted work), this
-    works directly with files that already have conflict markers from an
-    in-progress merge.
-
-    Process:
-    1. Check if merge is in progress (.git/MERGE_HEAD exists)
-    2. Get list of unresolved conflicted files
-    3. For each file, use AI to resolve the conflict markers
-    4. Write resolved content and stage the file
-    5. Return success (user can then commit the merge)
+    Acts only when a merge is open there, MERGE_HEAD is the current tip of the
+    task's branch and files are still unmerged. It resolves them with AI and
+    commits. Anything else answers 409 and changes no file, index or commit.
     """
-
     logger = logging.getLogger(__name__)
-    logger.info(f"Resolving git merge conflicts for task {sanitize_log(task_id)}")
 
-    # Barrier BEFORE task_id reaches any path expression (#1056). This route
-    # uses task_id WHOLE rather than splitting it, so the structural regression
-    # test -- which keys off the `task_id.split(":")` shape -- never saw it, and
-    # it went unbarriered while its eight siblings in this module were fixed.
-    try:
-        task_id = safe_spec_component(task_id, "task_id")
-    except ValueError:
-        return {"success": False, "error": "Invalid task ID format"}
-
-    # Find the task's project
-    projects_data = load_projects()
-    if not projects_data:
-        return {"success": False, "error": "No projects configured"}
-
-    # Find the task across all projects
-    project_path = None
-    worktree_path = None
-
-    if isinstance(projects_data, dict):
-        projects = list(projects_data.values())
-    else:
-        projects = projects_data
-
-    for project in projects:
-        if isinstance(project, str):
-            project_path = Path(project)
-        else:
-            project_path = Path(project.get("path", ""))
-
-        spec_dir = project_path / ".aifactory" / "specs" / task_id
-
-        if spec_dir.exists():
-            worktree_path = (
-                project_path / ".aifactory" / "worktrees" / "tasks" / task_id
-            )
-            break
-    else:
+    paths = _task_paths(task_id)
+    if isinstance(paths, dict):
+        return paths
+    project_path, spec_dir, worktree_path = paths
+    if not spec_dir.exists():
         return {"success": False, "error": f"Task {task_id} not found"}
+    require_unpaused(spec_dir)
 
-    # Determine which path to work with (main project or worktree)
-    # Check both locations for merge in progress
-    work_path = None
-    merge_head_main = project_path / ".git" / "MERGE_HEAD"
-    merge_head_worktree = (
-        worktree_path / ".git" if worktree_path and worktree_path.exists() else None
-    )
-
-    if merge_head_main.exists():
-        work_path = project_path
-        logger.info(f"Found merge in progress in main project: {project_path}")
-    elif merge_head_worktree and (merge_head_worktree / "MERGE_HEAD").exists():
-        work_path = worktree_path
-        logger.info(
-            f"Found merge in progress in worktree: {sanitize_log(worktree_path)}"
-        )
-    else:
-        # No merge in progress - check if there are files with conflict markers anyway
-        # This can happen if the merge state was cleared but files still have markers
-        logger.info("No MERGE_HEAD found, checking for conflict markers in files...")
-        work_path = project_path  # Default to main project
-
-    # Get list of files with unresolved conflicts
-    conflicted_files = []
     try:
-        pins = merge_driver_pins(work_path)
+        pins = merge_driver_pins(project_path)
     except RuntimeError:
         return {"success": False, "error": "Could not read merge drivers (#1761)"}
+
+    branch, _ref, reason = resolve_work_ref(
+        worktree_path=worktree_path,
+        project_path=project_path,
+        spec_id=spec_dir.name,
+        base_branch=current_branch(project_path),
+    )
+    if not branch:
+        raise HTTPException(409, f"Could not determine task branch: {reason}")
+    # After the lookup: it can fetch, and a person can change the merge meanwhile.
     try:
-        result = subprocess.run(  # noqa: S603 - fixed argv plus config pins
-            [
-                "git",
-                *pins,
-                "diff",
-                "--no-ext-diff",
-                "--no-textconv",
-                "--name-only",
-                "--diff-filter=U",
-            ],
-            cwd=work_path,
-            capture_output=True,
-            text=True,
-            env=child_env(),
+        merge_head = _git_path(project_path, "MERGE_HEAD").read_text().split()
+    except FileNotFoundError:
+        raise HTTPException(
+            409, "no merge is in progress in the project checkout"
+        ) from None
+    # Local or pushed: /merge merges the local tip, resolve-conflicts origin's.
+    tips = []
+    for ref in (f"refs/heads/{branch}", f"refs/remotes/origin/{branch}"):
+        with suppress(subprocess.CalledProcessError):
+            tips.append([_commit_id(project_path, ref)])
+    if merge_head not in tips:
+        raise HTTPException(
+            409,
+            "the merge in progress is not of this task's current branch; "
+            "abort it first",
         )
-        if result.returncode == 0 and result.stdout.strip():
-            conflicted_files = [f for f in result.stdout.strip().split("\n") if f]
-            logger.info(
-                f"Found {len(conflicted_files)} conflicted files: {conflicted_files}"
-            )
-    except subprocess.CalledProcessError as e:
-        logger.warning(f"git diff --diff-filter=U failed: {e}")
-
-    # If no conflicted files from git, scan for files with conflict markers
-    if not conflicted_files:
-        logger.info(
-            "No files from git diff --diff-filter=U, scanning for conflict markers..."
+    if not _git_bytes(project_path, *pins, "ls-files", "--unmerged", "-z"):
+        raise HTTPException(
+            409, "the merge has no unmerged files; commit or abort it yourself"
         )
-        try:
-            result = subprocess.run(  # noqa: S603 - fixed argv plus config pins
-                ["git", *pins, "status", "--porcelain"],
-                cwd=work_path,
-                capture_output=True,
-                text=True,
-                env=child_env(),
-            )
-            if result.returncode == 0:
-                for line in result.stdout.strip().split("\n"):
-                    if line and (
-                        line.startswith("UU")
-                        or line.startswith("AA")
-                        or line.startswith("DD")
-                        or line.startswith("AU")
-                        or line.startswith("UA")
-                        or line.startswith("DU")
-                        or line.startswith("UD")
-                    ):
-                        # Status codes indicate conflicts
-                        file_path = line[3:].strip()
-                        if file_path:
-                            conflicted_files.append(file_path)
-        except OSError:
-            # subprocess.run() above has no check=True, so it never raises
-            # CalledProcessError. An empty conflicted_files here reports
-            # success below, so a real git failure must be visible.
-            logger.warning(
-                "git status --porcelain failed for %s",
-                sanitize_log(work_path),
-                exc_info=True,
-            )
 
-    if not conflicted_files:
-        return {
-            "success": True,
-            "data": {
-                "resolved": [],
-                "failed": [],
-                "message": "No conflicted files found",
-            },
-        }
-
-    # Resolve each conflicted file using AI
-    resolved_files = []
-    failed_files = []
-
-    from ..services.conflict_service import get_conflict_service
-
-    conflict_service = get_conflict_service(project_path)
-
-    for file_path in conflicted_files:
-        try:
-            full_path = work_path / file_path
-            if not full_path.exists():
-                logger.warning(f"Conflicted file not found: {sanitize_log(full_path)}")
-                failed_files.append({"file": file_path, "error": "File not found"})
-                continue
-
-            # Read file content with conflict markers
-            before = _read_regular(full_path)
-            if before is None:
-                failed_files.append({"file": file_path, "error": _NOT_REGULAR})
-                continue
-            content = before[0].decode().replace("\r\n", "\n")
-
-            # Check if file actually has conflict markers
-            if "<<<<<<< " not in content:
-                logger.info(f"File {file_path} has no conflict markers, skipping")
-                # Stage it anyway since git thinks it's conflicted
-                subprocess.run(  # noqa: S603 - fixed argv plus config pins
-                    ["git", *pins, "add", file_path],
-                    cwd=work_path,
-                    capture_output=True,
-                    text=True,
-                    env=child_env(),
-                )
-                resolved_files.append(file_path)
-                continue
-
-            # Use AI to resolve conflict markers
-            merge_result = await conflict_service.resolve_conflict_markers(
-                file_path=file_path,
-                content=content,
-            )
-
-            if merge_result.get("success"):
-                resolved_content = merge_result.get("content", "")
-
-                # Verify no conflict markers remain
-                if (
-                    "<<<<<<< " in resolved_content
-                    or "=======" in resolved_content
-                    or ">>>>>>> " in resolved_content
-                ):
-                    logger.warning(
-                        f"AI resolution for {file_path} still contains conflict markers"
-                    )
-                    # Try to clean up obvious marker remnants
-                    resolved_content = _clean_conflict_markers(resolved_content)
-
-                # Write resolved content, but never over an edit made meanwhile.
-                if _read_regular(full_path) != before:
-                    failed_files.append({"file": file_path, "error": _CHANGED})
-                    continue
-                full_path.write_text(resolved_content)
-                logger.info(f"Wrote resolved content to {sanitize_log(full_path)}")
-
-                # Stage the file
-                result = subprocess.run(  # noqa: S603 - fixed argv plus config pins
-                    ["git", *pins, "add", file_path],
-                    cwd=work_path,
-                    capture_output=True,
-                    text=True,
-                    env=child_env(),
-                )
-                if result.returncode == 0:
-                    resolved_files.append(file_path)
-                    logger.info(f"Staged resolved file: {file_path}")
-                else:
-                    logger.warning(f"Failed to stage {file_path}: {result.stderr}")
-                    failed_files.append(
-                        {
-                            "file": file_path,
-                            "error": f"Failed to stage: {result.stderr}",
-                        }
-                    )
-            else:
-                error_msg = merge_result.get("error", "AI resolution failed")
-                logger.error(f"AI resolution failed for {file_path}: {error_msg}")
-                failed_files.append({"file": file_path, "error": error_msg})
-
-        except Exception as e:
-            logger.error(f"Failed to resolve {file_path}: {e}")
-            failed_files.append(
-                {
-                    "file": file_path,
-                    "error": client_error(
-                        logger, "resolve git merge conflicts failed", e
-                    ),
-                }
-            )
-
-    if failed_files:
-        return {
-            "success": len(resolved_files) > 0,
-            "data": {
-                "resolved": resolved_files,
-                "failed": failed_files,
-                "message": f"Resolved {len(resolved_files)} files, {len(failed_files)} failed",
-            },
-            "error": f"{len(failed_files)} files could not be resolved",
-        }
-
-    # All conflicts resolved successfully - auto-commit the merge
-    commit_result = None
+    # Adopt the merge: from here the guards of resolve-conflicts apply. An older
+    # token is replaced, so an earlier request stops at its next write.
+    token = uuid.uuid4().hex
+    message_file = _git_path(project_path, "MERGE_MSG")
     try:
-        # Get the branch being merged for the commit message
-        merge_head_file = work_path / ".git" / "MERGE_HEAD"
-        merge_branch = "task branch"
-        if merge_head_file.exists():
-            merge_commit = merge_head_file.read_text().strip()[:8]
-            # Try to get branch name from the merge
-            result = subprocess.run(
-                ["git", "name-rev", "--name-only", merge_commit],
-                cwd=work_path,
-                capture_output=True,
-                text=True,
-                env=child_env(),
-            )
-            if result.returncode == 0 and result.stdout.strip():
-                merge_branch = result.stdout.strip()
-
-        # Commit the merge
-        commit_msg = f"Merge {merge_branch} (AI-resolved conflicts)"
-        result = subprocess.run(
-            ["git", *pins, "commit", "-m", commit_msg],
-            cwd=work_path,
-            capture_output=True,
-            text=True,
-            env=child_env(),
-        )
-        if result.returncode == 0:
-            commit_result = "Merge committed successfully"
-            logger.info(f"Auto-committed merge: {commit_msg}")
-        else:
-            commit_result = f"Commit failed: {result.stderr}"
-            logger.warning(f"Failed to auto-commit merge: {result.stderr}")
-    except Exception as e:
-        commit_result = client_error(logger, "Commit error", e)
-
-    return {
-        "success": True,
-        "data": {
-            "resolved": resolved_files,
-            "failed": [],
-            "message": f"Successfully resolved {len(resolved_files)} conflicted files",
-            "commit": commit_result,
-        },
-    }
+        message = message_file.read_text(errors="surrogateescape")
+    except FileNotFoundError:  # aborted or committed since the checks above
+        raise HTTPException(409, "the merge in progress changed") from None
+    subject, _, rest = message.partition("\n")
+    subject = re.sub(r" ?\[resolve [0-9a-f]{32}\]", "", subject)
+    require_unpaused(spec_dir)
+    message_file.write_text(
+        f"{subject} [resolve {token}]\n{rest}", errors="surrogateescape"
+    )
+    logger.info(
+        "Finishing the open merge of %s for task %s",
+        sanitize_log(branch),
+        sanitize_log(task_id),
+    )
+    return await _finish_own_merge(spec_dir, project_path, pins, token, branch)
 
 
 def _clean_conflict_markers(content: str) -> str:
@@ -1984,8 +1808,6 @@ def _clean_conflict_markers(content: str) -> str:
     Clean up any remaining conflict markers from content.
     This is a fallback if AI resolution leaves some markers.
     """
-    import re
-
     # Pattern to match conflict blocks
     # <<<<<<< ... ======= ... >>>>>>>
     pattern = r"<<<<<<<[^\n]*\n(.*?)=======\n(.*?)>>>>>>>[^\n]*\n?"
@@ -2004,6 +1826,44 @@ def _clean_conflict_markers(content: str) -> str:
     return cleaned
 
 
+_OTHER_OPERATIONS = {
+    "rebase-merge": "rebase",
+    "rebase-apply": "rebase",
+    "CHERRY_PICK_HEAD": "cherry-pick",
+    "REVERT_HEAD": "revert",
+}
+
+
+def _git_state(repo: Path) -> tuple[bool, str | None]:
+    """Is a merge open in *repo*, and which other git operation is?"""
+    # A missing or leftover folder has no .git; git there answers for the project.
+    if not (repo / ".git").exists():
+        return False, None
+    try:
+        merge = _git_path(repo, "MERGE_HEAD").exists()
+        found = (n for s, n in _OTHER_OPERATIONS.items() if _git_path(repo, s).exists())
+        return merge, next(found, None)
+    except subprocess.CalledProcessError:  # a broken .git pointer
+        return False, None
+
+
+def _abort_refusal(project: Path, worktree: Path) -> str | None:
+    """Why abort-merge must not run: something else than a plain merge is open."""
+    places = [
+        (*_git_state(project), "project checkout"),
+        (*_git_state(worktree), "task worktree"),
+    ]
+    no_merge = not any(merge for merge, _, _ in places)
+    for merge, other, where in places:
+        # Elsewhere it only blocks when there is no merge to abort at all.
+        if other and (merge or no_merge):
+            return (
+                f"a {other} is open in the {where}; "
+                "this aborts only a merge. Finish it by hand."
+            )
+    return None
+
+
 @router.post("/{task_id}/worktree/abort-merge")
 @honest_status
 async def abort_worktree_merge(
@@ -2014,7 +1874,8 @@ async def abort_worktree_merge(
 
     This resets the git state when a merge has left the repository in an
     unmerged/conflicted state. It runs `git merge --abort` in both the
-    worktree and the main project to ensure a clean state.
+    worktree and the main project to ensure a clean state. It refuses (409)
+    while the task runs, or when a rebase, cherry-pick or revert is open.
     """
 
     logger = logging.getLogger(__name__)
@@ -2062,6 +1923,16 @@ async def abort_worktree_merge(
 
     worktree_path = project_path / ".aifactory" / "worktrees" / "tasks" / spec_id
 
+    # A build may own the open merge (#2449).
+    from server.services.agent_service import get_agent_service  # noqa: PLC0415
+
+    if await get_agent_service().is_running_anywhere(task_id):
+        return {"success": False, "error": "Task is running; stop it first"}
+    # Nothing below awaits, so the question is enough (#2491).
+    await refuse_while_fixing(task_id, get_agent_service())
+    if refusal := _abort_refusal(project_path, worktree_path):
+        return {"success": False, "error": refusal}
+
     aborted_locations = []
     errors = []
 
@@ -2069,8 +1940,10 @@ async def abort_worktree_merge(
     if worktree_path and worktree_path.exists():
         try:
             # Check if worktree is in a merge state
-            merge_head = worktree_path / ".git" / "MERGE_HEAD"
-            if merge_head.exists() or (worktree_path / "MERGE_HEAD").exists():
+            # A leftover folder has no .git; git there answers for the project.
+            if (worktree_path / ".git").exists() and _git_path(
+                worktree_path, "MERGE_HEAD"
+            ).exists():
                 result = subprocess.run(
                     ["git", "merge", "--abort"],
                     cwd=worktree_path,
@@ -2100,13 +1973,7 @@ async def abort_worktree_merge(
     if project_path and project_path.exists():
         try:
             # Check if main project is in a merge state
-            git_dir = project_path / ".git"
-            merge_head = (
-                git_dir / "MERGE_HEAD"
-                if git_dir.is_dir()
-                else project_path / ".git" / "MERGE_HEAD"
-            )
-            if merge_head.exists():
+            if _git_path(project_path, "MERGE_HEAD").exists():
                 result = subprocess.run(
                     ["git", "merge", "--abort"],
                     cwd=project_path,
@@ -2130,6 +1997,13 @@ async def abort_worktree_merge(
                 f"Main project: {client_error(logger, 'could not abort the merge', e)}"
             )
 
+    if errors:
+        # One checkout can fail after the other was aborted (#2449): say both.
+        failed = "; ".join(errors)
+        if aborted_locations:
+            failed += f" (merge aborted in: {', '.join(aborted_locations)})"
+        data = {"abortedIn": aborted_locations}
+        return {"success": False, "error": failed, "data": data}
     if aborted_locations:
         return {
             "success": True,
@@ -2138,8 +2012,6 @@ async def abort_worktree_merge(
                 "message": f"Merge aborted in: {', '.join(aborted_locations)}",
             },
         }
-    elif errors:
-        return {"success": False, "error": "; ".join(errors)}
     else:
         return {
             "success": True,
@@ -2252,133 +2124,162 @@ async def merge_worktree(
     # The branch lookup above may fetch; a pause written meanwhile counts.
     require_unpaused(spec_dir)
 
-    # #1076: merge the PULL REQUEST, not a local branch, when one exists.
-    #
-    # The local `git merge` below updates the control plane's own checkout and
-    # never pushes -- there is not one push in this handler -- so GitHub never
-    # saw the result and the PR stayed open. Under the kubejob build backend it
-    # cannot even do that: the branch lives in the build's separate clone and on
-    # origin, so `git merge <branch>` in the project repo fails with "not
-    # something we can merge".
-    #
-    # The PR is the artefact the button's own label refers to, exists for both
-    # build backends, and merging it is visible to everyone rather than to one
-    # pod's filesystem.
-    # A worker thread, so the org's token can be minted off the event loop (#1700).
-    pr_merged, pr_detail = await asyncio.to_thread(
-        merge_pull_request, project_path, worktree_branch, spec_dir=spec_dir
-    )
-    if pr_merged:
-        return approved(project_path, spec_id, pr_detail)
-    if pr_detail:
-        # A PR exists and GitHub REFUSED the merge (conflicts, required checks,
-        # branch protection). Falling through to a local merge would report
-        # success for something GitHub declined.
-        return {"success": False, "error": pr_detail}
-
-    # No PR for this branch: the historical local-merge path, which merges the
-    # branch into this checkout and so does need the task's worktree.
-    if not worktree_path.exists():
-        return {"success": False, "error": "No worktree found for this task"}
-
-    try:
-        try:
-            pins = merge_driver_pins(project_path)
-        except RuntimeError:
-            return {
-                "success": False,
-                "error": "Merge refused: cannot read merge drivers (#1761)",
-            }
-        # Pinned: the branch can move between the check below and the merge.
-        commit = _commit_id(project_path, worktree_branch)
-        message = f"Merge branch '{worktree_branch}'"
-        merge_cmd = ["git", *pins, "merge", "-m", message, commit]
-        if options.noCommit:
-            merge_cmd.append("--no-commit")
-
-        if refusal := await _merge_refusal(project_path, commit, pins):
-            return {"success": False, "error": refusal}
-
-        # The lookups above were slow; a pause written meanwhile counts.
-        require_unpaused(spec_dir)
-        result = subprocess.run(
-            merge_cmd,
-            cwd=project_path,
-            capture_output=True,
-            text=True,
-            check=True,
-            env=child_env(),
-        )
-
-        # Newer work on the branch would lose its worktree and count as approved.
-        if moved := _branch_moved(project_path, worktree_path, worktree_branch, commit):
-            return {"success": False, "error": moved}
-
-        # Clean up worktree after successful merge
-        worktree_deleted = False
-        branch_deleted = False
-        try:
-            # Remove git worktree
-            cleanup_result = subprocess.run(
-                ["git", "worktree", "remove", str(worktree_path), "--force"],
-                cwd=project_path,
-                capture_output=True,
-                text=True,
-                env=child_env(),
-            )
-            worktree_deleted = cleanup_result.returncode == 0
-        except OSError as e:
-            logger.warning(f"Failed to remove worktree after merge: {e}")
-
-        # Again, now that nothing can commit there any more. Not inside a cleanup
-        # handler: an error here must not end in an approval.
-        if moved := _branch_moved(project_path, worktree_path, worktree_branch, commit):
-            return {"success": False, "error": moved}
-
-        try:
-            # Delete the branch (it's merged now)
-            branch_result = subprocess.run(
-                ["git", "branch", "-d", worktree_branch],
-                cwd=project_path,
-                capture_output=True,
-                text=True,
-                env=child_env(),
-            )
-            branch_deleted = branch_result.returncode == 0
-        except Exception as e:
-            logger.warning(f"Failed to cleanup worktree after merge: {e}")
-            # Don't fail the merge just because cleanup failed
-
-        # #1071: the merge IS the approval -- see _approved. Success path only:
-        # a conflict or a failed merge returns below and must never be recorded
-        # as done.
-        return approved(
+    # A merge moves the card to done: leave the queue before anything is merged,
+    # so a parked rework build cannot start during or after it (#2442).
+    await keeps_queued_place(f"{project_id}:{spec_id}", "done")
+    async with hold_worktree(f"{project_id}:{spec_id}"):
+        # #1076: merge the PULL REQUEST, not a local branch, when one exists.
+        #
+        # The local `git merge` below updates the control plane's own checkout and
+        # never pushes -- there is not one push in this handler -- so GitHub never
+        # saw the result and the PR stayed open. Under the kubejob build backend it
+        # cannot even do that: the branch lives in the build's separate clone and on
+        # origin, so `git merge <branch>` in the project repo fails with "not
+        # something we can merge".
+        #
+        # The PR is the artefact the button's own label refers to, exists for both
+        # build backends, and merging it is visible to everyone rather than to one
+        # pod's filesystem.
+        # A worker thread, so the org's token can be minted off the event loop (#1700).
+        stale: dict[str, str] = {}
+        pr_merged, pr_detail = await asyncio.to_thread(
+            merge_pull_request,
             project_path,
-            spec_id,
-            f"Successfully merged {worktree_branch} into {base_branch}",
-            output=result.stdout,
-            worktreeDeleted=worktree_deleted,
-            branchDeleted=branch_deleted,
+            worktree_branch,
+            spec_dir=spec_dir,
+            stale=stale,
         )
+        if pr_merged:
+            return approved(project_path, spec_id, pr_detail)
+        if stale:
+            from server.services.pr_endgame import (  # noqa: PLC0415
+                REVERIFY_BLOCKED,
+                _reverify_path,
+            )
 
-    except subprocess.CalledProcessError as e:
-        # Check if it's a conflict
-        if "CONFLICT" in e.stdout or "CONFLICT" in e.stderr:
+            link = await asyncio.to_thread(
+                _reverify_path, spec_dir, spec_id, project_id, stale["head_sha"]
+            )
             return {
                 "success": False,
-                "error": "Merge conflicts detected. Please resolve manually.",
-                "conflicts": True,
+                "error": pr_detail if link else f"{pr_detail}: {REVERIFY_BLOCKED}",
+                "reason": "verification_stale",
+                **stale,
+                "reverify": link,
+            }
+        if pr_detail:
+            # A PR exists and GitHub REFUSED the merge (conflicts, required checks,
+            # branch protection). Falling through to a local merge would report
+            # success for something GitHub declined.
+            return {"success": False, "error": pr_detail}
+
+        # No PR for this branch: the historical local-merge path, which merges the
+        # branch into this checkout and so does need the task's worktree.
+        if not worktree_path.exists():
+            return {"success": False, "error": "No worktree found for this task"}
+
+        try:
+            try:
+                pins = merge_driver_pins(project_path)
+            except RuntimeError:
+                return {
+                    "success": False,
+                    "error": "Merge refused: cannot read merge drivers (#1761)",
+                }
+            # Pinned: the branch can move between the check below and the merge.
+            commit = _commit_id(project_path, worktree_branch)
+            message = f"Merge branch '{worktree_branch}'"
+            merge_cmd = ["git", *pins, "merge", "-m", message, commit]
+            if options.noCommit:
+                merge_cmd.append("--no-commit")
+
+            if refusal := await _merge_refusal(project_path, commit, pins):
+                return {"success": False, "error": refusal}
+
+            # The lookups above were slow; a pause written meanwhile counts.
+            require_unpaused(spec_dir)
+            result = subprocess.run(
+                merge_cmd,
+                cwd=project_path,
+                capture_output=True,
+                text=True,
+                check=True,
+                env=child_env(),
+            )
+
+            # Newer work on the branch would lose its worktree and count as approved.
+            if moved := _branch_moved(
+                project_path, worktree_path, worktree_branch, commit
+            ):
+                return {"success": False, "error": moved}
+
+            # Clean up worktree after successful merge
+            worktree_deleted = False
+            branch_deleted = False
+            try:
+                # Remove git worktree
+                cleanup_result = subprocess.run(
+                    ["git", "worktree", "remove", str(worktree_path), "--force"],
+                    cwd=project_path,
+                    capture_output=True,
+                    text=True,
+                    env=child_env(),
+                )
+                worktree_deleted = cleanup_result.returncode == 0
+            except OSError as e:
+                logger.warning(f"Failed to remove worktree after merge: {e}")
+
+            # Again, now that nothing can commit there any more. Not inside a cleanup
+            # handler: an error here must not end in an approval.
+            if moved := _branch_moved(
+                project_path, worktree_path, worktree_branch, commit
+            ):
+                return {"success": False, "error": moved}
+
+            try:
+                # Delete the branch (it's merged now)
+                branch_result = subprocess.run(
+                    ["git", "branch", "-d", worktree_branch],
+                    cwd=project_path,
+                    capture_output=True,
+                    text=True,
+                    env=child_env(),
+                )
+                branch_deleted = branch_result.returncode == 0
+            except Exception as e:
+                logger.warning(f"Failed to cleanup worktree after merge: {e}")
+                # Don't fail the merge just because cleanup failed
+
+            # #1071: the merge IS the approval -- see _approved. Success path only:
+            # a conflict or a failed merge returns below and must never be recorded
+            # as done.
+            return approved(
+                project_path,
+                spec_id,
+                f"Successfully merged {worktree_branch} into {base_branch}",
+                output=result.stdout,
+                worktreeDeleted=worktree_deleted,
+                branchDeleted=branch_deleted,
+            )
+
+        except subprocess.CalledProcessError as e:
+            # Check if it's a conflict
+            if "CONFLICT" in e.stdout or "CONFLICT" in e.stderr:
+                return {
+                    "success": False,
+                    "error": "Merge conflicts detected. Please resolve manually.",
+                    "conflicts": True,
+                    "output": e.stdout + e.stderr,
+                }
+            # git names the user's files that are in the way; a reference id does not.
+            blocked = "would be overwritten by merge" in e.stderr
+            return {
+                "success": False,
+                "error": e.stderr.strip()
+                if blocked
+                else client_error(logger, "Merge failed", e),
                 "output": e.stdout + e.stderr,
             }
-        # git names the user's files that are in the way; a reference id does not.
-        blocked = "would be overwritten by merge" in e.stderr
-        return {
-            "success": False,
-            "error": e.stderr.strip()
-            if blocked
-            else client_error(logger, "Merge failed", e),
-            "output": e.stdout + e.stderr,
-        }
 
 
 @router.get("/{task_id}/worktree/status")
@@ -2867,6 +2768,7 @@ async def get_worktree_diff(
 
 @router.post("/{task_id}/worktree/discard")
 @honest_status
+@holds_worktree
 async def discard_worktree(
     task_id: str, _access: dict = Depends(require_task_access("admin"))
 ):

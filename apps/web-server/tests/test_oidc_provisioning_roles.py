@@ -82,7 +82,12 @@ async def test_backfill_upgrades_manual_preserved_and_group_removal_lowers(
         await conn.run_sync(Base.metadata.create_all)
     sessions = async_sessionmaker(engine, expire_on_commit=False)
     async with sessions() as db:
-        claims = {"sub": "subject", "email": "user@test.invalid", "groups": ["admins"]}
+        claims = {
+            "sub": "subject",
+            "email": "user@test.invalid",
+            "email_verified": True,
+            "groups": ["admins"],
+        }
         user = await jit_provision_user(db, claims)
         team_member = (await db.execute(select(TeamMembership))).scalar_one()
         team_member.provenance = "backfill"
@@ -194,7 +199,12 @@ def test_backfill_migration_up_and_down_on_sqlite(tmp_path, monkeypatch):
         async with sessions() as session:
             await jit_provision_user(
                 session,
-                {"sub": "sub2", "email": "u2@test", "groups": ["owners"]},
+                {
+                    "sub": "sub2",
+                    "email": "u2@test",
+                    "email_verified": True,
+                    "groups": ["owners"],
+                },
             )
             team_member = await session.get(TeamMembership, "grant")
             assert team_member is not None

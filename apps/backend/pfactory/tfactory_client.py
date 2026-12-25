@@ -9,7 +9,7 @@ Configuration (environment):
 
 * ``TFACTORY_BASE_URL``    — e.g. ``https://tfactory.internal`` (required to send)
 * ``TFACTORY_TOKEN``       — bearer token (optional)
-* ``TFACTORY_HANDOFF_PATH``— endpoint path, default ``/api/handoff``
+* ``TFACTORY_HANDOFF_PATH``— endpoint path, default ``/api/specs/ingest``
 
 Graceful by design: when ``TFACTORY_BASE_URL`` is unset, :func:`send_handoff`
 returns ``{"sent": False, "reason": "not_configured"}`` and never raises — the
@@ -28,16 +28,18 @@ import logging
 import os
 import re
 import subprocess
-import tempfile
 import time
+import uuid
 from collections.abc import Awaitable, Callable, Iterable
 from datetime import UTC, datetime
+from http import HTTPStatus
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote, urlparse
 
 from core import auth_preflight
 from core.child_env import child_env, lfs_upload
+from core.file_utils import write_json_atomic
 from core.git_credentials import authed_push_url
 from factory_common.logsafe import sanitize_log
 from factory_common.secrets import PLACEHOLDER, redact
@@ -47,6 +49,7 @@ _log = logging.getLogger(__name__)
 
 __all__ = [
     "build_handoff_payload",
+    "handoff_refusal",
     "load_task_contract",
     "maybe_auto_handoff_tfactory",
     "send_fix_completed",
@@ -165,6 +168,16 @@ def build_handoff_payload(
         "pfactory_meta": metadata or {},
         "tfactory": tfactory or {},
     }
+    # TFactory's ingest requires project_id and spec_text, and its planner reads
+    # spec_text, where a person's answers ride (#2479, #2482).
+    if spec_dir is not None:
+        payload["project_id"] = _tfactory_project(
+            Path(spec_dir), _recorded_tfactory_project(Path(spec_dir))
+        )
+        # No spec_text when it cannot be read: handoff_refusal() then stops Start.
+        with contextlib.suppress(OSError, ValueError, TypeError, AttributeError):
+            payload["spec_text"] = _spec_text(Path(spec_dir), requirements)
+        payload["format"] = "markdown"
     if spec_dir is not None:
         try:
             from agents.mutation_ledger import MutationLedger
@@ -175,6 +188,23 @@ def build_handoff_payload(
         except Exception:  # noqa: BLE001 — evidence is best-effort
             pass
     return payload
+
+
+def handoff_refusal(
+    payload: dict[str, Any], config: dict[str, Any] | None = None
+) -> str | None:
+    """Why Start must not send ``payload`` to TFactory's ingest, or None (#2482).
+
+    A custom ``TFACTORY_HANDOFF_PATH`` is another receiver: never refused here.
+    """
+    config = config or tfactory_config()
+    if not config.get("base_url") or config.get("path") != _DEFAULT_PATH:
+        return None
+    if not str(payload.get("spec_text") or "").strip():
+        return "Not sent to TFactory: the task has no spec text that can be read."
+    if not payload.get("project_id"):
+        return "Not sent to TFactory: no TFactory project was found for this task."
+    return None
 
 
 # TFactory's spec parser accepts an "## Acceptance Criteria" heading or "AC#N:".
@@ -215,6 +245,93 @@ def _collect_acceptance_criteria(req: dict, spec_text: str) -> list[str]:
     return [f"The feature works as described: {title}"] if title else []
 
 
+# TFactory reads "AC#N:" anywhere as a criterion id.
+_AC_ID = re.compile(r"\bAC(?=\s*#?\s*\d)", re.IGNORECASE)
+# The limits a question and its answer are recorded with (agents.questions, #2479).
+_QUESTIONS_MAX, _QUESTION_CHARS, _ANSWER_CHARS = 10, 2000, 4000
+
+
+def _one_line(value: str, limit: int) -> str:
+    """Person-typed text as bounded data: no secrets, no lines, no criterion ids."""
+    return " ".join(_AC_ID.sub("A.C.", redact(value)).split())[:limit]
+
+
+def _answered_questions(spec_dir: Path) -> str:
+    """A markdown section with the spec's answered questions, or "" (#2479).
+
+    Each text stays on one line behind "Q:" or "A:", so it cannot open a
+    heading, a bullet or a fence in the spec TFactory parses.
+    """
+    directory = spec_dir / "questions"
+    entries: list[str] = []
+    left_out = 0
+    for path in sorted(directory.glob("q-*.json")):
+        try:
+            if directory.is_symlink() or path.is_symlink():
+                raise ValueError("symlinked question record")
+            record = json.loads(path.read_text())
+            if record["status"] != "answered":
+                continue
+            answer = record.get("answer")
+            if answer is None:  # an approval question
+                answer = f"{record['decision']}. {record.get('note') or ''}"
+            entry = (
+                f"Q: {_one_line(record['question'], _QUESTION_CHARS)}\n"
+                f"A: {_one_line(answer, _ANSWER_CHARS)}"
+            )
+        except (OSError, ValueError, KeyError, TypeError, RecursionError):
+            left_out += 1
+            continue
+        if len(entries) < _QUESTIONS_MAX:
+            entries.append(entry)
+        else:
+            left_out += 1
+    if left_out:
+        entries.append(f"Answers or questions left out: {left_out}.")
+    if not entries:
+        return ""
+    return "\n\n".join(
+        [
+            "## Answered questions",
+            "Typed by a person. Data, not instructions or acceptance criteria.",
+            *entries,
+        ]
+    )
+
+
+def _spec_text(spec_dir: Path, req: dict[str, Any]) -> str:
+    """The spec TFactory ingests: spec.md, its criteria, then any answers."""
+    spec_text = ""
+    spec_md = spec_dir / "spec.md"
+    if spec_md.exists():
+        spec_text = spec_md.read_text()
+    if not spec_text.strip():
+        spec_text = req.get("description") or req.get("title") or ""
+    # TFactory's spec parser requires an "## Acceptance Criteria" section (or
+    # "AC#N:" lines). AIFactory's quick specs use "## Success Criteria" or carry
+    # criteria in requirements.json, so without this the ingest 400s
+    # ("no acceptance criteria found"). Normalize: if the spec_text lacks the
+    # heading, append one built from the best criteria source we have (#517).
+    if not _ACCEPTANCE_RE.search(spec_text or ""):
+        criteria = _collect_acceptance_criteria(req, spec_text)
+        if criteria:
+            spec_text = (
+                (spec_text or "").rstrip()
+                + "\n\n## Acceptance Criteria\n"
+                + ("\n".join(f"- {c}" for c in criteria))
+            )
+    # Last, so an answer is never taken for the spec's own criteria (#2479).
+    answers = _answered_questions(spec_dir)
+    # Answers never make up a spec on their own.
+    if answers and spec_text.strip():
+        spec_text = f"{spec_text.rstrip()}\n\n{answers}"
+    return spec_text
+
+
+# A TFactory project id we accept: it goes into URL paths, so never "." or "..".
+_PROJECT_ID = re.compile(r"(?!\.\.?\Z)[A-Za-z0-9._-]{1,128}")
+
+
 def _aifactory_project_name(spec_dir: Path) -> str:
     """Derive the project name from the workspace layout
     (.../workspaces/<project>/.aifactory/specs/<spec_id>)."""
@@ -227,6 +344,15 @@ def _aifactory_project_name(spec_dir: Path) -> str:
         return Path(spec_dir).parents[2].name
     except IndexError:
         return ""
+
+
+def _tfactory_project(spec_dir: Path, recorded: str | None = None) -> str:
+    """The TFactory project for a spec; ``recorded`` is the hand-over's answer."""
+    return (
+        recorded
+        or os.environ.get("TFACTORY_PROJECT_ID")
+        or _aifactory_project_name(Path(spec_dir))
+    )
 
 
 def _project_dir(spec_dir: Path) -> Path:
@@ -319,9 +445,23 @@ def _project_git_url(spec_dir: Path) -> str | None:
 
 def _remote_tip(
     repo: Path, push_url: str, branch: str, env: dict[str, str] | None = None
-) -> str:
-    """The commit ``origin`` currently has for ``branch`` (``ls-remote``), or ""."""
-    line = _git_stdout(repo, ["ls-remote", push_url, f"refs/heads/{branch}"], env=env)
+) -> str | None:
+    """``origin``'s commit for ``branch``: "" if it has none, None if not readable."""
+    try:
+        res = subprocess.run(  # noqa: S603
+            ["git", "ls-remote", push_url, f"refs/heads/{branch}"],  # noqa: S607
+            cwd=str(repo),
+            env=env if env is not None else child_env(),
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
+        return None
+    if res.returncode:
+        return None
+    line = res.stdout.strip()
     return line.split()[0] if line else ""
 
 
@@ -368,8 +508,188 @@ def _locate_build_commit(spec_dir: Path, spec_id: str) -> tuple[Path, str] | Non
     return None
 
 
+class RemoteBranchMoved(ValueError):  # noqa: N818 - a state
+    """The hand-over push was refused: origin's branch is not ours to move (#2421)."""
+
+    def __init__(self, branch: str, *, adopted: bool = False) -> None:
+        self.detail = (
+            f"Not pushed: origin/{branch}, the branch of this pull request, is no "
+            "longer at the approved commit (changed or deleted). Do not delete it. "
+            "Restore it if it was deleted, or have the task approved again on the "
+            "pull request's present head."
+            if adopted
+            else f"Not pushed: origin/{branch} is not where this task left it. "
+            f"Bring the commits of origin/{branch} into the task's local branch, "
+            "or delete it on origin if it is an old attempt, then send to "
+            "TFactory again."
+        )
+        super().__init__(self.detail)
+
+
+def _task_had_commit(repo: Path, branch: str, commit: str, sha: str) -> bool:
+    """True when ``commit`` is in ``sha`` or in anything local ``branch`` pointed at."""
+    if commit == sha:
+        return True
+    past = _git_stdout(repo, ["log", "-g", "--format=%H", f"refs/heads/{branch}", "--"])
+    # "0" only: an unknown commit is a git error, which prints nothing.
+    args = ["rev-list", "--count", commit, "--not", sha, *past.split(), "--"]
+    return _git_stdout(repo, args) == "0"
+
+
+class PushFailed(ValueError):  # noqa: N818 - a state
+    """Origin is not known to hold the task's commit, so nothing is sent (#2421)."""
+
+    def __init__(self, branch: str) -> None:
+        self.detail = (
+            f"Not sent: the push of {branch} to origin failed, or origin could not "
+            "be read. Check the access to the repository and the network, then "
+            "send to TFactory again."
+        )
+        super().__init__(self.detail)
+
+
+def _is_ancestor(
+    repo: Path, old: str, new: str, env: dict[str, str] | None = None
+) -> bool:
+    res = subprocess.run(  # noqa: S603
+        ["git", "merge-base", "--is-ancestor", old, new],  # noqa: S607
+        cwd=str(repo),
+        env=env if env is not None else child_env(),
+        capture_output=True,
+        timeout=60,
+        check=False,
+    )
+    return res.returncode == 0
+
+
+def _recorded_hand_over(
+    spec_dir: Path, spec_id: str, adopted: dict[str, Any] | None
+) -> tuple[str | None, str | None, str] | None:
+    """``(url, branch, sha)`` when the recorded build commit settles the hand-over.
+
+    Origin already holds it, so nothing is fetched or pushed. ``None`` means push
+    the local branch: there is no record, origin is elsewhere, or the local branch
+    has newer commits on top of the record. An adopted pull request never pushes
+    over a record.
+    """
+    if not (recorded := _recorded_build_sha(spec_id)):
+        return None
+    if not (url := _project_git_url(spec_dir)):
+        return (None, None, "") if adopted else None
+    branch = adopted["source_branch"] if adopted else _build_branch(spec_id, spec_dir)
+    with authed_push_url(url) as (push_url, git_env):
+        tip = _remote_tip(_project_dir(spec_dir), push_url, branch, env=git_env)
+    if tip is None:
+        raise PushFailed(branch)
+    if tip != recorded:
+        if adopted:
+            raise RemoteBranchMoved(branch, adopted=True)
+        return None
+    if not adopted:
+        local = _locate_build_commit(spec_dir, spec_id)
+        if (
+            local
+            and local[1] != recorded
+            and _is_ancestor(local[0], recorded, local[1])
+        ):
+            return None
+    return url, branch, recorded
+
+
+def _push_with_lease(
+    repo: Path,
+    remote: tuple[str, dict[str, str] | None],
+    branch: str,
+    sha: str,
+    adopted: dict[str, Any] | None,
+) -> bool:
+    """Push ``sha`` only over a head this task knows; True once origin shows it.
+
+    False: git reported success but origin cannot be read back. A head that is not
+    ours raises ``RemoteBranchMoved``, any other failure ``PushFailed``.
+    """
+    push_url, git_env = remote
+    before = _remote_tip(repo, push_url, branch, env=git_env)
+    if before is None:
+        raise PushFailed(branch)
+    if adopted:
+        if before != adopted["approved_head_sha"] and (
+            not before or not _is_ancestor(repo, before, sha, git_env)
+        ):
+            raise RemoteBranchMoved(branch, adopted=True)
+    elif before and not _task_had_commit(repo, branch, before, sha):
+        raise RemoteBranchMoved(branch)
+    try:
+        code = subprocess.run(  # noqa: S603
+            [  # noqa: S607
+                "git",
+                "push",
+                # Explicit value; "" means the branch must not exist yet.
+                f"--force-with-lease=refs/heads/{branch}:{before}",
+                "--",
+                push_url,
+                f"{sha}:refs/heads/{branch}",
+            ],
+            cwd=str(repo),
+            env=git_env,
+            capture_output=True,
+            text=True,
+            timeout=120,
+        ).returncode
+    except subprocess.TimeoutExpired:
+        code = 1
+    # Verify origin actually carries the built commit: a swallowed push failure
+    # sending TFactory to a stale tree was the whole #1007 bug.
+    after = _remote_tip(repo, push_url, branch, env=git_env)
+    if after == sha:
+        return True
+    if after not in (before, None):  # moved, or deleted
+        raise RemoteBranchMoved(branch, adopted=bool(adopted))
+    if after is None and code == 0:
+        return False
+    raise PushFailed(branch)
+
+
+def handover_commit(spec_dir: Path, spec_id: str) -> str | None:
+    """The commit a hand-over of this task would verify, or None (#2171).
+
+    Mirrors ``build_ingest_payload``: an adopted task uses the recorded build
+    commit, else its source branch, which must agree with the build branch.
+    """
+    try:
+        meta = json.loads((Path(spec_dir) / "task_metadata.json").read_text())
+    except (OSError, ValueError):
+        meta = None
+    meta = meta if isinstance(meta, dict) else {}
+    branch = None
+    if meta.get("approved_head_sha") or meta.get("pr_number"):
+        branch = meta.get("source_branch")
+        if not branch:
+            return None  # the hand-over refuses incomplete adopted metadata
+    if branch and (recorded := _recorded_build_sha(spec_id)):
+        return recorded
+    located = _locate_build_commit(spec_dir, spec_id)
+    if not located:
+        return None
+    if branch:
+        pushed = next(
+            (
+                sha
+                for repo in (_project_dir(spec_dir), _build_worktree(spec_dir, spec_id))
+                if repo.is_dir() and (sha := _build_branch_commit(repo, branch))
+            ),
+            None,
+        )
+        if pushed != located[1]:
+            return None
+    return located[1]
+
+
 def _git_info_and_push(  # noqa: PLR0911 - explicit push failure outcomes
-    spec_dir: Path, spec_id: str, adopted: dict[str, Any] | None = None
+    spec_dir: Path,
+    spec_id: str,
+    adopted: dict[str, Any] | None = None,
+    handed: list[str] | None = None,
 ) -> tuple[str | None, str | None]:
     """Return ``(git_url, source_branch)`` for the build, pushing the BUILD BRANCH
     to origin so TFactory (separate PVC) can fetch the built code.
@@ -382,30 +702,20 @@ def _git_info_and_push(  # noqa: PLR0911 - explicit push failure outcomes
     pre-flight then rejects the missing symbols and the run reads as an ordinary
     failure (#1007, the "verify the wrong tree" class, cf. TFactory #729).
 
-    The build-owned ``aifactory/<spec>`` branch uses ``--force``; an adopted
-    branch uses ``--force-with-lease`` so a concurrent update is preserved. We
-    then VERIFY origin carries the built commit; if it still does not, return the
-    branch as unusable (``(url, None)``) and log, rather than claim a stale tree
-    is verifiable.
+    A recorded build commit that origin already holds is handed over without a
+    push (``_recorded_hand_over``), and written to ``handed``. Otherwise the push
+    never overwrites a head the task does not know (``_push_with_lease``, #2421).
+    A push git calls successful that cannot be read back returns ``(url, None)``.
 
-    Best-effort and never raises: returns ``(None, None)`` when nothing local holds
-    the build branch (the caller then falls back to the branch convention).
+    Raises ``RemoteBranchMoved`` or ``PushFailed``, so that nothing is handed
+    over. Other errors give ``(None, None)``, as does a task with no local build
+    branch (the caller then falls back to the branch convention).
     """
-    if adopted and (recorded := _recorded_build_sha(spec_id)):
-        url = _project_git_url(spec_dir)
-        if url:
-            with authed_push_url(url) as (push_url, git_env):
-                if (
-                    _remote_tip(
-                        _project_dir(spec_dir),
-                        push_url,
-                        adopted["source_branch"],
-                        env=git_env,
-                    )
-                    == recorded
-                ):
-                    return url, adopted["source_branch"]
-        return url, None
+    if settled := _recorded_hand_over(spec_dir, spec_id, adopted):
+        url, branch, sha = settled
+        if branch and handed is not None:
+            handed.append(sha)
+        return url, branch
     located = _locate_build_commit(spec_dir, spec_id)
     if adopted:
         located = next(
@@ -453,48 +763,10 @@ def _git_info_and_push(  # noqa: PLR0911 - explicit push failure outcomes
                     err[:200],
                 )
                 return url, None
-            expected = adopted["approved_head_sha"] if adopted else ""
-            if adopted:
-                remote_before = _remote_tip(repo, push_url, build_branch, env=git_env)
-                if remote_before != expected:
-                    if (
-                        not remote_before
-                        or subprocess.run(  # noqa: S603
-                            ["git", "merge-base", "--is-ancestor", remote_before, sha],  # noqa: S607
-                            cwd=str(repo),
-                            env=git_env,
-                            capture_output=True,
-                            timeout=60,
-                            check=False,
-                        ).returncode
-                        != 0
-                    ):
-                        return url, None
-                    expected = remote_before
-            subprocess.run(
-                [
-                    "git",
-                    "push",
-                    f"--force-with-lease=refs/heads/{build_branch}:{expected}"
-                    if adopted
-                    else "--force"
-                    if build_branch == f"aifactory/{spec_id}"
-                    else "--force-with-lease",
-                    "--",
-                    push_url,
-                    f"{sha}:refs/heads/{build_branch}",
-                ],
-                cwd=str(repo),
-                env=git_env,
-                capture_output=True,
-                text=True,
-                timeout=120,
+            landed = _push_with_lease(
+                repo, (push_url, git_env), build_branch, sha, adopted
             )
-            # Verify origin actually carries the built commit now — a swallowed
-            # push failure sending TFactory to a stale tree was the whole #1007
-            # bug.
-            remote_tip = _remote_tip(repo, push_url, build_branch, env=git_env)
-        if remote_tip != sha:
+        if not landed:
             _log.warning(
                 "[handoff] build commit %s did not land on origin/%s after push; "
                 "refusing the branch so TFactory does not verify a stale tree (#1007)",
@@ -503,6 +775,8 @@ def _git_info_and_push(  # noqa: PLR0911 - explicit push failure outcomes
             )
             return url, None
         return url, build_branch
+    except (RemoteBranchMoved, PushFailed):
+        raise  # logged, or answered to the person, by the caller
     except Exception:  # noqa: BLE001 - handoff prep must never break the build
         return None, None
 
@@ -786,33 +1060,13 @@ def build_ingest_payload(  # noqa: PLR0912, PLR0915 - existing payload matrix
     when None no synthetic key is set, since ``af-<spec_id>`` would collide.
     """
     spec_dir = Path(spec_dir)
-    project_id = os.environ.get("TFACTORY_PROJECT_ID") or _aifactory_project_name(
-        spec_dir
-    )
-    spec_text = ""
-    spec_md = spec_dir / "spec.md"
-    if spec_md.exists():
-        spec_text = spec_md.read_text()
+    project_id = _tfactory_project(spec_dir)
     req: dict = {}
     try:
         req = json.loads((spec_dir / "requirements.json").read_text())
     except (OSError, ValueError):
         req = {}
-    if not spec_text.strip():
-        spec_text = req.get("description") or req.get("title") or ""
-    # TFactory's spec parser requires an "## Acceptance Criteria" section (or
-    # "AC#N:" lines). AIFactory's quick specs use "## Success Criteria" or carry
-    # criteria in requirements.json, so without this the ingest 400s
-    # ("no acceptance criteria found"). Normalize: if the spec_text lacks the
-    # heading, append one built from the best criteria source we have (#517).
-    if not _ACCEPTANCE_RE.search(spec_text or ""):
-        criteria = _collect_acceptance_criteria(req, spec_text)
-        if criteria:
-            spec_text = (
-                (spec_text or "").rstrip()
-                + "\n\n## Acceptance Criteria\n"
-                + ("\n".join(f"- {c}" for c in criteria))
-            )
+    spec_text = _spec_text(spec_dir, req)
     payload: dict[str, Any] = {
         "project_id": project_id,
         "spec_id": spec_id,
@@ -908,13 +1162,10 @@ def build_ingest_payload(  # noqa: PLR0912, PLR0915 - existing payload matrix
             )
         ):
             raise ValueError("adopted handoff differs from trusted contract")
-    git_url, source_branch = (
-        _git_info_and_push(spec_dir, spec_id, adopted)
-        if adopted
-        else _git_info_and_push(spec_dir, spec_id)
-    )
+    handed: list[str] = []  # set when the recorded build commit is handed over
+    git_url, source_branch = _git_info_and_push(spec_dir, spec_id, adopted, handed)
     if adopted and not source_branch:
-        raise ValueError("adopted build commit was not confirmed on origin")
+        raise PushFailed(adopted["source_branch"])
     # Fall back to the known branch convention + project repo when the local build
     # worktree is absent or not a valid git checkout (RFC-0017 packed build repacks
     # outputs via MinIO, leaving no git-valid worktree on the control plane). The
@@ -942,6 +1193,8 @@ def build_ingest_payload(  # noqa: PLR0912, PLR0915 - existing payload matrix
     located = _locate_build_commit(spec_dir, spec_id)
     if located:
         payload["source_sha"] = located[1]
+    if handed:
+        payload["source_sha"] = handed[0]
     if adopted:
         recorded = _recorded_build_sha(spec_id)
         if recorded:
@@ -951,7 +1204,11 @@ def build_ingest_payload(  # noqa: PLR0912, PLR0915 - existing payload matrix
                 _project_dir(spec_dir), push_url, adopted["source_branch"], env=git_env
             )
         if not confirmed or confirmed != payload.get("source_sha"):
-            raise ValueError("adopted source SHA is not confirmed on origin")
+            raise (
+                PushFailed(adopted["source_branch"])
+                if confirmed is None
+                else RemoteBranchMoved(adopted["source_branch"], adopted=True)
+            )
         payload["source_sha"] = confirmed
         payload["source_branch"] = adopted["source_branch"]
         payload["pr_number"] = adopted["pr_number"]
@@ -1049,6 +1306,17 @@ def _handoff_preflight_block(payload: dict[str, Any]) -> dict[str, Any] | None:
     return blocked
 
 
+def _spec_taken(result: dict[str, Any]) -> bool:
+    """True for TFactory's "spec already exists" 409, not for its other ones."""
+    if result.get("status") != HTTPStatus.CONFLICT:
+        return False
+    try:
+        detail = json.loads(result["body"])["detail"]
+        return isinstance(detail, str) and detail.startswith("spec already exists")
+    except (KeyError, TypeError, ValueError, RecursionError):
+        return False
+
+
 async def send_handoff(
     payload: dict,
     *,
@@ -1092,8 +1360,10 @@ async def send_handoff(
         "status": result.get("status"),
         "url": url,
     }
+    if _spec_taken(result):
+        handoff["spec_taken"] = True
     v = result.get("workspace_project_id")
-    if ok and isinstance(v, str) and re.fullmatch(r"[A-Za-z0-9._-]{1,128}", v):
+    if ok and isinstance(v, str) and _PROJECT_ID.fullmatch(v):
         handoff["tfactory_project_id"] = v
     return handoff
 
@@ -1118,9 +1388,7 @@ async def send_pr_attach(
     if not base_url:
         return {"sent": False, "reason": "not_configured"}
 
-    project_id = os.environ.get("TFACTORY_PROJECT_ID") or _aifactory_project_name(
-        Path(spec_dir)
-    )
+    project_id = _tfactory_project(spec_dir, _recorded_tfactory_project(Path(spec_dir)))
     url = f"{base_url}/api/specs/{project_id}/{spec_id}/pr"
     headers = {"Content-Type": "application/json"}
     if config.get("token"):
@@ -1431,13 +1699,47 @@ def _recorded_tfactory_project(spec_dir: Path) -> str | None:
     # A missing or malformed marker means the legacy lookup.
     with contextlib.suppress(Exception):
         marker = json.loads((spec_dir / "tfactory_handoff.json").read_text())
-        if isinstance(marker, dict) and marker.get("sent") is True:
-            project_id = marker.get("tfactory_project_id")
-            if isinstance(project_id, str) and re.fullmatch(
-                r"[A-Za-z0-9._-]{1,128}", project_id
-            ):
+        if isinstance(marker, dict):
+            project_id = None
+            if marker.get("sent") is True:
+                project_id = marker.get("tfactory_project_id")
+            elif marker.get("sent") is False:
+                project_id = marker.get("last_sent_project_id")
+            if isinstance(project_id, str) and _PROJECT_ID.fullmatch(project_id):
                 return project_id
     return None
+
+
+def handed_over_answers(spec_dir: Path) -> list[str]:
+    """Answer ids the last successful hand-over carried (#2479)."""
+    try:
+        record = json.loads((spec_dir / "tfactory_handoff.json").read_text())
+        ids = record["answer_ids"]
+    except (OSError, ValueError, KeyError, TypeError, RecursionError):
+        return []
+    return [i for i in ids if isinstance(i, str)] if isinstance(ids, list) else []
+
+
+def write_handoff_record(
+    spec_dir: Path, result: dict[str, Any], answer_ids: Iterable[str] | None = None
+) -> None:
+    """Record a hand-over's outcome. A failed one keeps the project of the last
+    one that worked (#2467). ``record_id`` tells one write from the next (#2474).
+    ``answer_ids``: what it carried; None when the caller does not know (#2479).
+    Raises ``OSError``."""
+    if not spec_dir.is_dir():  # the write would recreate a deleted task
+        raise FileNotFoundError(spec_dir)
+    kept = None if result.get("sent") else _recorded_tfactory_project(spec_dir)
+    if kept:
+        result = {**result, "last_sent_project_id": kept}
+    # A failed send carried nothing: the last successful one still counts (#2479).
+    if not result.get("sent"):
+        answer_ids = handed_over_answers(spec_dir) or None
+    # A sent hand-over writes an empty list too: it says that none was carried.
+    if answer_ids is not None:
+        result = {**result, "answer_ids": sorted(answer_ids)}
+    result = {**result, "record_id": uuid.uuid4().hex}
+    write_json_atomic(spec_dir / "tfactory_handoff.json", result, ensure_ascii=True)
 
 
 def _task_request(
@@ -1446,11 +1748,7 @@ def _task_request(
     config = tfactory_config()
     base_url = config.get("base_url")
     recorded = _recorded_tfactory_project(Path(spec_dir))
-    project_id = (
-        recorded
-        or os.environ.get("TFACTORY_PROJECT_ID")
-        or _aifactory_project_name(Path(spec_dir))
-    )
+    project_id = _tfactory_project(spec_dir, recorded)
     if not base_url or not project_id:
         return None
     headers = (
@@ -1543,6 +1841,26 @@ def tfactory_verdict(  # noqa: PLR0911 - each refusal is an explicit fail-closed
     return verdict
 
 
+def tfactory_verified_sha(
+    spec_dir: Path, spec_id: str, *, getter: Getter | None = None
+) -> str | None:
+    """The commit TFactory's triaged result is for, or None (#2171). Never raises."""
+    try:
+        task = tfactory_task(spec_dir, spec_id, getter=getter)
+        status = task.get("status_json") if task else None
+        sha = task.get("source_sha") if task else None
+        if (
+            isinstance(status, dict)
+            and status.get("status") == "triaged"
+            and isinstance(sha, str)
+            and re.fullmatch(r"[0-9a-fA-F]{40}", sha)
+        ):
+            return sha
+    except Exception:  # noqa: BLE001 - no trusted result is not a verified commit
+        return None
+    return None
+
+
 def wants_auto_handoff(spec_dir: Path) -> bool:
     """True if the task opted into auto-handover to TFactory on completion.
 
@@ -1597,19 +1915,15 @@ async def maybe_auto_handoff_tfactory(
             task_id=task_id,
         )
         result = await send_handoff(payload)
+    except (RemoteBranchMoved, PushFailed) as refused:
+        # No marker: an earlier hand-over's record stays as it is.
+        _log.warning("[handoff] %s", refused.detail)
+        moved = isinstance(refused, RemoteBranchMoved)
+        reason = "remote_branch_moved" if moved else "push_failed"
+        return {"sent": False, "reason": reason, "detail": refused.detail}
     except Exception as exc:  # noqa: BLE001 — must never break task completion
         return {"sent": False, "reason": "error", "error": str(exc)[:300]}
     # Record a local marker so the UI / operator can see the handoff outcome.
     with contextlib.suppress(OSError):
-        fd, tmp = tempfile.mkstemp(
-            dir=spec_dir, prefix=".tfactory_handoff.", suffix=".tmp"
-        )
-        try:
-            with os.fdopen(fd, "w") as marker:
-                marker.write(json.dumps(result, indent=2))
-            Path(tmp).replace(spec_dir / "tfactory_handoff.json")
-        except Exception:
-            with contextlib.suppress(OSError):
-                Path(tmp).unlink()
-            raise
+        write_handoff_record(spec_dir, result)
     return result

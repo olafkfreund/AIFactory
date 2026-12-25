@@ -45,13 +45,20 @@ from server.services.build_backend import (
 from server.services.github_app import project_github_token
 from server.services.handback_receipt_store import record as record_handback_receipt
 from server.services.originator import principal_attribution
+from server.services.question_answers import answered_ids
 from server.services.question_guards import (
     approval_rejected,
     close_approval_rejection,
     require_approval_clear,
     require_recover_clear,
+    require_unpaused,
 )
 from server.services.task_branch import record_branch
+from server.services.tfactory_route import (
+    LABELS_UNREADABLE,
+    SpecRoutingError,
+    tfactory_route,
+)
 from server.services.trusted_contract import handoff_contract, resolve_contract
 from server.services.trusted_contract_store import (
     TrustedContractStore,
@@ -80,7 +87,16 @@ from .project_authz import (
     require_project_access,
     require_task_access,
 )
-from .tasks import _resolve_task, get_next_spec_id, sync_worktree_to_main_spec
+from .task_service import (
+    hold_worktree,
+    keeps_queued_place,
+    refuse_while_fixing,
+)
+from .tasks import (
+    _resolve_task,
+    get_next_spec_id,
+    sync_worktree_to_main_spec,
+)
 
 # Add the backend dir to sys.path so backend seams (e.g. qa.correction) resolve.
 # Mirrors the module-level pattern used by routes/mcp.py et al (the web-server
@@ -95,6 +111,7 @@ from core.commit_trailers import (  # noqa: E402 — needs sys.path above (#2109
 from qa.correction import (  # noqa: E402 — needs sys.path above
     _default_fixer,
     apply_correction,
+    on_fixer_task,
 )
 from review.state import ReviewState  # noqa: E402 — needs sys.path above (#1922)
 from trusted_plan import (  # noqa: E402 — needs sys.path above (#390)
@@ -379,6 +396,15 @@ async def get_task_status(
     )
 
 
+def _queued_response(task_id: str) -> dict[str, Any]:
+    return {
+        "success": True,
+        "task_id": task_id,
+        "status": "queued",
+        "message": "Task queued — at concurrency cap, will start when a slot frees",
+    }
+
+
 async def _durably_queued(agent_service: Any, task_id: str) -> bool:
     """True when the durable job-state row says ``queued`` (best-effort)."""
     if not getattr(agent_service, "_store_enabled", False):
@@ -407,7 +433,7 @@ async def is_task_running(
 
 @router.post("/{task_id}/start")
 @audit_task_route(ACTION_TASK_START)
-async def start_task(
+async def start_task(  # noqa: PLR0911 - refusals precede the writes they guard
     task_id: str,
     request: StartTaskRequest,
     raw_request: Request,
@@ -461,85 +487,124 @@ async def start_task(
 
     require_approval_clear(spec_dir)
 
+    # A queued task keeps its place; nothing below may write over it (#2442).
+    if await keeps_queued_place(task_id, "in_progress", get_agent_service()):
+        return _queued_response(task_id)
+    # #2489: before any write, hand-off or spec creation.
+    await refuse_while_fixing(task_id, get_agent_service())
+
     # PFactory taxonomy routing (epic #327 / #331): a governed child labelled
     # `handoff:tfactory` (or `type:testing`) is test-generation work — route it
     # to TFactory instead of running the AIFactory coder. We record the handoff
     # as a marker on the spec and return early; the coder is never spawned.
     if str(_BACKEND_DIR) not in sys.path:
         sys.path.insert(0, str(_BACKEND_DIR))
+    route = None
     try:
-        import json as _json
-
-        from pfactory.metadata import load_pfactory_metadata
-        from pfactory.routing import TFACTORY, routing_target
-        from pfactory.taxonomy import classify_requirements
-        from pfactory.tfactory_client import (
-            build_handoff_payload,
-            send_handoff,
-        )
-
-        _req_file = spec_dir / "requirements.json"
-        if _req_file.exists():
-            _req = _json.loads(_req_file.read_text())
-            _classification = classify_requirements(_req)
-            if routing_target(_classification) == TFACTORY:
-                # Outbound transport (#337): POST the spec + pfactory:meta to
-                # TFactory. Graceful — when TFACTORY_BASE_URL is unset this is a
-                # no-op ("not_configured") and we still record the local marker.
-                _meta = load_pfactory_metadata(spec_dir, _req)
-                # RFC-0002 / #1750: the declared test profile comes only from the
-                # trusted verdict (signed record, or legacy files); hold sends {}.
-                _state, _contract = resolve_contract(spec_dir, await lookup(spec_dir))
-                _tf = _contract.get("tfactory") if isinstance(_contract, dict) else None
-                _tf = _tf if isinstance(_tf, dict) else {}
-                if _state == "hold":
-                    logger.warning(
-                        "[StartTask] %s trusted contract on hold; declared "
-                        "TFactory profile withheld",
-                        sanitize_log(task_id),
-                    )
-                _payload = build_handoff_payload(
-                    spec_id,
-                    _req,
-                    _classification,
-                    _meta,
-                    tfactory=_tf,
-                    spec_dir=spec_dir,  # #476: carry the mutation ledger as evidence
-                )
-                transport = await send_handoff(_payload)
-
-                marker = spec_dir / "TFACTORY_HANDOFF.md"
-                marker.write_text(
-                    "# Routed to TFactory\n\n"
-                    "This spec is test-generation work (`handoff:tfactory` / "
-                    "`type:testing`) and was routed to TFactory rather than the "
-                    "AIFactory coder.\n\n"
-                    f"- handoff: {_classification.handoff}\n"
-                    f"- types: {', '.join(_classification.types) or '(none)'}\n"
-                    f"- transport: sent={transport.get('sent')} "
-                    f"reason={transport.get('reason')}\n"
-                )
-                logger.info(
-                    f"[StartTask] {sanitize_log(task_id)} routed to TFactory "
-                    f"(coder not started); transport sent={sanitize_log(transport.get('sent'))} "
-                    f"reason={sanitize_log(transport.get('reason'))}"
-                )
-                return {
-                    "success": True,
-                    "task_id": task_id,
-                    "routed_to": "tfactory",
-                    "transport": transport,
-                    "message": (
-                        "Routed to TFactory for test generation; the AIFactory "
-                        "coder was not started."
-                    ),
-                }
-    except (json.JSONDecodeError, OSError, ImportError) as e:
+        route = tfactory_route(spec_dir)
+        if route is not None:
+            from pfactory.metadata import load_pfactory_metadata
+            from pfactory.tfactory_client import (
+                build_handoff_payload,
+                handoff_refusal,
+                send_handoff,
+                write_handoff_record,
+            )
+    except ImportError as e:
         logger.warning(
             "[StartTask] PFactory routing check failed for %s: %s",
             sanitize_log(task_id),
             sanitize_log(e),
         )
+        # Going on would reach the coder: spec creation runs it by itself (#2474).
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="The code that hands a task to TFactory cannot be loaded; "
+            "nothing was started.",
+        ) from None
+    except (OSError, ValueError) as e:
+        # Unread labels may say TFactory: refuse rather than guess (#1081, #2470).
+        logger.warning(
+            "[StartTask] Cannot read requirements.json for %s: %s",
+            sanitize_log(task_id),
+            sanitize_log(e),
+        )
+        raise SpecRoutingError(LABELS_UNREADABLE) from None
+
+    # Outside the try: no error here may fall through to the coder (#2470).
+    if route is not None:
+        _req, _classification = route
+        # Outbound transport (#337): POST the spec + pfactory:meta to
+        # TFactory. Graceful — when TFACTORY_BASE_URL is unset this is a
+        # no-op ("not_configured") and we still record the local marker.
+        _meta = load_pfactory_metadata(spec_dir, _req)
+        # RFC-0002 / #1750: the declared test profile comes only from the
+        # trusted verdict (signed record, or legacy files); hold sends {}.
+        _state, _contract = resolve_contract(spec_dir, await lookup(spec_dir))
+        _tf = _contract.get("tfactory") if isinstance(_contract, dict) else None
+        _tf = _tf if isinstance(_tf, dict) else {}
+        if _state == "hold":
+            logger.warning(
+                "[StartTask] %s trusted contract on hold; declared "
+                "TFactory profile withheld",
+                sanitize_log(task_id),
+            )
+        _carried = answered_ids(spec_dir)
+        _payload = build_handoff_payload(
+            spec_id,
+            _req,
+            _classification,
+            _meta,
+            tfactory=_tf,
+            spec_dir=spec_dir,  # #476: carry the mutation ledger as evidence
+        )
+        # Nothing is recorded: a retried answer stays undelivered (#2482).
+        if refusal := handoff_refusal(_payload):
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=refusal)
+        transport = await send_handoff(_payload)
+
+        # The spec has been sent: a failed write must not fail the start.
+        try:
+            write_handoff_record(spec_dir, transport, _carried)
+        except OSError as e:
+            logger.warning(
+                "[StartTask] Failed to persist tfactory_handoff.json for %s: %s",
+                sanitize_log(task_id),
+                sanitize_log(e),
+            )
+        marker = spec_dir / "TFACTORY_HANDOFF.md"
+        try:
+            marker.write_text(
+                "# Routed to TFactory\n\n"
+                "This spec is test-generation work (`handoff:tfactory` / "
+                "`type:testing`) and was routed to TFactory rather than the "
+                "AIFactory coder.\n\n"
+                f"- handoff: {_classification.handoff}\n"
+                f"- types: {', '.join(_classification.types) or '(none)'}\n"
+                f"- transport: sent={transport.get('sent')} "
+                f"reason={transport.get('reason')}\n"
+            )
+        except OSError as e:
+            logger.warning(
+                "[StartTask] Failed to write TFACTORY_HANDOFF.md for %s: %s",
+                sanitize_log(task_id),
+                sanitize_log(e),
+            )
+        logger.info(
+            f"[StartTask] {sanitize_log(task_id)} routed to TFactory "
+            f"(coder not started); transport sent={sanitize_log(transport.get('sent'))} "
+            f"reason={sanitize_log(transport.get('reason'))}"
+        )
+        return {
+            "success": True,
+            "task_id": task_id,
+            "routed_to": "tfactory",
+            "transport": transport,
+            "message": (
+                "Routed to TFactory for test generation; the AIFactory "
+                "coder was not started."
+            ),
+        }
 
     # Fix 3: Check if a VALID implementation_plan.json exists - if not, run spec creation first
     # This handles the case where projects.py created the spec directory but spec_runner.py hasn't run yet
@@ -612,6 +677,7 @@ async def start_task(
 
         # === FAST PATH: Simple tasks skip spec creation entirely ===
         if complexity == "simple":
+            await refuse_while_fixing(task_id, get_agent_service(), late=True)
             logger.info(
                 "[StartTask] Simple task fast path: generating spec + plan programmatically for %s",
                 sanitize_log(task_id),
@@ -685,14 +751,15 @@ async def start_task(
             agent_service = get_agent_service()
 
             try:
-                await agent_service.start_spec_creation(
-                    task_id=task_id,
-                    project_path=project_path,
-                    title=title,
-                    description=description,
-                    complexity=complexity,
-                    auto_continue=request.auto_continue,
-                )
+                async with hold_worktree(task_id, agent_service, late=True):
+                    await agent_service.start_spec_creation(
+                        task_id=task_id,
+                        project_path=project_path,
+                        title=title,
+                        description=description,
+                        complexity=complexity,
+                        auto_continue=request.auto_continue,
+                    )
 
                 # Persist status to implementation_plan.json for page refresh survival
                 # Create minimal plan file if it doesn't exist
@@ -721,7 +788,7 @@ async def start_task(
                     "task_id": task_id,
                     "message": "Spec creation started (no implementation plan found)",
                 }
-            except BuildBackendUnavailableError:
+            except (BuildBackendUnavailableError, HTTPException):
                 raise
             except Exception as e:
                 raise HTTPException(
@@ -888,20 +955,13 @@ async def start_task(
     # Copilot delegation AND the project's git provider is GitHub AND we
     # know which issue this task came from, hand off to the shared
     # delegation runner instead of running the local coder/QA pipeline.
-    settings = projects[project_id].get("settings") or {}
-    provider_type = (settings.get("gitProvider") or "github").lower()
-    wants_delegation = bool(task_metadata.get("enableDelegation"))
-    issue_number = task_metadata.get("githubIssueNumber")
-    if isinstance(issue_number, str) and issue_number.isdigit():
-        issue_number = int(issue_number)
+    from server.services.delegation_runner import delegation_issue  # noqa: PLC0415
 
-    if (
-        wants_delegation
-        and provider_type in ("github", "gitlab")
-        and isinstance(issue_number, int)
-    ):
-        from ..services.auto_fix_service import _provider_for
-        from ..services.delegation_runner import run_delegation
+    issue_number = delegation_issue(project_id, projects[project_id], spec_dir)
+
+    if issue_number is not None:
+        from server.services.auto_fix_service import _provider_for  # noqa: PLC0415
+        from server.services.delegation_runner import run_delegation  # noqa: PLC0415
 
         try:
             provider = _provider_for(project_id)
@@ -909,7 +969,7 @@ async def start_task(
                 project_id=project_id,
                 project_path=project_path,
                 spec_id=spec_id,
-                issue_number=int(issue_number),
+                issue_number=issue_number,
                 provider=provider,
             )
         except (BuildBackendUnavailableError, HTTPException):
@@ -925,19 +985,12 @@ async def start_task(
         return {
             "success": True,
             "task_id": task_id,
-            "status": "delegated",
+            "status": result["status"],
             "delegatedAt": result["delegatedAt"],
             "commentPosted": result["commentPosted"],
             "commentSkippedAsDuplicate": result["commentSkippedAsDuplicate"],
             "copilotAssigned": result["copilotAssigned"],
         }
-
-    if wants_delegation and not isinstance(issue_number, int):
-        logger.warning(
-            "[StartTask] Task %s has enableDelegation=true but no githubIssueNumber "
-            "in metadata — falling through to local execution",
-            sanitize_log(task_id),
-        )
 
     try:
         proc = await agent_service.start_task_execution(
@@ -955,6 +1008,16 @@ async def start_task(
     except (BuildBackendUnavailableError, HTTPException):
         raise
     except Exception as e:
+        # A Start that lost the race to another one (#2484).
+        if isinstance(e, ValueError):
+            if await keeps_queued_place(task_id, "in_progress", agent_service):
+                return _queued_response(task_id)
+            if await agent_service.is_running_anywhere(task_id):
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail="Task is already running",
+                ) from e
+            await refuse_while_fixing(task_id, agent_service, late=True)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=client_error(logger, "Failed to start task", e),
@@ -965,12 +1028,7 @@ async def start_task(
     # It is NOT a failure — the queued status is already persisted/emitted by
     # the service, and the exit monitor auto-starts it FIFO when a slot frees.
     if proc is None:
-        return {
-            "success": True,
-            "task_id": task_id,
-            "status": "queued",
-            "message": "Task queued — at concurrency cap, will start when a slot frees",
-        }
+        return _queued_response(task_id)
 
     # Persist status to implementation_plan.json for page refresh survival
     # This ensures the task shows as "in_progress" even after browser refresh
@@ -1013,6 +1071,11 @@ async def handoff_to_tfactory(
 
     Returns the send result plus the TFactory spec/project id + the pushed branch
     so the caller can poll TFactory for the verdict.
+
+    Answers 409, and hands nothing over, when the branch on origin holds commits
+    this task does not have, or an adopted pull request's branch was changed or
+    deleted. The push uses an explicit ``--force-with-lease``. Answers 502, and
+    hands nothing over, when the push fails or origin cannot be read.
     """
     if ":" not in task_id:
         raise HTTPException(
@@ -1041,20 +1104,37 @@ async def handoff_to_tfactory(
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail="Task/spec not found"
         )
+    await refuse_while_fixing(task_id, get_agent_service())
 
-    from pfactory.tfactory_client import build_ingest_payload, send_handoff
-
-    # Off the event loop: it pushes the build branch (LFS upload up to 600 s).
-    payload = await asyncio.to_thread(
+    from pfactory.tfactory_client import (
+        PushFailed,
+        RemoteBranchMoved,
         build_ingest_payload,
-        spec_dir,
-        spec_id,
-        contract=handoff_contract(spec_dir, await lookup(spec_dir)),
-        task_id=f"{project_id}:{spec_id}",
+        send_handoff,
+        write_handoff_record,
     )
+
+    carried = answered_ids(spec_dir)
+    # Off the event loop: it pushes the build branch (LFS upload up to 600 s).
+    try:
+        payload = await asyncio.to_thread(
+            build_ingest_payload,
+            spec_dir,
+            spec_id,
+            contract=handoff_contract(spec_dir, await lookup(spec_dir)),
+            task_id=f"{project_id}:{spec_id}",
+        )
+    except RemoteBranchMoved as moved:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT, detail=moved.detail
+        ) from None
+    except PushFailed as failed:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY, detail=failed.detail
+        ) from None
     result = await send_handoff(payload)
     try:
-        (spec_dir / "tfactory_handoff.json").write_text(json.dumps(result, indent=2))
+        write_handoff_record(spec_dir, result, carried)
     except OSError as e:
         logger.warning(
             "[SendToTFactory] Failed to persist tfactory_handoff.json for %s: %s",
@@ -1077,10 +1157,14 @@ async def stop_task(
     task_id: str,
     _access: dict = Depends(require_task_access("member")),
 ):
-    """Stop a running task."""
+    """Stop a running task, or take a queued one out of the queue."""
     agent_service = get_agent_service()
 
-    if not await agent_service.is_running_anywhere(task_id):
+    # Queued first: a task only moves from queued to running (#2434).
+    if not (
+        await agent_service.is_queued_anywhere(task_id)
+        or await agent_service.is_running_anywhere(task_id)
+    ):
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Task is not running",
@@ -1150,7 +1234,7 @@ def _plan_or_empty(plan_file: Path, task_id: str) -> dict[str, Any]:
 
 
 @router.post("/{task_id}/recover")
-async def recover_task(
+async def recover_task(  # noqa: PLR0912 - refusals precede the writes they guard
     task_id: str,
     request: RecoverTaskRequest = RecoverTaskRequest(),
     _access: dict = Depends(require_task_access("member")),
@@ -1207,7 +1291,23 @@ async def recover_task(
     # same task. The cockpit offered exactly this over healthy builds while
     # is_running() could not see them. Expressed against the same predicate the
     # card reads, so the refusal and the badge can never disagree.
+    # Queue first, running check second: a drain may start it in between (#2442).
+    target = request.targetStatus or "backlog"
+    if await keeps_queued_place(task_id, target, agent_service):
+        return {
+            "success": True,
+            "data": {
+                "task_id": task_id,
+                "message": "Task is queued and keeps its place",
+                "newStatus": "queued",
+                "autoRestarted": False,
+                "autoRestartError": None,
+                "recovered": True,
+            },
+        }
+
     await _refuse_recovery_while_running(task_id, agent_service, force=request.force)
+    await refuse_while_fixing(task_id, agent_service)
     if task_id in agent_service.running_tasks:
         try:
             proc = agent_service.running_tasks[task_id]
@@ -1232,9 +1332,17 @@ async def recover_task(
 
     # Reset status from request body or default to backlog
     reset_status = request.targetStatus or "backlog"
-    auto_restart = request.autoRestart
+    # A delegated task is never built here (#2399); Start delegates it again.
+    from server.services.delegation_runner import delegation_issue  # noqa: PLC0415
+
+    auto_restart = (
+        request.autoRestart
+        and delegation_issue(project_id, projects[project_id], spec_dir) is None
+    )
     auto_restarted = False
     auto_restart_error = None
+    reset_to = reset_status
+    review_reason: list[str] = []  # a parked restart a drain already failed
 
     # Reset any reviewReason when moving out of human review states
     clears_review = reset_status in ("backlog", "in_progress", "ai_review", "done")
@@ -1255,7 +1363,7 @@ async def recover_task(
     # Auto-restart if requested
     if auto_restart:
         try:
-            await agent_service.start_task_execution(
+            restarted = await agent_service.start_task_execution(
                 task_id=task_id,
                 project_path=project_path,
                 spec_id=spec_id,
@@ -1264,18 +1372,31 @@ async def recover_task(
             auto_restarted = True
             reset_status = "in_progress"
 
-            # Persist updated status so UI doesn't immediately revert to backlog on refresh
-            plan["status"] = reset_status
-            plan.pop("reviewReason", None)
-            plan_file.write_text(json.dumps(plan, indent=2))
-            task_control.write_control(
-                spec_dir,
-                status=reset_status,
-                clear_review_reason=True,
-                updated_by="web_server",
-            )
+            if restarted is None:
+                # Parked: the queue wrote "queued". Do not write over it (#2442).
+                reset_status = "queued"
+                # A drain may have settled it already; do not say Queued (#2476).
+                control = task_control.read_control(spec_dir)
+                # Unchanged since Recover wrote it above: parked, or a Kubernetes Job.
+                if (stored := control.get("status")) not in (None, reset_to):
+                    reset_status = stored
+                    if reason := control.get("reviewReason"):
+                        review_reason = [reason]
+            else:
+                # Persist updated status so UI doesn't immediately revert to backlog on refresh
+                plan["status"] = reset_status
+                plan.pop("reviewReason", None)
+                plan_file.write_text(json.dumps(plan, indent=2))
+                task_control.write_control(
+                    spec_dir,
+                    status=reset_status,
+                    clear_review_reason=True,
+                    updated_by="web_server",
+                )
         except task_control.ControlUnreadableError:
             raise
+        except SpecRoutingError as e:
+            auto_restart_error = e.detail  # fixed text: say why (#2474)
         except Exception as e:
             # If auto-restart fails, still return success for recovery
 
@@ -1285,7 +1406,7 @@ async def recover_task(
             auto_restart_error = client_error(logger, "Auto-restart failed", e)
 
     # Emit status change via WebSocket (single final status to avoid UI flicker)
-    await emit_task_status(task_id, reset_status)
+    await emit_task_status(task_id, reset_status, *review_reason)
 
     # Return wrapped response to match frontend expectations
     await audit_task_action(_access, ACTION_TASK_RECOVER, task_id)
@@ -1296,6 +1417,7 @@ async def recover_task(
             "message": "Task recovered"
             + (" and restarted" if auto_restarted else f" and reset to {reset_status}"),
             "newStatus": reset_status,
+            "reviewReason": review_reason[0] if review_reason else None,
             "autoRestarted": auto_restarted,
             "autoRestartError": auto_restart_error,
             "recovered": True,
@@ -1895,6 +2017,15 @@ async def create_from_trusted_plan(  # noqa: PLR0912, PLR0913 - ordered trust ga
     }
 
 
+def _correction_busy() -> HTTPException:
+    # TFactory retries a 409 only when it says "waits in the build queue".
+    return HTTPException(
+        status_code=status.HTTP_409_CONFLICT,
+        detail="The task is running or waits in the build queue; nothing was "
+        "changed. Stop it, or send the correction after its build.",
+    )
+
+
 @router.post("/{task_id}/apply-correction")
 async def apply_task_correction(
     task_id: str,
@@ -1907,6 +2038,8 @@ async def apply_task_correction(
     Confirm-first: ``confirm=false`` previews; ``confirm=true`` writes + runs.
     Part of the bidirectional AIFactory ↔ TFactory loop (#317).
     With APP_REQUIRE_CORRECTION_TRIAGE on, a request without ``triage`` is a 422.
+    A confirmed correction is a 409 while the task runs, waits in the build
+    queue or has a fixer working.
     """
     *_, spec_dir = _resolve_task(task_id)
     if request.confirm:
@@ -1922,6 +2055,13 @@ async def apply_task_correction(
     # #2116: AIFACTORY_CORRECTION_BACKEND=kubejob runs it as a Job instead.
     use_job = False
     if request.confirm:
+        # #2472, #2488: a queued or running build and the fixer would share one
+        # worktree. Queued first: a task only moves from queued to running.
+        service = get_agent_service()
+        if await keeps_queued_place(
+            task_id, "in_progress", service
+        ) or await service.is_running_anywhere(task_id):
+            raise _correction_busy()
         # An invalid flag or a failed dispatch raises BuildBackendUnavailableError,
         # which the app maps to 503; it never falls back to the in-pod fixer.
         use_job = correction_kubejob_enabled()
@@ -1942,18 +2082,33 @@ async def apply_task_correction(
 
         fixer = retry_after_rejection
 
-    result = await apply_correction(
-        spec_dir,
-        request.fix_request_md,
-        confirm=request.confirm,
-        fixer_fn=fixer,
-        triage=request.triage,
-        manifest_hash=request.manifest_hash,
-        correlation_key=request.correlation_key,
-        tfactory_task_id=request.tfactory_task_id,
-        tested_sha=request.tested_sha,
-        retry=retry,
-    )
+    claim = None
+    if request.confirm:
+        # #2489: one fixer per task, held until it ends; a build is refused too.
+        claim = await get_agent_service().claim_fixer(task_id)
+        if claim is None:
+            raise _correction_busy()
+
+    token = on_fixer_task.set(claim.follow) if claim is not None else None
+    try:
+        result = await apply_correction(
+            spec_dir,
+            request.fix_request_md,
+            confirm=request.confirm,
+            fixer_fn=fixer,
+            triage=request.triage,
+            manifest_hash=request.manifest_hash,
+            correlation_key=request.correlation_key,
+            tfactory_task_id=request.tfactory_task_id,
+            tested_sha=request.tested_sha,
+            retry=retry,
+        )
+    finally:
+        if claim is not None:
+            on_fixer_task.reset(token)
+            # Refused, duplicate or failed: no fixer task took the claim over.
+            if not claim.followed:
+                await claim.release()
     # A confirm=False preview and a rejected triage write nothing: not an action.
     if result.get("success") and result.get("confirm") and result.get("started"):
         # The QA Fixer can delete the spec-dir receipt; this copy holds the merge.
@@ -2018,10 +2173,17 @@ async def dispatch_task_to_copilot(
         _bound_github_repo, load_projects().get(project_id, {})
     )
     require_approval_clear(spec_dir)
+    require_unpaused(spec_dir)
     if not bound_repo or _github_repo_identity(request.repo_full_name) != bound_repo:
         raise HTTPException(status_code=404, detail="Project not found")
     task_metadata_path = spec_dir / "task_metadata.json"
 
+    from server.services.delegation_runner import drop_delegation  # noqa: PLC0415
+
+    # Copilot takes over: a queued local build must not start later (#2442).
+    await refuse_while_fixing(task_id, get_agent_service())
+    await keeps_queued_place(task_id, "copilot_running", get_agent_service())
+    drop_delegation(task_id)  # handed over by hand: nothing else is posted (#2422)
     service = CopilotDispatchService()
     try:
         with project_github_token(project_path):

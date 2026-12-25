@@ -9,8 +9,10 @@ client and the actual Job dispatch are stubbed — no cluster needed.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import sys
+from collections import deque
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
@@ -434,8 +436,14 @@ class _KjStore:
     async def get_state(self, _job_id: str) -> dict[str, Any]:
         return {"lifecycle_state": "running", "worker_ref": {"kind": "k8s-job"}}
 
+    async def fixer_claimed(self, _job_id: str) -> bool:
+        return False
+
     async def mark_terminal(self, *a: Any, **_kw: Any) -> None:
         self.terminal.append(a)
+
+    async def remove_queued(self, _job_id: str) -> bool:
+        return False
 
 
 class _Backend:
@@ -472,6 +480,7 @@ def _kj(
         completion, "notify_completion", lambda e, **k: events.append(e) or True
     )
     svc = AgentService.__new__(AgentService)
+    svc._admission_lock, svc._task_queue = asyncio.Lock(), deque()
     svc.settings = SimpleNamespace(BACKEND_PATH=str(tmp_path / "backend"))  # type: ignore[assignment]
     svc._kubejob_log_streamers = {}
     kstore = _KjStore()

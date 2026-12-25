@@ -35,6 +35,14 @@ In **Project Settings → General**, toggle **"Delegate coding to Copilot for ne
 
 The "Delegated to Copilot ↗" badge appears on the task detail panel once a task is delegated. It links to Copilot's resulting PR once one is opened (within ~5 minutes); until then it links to the originating issue.
 
+### With review before coding
+
+A delegated task that requires plan review is delegated when the plan is approved, the same way **Start** does it. Nothing is built locally, also not by **Recover** or right after spec creation. A delegation that was declined or is finished is not handed over again: Approve, Start and Recover run it on the local agent. A delegated task's spec creation stops before the build. If delegation is turned on only after spec creation has started, the task is built locally, and the task log says so. An existing plan is posted to the issue as it is; no planner runs. This holds for the **Approve** button and for the approve-plan API and MCP tools. Approve checks the git provider before it saves anything. If delegation fails later, the approval is kept, the task goes to **Backlog** and **Start** tries again.
+
+With the `kubejob` build backend the planner runs as a Kubernetes Job. A planning-only Job that succeeds does not complete the task and starts no pull request or TFactory hand-over; the task goes to `backlog` and the planner's usage is reported. A planning-only Job that fails marks the task as failed. A delegated task waits for that Job: **Start** returns `planning`, and the enrichment comment is posted, and the agent assigned, once the Job has ended. A queued planner waits until it has run. A Job that fails, or is still running 15 minutes after it was dispatched (10 to start, 5 to plan; it is then deleted), is handled like a failed local planner: the comment is posted with what was written. Nothing is posted if the task was stopped, paused for a person, moved by hand, rejected, archived, sent to Copilot by hand, started as a build, or had delegation turned off meanwhile. The pending delegation is kept on disk, so it survives a portal restart. One limit: if the portal dies after the Job's end was recorded and before the comment was posted, nothing is posted and nothing says so; press **Start** again. That gap covers parking the task, starting queued builds, fetching the plan and the GitHub calls. If posting or assigning fails, the task log says so.
+
+A task that the content scan holds (`injection_scan`, see [`AIFACTORY_INJECTION_SCAN`](../environment-reference.md)) is not delegated until a person approves it: no comment is posted, no agent is assigned, and merge, pull request and dispatch requests answer 409. A board move or **Recover** does not lift the hold. The task page lists what the scan found (the pattern and the file name) and approves exactly that warning; if it changed meanwhile, nothing is approved and the page shows the current one. The page approves a task in plan review, one paused for the scan, or one with no review reason; a task in another state, such as one already built, needs **Recover** first (the recover API or the `task_recover` MCP tool; the page has no button for it in that state). With the default backend, a build the scan stops now shows this pause, not completed; an earlier approval does not cover the new warning for merge, pull request or dispatch. The build's own scan gate is wider: it goes on after any valid plan approval, also an automatic one or one given before the warning. A verdict that cannot be read, or lists nothing readable, cannot be approved on the page. An approval made on the page or with the approve-plan API covers the `spec.md` and the scan result that were there when it was checked; if either changes, approve again. With the default backend, you can instead remove the flagged content and let the next scan of the task release it (**Start**, for a task with no plan yet). With the `kubejob` build backend the Job's scan stays in its pod, so removing the flagged content releases nothing: approve it on the task page. With either backend, approve-plan without `scan_digest` answers 409 while the task holds a warning that no approval covers. An API caller sends the `scanHold.digest` that `GET /api/tasks/{task_id}` returns as `scan_digest`. The MCP approve tools send none: a person must read the warning and approve it on the task page. A task that was flagged and already built before this check existed needs **Recover** first, then that approval.
+
 ## Provider differences
 
 The hybrid model is identical across providers — AIFactory's planner runs locally, posts the enriched comment, then hands off. The wiring differs slightly:
@@ -71,6 +79,10 @@ flowchart LR
 | `in_review` | Copilot opened a PR referencing the issue. AIFactory has linked `prNumber` + `prUrl` on the task. |
 | `merged` | PR was merged. The originating issue closes automatically per Copilot's commit message. |
 | `declined` | 24 hours elapsed with no matching PR. AIFactory surfaces a notice; you can re-run with the local agent. |
+
+A delegation that paused (for a question or a plan review) stays at `planning` in the Auto-Fix queue. Once the task is resumed and handed to the agent, the queue item moves to `delegated` and polling starts. A task that was never in the queue is not added to it.
+
+Running Auto-Fix again for a task that waits in the local build queue hands nothing over: the task keeps its place and the answer is `queued`. To give it to Copilot instead, use **dispatch to Copilot**, which takes it out of the queue.
 
 The 5-minute polling lag comes from piggybacking on the existing Auto-Fix poll. A webhook-driven receiver is on the roadmap.
 
@@ -116,7 +128,7 @@ Format lives in `apps/web-server/server/services/delegation_formatter.py`. If `i
 
 After 24 hours with no matching PR, the task transitions to `declined` and emits a notice. You have two options:
 
-1. **Retry with the local AIFactory agent** — uncheck "Delegate" on the same spec and re-trigger. AIFactory's planner output is preserved, so the local coder starts from a richer context than a fresh task.
+1. **Retry with the local AIFactory agent** — press Start. A task that is `declined` or `in_review` in the Auto-Fix queue runs on the local agent; it is not handed to Copilot again. AIFactory's planner output is preserved, so the local coder starts from a richer context than a fresh task.
 2. **Re-assign Copilot manually** — sometimes Copilot just needed a more concrete prompt. Click the issue link, add a comment, and re-assign `@copilot-swe-agent`.
 
 ### Where do I see Copilot credit usage?

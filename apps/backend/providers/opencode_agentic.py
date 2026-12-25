@@ -72,6 +72,7 @@ from typing import Any
 
 from core.agent_home import AgentHome
 from core.child_env import child_env
+from core.proc_tree import kill_tree
 from providers import BaseLLMProvider
 from providers.types import AssistantMessage, TextBlock
 
@@ -238,6 +239,8 @@ class OpenCodeAgenticProvider(BaseLLMProvider):
             files relative to this directory).
         extra_args: Additional CLI flags appended to the ``run`` invocation.
     """
+
+    _prompt_in_argv = True
 
     def __init__(
         self,
@@ -460,10 +463,13 @@ class OpenCodeAgenticProvider(BaseLLMProvider):
                 proc.communicate(),
                 timeout=float(self._timeout),
             )
+        except asyncio.CancelledError:
+            if proc is not None:
+                await kill_tree(proc)
+            raise
         except TimeoutError:
             if proc is not None:
-                with contextlib.suppress(ProcessLookupError):
-                    proc.kill()
+                await kill_tree(proc)
             raise TimeoutError(f"OpenCode CLI timed out after {self._timeout}s.")
 
         stdout_text = stdout_bytes.decode("utf-8", errors="replace").strip()

@@ -29,12 +29,16 @@ export function NeedsInputBanner({ taskId, rejected = false }: { taskId: string;
     setBusy(q.id);
     setError('');
     try {
-      if (decision) await decideQuestion(taskId, q.id, decision, value);
-      else await answerQuestion(taskId, q.id, value);
+      const { question } = decision
+        ? await decideQuestion(taskId, q.id, decision, value)
+        : await answerQuestion(taskId, q.id, value);
+      // Stays in the list: one TFactory did not take is shown below (#2479).
       setQuestionList((current) => current && {
         ...current,
-        questions: current.questions.filter((item) => item.id !== q.id),
+        questions: current.questions.map((item) => item.id === q.id ? question : item),
       });
+      // The same send can have marked other answers of the batch too.
+      if (question.not_passed_on) await refresh();
     } catch (cause) {
       const status = cause instanceof QuestionRequestError ? cause.status : 0;
       const key = status === 409 ? 'alreadyAnswered'
@@ -51,12 +55,21 @@ export function NeedsInputBanner({ taskId, rejected = false }: { taskId: string;
 
   const visibleQuestions = (questionList?.questions ?? []).filter((q) =>
     rejected ? q.status === 'rejected' : q.status === 'open' || q.status === 'expired');
-  if (!error && visibleQuestions.length === 0 && (!rejected || questionList?.review_reason === null)) return null;
+  // Nothing is retried under a rejected approval, so the block would promise too much.
+  const notPassedOn = (questionList?.questions ?? []).filter((q) => q.not_passed_on && !rejected);
+  if (!error && visibleQuestions.length === 0 && notPassedOn.length === 0 && (!rejected || questionList?.review_reason === null)) return null;
 
   return <section aria-label={t('needsInput.title')} className="rounded-lg border border-warning/40 bg-warning/10 p-4 space-y-3">
     <h3 className="font-semibold">{t(rejected ? 'needsInput.rejectedTitle' : 'needsInput.title')}</h3>
     {rejected && <p className="text-sm">{t('needsInput.rejectedNotice')}</p>}
     {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+    {notPassedOn.length > 0 && <div role="status" className="space-y-2">
+      <p className="text-sm font-medium">{t('needsInput.notPassedOn')}</p>
+      {notPassedOn.map((q) => <div key={q.id} className="text-sm">
+        <p>{q.question}</p>
+        <p className="text-muted-foreground">{t('needsInput.savedAnswer', { answer: q.answer ?? [q.decision, q.note].filter(Boolean).join('. ') })}</p>
+      </div>)}
+    </div>}
     {visibleQuestions.map((q) => <div key={q.id} className="space-y-2">
       <p className="text-sm">{q.question}</p>
       {q.context && <p className="text-xs text-muted-foreground">{q.context}</p>}

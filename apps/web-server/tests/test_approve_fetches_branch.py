@@ -148,7 +148,7 @@ def test_merge_resolves_a_branch_only_on_origin() -> None:
     ):
         body = _body(asyncio.run(worktree_merge.merge_worktree(TASK_ID, _access={})))
     assert body["success"] is True, body
-    assert ["pr", "merge", "7", "--squash"] in gh.calls
+    assert ["pr", "merge", "7", "--squash"] in [call[:4] for call in gh.calls]
 
 
 @pytest.mark.usefixtures("repos")

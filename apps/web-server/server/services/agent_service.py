@@ -34,13 +34,14 @@ from .agent_emit import (
     _dedup_signature,  # noqa: F401  (re-export)
 )
 from .agent_kubejob import KubejobMixin
-from .agent_queue import QueueMixin
+from .agent_queue import QueueMixin, _store_queued
 from .agent_skill_context import SkillContextMixin
 from .agent_spec_creation import SpecCreationMixin
 from .agent_worktree_sync import WorktreeSyncMixin
 from .build_backend import GatedTaskRefusedError, subprocess_gate_refusal
 from .question_guards import APPROVAL_PENDING, approval_blocked
 from .spec_job_backend import SpecJobProcess
+from .tfactory_route import refuse_tfactory_spec
 
 # subprocess_env adds apps/backend to sys.path before this import.
 # isort: split
@@ -50,6 +51,7 @@ from core.auth import is_denied_env_key
 # of this (legacy) module still uses local ``import logging`` inside methods.
 _log = logging.getLogger(__name__)
 _HTTP_NOT_FOUND = 404
+_UNWATCHED_GRACE_S = 5.0
 _SA_NAMESPACE_FILE = Path("/var/run/secrets/kubernetes.io/serviceaccount/namespace")
 
 
@@ -206,6 +208,8 @@ class AgentService(
     def __init__(self):
         self.settings = get_settings()
         self.running_tasks: dict[str, asyncio.subprocess.Process] = {}
+        # #2489: tasks a fixer holds, when there is no durable store.
+        self._fixers: set[str] = set()
         # #1619: kubejob builds run as k8s Jobs, never as an entry in
         # ``running_tasks`` (only ``_spawn_task_execution``'s subprocess writes
         # there). The reconcile loop replaces this set wholesale each tick from
@@ -876,6 +880,8 @@ class AgentService(
 
         See ``_spawn_task_execution`` for the full argument semantics.
         """
+        # Every coder start passes here; queued builds were admitted here (#2474).
+        refuse_tfactory_spec(spec_dir_for(project_path, spec_id))
         # Per-task guard stays OUTSIDE the admission lock so a duplicate start of
         # the same running task still fast-fails with 409 regardless of the cap.
         if task_id in self.running_tasks:
@@ -920,6 +926,14 @@ class AgentService(
             )
 
         async with self._admission_lock:
+            # Again, under the lock: another Start may have got in while this
+            # one waited for it (#2484).
+            if any(q.task_id == task_id for q in self._task_queue):
+                raise ValueError(f"Task {task_id} is already queued")
+            if task_id in self.running_tasks:
+                raise ValueError(f"Task {task_id} is already running")
+            if task_id in self._fixers:
+                raise ValueError(f"Task {task_id} has a fixer working")
             cap = self._concurrency_cap()
             # cap <= 0 => unlimited (back-compat). Otherwise admit immediately
             # only when strictly below the cap.
@@ -939,6 +953,9 @@ class AgentService(
                 )
 
             # At the cap — park FIFO and mark queued. Do not start, do not 409.
+            # Stored before a drain can see the entry, so the mark cannot land
+            # on a later status (#2476); unreadable control parks nothing.
+            _store_queued(project_path, spec_id)
             self._task_queue.append(
                 QueuedTask(
                     task_id=task_id,
@@ -966,14 +983,7 @@ class AgentService(
         # Mark queued + emit OUTSIDE the lock (I/O + WS fan-out): the task is
         # already safely parked in the queue, so releasing the lock first keeps
         # admissions snappy and avoids holding it across non-admission work.
-        try:
-            await self._mark_task_queued(task_id, project_path, spec_id)
-        except task_control.ControlUnreadableError:
-            # Un-park, so it cannot start later once the file is repaired.
-            self._task_queue = deque(
-                q for q in self._task_queue if q.task_id != task_id
-            )
-            raise
+        await self._mark_task_queued(task_id, project_path, spec_id)
         return None
 
     async def _start_task_execution_durable(  # noqa: PLR0913 - parity with start_task_execution
@@ -1015,8 +1025,14 @@ class AgentService(
         cap = self._concurrency_cap()
 
         # ValueError (already running/queued) propagates to the 409 mapping.
+        # ``on_park`` stores ``queued`` before any drain can see the row (#2476);
+        # it raising (unreadable control) rolls the admission back.
         outcome = await self._store().admit(
-            task_id, spawn_args, cap, correlation_key=correlation_key
+            task_id,
+            spawn_args,
+            cap,
+            correlation_key=correlation_key,
+            on_park=lambda: _store_queued(project_path, spec_id),
         )
 
         if outcome == "started":
@@ -1050,12 +1066,8 @@ class AgentService(
                 )
                 raise
 
-        # outcome == "queued": park + surface the queued status for the cockpit.
-        try:
-            await self._mark_task_queued(task_id, project_path, spec_id)
-        except task_control.ControlUnreadableError:
-            await self._store().remove_queued(task_id)
-            raise
+        # outcome == "queued": surface the queued status for the cockpit.
+        await self._mark_task_queued(task_id, project_path, spec_id)
         return None
 
     async def _spawn_task_execution(
@@ -1371,45 +1383,51 @@ class AgentService(
         # stderr lines into it.
         self._spec_stderr_logs[task_id] = spec_stderr_log
 
-        self.running_tasks[task_id] = proc
+        # Until the monitor below is attached nothing watches the process, so a
+        # failed step stops it before the caller frees the slot (#2484).
+        try:
+            self.running_tasks[task_id] = proc
 
-        # Initialize tracking for sequence numbers and start time
-        self._task_sequence_numbers[task_id] = 0
-        self._task_start_times[task_id] = datetime.now(UTC).isoformat()
-        # Store spec directory for reading implementation plans during progress updates
-        self._spec_dirs[task_id] = spec_dir
+            # Initialize tracking for sequence numbers and start time
+            self._task_sequence_numbers[task_id] = 0
+            self._task_start_times[task_id] = datetime.now(UTC).isoformat()
+            # Store spec directory for reading implementation plans during progress updates
+            self._spec_dirs[task_id] = spec_dir
 
-        # Create TaskLogWriter for detailed phase logs
-        # Write to worktree spec dir (will be synced to main spec dir)
-        worktree_spec_dir = spec_dir_for(
-            project_path / ".aifactory" / "worktrees" / "tasks" / spec_id,
-            spec_id,
-        )
-        worktree_spec_dir.mkdir(parents=True, exist_ok=True)
-        _log_pid = task_id.split(":", 1)[0] if ":" in task_id else None
-        log_writer = TaskLogWriter(worktree_spec_dir, _log_pid)
-
-        # Also write to main spec dir for immediate visibility
-        main_spec_dir = spec_dir_for(project_path, spec_id)
-        main_spec_dir.mkdir(parents=True, exist_ok=True)
-        main_log_writer = TaskLogWriter(main_spec_dir, _log_pid)
-
-        # Store log writers for cleanup
-        self._task_log_writers[task_id] = (log_writer, main_log_writer)
-
-        # Emit initial progress (100% within planning phase → 20% overall)
-        await self._emit_progress(
-            TaskProgress(
-                task_id=task_id,
-                phase=TaskPhase.PLANNING,
-                message="Starting task execution...",
-                percentage=100,
+            # Create TaskLogWriter for detailed phase logs
+            # Write to worktree spec dir (will be synced to main spec dir)
+            worktree_spec_dir = spec_dir_for(
+                project_path / ".aifactory" / "worktrees" / "tasks" / spec_id,
+                spec_id,
             )
-        )
+            worktree_spec_dir.mkdir(parents=True, exist_ok=True)
+            _log_pid = task_id.split(":", 1)[0] if ":" in task_id else None
+            log_writer = TaskLogWriter(worktree_spec_dir, _log_pid)
 
-        # Initialize planning phase in logs
-        log_writer.set_phase_status(spec_id, TaskPhase.PLANNING, "active")
-        main_log_writer.set_phase_status(spec_id, TaskPhase.PLANNING, "active")
+            # Also write to main spec dir for immediate visibility
+            main_spec_dir = spec_dir_for(project_path, spec_id)
+            main_spec_dir.mkdir(parents=True, exist_ok=True)
+            main_log_writer = TaskLogWriter(main_spec_dir, _log_pid)
+
+            # Store log writers for cleanup
+            self._task_log_writers[task_id] = (log_writer, main_log_writer)
+
+            # Initialize planning phase in logs
+            log_writer.set_phase_status(spec_id, TaskPhase.PLANNING, "active")
+            main_log_writer.set_phase_status(spec_id, TaskPhase.PLANNING, "active")
+
+            # Emit initial progress (100% within planning phase → 20% overall)
+            await self._emit_progress(
+                TaskProgress(
+                    task_id=task_id,
+                    phase=TaskPhase.PLANNING,
+                    message="Starting task execution...",
+                    percentage=100,
+                )
+            )
+        except BaseException:
+            await self._discard_unwatched_process(task_id, proc)
+            raise
 
         # Start output processing in background with log writers
         spawn(
@@ -1473,6 +1491,42 @@ class AgentService(
         with contextlib.suppress(ProcessLookupError, OSError):
             proc.send_signal(sig)
 
+    async def _discard_unwatched_process(
+        self, task_id: str, proc: "asyncio.subprocess.Process"
+    ) -> None:
+        """Stop a build no monitor was attached to, then forget it (#2484)."""
+        try:
+            await self._kill_process_group(proc)
+        finally:
+            self.running_tasks.pop(task_id, None)
+            self._spec_stderr_logs.pop(task_id, None)
+            self._task_sequence_numbers.pop(task_id, None)
+            self._last_emitted_task_update.pop(task_id, None)
+            self._task_start_times.pop(task_id, None)
+            self._spec_dirs.pop(task_id, None)
+            self._task_log_writers.pop(task_id, None)
+            self._task_current_phases.pop(task_id, None)
+            self._release_task_credential(task_id)
+            self._task_marker_nonces.pop(task_id, None)
+            self._task_user_ids.pop(task_id, None)
+
+    async def _kill_process_group(self, proc: "asyncio.subprocess.Process") -> None:
+        """SIGTERM, then SIGKILL, within a bounded time (#2484)."""
+        self._signal_process_tree(proc, signal.SIGTERM)
+        # communicate, not wait: nothing else reads the pipes yet.
+        try:
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(proc.communicate(), _UNWATCHED_GRACE_S)
+        finally:
+            # By group id, not through the leader: asyncio may have reaped it
+            # while a child in its group lives on. Group 0 is the server's own.
+            if isinstance(proc.pid, int) and proc.pid > 0:
+                with contextlib.suppress(ProcessLookupError, PermissionError):
+                    os.killpg(proc.pid, signal.SIGKILL)
+        # Bounded: a child outside the group may hold a pipe open.
+        with contextlib.suppress(TimeoutError):
+            await asyncio.wait_for(proc.communicate(), _UNWATCHED_GRACE_S)
+
     async def stop_stale_spec_creation(self, task_id: str) -> None:
         proc = self.running_tasks.get(task_id)
         if proc is None or proc is not self._spec_creation_procs.get(task_id):
@@ -1499,39 +1553,26 @@ class AgentService(
         self._spec_creation_procs.pop(task_id, None)
 
     async def stop_task(self, task_id: str) -> bool:
-        """Stop a running task."""
+        """Stop a running task, or take a queued one out of the queue."""
 
         logger = logging.getLogger(__name__)
+        from .delegation_runner import drop_delegation  # noqa: PLC0415
+
+        drop_delegation(task_id)  # stopped by a person: nothing is posted (#2422)
         if task_id not in self.running_tasks:
             # RFC-0016 #668: a task can be parked in the admission queue rather
-            # than running. Stopping it just removes it from the queue (no
-            # process to kill) so it never auto-starts later. With the durable
-            # store the queued row may live in Postgres (queued on another
-            # replica, or after a restart), so check there too.
-            if self._store_enabled:
-                try:
-                    if await self._store().remove_queued(task_id):
-                        logger.info(
-                            f"[AgentService] Removed queued task {sanitize_log(task_id)} "
-                            "from durable admission queue"
-                        )
-                        return True
-                except Exception:  # noqa: BLE001 - never break stop on a store hiccup
-                    logger.warning(
-                        "[AgentService] durable remove_queued failed for %s",
-                        sanitize_log(task_id),
-                        exc_info=True,
-                    )
-            if any(q.task_id == task_id for q in self._task_queue):
-                async with self._admission_lock:
-                    self._task_queue = deque(
-                        q for q in self._task_queue if q.task_id != task_id
-                    )
-                logger.info(
-                    "[AgentService] Removed queued task %s from admission queue",
+            # than running. Stopping it just removes it (no process to kill).
+            try:
+                if await self.remove_queued(task_id):
+                    return True
+            except Exception:  # noqa: BLE001 - never break stop on a store hiccup
+                logger.warning(
+                    "[AgentService] durable remove_queued failed for %s",
                     sanitize_log(task_id),
+                    exc_info=True,
                 )
-                return True
+        # Checked again: a drain may have started it while we waited (#2434).
+        if task_id not in self.running_tasks:
             # RFC-0016 #671: a build may run as a k8s Job (no in-pod process to
             # signal). Stopping it deletes the Job + frees the durable slot.
             if self._kubejob_backend_enabled():

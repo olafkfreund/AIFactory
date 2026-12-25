@@ -33,6 +33,7 @@ def _run(tasks, states, *, enabled: bool = True):
     store.get_state = AsyncMock(side_effect=lambda jid: states.get(jid))
     svc = MagicMock()
     svc._store.return_value = store
+    svc.queued_task_ids = AsyncMock(return_value=set())
     with (
         patch(
             "server.services.job_state_store.store_enabled",

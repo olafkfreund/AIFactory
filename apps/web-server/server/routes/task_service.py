@@ -12,10 +12,12 @@ from __future__ import annotations
 
 import ast
 import contextlib
+import functools
 import json
 import logging
 import os
 import re
+from collections.abc import AsyncIterator, Awaitable, Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -32,12 +34,12 @@ from server.services.completion import (
 )
 from server.services.task_branch import recorded_branch
 from server.services.task_status import PLAN_UNREADABLE, read_plan
-from server.specpath import safe_spec_component
+from server.specpath import safe_spec_component, spec_dir_for
 
 logger = logging.getLogger(__name__)
 
 
-from server.project_registry import load_projects, resolve_project_path
+from server.project_registry import load_projects, project_repo, resolve_project_path
 
 from ..services import task_control
 from .task_models import (
@@ -982,28 +984,9 @@ def load_spec_metadata(spec_dir: Path) -> dict:
     return metadata
 
 
-def project_repo(project_data: dict) -> str | None:
-    """Best-effort target repo (owner/name) for a project (W5, Factory #218).
-
-    Surfaced on every task so all four portals can show which repo a task runs
-    against. Reads the project's git settings, falling back to parsing a clone
-    URL. Returns ``None`` when no repo is configured.
-    """
-    settings = project_data.get("settings") or {}
-    for key in ("githubRepo", "gitRepo", "github_repo"):
-        value = settings.get(key)
-        if value and "/" in str(value):
-            return str(value)
-    org, name = settings.get("gitOrg"), settings.get("gitProject")
-    if org and name:
-        return f"{org}/{name}"
-    git_url = project_data.get("gitUrl") or project_data.get("git_url")
-    if git_url:
-        # git@github.com:owner/name.git  or  https://host/owner/name(.git)
-        match = re.search(r"[:/]([^/:]+/[^/]+?)(?:\.git)?/?$", str(git_url))
-        if match:
-            return match.group(1)
-    return None
+def task_repo(spec_dir: Path, project_data: dict) -> str | None:
+    """A task row's repo, by the same rule as its completion event (#2364)."""
+    return project_repo(project_data, read_issue_repo(spec_dir))
 
 
 def _iso_from_timestamp(ts: float) -> str:
@@ -1147,7 +1130,46 @@ _DURABLE_STATUS_OVERLAY: dict[str, tuple[TaskStatus, str | None]] = {
 }
 
 
+def _only_planned(task: Task) -> bool:
+    """The finished Job only planned (#2408), so the task is not completed."""
+    try:
+        spec_dir = spec_dir_for(resolve_project_path(task.project_id), task.spec_id)
+        return bool(task_control.read_control(spec_dir).get("planningOnly"))
+    except Exception:  # noqa: BLE001 - the overlay never raises
+        return False
+
+
+async def _overlay_queued(tasks: list[Task]) -> None:
+    """Set ``queued`` from the queue itself (#2448). Never raises.
+
+    Not from the control status: a drain can start a build and leave it ``queued``.
+    Only a Backlog task can be queued, so a list without one is not read for.
+    """
+    waiting = [task for task in tasks if task.status == "backlog"]
+    if not waiting:
+        return
+    try:
+        from server.services.agent_service import get_agent_service  # noqa: PLC0415
+
+        queued = await get_agent_service().queued_task_ids()
+    except Exception as e:  # noqa: BLE001 - a task list must not 500 on this
+        logger.warning("could not read the build queue: %s", sanitize_log(e))
+        return
+    for task in waiting:
+        task.queued = task.id in queued
+
+
 async def overlay_durable_status(tasks: list[Task]) -> None:
+    """Apply what spec_to_task cannot see: durable status, then the build queue.
+
+    The queue comes last: a task the durable status moved out of Backlog is not
+    queued (#2448). Best-effort -- never raises.
+    """
+    await _overlay_lifecycle(tasks)
+    await _overlay_queued(tasks)
+
+
+async def _overlay_lifecycle(tasks: list[Task]) -> None:
     """Correct a stale ``backlog`` status from the authoritative durable store.
 
     On the packed / out-of-band execution path the agent writes task_logs.json
@@ -1186,7 +1208,7 @@ async def overlay_durable_status(tasks: list[Task]) -> None:
             if isinstance(lifecycle, str)
             else None
         )
-        if mapped is None:
+        if mapped is None or (lifecycle == "done" and _only_planned(task)):
             continue
         task.status, reason = mapped
         if reason is not None:
@@ -1437,13 +1459,15 @@ def task_to_dict(task: Task) -> dict:
         "branchName": task.branch_name,
         "reviewReason": task.review_reason,
         "reviewDetail": task.review_detail,
+        "queued": task.queued,
         "specsPath": specs_path,  # Path to spec directory for Files tab
     }
 
     if hold_note:
         result["contractHold"] = hold_note
 
-    if execution_progress:
+    # A queued retry still has the last run's task_logs.json (as in GET /status).
+    if execution_progress and not task.queued:
         result["executionProgress"] = execution_progress
 
     # Include task metadata (settings from requirements.json)
@@ -1484,3 +1508,86 @@ def _pfactory_priority_rank(spec_dir: Path) -> int:
             req = json.loads(req_file.read_text())
             return priority_rank(classify_requirements(req).priority)
     return 99
+
+
+async def refuse_while_fixing(
+    task_id: str, agent_service: Any, *, late: bool = False
+) -> None:
+    """409 while a correction or review fixer works in the worktree (#2489).
+
+    ``late``: the caller has already written, so the text does not deny it.
+    """
+    if await agent_service.fixer_works(task_id):
+        unchanged = "" if late else "; nothing was changed"
+        raise HTTPException(
+            status_code=409,
+            detail=f"A fixer is working on this task{unchanged}. "
+            "Try again after it ends.",
+        )
+
+
+@contextlib.asynccontextmanager
+async def hold_worktree(
+    task_id: str, agent_service: Any = None, *, late: bool = False
+) -> AsyncIterator[None]:
+    """Hold the fixer claim while a route changes or removes the task (#2491).
+
+    409 while a build is queued or running, a fixer works, or the claim cannot
+    be made (store failure).
+    """
+    from server.services.agent_service import get_agent_service  # noqa: PLC0415
+
+    claim = await (agent_service or get_agent_service()).claim_fixer(task_id)
+    if claim is None:
+        unchanged = "" if late else "; nothing was changed"
+        raise HTTPException(
+            status_code=409,
+            detail=f"A build or a fixer is working on this task{unchanged}. "
+            "Try again after it ends.",
+        )
+    try:
+        yield
+    finally:
+        await claim.release()
+
+
+def holds_worktree(
+    route: Callable[..., Awaitable[Any]],
+) -> Callable[..., Awaitable[Any]]:
+    """``hold_worktree`` for a whole route whose first parameter is ``task_id``."""
+
+    @functools.wraps(route)
+    async def held(task_id: str, *args: Any, **kwargs: Any) -> Any:
+        async with hold_worktree(task_id):
+            return await route(task_id, *args, **kwargs)
+
+    return held
+
+
+async def keeps_queued_place(
+    task_id: str, new_status: str, service: Any = None
+) -> bool:
+    """Settle the build queue before a status change (#2442).
+
+    True: the task is queued and keeps its place, so the caller writes no status.
+    Any other status takes the task out of the queue. 503 if it cannot be read.
+    """
+    from server.services.agent_service import get_agent_service  # noqa: PLC0415
+    from server.services.delegation_runner import drop_delegation  # noqa: PLC0415
+
+    service = service or get_agent_service()
+    try:
+        if new_status in ("in_progress", "queued"):
+            return bool(await service.is_queued_anywhere(task_id, strict=True))
+        removed = await service.remove_queued(task_id)
+    except Exception as e:
+        logger.warning(
+            "Could not check the build queue for a status change", exc_info=True
+        )
+        raise HTTPException(
+            status_code=503,
+            detail="Could not check the build queue; nothing was changed",
+        ) from e
+    if removed:
+        drop_delegation(task_id)
+    return False

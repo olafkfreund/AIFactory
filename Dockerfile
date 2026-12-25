@@ -227,7 +227,8 @@ ARG RMUX_VERSION=0.3.1
 # SHA-256 of rmux-v0.3.1-x86_64-unknown-linux-gnu.tar.gz from upstream
 # SHA256SUMS file.  Bump together with RMUX_VERSION on upgrades.
 ARG RMUX_SHA256_AMD64=511d3caceea4fcbc1458877a192efffcde5ceb1455f040f1a79c63ab00804cf8
-RUN if [ "$WITH_RMUX" = "true" ]; then \
+RUN set -eu; \
+    if [ "$WITH_RMUX" = "true" ]; then \
       arch="$(uname -m)"; \
       case "$arch" in \
         x86_64) \
@@ -239,7 +240,7 @@ RUN if [ "$WITH_RMUX" = "true" ]; then \
           exit 1 \
           ;; \
       esac; \
-      curl -fsSL "https://github.com/Helvesec/rmux/releases/download/v${RMUX_VERSION}/rmux-v${RMUX_VERSION}-${target}.tar.gz" \
+      curl -fsSL --retry 5 --retry-max-time 300 "https://github.com/Helvesec/rmux/releases/download/v${RMUX_VERSION}/rmux-v${RMUX_VERSION}-${target}.tar.gz" \
            -o /tmp/rmux.tar.gz; \
       echo "${sha}  /tmp/rmux.tar.gz" | sha256sum -c -; \
       mkdir -p /tmp/rmux-extract; \
@@ -345,7 +346,7 @@ ARG ANTIGRAVITY_VERSION=1.1.16-6607970839166976
 ARG ANTIGRAVITY_SHA256=7742953b7835b457e9102f1357a493913657dfd147435584f609d58356ec085a
 RUN set -eu; \
     url="https://storage.googleapis.com/antigravity-public/antigravity-cli/${ANTIGRAVITY_VERSION}/linux-x64/cli_linux_x64.tar.gz"; \
-    curl -fsSL -o /tmp/antigravity.tgz "$url"; \
+    curl -fsSL --retry 5 --retry-max-time 300 -o /tmp/antigravity.tgz "$url"; \
     echo "${ANTIGRAVITY_SHA256}  /tmp/antigravity.tgz" | sha256sum -c -; \
     tar xzf /tmp/antigravity.tgz -C /tmp antigravity; \
     install -m 0755 /tmp/antigravity /home/nonroot/.npm-global/bin/agy; \
@@ -378,7 +379,7 @@ RUN npm install -g \
 # the CLI so the build fails if copilot actually needed it.
 RUN set -eux; \
     find /home/nonroot/.npm-global -type d -name foundry-local-sdk -prune -exec rm -rf {} +; \
-    ! find /home/nonroot/.npm-global -type d -name foundry-local-sdk | grep .; \
+    left="$(find /home/nonroot/.npm-global -type d -name foundry-local-sdk)"; test -z "$left"; \
     test -x /home/nonroot/.npm-global/bin/copilot; \
     rm -rf /home/nonroot/.cache/copilot
 # NB: do NOT execute `copilot` here — the CLI self-downloads its platform runtime

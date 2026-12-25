@@ -317,6 +317,9 @@ oidc:
   scope: ""  # empty → preset default per provider
   groupToRole: {}  # e.g. {"aifactory-admin": "admin"}
   defaultRole: "member"
+  # A new SSO user needs ``email_verified: true``. Set this only for a provider
+  # that never sends the claim (Microsoft Entra ID). ``false`` is still refused.
+  realmOmitsEmailVerified: false
 
 # ---------------------------------------------------------------------------
 # SAML 2.0 Web SSO (Epic #35 #41).

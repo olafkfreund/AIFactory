@@ -50,6 +50,7 @@ from fastapi import (
 )
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
+from starlette.websockets import WebSocketState
 
 from server.routes.project_authz import (
     _auth_disabled,
@@ -455,7 +456,11 @@ async def agent_console_ws(websocket: WebSocket, spec_id: str):
         try:
             while True:
                 msg = await websocket.receive()
-                if msg.get("type") == "websocket.disconnect":
+                # DISCONNECTED: closed from outside (#2297); take no more input.
+                if (
+                    msg.get("type") == "websocket.disconnect"
+                    or websocket.application_state == WebSocketState.DISCONNECTED
+                ):
                     return
                 data = msg.get("bytes") or msg.get("text")
                 if not data:

@@ -68,6 +68,8 @@
     "forbidden": "You do not have access to answer this question",
     "notFound": "This question was not found",
     "invalidAnswer": "This answer is not valid",
+    "notPassedOn": "Saved, but not passed on: TFactory already has this spec and takes it only once. To give TFactory the answer, ask the person who runs TFactory to delete its task for this spec. TFactory's page has no button for this, and the task's test results are deleted too. AIFactory then sends the answer again by itself; it tries about every 15 minutes or sooner.",
+    "savedAnswer": "Saved answer: {{answer}}",
     "suggested": "Suggested: {{suggestion}}",
     "rejectedTitle": "Approval rejected",
     "rejectedNotice": "The approval was rejected. The build will not resume. Archive the task or retry it with new instructions.",

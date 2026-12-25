@@ -37,7 +37,7 @@ _MUTATION = (
 
 
 def _record_path(merge_sha: str) -> Path:
-    from server.paths import get_data_dir  # noqa: PLC0415 - migrates on import
+    from server.paths import get_data_dir  # noqa: PLC0415
 
     d = get_data_dir() / "pipeline_merges"
     d.mkdir(mode=0o700, exist_ok=True)

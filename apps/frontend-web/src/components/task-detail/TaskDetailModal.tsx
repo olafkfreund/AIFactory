@@ -147,8 +147,14 @@ function TaskDetailModalContent({ open, task, onOpenChange, onSwitchToTerminals,
   const { reviewBadgeVariant, reviewLabel } = useMemo(() => {
     const badge = reviewReasonBadge(task.reviewReason);
     if (!badge) return { reviewBadgeVariant: null, reviewLabel: null };
-    return { reviewBadgeVariant: badge.variant, reviewLabel: badge.label };
-  }, [task.reviewReason]);
+    return { reviewBadgeVariant: badge.variant, reviewLabel: t(badge.labelKey) };
+  }, [task.reviewReason, t]);
+
+  const reviewBadge = task.status === 'human_review' && reviewBadgeVariant && reviewLabel && (
+    <Badge variant={reviewBadgeVariant} className="text-xs">
+      {reviewLabel}
+    </Badge>
+  );
 
   // Memoize showTaskReview to ensure TaskReview section appears when:
   // 1. Task is in human_review status (needsReview)
@@ -206,7 +212,7 @@ function TaskDetailModalContent({ open, task, onOpenChange, onSwitchToTerminals,
   // Event Handlers
   const handleStartStop = async () => {
     try {
-      if (state.isRunning && !state.isStuck) await stopTask(task.id);
+      if (task.queued || (state.isRunning && !state.isStuck)) await stopTask(task.id);
       else {
         await startTask(task.id);
         onOpenChange(false);
@@ -318,6 +324,14 @@ function TaskDetailModalContent({ open, task, onOpenChange, onSwitchToTerminals,
   // Render primary action button based on state
   const renderPrimaryAction = () => {
     if (task.status === 'human_review' && task.reviewReason === 'approval_rejected') return null;
+    if (task.queued) {
+      return (
+        <Button variant="destructive" onClick={handleStartStop}>
+          <Square className="mr-2 h-4 w-4" />
+          Stop Task
+        </Button>
+      );
+    }
     if (state.isStuck) {
       return (
         <Button
@@ -422,6 +436,11 @@ function TaskDetailModalContent({ open, task, onOpenChange, onSwitchToTerminals,
                       <Badge variant="outline" className="text-xs font-mono">
                         {task.specId}
                       </Badge>
+                      {task.queued && (
+                        <Badge variant="secondary" className="text-xs">
+                          {t('tasks:agentInbox.queued')}
+                        </Badge>
+                      )}
                       {state.isStuck ? (
                         <Badge variant="warning" className="text-xs flex items-center gap-1 animate-pulse">
                           <AlertTriangle className="h-3 w-3" />
@@ -433,6 +452,8 @@ function TaskDetailModalContent({ open, task, onOpenChange, onSwitchToTerminals,
                             <AlertTriangle className="h-3 w-3" />
                             Incomplete
                           </Badge>
+                          {/* #2370: a stalled review keeps its badge next to Incomplete */}
+                          {task.reviewReason === 'review_stalled' && reviewBadge}
                         </>
                       ) : (
                         <>
@@ -442,14 +463,7 @@ function TaskDetailModalContent({ open, task, onOpenChange, onSwitchToTerminals,
                           >
                             {statusLabel}
                           </Badge>
-                          {task.status === 'human_review' && reviewBadgeVariant && reviewLabel && (
-                            <Badge
-                              variant={reviewBadgeVariant}
-                              className="text-xs"
-                            >
-                              {reviewLabel}
-                            </Badge>
-                          )}
+                          {reviewBadge}
                         </>
                       )}
                       {/* Quick mode badge */}
@@ -590,16 +604,12 @@ function TaskDetailModalContent({ open, task, onOpenChange, onSwitchToTerminals,
                       {/* Metadata */}
                       <TaskMetadata task={task} />
 
-                      {/* Plan Review Section - shown when waiting for plan approval */}
-                      {task.status === 'human_review' && task.reviewReason === 'plan_review' && (
-                        <>
-                          <Separator />
-                          <PlanReviewSection
-                            task={task}
-                            onResume={handleStartStop}
-                          />
-                        </>
-                      )}
+                      {/* Plan Review Section - waiting for plan approval, or held by the content scan */}
+                      <PlanReviewSection
+                        task={task}
+                        before={<Separator />}
+                        onResume={handleStartStop}
+                      />
 
                       {/* Human Review Section - shown for post-build review (merge/discard)
                           Uses memoized showTaskReview for proper reactivity when reviewReason is set */}

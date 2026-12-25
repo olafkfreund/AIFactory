@@ -24,13 +24,17 @@ from factory_common.logsafe import sanitize_log
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, Field
 
+from server.error_ref import client_error
 from server.project_registry import load_projects
 from server.services.audit_service import ACTION_TASK_APPROVE_PLAN, audit_task_action
-from server.services.question_guards import require_approval_clear
+from server.services.build_backend import BuildBackendUnavailableError
+from server.services.question_guards import require_approval_clear, scan_held
+from server.services.tfactory_route import SpecRoutingError
 from server.specpath import safe_spec_component
 
 from ..services import task_control
 from .project_authz import require_task_access
+from .task_service import keeps_queued_place, refuse_while_fixing
 
 router = APIRouter()
 
@@ -39,6 +43,12 @@ class ApprovePlanRequest(BaseModel):
     """Request to approve a plan."""
 
     auto_restart: bool = Field(True, description="Auto-restart task after approval")
+    scan_digest: str | None = Field(
+        None,
+        description="``scanHold.digest`` of the content-scan warning the person "
+        "read. Required while the scan holds the task. Approval is refused if the "
+        "warning has changed since.",
+    )
 
 
 class RejectPlanRequest(BaseModel):
@@ -54,14 +64,35 @@ class RejectPlanRequest(BaseModel):
     )
 
 
-def _require_plan_review(spec_dir: Path) -> None:
+def _require_plan_review(spec_dir: Path, scan_digest: str | None = None) -> str | None:
+    """Refuse a task that cannot be approved; return the scan digest it checked."""
     require_approval_clear(spec_dir)
-    if task_control.read_control(spec_dir).get("reviewReason") not in (
-        None,
-        "",
-        "plan_review",
+    # Read before the checks: a warning written later is not approved (#2471).
+    current = task_control.approval_digest(spec_dir / "injection_scan.json")
+    allowed = [None, "", "plan_review"]
+    if scan_digest is not None:
+        # A scan pause is approvable only by naming the warning on disk (#2447).
+        if scan_digest != current or current == "missing":
+            raise HTTPException(
+                409, "the content scan result changed; reload the task and read it"
+            )
+        allowed.append("injection_scan")
+    control = task_control.read_control(spec_dir)
+    reason = control.get("reviewReason")
+    # Also on a scan pause, so a caller with no digest learns what to do (#2471).
+    if (
+        scan_digest is None
+        and reason in [*allowed, "injection_scan"]
+        and scan_held(spec_dir, control)
     ):
+        raise HTTPException(
+            409,
+            "the content scan holds this task: a person must read the findings on "
+            "the task page and approve there",
+        )
+    if reason not in allowed:
         raise HTTPException(409, "task is not awaiting plan review")
+    return current
 
 
 @router.post("/{task_id}/approve-plan")
@@ -109,7 +140,7 @@ async def approve_plan(
             detail="Task not found",
         )
 
-    _require_plan_review(spec_dir)
+    seen = _require_plan_review(spec_dir, request.scan_digest)
 
     # Import ReviewState from backend
     import sys
@@ -119,6 +150,46 @@ async def approve_plan(
         sys.path.insert(0, str(backend_path))
 
     from review import ReviewState
+
+    from server.services.agent_service import get_agent_service  # noqa: PLC0415
+
+    # A queued task keeps its place (#2442): record the approval, which its build
+    # may still be waiting for; write no status, start and delegate nothing.
+    if await keeps_queued_place(task_id, "in_progress", get_agent_service()):
+        ReviewState.load(spec_dir).approve(spec_dir, approved_by="web_user")
+        task_control.record_plan_approval(spec_dir, "web_user", scan=seen)
+        await audit_task_action(_access, ACTION_TASK_APPROVE_PLAN, task_id)
+        return {
+            "success": True,
+            "task_id": task_id,
+            "status": "queued",
+            "message": "Plan approved; the task is queued and starts when a slot frees",
+            "autoRestarted": False,
+            "delegated": False,
+            "copilotAssigned": False,
+        }
+
+    # A delegated task goes to Copilot, as on /start (#2399). Everything that
+    # can fail is checked here, before anything is written.
+    issue_number = None
+    provider = None
+    if request.auto_restart:
+        from server.services.auto_fix_service import _provider_for  # noqa: PLC0415
+        from server.services.delegation_runner import delegation_issue  # noqa: PLC0415
+
+        issue_number = delegation_issue(project_id, projects[project_id], spec_dir)
+        if issue_number is not None:
+            try:
+                provider = _provider_for(project_id)
+            except Exception as e:
+                raise HTTPException(
+                    status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                    detail=client_error(
+                        logging.getLogger(__name__),
+                        "Cannot delegate this task; the plan was not approved",
+                        e,
+                    ),
+                ) from e
 
     if request.auto_restart:
         from ..services.agent_service import (  # noqa: TID252, PLC0415
@@ -132,14 +203,15 @@ async def approve_plan(
                 status_code=status.HTTP_409_CONFLICT,
                 detail="Task is already running (possibly on another replica)",
             )
-        _require_plan_review(spec_dir)
+        await refuse_while_fixing(task_id, agent_service)
+        _require_plan_review(spec_dir, request.scan_digest)
 
     # Approve the plan
     review_state = ReviewState.load(spec_dir)
     review_state.approve(spec_dir, approved_by="web_user")
     # Control-plane record of the human approval; StartTask trusts this, not
     # the agent-writable review_state.json (#1922).
-    task_control.record_plan_approval(spec_dir, "web_user")
+    task_control.record_plan_approval(spec_dir, "web_user", scan=seen)
 
     # Update implementation_plan.json status back to in_progress
     plan_file = spec_dir / "implementation_plan.json"
@@ -161,16 +233,6 @@ async def approve_plan(
             logger.info(
                 "[ApprovePlan] Updated plan file - status: in_progress, planStatus: in_progress"
             )
-
-            # Issue #259: approving the plan moves the task out of human_review;
-            # record that in the agent-immutable control store and clear the
-            # plan_review reason.
-            task_control.write_control(
-                spec_dir,
-                status="in_progress",
-                clear_review_reason=True,
-                updated_by="web_user",
-            )
         except (json.JSONDecodeError, OSError) as e:
             logging.getLogger(__name__).error(
                 f"[ApprovePlan] Failed to update plan file: {e}"
@@ -180,12 +242,25 @@ async def approve_plan(
             f"[ApprovePlan] Plan file does not exist: {sanitize_log(plan_file)}"
         )
 
+    # Issue #259: approving moves the task out of human_review, in the
+    # agent-immutable store. With or without a plan file (#2394): a kept
+    # plan_review would read as still paused.
+    task_control.write_control(
+        spec_dir,
+        status="in_progress",
+        clear_review_reason=True,
+        updated_by="web_user",
+    )
+
     # Emit status change via WebSocket
     from ..websockets.events import emit_task_status
 
     await emit_task_status(task_id, "in_progress")
 
     auto_restarted = False
+    refusal = ""
+    delegated = False
+    copilot_assigned = False
 
     # Auto-restart if requested
     if request.auto_restart:
@@ -209,29 +284,80 @@ async def approve_plan(
                         exc,
                     )
 
-            await agent_service.start_task_execution(
-                task_id=task_id,
-                project_path=project_path,
-                spec_id=spec_id,
-                auto_continue=True,
-                mode=mode,
-                force=True,  # Bypass approval check since plan was manually approved
-            )
-            auto_restarted = True
+            if issue_number is None:
+                await agent_service.start_task_execution(
+                    task_id=task_id,
+                    project_path=project_path,
+                    spec_id=spec_id,
+                    auto_continue=True,
+                    mode=mode,
+                    force=True,  # Bypass approval check since plan was manually approved
+                )
+                auto_restarted = True
         except task_control.ControlUnreadableError:
             raise
+        except SpecRoutingError as e:
+            refusal = f". {e.detail}"  # fixed text: say why (#2474)
         except Exception as e:
             # If auto-restart fails, still return success for approval
             logging.getLogger(__name__).warning(
                 f"Auto-restart failed for {sanitize_log(task_id)}: {sanitize_log(e)}"
             )
 
+    # Nothing was started and nothing will be delegated: do not leave the task
+    # reading as running (#2399).
+    if issue_number is None and not auto_restarted:
+        from server.services.agent_service import get_agent_service  # noqa: PLC0415
+        from server.services.delegation_runner import park_and_announce  # noqa: PLC0415
+
+        if not await get_agent_service().is_running_anywhere(task_id):
+            await park_and_announce(task_id, spec_dir)
+
     await audit_task_action(_access, ACTION_TASK_APPROVE_PLAN, task_id)
+
+    # Outside the swallow above: a failed delegation is an error, as on /start.
+    # The approval stays recorded, so Start retries it.
+    if issue_number is not None:
+        from server.services.delegation_runner import run_delegation  # noqa: PLC0415
+
+        try:
+            outcome = await run_delegation(
+                project_id=project_id,
+                project_path=project_path,
+                spec_id=spec_id,
+                issue_number=issue_number,
+                provider=provider,
+            )
+        except (BuildBackendUnavailableError, HTTPException):
+            raise  # 503 / 409, as on /start
+        except Exception as e:
+            logger = logging.getLogger(__name__)
+            logger.exception(
+                f"[ApprovePlan] Delegation failed for {sanitize_log(task_id)}"
+            )
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail=client_error(logger, "Plan approved, but delegation failed", e),
+            ) from e
+        # "planning"/"started": a run goes first and delegation follows its end.
+        delegated = outcome["status"] == "delegated"
+        auto_restarted = not delegated
+        copilot_assigned = outcome["copilotAssigned"]
+
+    message = "Plan approved" + (" and task restarted" if auto_restarted else refusal)
+    if delegated:
+        message += " and task delegated"
+    elif issue_number is not None:
+        message = "Plan approved; planning runs first, then the task is delegated"
+        if outcome["status"] == "started":
+            message = "Plan approved; a build is already running, not delegated yet"
     return {
         "success": True,
         "task_id": task_id,
-        "message": "Plan approved" + (" and task restarted" if auto_restarted else ""),
+        "message": message,
         "autoRestarted": auto_restarted,
+        "delegated": delegated,
+        "copilotAssigned": copilot_assigned,
     }
 
 
@@ -288,9 +414,11 @@ async def reject_plan(
     from review.state import ReviewState
 
     task_control.read_control(spec_dir)  # refuse before anything is written
+    await keeps_queued_place(task_id, "rejected")
     review_state = ReviewState.load(spec_dir)
     review_state.reject(spec_dir)
     task_control.clear_plan_approval(spec_dir)
+    task_control.claim_delegation(spec_dir)  # rejected: nothing is posted (#2422)
     if request.feedback:
         review_state.add_feedback(request.feedback, spec_dir=spec_dir)
 

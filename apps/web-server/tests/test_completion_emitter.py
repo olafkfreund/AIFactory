@@ -180,7 +180,7 @@ def test_key_is_scoped_to_the_repo(tmp_path: Path) -> None:
             repo=read_issue_repo(d),
         )
         keys.append(ev["correlation_key"])
-        assert ev["correlation"]["repo"] == repo
+        assert ev["correlation"]["repo"] is None  # no project record (#2364)
     assert keys == ["a/x#7", "b/y#7"]
 
 

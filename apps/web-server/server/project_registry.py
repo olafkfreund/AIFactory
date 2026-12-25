@@ -176,3 +176,34 @@ async def asave_projects(
     await project_store.asave_projects(
         projects, strict_repo_claim=strict_repo_claim, authorized=authorized
     )
+
+
+# a record on any other host (self-hosted, unknown) cannot be named without its
+# host, which the reported value does not carry
+_PUBLIC_HOSTS = {
+    "github": "github.com",
+    "gitlab": "gitlab.com",
+    "azure_devops": "dev.azure.com",
+}
+
+
+def project_repo(
+    project_data: dict[str, Any], issue_repo: str | None = None
+) -> str | None:
+    """The repo a task may report: ``owner/name`` or ``provider:path`` (#2364).
+
+    CFactory decides from it who may see a work item, so only the project's
+    repository records count: ``ok``, on the provider's public host. A task's
+    ``issue_repo`` is client input and is taken only when it is one of them,
+    else the primary. Settings and clone URL are free text and are never read.
+    """
+    usable = {}
+    for r in project_data.get("repositories") or []:
+        if r["status"] == "ok" and _PUBLIC_HOSTS.get(r["provider"]) == r["instance"]:
+            prefix = "" if r["provider"] == "github" else f"{r['provider']}:"
+            usable[f"{prefix}{r['namespace']}"] = r["primary"]
+    wanted = (issue_repo or "").casefold().removeprefix("github:")
+    return next(
+        (name for name in usable if name.casefold() == wanted),
+        next((name for name, primary in usable.items() if primary), None),
+    )

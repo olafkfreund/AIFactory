@@ -185,8 +185,12 @@ export const useTaskStore = create<TaskState>((set, get) => ({
       };
     }); },
 
-  updateTaskStatus: (taskId, status, reviewReason) =>
+  updateTaskStatus: (taskId, incoming, reviewReason) =>
     { set((state) => {
+      // The server announces a parked build as status 'queued', which is no column:
+      // the card stays in Backlog with a flag (#2448).
+      const queued = (incoming as string) === 'queued';
+      const status: TaskStatus = queued ? 'backlog' : incoming;
       const index = findTaskIndex(state.tasks, taskId);
       if (window.DEBUG) {
         console.log('[task-store] updateTaskStatus:', taskId, 'new status:', status, 'reviewReason:', reviewReason, 'found index:', index);
@@ -246,10 +250,12 @@ export const useTaskStore = create<TaskState>((set, get) => ({
             }
           }
 
-          // Update reviewReason if provided
-          const updatedReviewReason = reviewReason !== undefined ? reviewReason : t.reviewReason;
+          // Update reviewReason if provided. A queued retry drops the last run's reason,
+          // as the server does; 'errors' would file the card under Failed.
+          const keptReason = queued ? undefined : t.reviewReason;
+          const updatedReviewReason = reviewReason !== undefined ? reviewReason : keptReason;
 
-          return { ...t, status, executionProgress, reviewReason: updatedReviewReason, updatedAt: new Date() };
+          return { ...t, status, queued, executionProgress, reviewReason: updatedReviewReason, updatedAt: new Date() };
         })
       };
     }); },
@@ -289,7 +295,8 @@ export const useTaskStore = create<TaskState>((set, get) => ({
           const activePhases: ExecutionPhase[] = ['planning', 'plan_review', 'coding', 'qa_review', 'qa_fixing'];
           const isInActivePhase = t.executionProgress?.phase && activePhases.includes(t.executionProgress.phase);
 
-          if (!isInActivePhase) {
+          // A queued card's plan is the last run's; only the server moves it.
+          if (!isInActivePhase && !t.queued) {
             if (allCompleted) {
               status = 'ai_review';
             } else if (anyFailed) {
@@ -330,6 +337,10 @@ export const useTaskStore = create<TaskState>((set, get) => ({
             overallProgress: 0,
             sequenceNumber: 0
           };
+
+          // #2448: a queued task runs nothing, so this is a late event of its last
+          // run. The queue sends a status event when it starts the build.
+          if (t.queued) return t;
 
           const incomingSeq = progress.sequenceNumber ?? 0;
           const currentSeq = existingProgress.sequenceNumber ?? 0;
@@ -590,6 +601,27 @@ export async function createTask(
   }
 }
 
+// A queued card sits in Backlog with a flag. Restoring its column alone would drop the flag.
+const statusBefore = (task?: Task) => (task?.queued ? 'queued' : task?.status) as TaskStatus | undefined;
+
+// The server keeps a queued task's place on a move to in_progress (#2442): the card stays put.
+const keepsQueuedPlace = (task: Task | undefined, status: TaskStatus) => Boolean(task?.queued) && status === 'in_progress';
+
+/**
+ * What the server says while a request is in flight is newer than its answer
+ * `queued`: the build may have started or failed meanwhile (#2476).
+ */
+function watchStatus(taskId: string, task: Task | undefined) {
+  let announced: string | undefined;
+  const stop = window.API.onTaskStatusChange?.((id, status) => {
+    if (id === taskId || id === task?.id) announced = status;
+  });
+  return {
+    outdates: (answer: string) => answer === 'queued' && (announced ?? answer) !== answer,
+    stop: () => stop?.()
+  };
+}
+
 /**
  * Start a task - updates status to in_progress and starts execution
  */
@@ -599,24 +631,34 @@ export async function startTask(taskId: string, options?: { parallel?: boolean; 
   const previousStatus = task?.status || 'backlog';
 
   // Optimistically update local state to in_progress
-  store.updateTaskStatus(taskId, 'in_progress');
+  if (!keepsQueuedPlace(task, 'in_progress')) store.updateTaskStatus(taskId, 'in_progress');
 
   // Persist status change to backend
   let statusUpdated = false;
+  let watch: ReturnType<typeof watchStatus> | undefined;
   try {
     const statusResult = await window.API.updateTaskStatus(taskId, 'in_progress');
     if (!statusResult.success) throw new Error(statusResult.error || 'Failed to update task status');
     statusUpdated = true;
+    watch = watchStatus(taskId, task);
     const startResult = await window.API.startTask(taskId, options);
     if (!startResult.success) throw new Error(startResult.error || 'Failed to start task');
+    // Parked at the build cap: show it now, the status event may not arrive.
+    const parked = (startResult as { status?: string }).status === 'queued';
+    if (parked && !watch.outdates('queued')) {
+      store.updateTaskStatus(taskId, 'queued' as TaskStatus);
+    }
   } catch (error) {
-    if (statusUpdated) await window.API.updateTaskStatus(taskId, previousStatus).catch(() => undefined);
+    // A queued task wrote no status, and moving it to backlog would take it out of the queue.
+    if (statusUpdated && !task?.queued) await window.API.updateTaskStatus(taskId, previousStatus).catch(() => undefined);
     // Rollback on failure - restore previous status
-    store.updateTaskStatus(taskId, previousStatus);
+    store.updateTaskStatus(taskId, statusBefore(task) ?? previousStatus);
     if (window.DEBUG) {
       console.error('Failed to persist task status:', error);
     }
     throw error; // Re-throw so caller can handle
+  } finally {
+    watch?.stop();
   }
 
 }
@@ -626,7 +668,8 @@ export async function startTask(taskId: string, options?: { parallel?: boolean; 
  */
 export async function stopTask(taskId: string): Promise<void> {
   const store = useTaskStore.getState();
-  const previousStatus = store.tasks.find(t => t.id === taskId || t.specId === taskId)?.status || 'in_progress';
+  const previous = store.tasks.find(t => t.id === taskId || t.specId === taskId);
+  const previousStatus = previous?.status || 'in_progress';
 
   // Update local state to backlog (task is being stopped)
   store.updateTaskStatus(taskId, 'backlog');
@@ -636,7 +679,7 @@ export async function stopTask(taskId: string): Promise<void> {
     const result = await window.API.stopTask(taskId);
     if (!result.success) throw new Error(result.error || 'Failed to stop task');
   } catch (error) {
-    store.updateTaskStatus(taskId, previousStatus);
+    store.updateTaskStatus(taskId, statusBefore(previous) ?? previousStatus);
     throw error;
   }
 }
@@ -686,11 +729,12 @@ export async function persistTaskStatus(
   options?: { force?: boolean }
 ): Promise<boolean> {
   const store = useTaskStore.getState();
-  const previousStatus = store.tasks.find(t => t.id === taskId || t.specId === taskId)?.status;
+  const task = store.tasks.find(t => t.id === taskId || t.specId === taskId);
+  const previousStatus = statusBefore(task);
 
   try {
     // Update local state first for immediate feedback
-    store.updateTaskStatus(taskId, status);
+    if (!keepsQueuedPlace(task, status)) store.updateTaskStatus(taskId, status);
 
     // Persist to file
     const result = await window.API.updateTaskStatus(taskId, status, options);
@@ -699,6 +743,9 @@ export async function persistTaskStatus(
       console.error('Failed to persist task status:', result.error);
       return false;
     }
+    // The flag was stale: the server moved the task instead of keeping its place.
+    const moved = (result.data as { status?: TaskStatus } | undefined)?.status;
+    if (keepsQueuedPlace(task, status) && moved === 'in_progress') store.updateTaskStatus(taskId, moved);
     return true;
   } catch (error) {
     if (previousStatus) store.updateTaskStatus(taskId, previousStatus);
@@ -762,13 +809,16 @@ export async function recoverStuckTask(
   options: { targetStatus?: TaskStatus; autoRestart?: boolean } = { autoRestart: true }
 ): Promise<{ success: boolean; message: string; autoRestarted?: boolean; autoRestartError?: string | null }> {
   const store = useTaskStore.getState();
+  const watch = watchStatus(taskId, store.tasks.find(t => t.id === taskId || t.specId === taskId));
 
   try {
     const result = await window.API.recoverStuckTask(taskId, options);
 
     if (result.success && result.data) {
       // Update local state
-      store.updateTaskStatus(taskId, result.data.newStatus);
+      if (!watch.outdates(result.data.newStatus)) {
+        store.updateTaskStatus(taskId, result.data.newStatus, result.data.reviewReason ?? undefined);
+      }
       return {
         success: true,
         message: result.data.message,
@@ -787,6 +837,8 @@ export async function recoverStuckTask(
       success: false,
       message: error instanceof Error ? error.message : 'Unknown error'
     };
+  } finally {
+    watch.stop();
   }
 }
 

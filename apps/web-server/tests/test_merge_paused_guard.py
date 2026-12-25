@@ -7,14 +7,14 @@ import subprocess
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, MagicMock, Mock
 
 import pytest
 from fastapi import FastAPI, HTTPException
 from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
 from server.routes import worktree_merge
-from server.services import approval
+from server.services import agent_service, approval
 from server.services.question_guards import require_unpaused
 from server.services.task_control import read_control, write_control
 
@@ -25,6 +25,18 @@ URL = f"/api/tasks/{TASK_ID}/worktree"
 REASONS = ["needs_input", "approval_rejected", "plan_review"]
 CHANGED = "the merge in progress changed"
 IN_PROGRESS = "a merge is already in progress in the project checkout; abort it first"
+
+
+@pytest.fixture(autouse=True)
+def _empty_build_queue(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A merge leaves the queue (#2442): not the real service, which keeps state."""
+    service = MagicMock(
+        remove_queued=AsyncMock(return_value=False),
+        is_running_anywhere=AsyncMock(return_value=False),
+        claim_fixer=AsyncMock(return_value=MagicMock(release=AsyncMock())),
+        fixer_works=AsyncMock(return_value=False),
+    )
+    monkeypatch.setattr(agent_service, "get_agent_service", lambda: service)
 
 
 def _git(cwd: Path, *args: str, check: bool = True) -> str:
@@ -222,9 +234,9 @@ def test_pr_merge_refuses_task_paused_during_pr_lookup(
 ) -> None:
     spec_dir = _task(repo)
 
-    def open_pr(*_a: Any) -> tuple[int, str]:
+    def open_pr(*_a: Any) -> tuple[int, str, None]:
         _pause(spec_dir, reason)
-        return 7, state
+        return 7, state, None
 
     gh = Mock(side_effect=AssertionError("gh ran on a paused task"))
     monkeypatch.setattr(approval, "_open_pr", open_pr)
@@ -278,7 +290,7 @@ def test_unpaused_pr_merge_calls_gh_once(
 ) -> None:
     spec_dir = _task(repo)
     gh = Mock(return_value={"success": True})
-    monkeypatch.setattr(approval, "_open_pr", lambda *_a: (7, "OPEN"))
+    monkeypatch.setattr(approval, "_open_pr", lambda *_a: (7, "OPEN", None))
     monkeypatch.setattr(approval, "run_gh_command", gh)
 
     response = client.post(f"{URL}/merge")
@@ -495,7 +507,9 @@ def test_resolve_uncommitted_changes_nothing_on_an_unexpected_error(
     [b'{"reviewReason": "needs_', b"[]", b"\xff"],
     ids=["truncated", "not-an-object", "not-utf8"],
 )
-@pytest.mark.parametrize("route", ["merge", "resolve-conflicts", "resolve-uncommitted"])
+@pytest.mark.parametrize(
+    "route", ["merge", "resolve-conflicts", "resolve-git-merge", "resolve-uncommitted"]
+)
 def test_an_unreadable_control_file_is_refused(
     client: TestClient,
     repo: Path,
@@ -789,27 +803,4 @@ def test_resolve_conflicts_reports_a_task_ref_that_disappears(
     assert response.json()["success"] is False
     assert response.json()["error"].startswith("Git merge failed (reference ")
     assert response.status_code != 500
-    assert _state(repo) == before
-
-
-# -- resolve-git-merge --------------------------------------------------------
-
-
-@pytest.mark.parametrize("reason", REASONS)
-def test_resolve_git_merge_still_refuses_qualified_ids(
-    client: TestClient, repo: Path, reason: str
-) -> None:
-    """This route refuses every HTTP request: its id barrier rejects the colon.
-
-    A change to that parsing must bring the pause check and the own-merge rule
-    of ``resolve-conflicts``, with their tests, along with it (#2363).
-    """
-    _pause(_conflict(repo), reason)
-    _git(repo, "merge", "--no-commit", f"aifactory/{SPEC}", check=False)
-    before = _state(repo)
-
-    response = client.post(f"{URL}/resolve-git-merge")
-
-    assert response.status_code == 409
-    assert response.json() == {"success": False, "error": "Invalid task ID format"}
     assert _state(repo) == before

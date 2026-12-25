@@ -24,7 +24,7 @@ from server.services.audit_service import (
     audit_task_action,
 )
 from server.services.originator import principal_attribution
-from server.services.question_guards import guard_task_status
+from server.services.question_guards import guard_task_status, scan_warning
 from server.specpath import safe_spec_component
 
 from ..database.engine import get_db
@@ -114,13 +114,15 @@ from .task_service import (  # noqa: F401
     get_plan_with_worktree_sync,
     get_spec_dirs,
     get_worktree_spec_dir,
+    hold_worktree,
+    keeps_queued_place,
     load_spec_metadata,
     map_backend_status_to_frontend,
     overlay_durable_status,
-    project_repo,
     reject_if_plan_unreadable,
     spec_to_task,
     sync_worktree_to_main_spec,
+    task_repo,
     task_to_dict,
     validate_done_status,
 )
@@ -166,13 +168,12 @@ async def list_tasks(
     tenant = resolve_tenant(request) if multi_tenant_enabled() else None
     for pid in project_ids:
         project_path = Path(projects[pid]["path"])
-        repo = project_repo(projects[pid])  # W5 (#218): target repo on every task
         spec_dirs = get_spec_dirs(project_path)
         if tenant is not None:
             spec_dirs = [d for d in spec_dirs if spec_tenant(d) == tenant]
         for spec_dir in spec_dirs:
             task = spec_to_task(pid, spec_dir)
-            task.repo = repo
+            task.repo = task_repo(spec_dir, projects[pid])  # W5 (#218), #2364
             all_tasks.append(task)
             priority_ranks[task.id] = _pfactory_priority_rank(spec_dir)
 
@@ -242,7 +243,13 @@ async def get_task(
     # did not, so the same task read one status on the board and another on the
     # page the board links to. Same derivation, same answer.
     await overlay_durable_status([task])
-    return task_to_dict(task)
+    result = task_to_dict(task)
+    try:
+        control = task_control.read_control(spec_dir)
+    except task_control.ControlUnreadableError:
+        control = None  # the task already reads as damaged; nothing to approve
+    result["scanHold"] = None if control is None else scan_warning(spec_dir, control)
+    return result
 
 
 _DB_DEP = Depends(get_db)
@@ -470,6 +477,9 @@ async def update_task_status(
                 detail=error_msg,
             )
 
+    if await keeps_queued_place(f"{project_id}:{spec_id}", update.status):
+        return spec_to_task(project_id, spec_dir)
+
     plan["status"] = update.status
     plan_file.write_text(json.dumps(plan, indent=2))
 
@@ -552,6 +562,28 @@ async def update_task(
 
     guard_task_status(spec_dir, update.status)
 
+    # Every refusal of a status change comes before the first write (#2442).
+    new_status = update.status
+    if update.status:
+        # Sync from worktree first to get latest progress
+        plan, plan_file, plan_error = get_plan_with_worktree_sync(project_path, spec_id)
+
+        # #1081: same refusal as update_task_status — this caller carried a
+        # byte-identical write.
+        reject_if_plan_unreadable(plan_file, plan_error)
+
+        # Validate "done" status - ensure all subtasks are completed
+        if update.status == "done":
+            is_valid, error_msg = validate_done_status(plan)
+            if not is_valid:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=error_msg,
+                )
+
+        if await keeps_queued_place(f"{project_id}:{spec_id}", update.status):
+            new_status = None
+
     # Update spec.md if title/description changed
     if update.title or update.description:
         spec_file = spec_dir / "spec.md"
@@ -577,24 +609,7 @@ async def update_task(
 
         spec_file.write_text(current_content)
 
-    # Update status in implementation_plan.json
-    if update.status:
-        # Sync from worktree first to get latest progress
-        plan, plan_file, plan_error = get_plan_with_worktree_sync(project_path, spec_id)
-
-        # #1081: same refusal as update_task_status — this caller carried a
-        # byte-identical write.
-        reject_if_plan_unreadable(plan_file, plan_error)
-
-        # Validate "done" status - ensure all subtasks are completed
-        if update.status == "done":
-            is_valid, error_msg = validate_done_status(plan)
-            if not is_valid:
-                raise HTTPException(
-                    status_code=status.HTTP_400_BAD_REQUEST,
-                    detail=error_msg,
-                )
-
+    if new_status:
         plan["status"] = update.status
         plan_file.write_text(json.dumps(plan, indent=2))
 
@@ -730,9 +745,27 @@ async def delete_task(
             detail="Task not found",
         )
 
-    # Remove directory (recursively)
+    # A queued task must not start after it is gone (#2434).
+    from server.services.agent_service import get_agent_service  # noqa: PLC0415
 
-    shutil.rmtree(spec_dir)
+    service = get_agent_service()
+    try:
+        await service.remove_queued(f"{project_id}:{spec_id}")
+    except Exception as e:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Could not check the build queue; the task was not deleted",
+        ) from e
+    # Checked after the dequeue: a drain may have started it in between.
+    if await service.is_running_anywhere(f"{project_id}:{spec_id}"):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Task is running; stop it first",
+        )
+
+    # Remove directory (recursively)
+    async with hold_worktree(f"{project_id}:{spec_id}", service):
+        shutil.rmtree(spec_dir)
     await audit_task_action(_access, ACTION_TASK_DELETE, task_id)
 
 

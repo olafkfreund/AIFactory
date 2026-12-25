@@ -1299,6 +1299,13 @@ components:
           title: Auto Restart
           description: Auto-restart task after approval
           default: true
+        scan_digest:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Scan Digest
+          description: '``scanHold.digest`` of the content-scan warning the person read. Required while
+            the scan holds the task. Approval is refused if the warning has changed since.'
       type: object
       title: ApprovePlanRequest
       description: Request to approve a plan.
@@ -2613,6 +2620,18 @@ components:
           - type: 'null'
           title: Base Branch
           description: Base branch for the worktree
+        agent:
+          anyOf:
+          - type: string
+            enum:
+            - claude
+            - codex
+            - antigravity
+          - type: 'null'
+          title: Agent
+          description: 'Coding agent for this build''s planning, coding and QA-fix phases. Omitted: the
+            tier''s model, as before. codex and antigravity need AIFACTORY_RUNTIMES and a login, else
+            422 agent_unavailable.'
       type: object
       required:
       - project_id
@@ -5011,6 +5030,11 @@ components:
           - type: 'null'
           title: Review Reason
           description: Reason for human review (e.g., 'plan_review')
+        queued:
+          type: boolean
+          title: Queued
+          description: The build waits in the build queue for a free slot
+          default: false
         review_detail:
           anyOf:
           - type: string

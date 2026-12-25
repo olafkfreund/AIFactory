@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Iterator
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -12,8 +13,17 @@ from server import main
 from server.config import get_settings
 from server.main import create_app
 from server.services import build_backend, github_app
+from server.services.agent_service import get_agent_service
 from server.services.investigation_backend import investigations_enabled
 from server.utils import subprocess_env
+
+
+@pytest.fixture(autouse=True)
+def _own_agent_service() -> Iterator[None]:
+    """The apps here get a database; no later test may inherit that service."""
+    get_agent_service.cache_clear()
+    yield
+    get_agent_service.cache_clear()
 
 
 def test_switch_values(monkeypatch: pytest.MonkeyPatch) -> None:

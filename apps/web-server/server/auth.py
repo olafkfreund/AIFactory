@@ -44,7 +44,10 @@ request first.
 import hmac
 import logging
 import re
+from contextlib import suppress
 from functools import lru_cache
+from typing import Any
+from weakref import WeakKeyDictionary
 
 from fastapi import Request, WebSocket, status
 from jose import JWTError, jwt
@@ -211,6 +214,42 @@ def _try_decode_jwt(token: str) -> dict | None:
         return None
 
 
+# Open sockets whose credential could predate an SSO bind, so the bind can close
+# them (#2297). Per process: other replicas are not reached.
+_bindable_sockets: WeakKeyDictionary[WebSocket, str] = WeakKeyDictionary()
+
+
+async def close_sockets_from_before_bind(user_id: str) -> None:
+    for websocket, owner in list(_bindable_sockets.items()):
+        if owner == user_id:
+            with suppress(Exception):  # already closed
+                await websocket.close(code=4401, reason="Session ended; sign in again")
+
+
+async def predates_sso_bind(payload: dict[str, Any]) -> bool:
+    """True for an access token issued before its account was bound to SSO (#2297).
+
+    Whoever registered the account may still hold one, so it stops at the bind
+    instead of at its expiry.
+    """
+    if payload.get("sso"):
+        return False
+    # Lazy: the OIDC and DB modules would form an import cycle.
+    from .oidc.client import is_oidc_enabled  # noqa: PLC0415
+
+    if not is_oidc_enabled():
+        return False
+    from sqlalchemy import select  # noqa: PLC0415
+
+    from .database import User, engine  # noqa: PLC0415
+
+    async with engine.async_session_factory() as db:
+        sub = await db.scalar(
+            select(User.oidc_sub).where(User.id == payload.get("sub"))
+        )
+    return sub is not None
+
+
 # Existing callers still pass this flag; scopes are always exposed.
 # The only route a service key (#2194) may call. Anchored: no sub-paths.
 # The only (method, path) pairs a service key may reach (#2194, #2315).
@@ -355,12 +394,9 @@ class TokenAuthMiddleware(BaseHTTPMiddleware):
         if path in self.PUBLIC_PATHS or _pod_route_exempt(path, request.method):
             return await call_next(request)
 
-        # Skip auth for public prefixes (static files + auth routes)
-        if path.startswith(self.PUBLIC_PREFIXES):
-            return await call_next(request)
-
-        # Skip auth for non-API paths (SPA routes handled by static files)
-        if not path.startswith("/api"):
+        # Skip auth for public prefixes (static files + auth routes) and for
+        # non-API paths (SPA routes handled by static files)
+        if path.startswith(self.PUBLIC_PREFIXES) or not path.startswith("/api"):
             return await call_next(request)
 
         # --- Authenticate API routes ---
@@ -390,6 +426,11 @@ class TokenAuthMiddleware(BaseHTTPMiddleware):
 
         # Strategy 1: Try JWT validation
         jwt_payload = _try_decode_jwt(token)
+        if jwt_payload is not None and await predates_sso_bind(jwt_payload):
+            return JSONResponse(
+                {"error": "Session ended; sign in again"},
+                status_code=status.HTTP_401_UNAUTHORIZED,
+            )
         if jwt_payload is not None:
             # Populate request.state.user with JWT claims
             request.state.user = {
@@ -460,7 +501,8 @@ async def verify_websocket_token(websocket: WebSocket) -> bool:
         return False
 
     # Accept valid JWT access tokens
-    if _try_decode_jwt(token) is not None:
+    jwt_payload = _try_decode_jwt(token)
+    if jwt_payload is not None and not await predates_sso_bind(jwt_payload):
         return True
 
     # Accept legacy API token (deprecated wildcard — see #555)
@@ -505,7 +547,10 @@ async def authenticate_websocket(websocket: WebSocket) -> dict | None:
 
     # Try JWT — returns user info
     jwt_payload = _try_decode_jwt(token)
-    if jwt_payload is not None:
+    if jwt_payload and jwt_payload.get("sub") and not jwt_payload.get("sso"):
+        # Before the check, so a bind committing in between still finds it.
+        _bindable_sockets[websocket] = jwt_payload["sub"]
+    if jwt_payload is not None and not await predates_sso_bind(jwt_payload):
         if not jwt_payload.get("sub"):
             await websocket.close(code=4401, reason="Unauthorized")
             raise WebSocketAuthError("Token has no subject")
@@ -529,6 +574,8 @@ async def authenticate_websocket(websocket: WebSocket) -> dict | None:
     if token.startswith("acw_"):
         principal = await _ws_acw_principal(token)
         if principal is not None:
+            if principal.get("api_key_id") and principal.get("id"):
+                _bindable_sockets[websocket] = str(principal["id"])
             return principal
 
     await _audit_auth_failure(websocket, reason="invalid_ws_token")

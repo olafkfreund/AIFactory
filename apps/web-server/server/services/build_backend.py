@@ -107,8 +107,9 @@ import secrets
 import shutil
 import subprocess
 import time
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from datetime import UTC
+from http import HTTPStatus
 from pathlib import Path
 from typing import Any
 
@@ -422,6 +423,8 @@ _PASSTHROUGH_BUILD_ENV: tuple[str, ...] = (
     "AIFACTORY_SANDBOX_NETWORK",
     # #1742: opt-in repo lint gates run in this Job's trailing gate.
     "AIFACTORY_REPO_LINT_GATE",
+    # #2462: sessions in the Job build the org context pack themselves.
+    "AIFACTORY_ORG_CONTEXT",
     # Factory#1960: the safety-net and wave commits run in this Job (commit_trailers.py).
     "AIFACTORY_AGENT_COMMIT_TRAILERS",
     "ANTHROPIC_BASE_URL",
@@ -776,6 +779,30 @@ def cred_files_for_models(
         pass
     keys = {_PROVIDER_CRED_KEY.get(p) for p in providers}
     return tuple((k, rel) for k, rel in _CLI_CRED_FILES if k in keys)
+
+
+# #2401: the login env names a Job gets (_PASSTHROUGH_BUILD_ENV). CODEX_API_KEY
+# is not forwarded, so it does not count.
+_LOGIN_ENV: dict[str, tuple[str, ...]] = {
+    "codex": ("OPENAI_API_KEY",),
+    "antigravity": ("GEMINI_API_KEY", "GOOGLE_API_KEY"),
+}
+
+
+def build_receives_login(provider: str) -> bool:
+    """False when a Job build would get no login for ``provider`` (#2401).
+
+    A local build inherits the web server's env and HOME, so the server's own
+    check covers it. A Job only gets the forwarded env names and the files the
+    cli-creds secret seeds.
+    """
+    if not kubejob_enabled():
+        return True
+    if any(os.environ.get(n) for n in _LOGIN_ENV[provider]):
+        return True
+    cred = dict(_CLI_CRED_FILES)[_PROVIDER_CRED_KEY[provider]]
+    seeded = bool(os.environ.get(_ENV_CLI_CREDS_SECRET, "").strip())
+    return seeded and (Path.home() / cred).exists()
 
 
 def _run_phase_models(spec_dir: Path) -> list[str]:
@@ -1773,6 +1800,48 @@ class KubeJobBuildBackend:
                 api = getattr(batch, "api_client", None)
                 if api is not None:
                     await api.close()
+
+    async def delete_running_job(
+        self,
+        job_id: str,
+        job_name: str,
+        namespace: str,
+        still_due: Callable[[], bool],
+    ) -> bool:
+        """Delete this task's Job if it was read now and has not ended (#2422).
+
+        False when there was nothing to end. The delete names the uid that was
+        read, and ``still_due`` is asked after the read, so a Job of a newer run
+        with the same name stays.
+        """
+        from core.job_dispatch import job_owner  # noqa: PLC0415
+        from kubernetes_asyncio import client  # noqa: PLC0415
+
+        batch = await self._batch_api()
+        try:
+            outcome, job = await self._read_job(batch, namespace, job_name)
+            # An unreadable Job reads "running" with no object, so no owner.
+            if job is None or outcome != "running" or job_owner(job) != job_id:
+                return False
+            if not still_due():
+                return False
+            await batch.delete_namespaced_job(
+                job_name,
+                namespace,
+                body=client.V1DeleteOptions(
+                    preconditions=client.V1Preconditions(uid=job.metadata.uid)
+                ),
+                propagation_policy="Background",
+            )
+            return True
+        except client.ApiException as exc:
+            if exc.status in (HTTPStatus.NOT_FOUND, HTTPStatus.CONFLICT):
+                return False
+            raise
+        finally:
+            api = getattr(batch, "api_client", None)
+            if api is not None:
+                await api.close()
 
     async def job_gone(self, job_id: str, batch: Any = None) -> bool:
         """Return true only when the reconstructed Job lookup returns 404."""

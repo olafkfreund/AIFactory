@@ -216,11 +216,11 @@ def _create_qa_reviewer_provider(  # noqa: PLR0913 - provider factory coordinate
         "studio",
     }:
         extra = get_provider_extra_kwargs("openai-compatible", model)
-        return get_qa_llm_provider(provider_name, **extra)
+        return get_qa_llm_provider(provider_name, context_dir=project_dir, **extra)
 
     # ollama / local / unknown — pass model through so the user's selection
     # is honoured (e.g., "llama3.2" after prefix stripping).
-    return get_qa_llm_provider(provider_name, model=model)
+    return get_qa_llm_provider(provider_name, model=model, context_dir=project_dir)
 
 
 # =============================================================================

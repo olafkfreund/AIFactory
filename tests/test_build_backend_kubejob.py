@@ -2588,3 +2588,12 @@ def test_cred_files_include_enabled_failover_providers(
         "codex-auth.json",
         "gemini-oauth_creds.json",
     }
+
+
+def test_a_job_gets_the_org_context_setting_only_when_it_is_set(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("AIFACTORY_ORG_CONTEXT", raising=False)
+    assert "AIFACTORY_ORG_CONTEXT" not in bb.build_job_env("oauth-tok")
+    monkeypatch.setenv("AIFACTORY_ORG_CONTEXT", "true")
+    assert bb.build_job_env("oauth-tok")["AIFACTORY_ORG_CONTEXT"] == "true"

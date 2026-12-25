@@ -28,7 +28,7 @@ from server.services import question_answers
 from server.specpath import safe_spec_component
 
 from .project_authz import ProjectAccess, TaskAccessChecker
-from .task_service import _resolve_task
+from .task_service import _resolve_task, keeps_queued_place
 
 logger = logging.getLogger(__name__)
 _CONFIRM_TTL_SECONDS = 300
@@ -107,7 +107,7 @@ def _verified_digest(request: Request, task_id: str, qid: str, token: object) ->
 
 
 def serialize_question(task_id: str, record: dict[str, Any]) -> dict[str, Any]:
-    return {
+    body = {
         "id": record["id"],
         "task_id": task_id,
         "status": record["status"],
@@ -130,6 +130,10 @@ def serialize_question(task_id: str, record: dict[str, Any]) -> dict[str, Any]:
         "answered_at": record.get("answered_at"),
         "delivery": record.get("delivery"),
     }
+    # Present only when true, so the published question shape stays as it was.
+    if record.get("not_passed_on") is True and record.get("delivery") != "launched":
+        body["not_passed_on"] = True
+    return body
 
 
 def _source_spec(task_id: str, qid: str | None = None) -> Path:
@@ -210,6 +214,11 @@ async def answer_question(
         channel="mcp" if key_id else "portal",
         auth=f"key:{key_id}" if key_id else "session",
     )
+    # A rejected approval moves the card to Human Review: leave the queue first (#2442).
+    if record["needs_approval"] and payload.get("decision") == "reject":
+        # An answer that will be refused must not touch the queue.
+        question_answers._answer_fields(record, payload, digest)
+        await keeps_queued_place(task_id, "human_review")
     record = question_answers.record_answer(
         spec_dir, qid, payload, identity, token_digest=digest
     )

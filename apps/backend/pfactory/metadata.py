@@ -112,7 +112,7 @@ def load_pfactory_metadata(
     if spec_md.exists():
         try:
             return parse_pfactory_meta(spec_md.read_text())
-        except OSError:
+        except (OSError, UnicodeDecodeError):
             return None
     return None
 

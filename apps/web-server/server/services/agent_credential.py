@@ -19,6 +19,8 @@ from typing import TYPE_CHECKING, Any
 from factory_common.logsafe import sanitize_log
 
 from ..crypto.secret_field import unseal, unseal_profiles  # noqa: TID252
+from ..specpath import spec_dir_for  # noqa: TID252
+from .tfactory_route import coder_allowed
 
 _log = logging.getLogger(__name__)
 
@@ -450,6 +452,12 @@ class CredentialMixin:
 
         logger = logging.getLogger(__name__)
 
+        # A retry starts run.py itself: the spec may have been relabelled (#2474).
+        # A spec creation has no spec_id here, only its task id.
+        checked = spec_id or task_id.split(":", 1)[-1]
+        if not coder_allowed(spec_dir_for(project_path, checked)):
+            return None
+
         profile_info = self._task_profiles.get(task_id, {})
         failed_model = profile_info.get("model", "unknown")
 
@@ -469,6 +477,25 @@ class CredentialMixin:
                 "(AIFACTORY_MODEL_FALLBACK=off); failing %s",
                 sanitize_log(failed_model),
                 sanitize_log(task_id),
+            )
+            return None
+
+        # #2401: a requested agent is never swapped for another model.
+        from phase_config import load_task_metadata  # noqa: PLC0415
+
+        metadata = load_task_metadata(spec_dir_for(project_path, spec_id))
+        agent = (metadata or {}).get("requestedAgent")
+        if agent:
+            reason = (
+                f"Model '{failed_model}' failed. Agent '{agent}' was requested, "
+                "so no fallback model is tried."
+            )
+            logger.warning("[AgentService] %s", sanitize_log(reason))
+            from ..websockets.events import broadcast_event  # noqa: PLC0415, TID252
+
+            await broadcast_event(
+                "task:log",
+                {"taskId": task_id, "type": "model_fallback", "message": reason},
             )
             return None
 
@@ -562,6 +589,12 @@ class CredentialMixin:
         """
 
         logger = logging.getLogger(__name__)
+
+        # A retry starts run.py itself: the spec may have been relabelled (#2474).
+        # A spec creation has no spec_id here, only its task id.
+        checked = spec_id or task_id.split(":", 1)[-1]
+        if not coder_allowed(spec_dir_for(project_path, checked)):
+            return None
 
         # Resolve alternate token (excluding failed profile)
         token, profile_id, profile_name = self._resolve_claude_token(

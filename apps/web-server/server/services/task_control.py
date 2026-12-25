@@ -32,6 +32,7 @@ imported from both route handlers and the agent service.
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import json
 import logging
 import os
@@ -54,7 +55,13 @@ CONTROL_FILE_NAME = "task_control.json"
 # must be stripped from any agent-synced artifact so a worktree copy can't
 # reset them.
 CONTROL_FIELDS = ("status", "reviewReason")
-_PLAN_APPROVAL_KEYS = ("planApproved", "planApprovedBy", "planApprovedAt")
+_PLAN_APPROVAL_KEYS = (
+    "planApproved",
+    "planApprovedBy",
+    "planApprovedAt",
+    "planApprovedSpec",
+    "planApprovedScan",
+)
 
 
 class ControlUnreadableError(HTTPException):
@@ -212,6 +219,8 @@ def write_control(  # noqa: PLR0913 - keyword-only fields of one control record
         for key in _PLAN_APPROVAL_KEYS:
             current.pop(key, None)
 
+    if updated_by == "web_user":
+        current.pop("delegation", None)  # a person took over (#2422)
     current["updatedAt"] = _now_iso()
     current["updatedBy"] = updated_by
 
@@ -219,13 +228,31 @@ def write_control(  # noqa: PLR0913 - keyword-only fields of one control record
     return current
 
 
-def record_plan_approval(spec_dir: Path, approved_by: str) -> dict[str, Any]:
+def approval_digest(path: Path) -> str | None:
+    """Hash of a file a person's approval covered: spec.md or the scan verdict.
+
+    ``"missing"`` when there is no file; None, which matches nothing, when it
+    cannot be read as text.
+    """
+    try:
+        return hashlib.sha256(path.read_text(encoding="utf-8").encode()).hexdigest()
+    except FileNotFoundError:
+        return "missing"
+    except (OSError, UnicodeDecodeError):
+        return None
+
+
+def record_plan_approval(
+    spec_dir: Path, approved_by: str, scan: str | None = ""
+) -> dict[str, Any]:
     """Record a human plan approval (#1922). Only the web-server calls this.
 
     Out of reach of kubejob build agents. NOT of in-pod agents (subprocess
     builds, spec creation): they share the server's uid and can write this file
     (#1932). The approval survives plan edits during coding (subtask status
     updates) and is cleared by reject-plan or any ``plan_review`` write.
+
+    ``scan`` is the verdict digest the caller checked; ``""`` reads it now.
     """
     current = read_control(spec_dir)
     current.pop("_migratedFromPlan", None)
@@ -234,6 +261,10 @@ def record_plan_approval(spec_dir: Path, approved_by: str) -> dict[str, Any]:
         planApproved=True,
         planApprovedBy=approved_by,
         planApprovedAt=now,
+        planApprovedSpec=approval_digest(spec_dir / "spec.md"),
+        planApprovedScan=approval_digest(spec_dir / "injection_scan.json")
+        if scan == ""
+        else scan,
         updatedAt=now,
         updatedBy=approved_by,
     )
@@ -249,6 +280,56 @@ def clear_plan_approval(spec_dir: Path) -> None:
         for key in _PLAN_APPROVAL_KEYS:
             current.pop(key, None)
         _atomic_write_json(control_file_path(spec_dir), current)
+
+
+def record_planning_only(spec_dir: Path, planning_only: bool) -> None:
+    """Note whether the build being started only plans (#2408).
+
+    A Job ends long after its start, maybe after a portal restart. A task that
+    never had a planning-only run gets no write.
+    """
+    current = read_control(spec_dir)
+    marker = current.get("delegation")
+    if bool(current.get("planningOnly")) == planning_only and not marker:
+        return
+    current.pop("_migratedFromPlan", None)
+    current["planningOnly"] = planning_only
+    if marker and planning_only:
+        marker.pop("startedAt", None)  # set again once the Job is dispatched
+    elif marker:
+        del current["delegation"]  # a build replaces the delegation
+    _atomic_write_json(control_file_path(spec_dir), current)
+
+
+def start_planner_clock(spec_dir: Path) -> None:
+    """The delegated planning Job was dispatched: its time limit starts (#2422)."""
+    current = read_control(spec_dir)
+    marker = current.get("delegation")
+    if not isinstance(marker, dict):
+        return
+    current.pop("_migratedFromPlan", None)
+    marker["startedAt"] = _now_iso()
+    _atomic_write_json(control_file_path(spec_dir), current)
+
+
+def record_delegation(spec_dir: Path, issue_number: int) -> None:
+    """Note that ``issue_number`` is delegated when the planning Job ends (#2422)."""
+    current = read_control(spec_dir)
+    current.pop("_migratedFromPlan", None)
+    current["delegation"] = {**(current.get("delegation") or {}), "issue": issue_number}
+    spec_dir.mkdir(parents=True, exist_ok=True)
+    _atomic_write_json(control_file_path(spec_dir), current)
+
+
+def claim_delegation(spec_dir: Path) -> dict[str, Any] | None:
+    """Take the pending delegation, so that only one caller acts on it."""
+    current = read_control(spec_dir)
+    marker = current.pop("delegation", None)
+    if not isinstance(marker, dict):
+        return None
+    current.pop("_migratedFromPlan", None)
+    _atomic_write_json(control_file_path(spec_dir), current)
+    return marker
 
 
 def strip_control_fields(plan: dict[str, Any]) -> dict[str, Any]:
