@@ -79,6 +79,7 @@ def _fake_gh(
                     "headRepository": {"name": "repo"},
                     "headRepositoryOwner": {"login": fork},
                     "url": PR_URL,
+                    "mergeStateStatus": "DIRTY",
                 }
             )
         if argv[2] in fail:
@@ -224,13 +225,16 @@ def test_endgame_conflict_push_is_refused(tmp_path, monkeypatch):
     spec = _spec(tmp_path)
     calls = _fake_gh(monkeypatch)
     monkeypatch.setattr(pe, "merge_pr", lambda *_a, **_k: False)
+    resolved: list[bool] = []
 
     def resolve(*_a, **_k):
+        resolved.append(True)
         _pause(spec, "plan_review")
         return type("R", (), {"resolved": True, "reason": None})()
 
     monkeypatch.setattr(pe, "resolve_pr_conflicts", resolve)
     _watch(tmp_path, spec, review_fn=_approved, conflict_fixer=lambda *_a: True)
+    assert resolved
     assert not _pushes(calls)
 
 

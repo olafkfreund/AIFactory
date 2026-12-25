@@ -44,6 +44,18 @@ resources:
     cpu: 2000m
     memory: 4Gi
 
+# Extra environment variables for the app container (not the migration Job,
+# the audit CronJob or build Jobs). Standard Kubernetes EnvVar entries, so
+# secrets come in through ``valueFrom``. Do not repeat a name the chart
+# already sets.
+#   extraEnv:
+#     - name: AZURE_STORAGE_CONNECTION_STRING
+#       valueFrom:
+#         secretKeyRef:
+#           name: azure-storage
+#           key: connection-string
+extraEnv: []
+
 # PSS-restricted compatible. NEVER set runAsUser=0 or
 # allowPrivilegeEscalation=true — admission controllers reject.
 podSecurityContext:
@@ -642,9 +654,9 @@ workspaces:
   # hot cache + S3 as durable store) OR run with S3-only (no PVC).
   #
   # Auth: AWS S3 + MinIO get typed values blocks. Azure / GCS are
-  # supported via fsspec but configured via raw env (operator sets
-  # AZURE_STORAGE_CONNECTION_STRING or GOOGLE_APPLICATION_CREDENTIALS
-  # via extraEnv) — see docs/docs/concepts/workspace-storage.md.
+  # supported via fsspec but without typed blocks (Azure:
+  # AZURE_STORAGE_CONNECTION_STRING via extraEnv; GCS: Workload Identity
+  # Federation) — see docs/docs/concepts/workspace-storage.md.
   storage:
     # Master toggle. When false (default), no S3 wiring is added —
     # the app runs in PVC-only mode (or laptop-FS mode if
@@ -655,7 +667,7 @@ workspaces:
     #   s3://aifactory-prod/workspaces        (AWS S3)
     #   s3://my-minio-bucket/workspaces        (MinIO; also set aws.endpointUrl)
     #   gs://my-gcs-bucket/workspaces          (GCS via gcsfs — env-var auth only)
-    #   azure://container/aifactory            (Azure Blob via adlfs — env-var auth only)
+    #   az://container/aifactory               (Azure Blob via adlfs — env-var auth only)
     uriBase: ""
     # AWS-style auth. Also covers MinIO (an S3-compatible API) via the
     # endpointUrl override below.
@@ -756,8 +768,8 @@ remoteControl:
 # Cloud-native identity is PREFERRED over mounted creds where available:
 #   • AWS: IRSA — annotate the ServiceAccount with eks.amazonaws.com/role-arn;
 #     leave mcpCredentials.providers.aws=false.
-#   • Azure: AKS Pod Identity / Managed Identity — set
-#     ``AZURE_USE_MSI=true`` via env (extraEnv) and leave .providers.azure=false.
+#   • Azure: managed identity is not passed to the sandboxed agent yet; use
+#     the Secret-mount path (.providers.azure=true).
 #   • GCP: Workload Identity Federation — annotate the SA with
 #     iam.gke.io/gcp-service-account; leave .providers.gcp=false.
 #
