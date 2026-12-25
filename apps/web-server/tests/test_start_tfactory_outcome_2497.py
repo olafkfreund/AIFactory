@@ -129,6 +129,7 @@ def test_a_spec_tfactory_already_has_leaves_a_waiting_question(spec_dir):
     code, body, _ = _run(spec_dir, TAKEN)
 
     assert code == 200 and "status" not in body
+    assert "already has" in body["message"]
     assert task_control.read_control(spec_dir)["reviewReason"] == "needs_input"
 
 

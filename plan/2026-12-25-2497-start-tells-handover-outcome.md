@@ -233,3 +233,6 @@ None yet.
 - agy-plan r1 F3 a 409 body loses `status`, so a stranded card can stay In progress => fixed (apps/frontend-web/src/stores/task-store.ts: reloads the tasks when no status event arrived; api-client.ts unchanged)
 - agy-plan r1 F4 reviewDetail missing from the status event and stale after a later hand-over => fixed (apps/frontend-web/src/stores/task-store.ts: startTask sets or clears it; the event carries no detail for any reason, so other tabs still need a reload, as the plan's Design now says)
 - agy-plan r1 F5 plan does not say which file holds the unreached test => fixed (plan/2026-12-25-2497-start-tells-handover-outcome.md: Step 1 names test_start_tfactory_outcome_2497.py)
+- agy-diff r1: 2 findings
+- agy-diff r1 F1 the waiting-question test passes without the change => fixed (apps/web-server/tests/test_start_tfactory_outcome_2497.py)
+- agy-diff r1 F2 some cases only guard the new refusal and pass on the old code => rejected: they are guards, and say so in a comment
