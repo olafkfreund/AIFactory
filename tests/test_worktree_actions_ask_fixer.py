@@ -104,7 +104,7 @@ async def test_refused_while_a_fixer_works(
             await ACTIONS[action]()
     finally:
         await held.release()
-    assert refused.value.status_code in (400, 409)
+    assert refused.value.status_code == (400 if action == "archive" else 409)
     assert "fixer" in refused.value.detail
     assert spec.exists() and worktree.exists()
     assert not (spec / "implementation_plan.json").exists()

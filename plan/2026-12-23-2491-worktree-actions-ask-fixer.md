@@ -192,3 +192,8 @@ Revert the commit. No data or schema changes.
 - agy-plan r1 F3 Start's simple fast path writes spec files after an early check only => fixed (plan/2026-12-23-2491-worktree-actions-ask-fixer.md)
 - agy-plan r1 F4 The decorated routes take the claim before the spec id is validated => rejected: project access is checked before the route runs, and the claim is released as soon as the route refuses the id
 - agy-plan r1 F5 No test for the Codex server session, and both watcher closures should be covered (the closures already are, by test_a_hung_watcher_fixer_is_cancelled) => fixed (plan/2026-12-23-2491-worktree-actions-ask-fixer.md)
+- agy-diff r1: 4 findings
+- agy-diff r1 F1 [blocker] The two autonomy matrix files are not regenerated => rejected: regenerated with scripts/gen_autonomy_matrix.py, the output is identical and its --check passes
+- agy-diff r1 F2 resolve_uncommitted_conflicts also accepts a bare spec id, which would claim another name than the fixer holds => rejected: over HTTP the access check requires project and spec id, and only tests call the function with a bare id
+- agy-diff r1 F3 The Codex server exit calls kill_tree twice after an exception => rejected: the second call does nothing on an ended process, as the finding says
+- agy-diff r1 F4 The refusal test accepts 400 and 409 for every action, and the detached-child test is said to pass without the change => fixed (tests/test_worktree_actions_ask_fixer.py)
