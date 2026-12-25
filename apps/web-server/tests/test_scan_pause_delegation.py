@@ -56,6 +56,7 @@ def _approve(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         is_running_anywhere=AsyncMock(return_value=False),
         remove_queued=AsyncMock(return_value=False),
         is_queued_anywhere=AsyncMock(return_value=False),
+        remove_finished_run=AsyncMock(),
     )
     monkeypatch.setattr(agent_service, "get_agent_service", lambda: idle)
     client = _client(tmp_path, monkeypatch, plan_approval)
