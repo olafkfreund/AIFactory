@@ -197,3 +197,4 @@ None yet.
 - agy-plan r1 F2 provenance parsing can record #1 from true, or raise => fixed (apps/web-server/server/services/auto_fix_service.py uses as_issue_int; tests/test_auto_fix_round_limit.py::test_a_bad_provenance_number_hides_no_issue). Missing keys and non-numbers were already suppressed in the tried patch, but true read as 1 and Infinity raised an uncaught OverflowError
 - agy-plan r1 F3 test gaps: non-empty check-new mock, log line, GitLab/ADO limit => fixed (tests/test_auto_fix_round_limit.py asserts the log line and the limit per provider; plan step 2 requires the non-empty mock, which apps/frontend-web/src/components/github-issues/hooks/useAutoFix.test.ts has)
 - agy-plan r1 F4 OpenAPI generator command and opt-in file wrong in the plan => fixed (plan/2026-12-25-2538-auto-fix-start-limit.md Tests; running it changes only the one check-new line in apps/web-server/openapi.yaml)
+- agy-diff r1: 0 findings
