@@ -22,6 +22,19 @@
   and saving a file keeps its CRLF line endings and byte order mark. Each open file has its own editor, so undo and line
   endings do not carry from one tab to another. Save asks before overwriting a file that changed on disk, and is refused
   for a file that is not UTF-8.
+- Auto-Fix no longer starts a run for every new issue at once (#2538). One poll of
+  a project starts at most 3, oldest first; the rest wait for a later poll and the
+  log and the `check-new` answer (`waiting`) say how many. Change the limit with
+  `APP_AUTO_FIX_MAX_STARTS_PER_ROUND` (0 starts none). Overlapping polls of one
+  project no longer start an issue twice, and the page no longer sends a second
+  start for each issue the server had just started. Waiting issues start only on a
+  later poll: every 5 minutes while the project's GitHub Issues page is open, on
+  Refresh, or on a direct `check-new` call. On GitHub a poll now reads the newest
+  1000 open issues (was 100), so older backlog issues are started too, a few per
+  poll. GitLab and Azure DevOps still read only the newest 100, so an older
+  waiting issue can stay unstarted there. A poll also skips issues already built
+  through the intake label, `from-issue` or a task made from one issue. Reload open portal tabs after
+  upgrading: an old tab still sends the second start.
 - `docker compose up` now passes `.env` to the app, and a data folder that uid 65532
   cannot write (the first start on Linux) now stops the app with the one `chown`
   command to run, instead of a traceback (#2506). No file is re-owned for you. Values in
