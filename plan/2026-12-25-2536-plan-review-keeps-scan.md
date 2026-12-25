@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 2536
 spec: spec/2026-12-25-2536-plan-review-keeps-scan.md
 tiers:
