@@ -253,6 +253,19 @@ note as a `handback` verdict.
 
 ## Evidence
 
+- 1 red: `pytest tests/test_handback_contract.py` on dev → 15 failed, 74 passed (with tests/test_correction_job.py)
+- 1: `pytest tests/test_handback_contract.py` → passed within the group of 3956
+- 2 red: `pytest --asyncio-mode=auto tests/test_correction_job_backend.py tests/test_question_guards.py` in apps/web-server on dev → 9 failed, 39 passed
+- 2: `pytest --asyncio-mode=auto -n 4 tests` in apps/web-server → 2874 passed, 1 skipped
+- 2: `pytest -n 4` on the root tests that name correction, handback, worktree or human_review → 3956 passed, 28 skipped, 8 failed; test_worktree_commit_logging.py (7) passes alone and fails the same way on another branch, test_standalone_omits_ask_human depends on order (#2517)
+- 3 red: `vitest run RequestChanges.test.tsx` on dev → 4 failed
+- 3: `npm test` → 528 passed, 6 skipped; typecheck, lint and build pass
+- 4: CHANGELOG.md
+- O1: `pytest tests/test_handback_contract.py` → passed; `vitest run RequestChanges.test.tsx` → passed
+- O2: `vitest run RequestChanges.test.tsx` → passed
+- O3: `pytest tests/test_handback_contract.py` and `pytest tests/test_correction_job_backend.py` → passed
+- O4: `pytest tests/test_handback_contract.py` → passed
+
 ## Review triage
 
 - agy-plan r1: 5 findings
