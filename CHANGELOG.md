@@ -14,6 +14,7 @@
 
 ### Fixed
 
+- A task that hands over to TFactory, or opens a new GitHub pull request, now pushes its build branch before the completion event, and the event names the `branch` and `source_sha` in `correlation` (and `source_sha` at top level) when that push landed, and `correlation.pr_number` for an adopted pull request (#2518). A failed or refused push still sends the event, without `branch` and `source_sha`. The event can arrive later by the time the push takes, and a web-server restart during the push can lose the event of a local build.
 - A merged pull request no longer marks a task done when the task branch has newer
   commits that are not in it. Approve says so, and creating a pull request opens a
   new one (#2502).
