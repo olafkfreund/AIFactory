@@ -33,9 +33,11 @@ const views = {
 };
 
 async function requestChanges(view: keyof typeof views, status: number, body: unknown) {
-  const fetchMock = vi.fn(async (url: string, _init?: RequestInit) => {
+  const fetchMock = vi.fn((url: string, _init?: RequestInit) => {
     const hit = url.endsWith('/apply-correction');
-    return new Response(JSON.stringify(hit ? body : {}), { status: hit ? status : 404 });
+    return Promise.resolve(
+      new Response(JSON.stringify(hit ? body : {}), { status: hit ? status : 404 }),
+    );
   });
   vi.stubGlobal('fetch', fetchMock);
   render(<TooltipProvider>{views[view]()}</TooltipProvider>);
