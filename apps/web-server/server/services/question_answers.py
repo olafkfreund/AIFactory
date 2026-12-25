@@ -514,8 +514,8 @@ def answered_ids(spec_dir: Path) -> set[str]:
     """The answers a hand-over built now would carry."""
     try:
         answered = [r for r in list_records(spec_dir) if r["status"] == "answered"]
-        return {record["answer_id"] for record in answered[:_QUESTIONS_MAX]}
-    except (HTTPException, OSError, ValueError, RecursionError):
+        return {str(record["answer_id"]) for record in answered[:_QUESTIONS_MAX]}
+    except (HTTPException, KeyError, OSError, ValueError, RecursionError):
         return set()
 
 

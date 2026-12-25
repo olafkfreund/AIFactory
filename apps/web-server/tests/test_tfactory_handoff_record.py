@@ -64,7 +64,9 @@ def test_failed_repeat_keeps_the_project(tmp_path, spec_dir, hand_over):
     # A later success to another project replaces the whole record.
     other = {"sent": True, "tfactory_project_id": "9f9f"}
     hand_over(tmp_path, spec_dir, other)
-    assert _record(spec_dir) == other
+    # Only the route knows which answers it carried (#2479).
+    known = {"answer_ids": []} if hand_over is _route else {}
+    assert _record(spec_dir) == {**other, **known}
     assert tc._recorded_tfactory_project(spec_dir) == "9f9f"
     # A success without a project id keeps nothing from before.
     hand_over(tmp_path, spec_dir, {"sent": True})

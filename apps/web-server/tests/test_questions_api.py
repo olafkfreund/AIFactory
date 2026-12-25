@@ -898,8 +898,8 @@ def _start_by_hand() -> None:
     asyncio.run(REAL_START(TASK_ID, execution.StartTaskRequest(), request))
 
 
-def _delivery(app: QuestionApp, qid: str) -> str | None:
-    return question_answers.read_record(app.spec, qid)["delivery"]
+def _delivery(app: QuestionApp, qid: str) -> str:
+    return str(question_answers.read_record(app.spec, qid)["delivery"])
 
 
 def test_an_answer_tfactory_cannot_take_is_reported(
@@ -1035,7 +1035,12 @@ def test_a_crash_while_finishing_a_carried_answer_is_retried(
 
 @pytest.mark.parametrize(
     ("carried", "ours"),
-    [(["a"], False), (["a", "b"], True), (None, True)],  # None: an older record
+    [
+        ([], False),
+        (["a"], False),
+        (["a", "b"], True),
+        (None, True),
+    ],  # None: an older record
 )
 def test_only_a_hand_over_with_these_answers_ends_the_claim(
     app: QuestionApp,
@@ -1051,6 +1056,13 @@ def test_only_a_hand_over_with_these_answers_ends_the_claim(
     claim = {"_launch_previous_handoff": "old", "_launch_answer_ids": ["a", "b"]}
 
     assert question_answers._handed_over_since(app.spec, claim) is ours
+
+
+def test_a_hand_over_without_answers_says_so(app: QuestionApp) -> None:
+    write_handoff_record(app.spec, {"sent": True}, set())
+
+    record = json.loads((app.spec / "tfactory_handoff.json").read_text())
+    assert record["answer_ids"] == []
 
 
 def test_an_unreadable_carried_list_counts_as_nothing_carried(

@@ -1305,13 +1305,14 @@ def _handoff_preflight_block(payload: dict[str, Any]) -> dict[str, Any] | None:
     return blocked
 
 
-def _spec_taken(result: dict) -> bool:
+def _spec_taken(result: dict[str, Any]) -> bool:
     """True for TFactory's "spec already exists" 409, not for its other ones."""
     if result.get("status") != 409:
         return False
     try:
-        return json.loads(result["body"])["detail"].startswith("spec already exists")
-    except (KeyError, TypeError, ValueError, AttributeError, RecursionError):
+        detail = json.loads(result["body"])["detail"]
+        return isinstance(detail, str) and detail.startswith("spec already exists")
+    except (KeyError, TypeError, ValueError, RecursionError):
         return False
 
 
@@ -1708,7 +1709,7 @@ def _recorded_tfactory_project(spec_dir: Path) -> str | None:
     return None
 
 
-def handed_over_answers(spec_dir: Path) -> list:
+def handed_over_answers(spec_dir: Path) -> list[Any]:
     """Answer ids the last successful hand-over carried (#2479)."""
     try:
         record = json.loads((spec_dir / "tfactory_handoff.json").read_text())
@@ -1719,10 +1720,11 @@ def handed_over_answers(spec_dir: Path) -> list:
 
 
 def write_handoff_record(
-    spec_dir: Path, result: dict[str, Any], answer_ids: Iterable[str] = ()
+    spec_dir: Path, result: dict[str, Any], answer_ids: Iterable[str] | None = None
 ) -> None:
     """Record a hand-over's outcome. A failed one keeps the project of the last
     one that worked (#2467). ``record_id`` tells one write from the next (#2474).
+    ``answer_ids``: what it carried; None when the caller does not know (#2479).
     Raises ``OSError``."""
     if not spec_dir.is_dir():  # the write would recreate a deleted task
         raise FileNotFoundError(spec_dir)
@@ -1730,11 +1732,11 @@ def write_handoff_record(
     if kept:
         result = {**result, "last_sent_project_id": kept}
     # A failed send carried nothing: the last successful one still counts (#2479).
-    carried = (
-        sorted(answer_ids) if result.get("sent") else handed_over_answers(spec_dir)
-    )
-    if carried:
-        result = {**result, "answer_ids": carried}
+    if not result.get("sent"):
+        answer_ids = handed_over_answers(spec_dir) or None
+    # A sent hand-over writes an empty list too: it says that none was carried.
+    if answer_ids is not None:
+        result = {**result, "answer_ids": sorted(answer_ids)}
     result = {**result, "record_id": uuid.uuid4().hex}
     write_json_atomic(spec_dir / "tfactory_handoff.json", result, ensure_ascii=True)
 

@@ -222,7 +222,14 @@ old values.
 
 ## Deviations
 
-None yet.
+- Step 1: a successful send writes `answer_ids` also when it is empty. Without
+  it, a hand-over that carried nothing looked like a record from before this
+  change. Only the hand-over after a build, which does not know the answers,
+  leaves the list out.
+- Step 1 also changes `apps/web-server/tests/test_start_task_tfactory_route.py`
+  and `apps/web-server/tests/test_tfactory_handoff_record.py`: they compare the
+  whole record, which now has the list.
+- Step 1: `_handed_over_since` checks the list too (found in the plan review).
 
 ## Evidence
 
@@ -254,3 +261,6 @@ None yet.
 - agy-plan r2 F1 [blocker] a hand-over without the answer can end the claim => fixed (1b607636)
 - agy-plan r2 F2 answers past the tenth end as delivered after a first send => rejected: the spec says how many were left out and they can never be passed on, so holding the task would block it; the plan now says this
 - agy-plan r2 F3 which id is stored, and stray files => fixed (1b607636)
+- agy-diff r1: 2 findings
+- agy-diff r1 F1 [blocker] a hand-over that carried no answer leaves no list and can end the claim => fixed (apps/backend/pfactory/tfactory_client.py)
+- agy-diff r1 F2 a record without an answer id raises => fixed (apps/web-server/server/services/question_answers.py)

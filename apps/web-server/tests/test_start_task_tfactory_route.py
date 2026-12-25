@@ -82,7 +82,7 @@ def test_start_records_the_handover(spec_dir):
     result, svc = _start(spec_dir, AsyncMock(return_value=SENT))
 
     assert result["routed_to"] == "tfactory"
-    assert _record(spec_dir) == SENT
+    assert _record(spec_dir) == {**SENT, "answer_ids": []}
     svc.start_task_execution.assert_not_awaited()
 
 
@@ -106,7 +106,7 @@ def test_unwritable_file_after_the_send_never_starts_the_coder(spec_dir, name):
     svc.start_task_execution.assert_not_awaited()
     assert result["routed_to"] == "tfactory"
     if name == "TFACTORY_HANDOFF.md":
-        assert _record(spec_dir) == SENT
+        assert _record(spec_dir) == {**SENT, "answer_ids": []}
     else:
         assert (spec_dir / "TFACTORY_HANDOFF.md").is_file()
 
