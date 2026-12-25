@@ -28,6 +28,8 @@ docs-archive/
 
 # Environment files (injected at runtime)
 .env
+# compose data folder: API token and database (#2506)
+data/
 apps/backend/.env
 apps/web-server/.env
 apps/frontend-web/.env
