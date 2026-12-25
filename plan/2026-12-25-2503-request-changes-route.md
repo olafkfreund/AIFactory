@@ -279,3 +279,4 @@ note as a `handback` verdict.
 - agy-plan r2 F2 the unreadable control file test passes without the pause rule because HEAD is unborn => fixed (apps/web-server/tests/test_correction_job_backend.py)
 - agy-plan r2 F3 the paused-task test does not isolate the pause refusal, checks no detail, and omits injection_scan and the rejected-approval retry => fixed (apps/web-server/tests/test_question_guards.py)
 - agy-plan r2 F4 step 2 is under-graded and should be heavy => fixed (plan/2026-12-25-2503-request-changes-route.md, spec/2026-12-25-2503-request-changes-route.md, intent/2026-12-25-2503-request-changes-route.md)
+- agy-diff r1: 0 findings
