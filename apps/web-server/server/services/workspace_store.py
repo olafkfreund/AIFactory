@@ -4,8 +4,8 @@ Wraps the local-disk project workspace with optional snapshot-to-S3
 durability. Agents never speak to S3 directly — they always read +
 write the local POSIX path under ``workspace_root()``. This module
 operates one level outside, snapshotting the project dir to S3 at
-task phase boundaries and lazily restoring it when a cold pod first
-accesses a project whose local path is missing.
+task phase boundaries (today only a missing or invalid plan reaches the
+upload) and offering ``download_project`` to restore it.
 
 ## Optional remote
 
@@ -20,9 +20,15 @@ exactly. Setting a non-empty fsspec URI (``s3://``, ``gs://``,
 Snapshots are keyed by ``{base}/{org_id}/{project_id}/``. The whole
 project workspace (cloned repo + nested ``.aifactory/specs/*/`` +
 ``.aifactory/worktrees/tasks/*/``) goes in one snapshot. Triggers
-fire per-task (every phase transition on every task) but each
+are meant to fire per-task (see above for what fires today) and each
 trigger uploads the whole project — see the design doc for the
 rationale.
+
+## Upload thread
+
+Uploads run one at a time on their own thread. The web server keeps
+answering, and the status change that started one does not wait for it. ``download_project`` has no caller yet: nothing
+restores a snapshot automatically.
 
 ## Failure-safe
 
@@ -35,13 +41,16 @@ pattern.
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import json
 import logging
 import os
 import shutil
+from concurrent.futures import Future, ThreadPoolExecutor
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 from factory_common.logsafe import sanitize_log
 
@@ -55,6 +64,17 @@ logger = logging.getLogger(__name__)
 # guessing).
 MANIFEST_VERSION = 1
 MANIFEST_FILENAME = "_manifest.json"
+
+# Uploads block, so they run off the event loop. One worker: two uploads of one
+# project never mix in this process, also when the awaiting task is cancelled.
+# shortcut: all projects share it; one lock per project if uploads queue up.
+_UPLOAD_POOL = ThreadPoolExecutor(max_workers=1, thread_name_prefix="ws-upload")
+
+
+def _log_upload_bug(future: Future[None]) -> None:
+    # The upload logs its own failures; this catches what escapes it.
+    if not future.cancelled() and future.exception() is not None:
+        logger.warning("workspace_store: upload raised", exc_info=future.exception())
 
 
 class WorkspaceStore:
@@ -102,7 +122,36 @@ class WorkspaceStore:
         triggered_by_task_id: str | None = None,
         triggered_by_phase: str | None = None,
     ) -> None:
-        """Snapshot the project workspace to S3.
+        """Snapshot the project workspace to S3 and wait until it is done."""
+        await asyncio.wrap_future(
+            self.start_upload(
+                org_id=org_id,
+                project_id=project_id,
+                local_path=local_path,
+                triggered_by_task_id=triggered_by_task_id,
+                triggered_by_phase=triggered_by_phase,
+            )
+        )
+
+    def start_upload(self, **kwargs: Any) -> Future[None]:
+        """Queue ``upload_project`` on the upload thread without waiting.
+
+        For status transitions, which a slow or hung store must not hold up.
+        """
+        future = _UPLOAD_POOL.submit(self._upload_project, **kwargs)
+        future.add_done_callback(_log_upload_bug)
+        return future
+
+    def _upload_project(
+        self,
+        *,
+        org_id: str,
+        project_id: str,
+        local_path: Path,
+        triggered_by_task_id: str | None,
+        triggered_by_phase: str | None,
+    ) -> None:
+        """Blocking body of ``upload_project`` and ``start_upload``.
 
         Writes ``_manifest.json`` LAST so a concurrent reader either
         sees a complete snapshot (manifest present + matches) or a

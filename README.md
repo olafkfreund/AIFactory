@@ -82,7 +82,7 @@ AIFactory ships **7 major enterprise features** — multi-tenant isolation, obse
 | **OpenTelemetry Distributed Tracing** — W3C `traceparent` across web + agent + subprocess | #42 | [observability-tracing](docs/docs/concepts/observability-tracing.md) |
 | **gVisor Sandbox** — Agent pods opt-in to gVisor RuntimeClass for kernel-level isolation | #37 | — |
 
-**Multi-replica support:** S3 workspace storage + Redis pub/sub (#40) enable horizontally scaled deployments.
+**Multi-replica support:** Redis pub/sub (#40) fans events out across replicas.
 
 **What's next:** v1.2 roadmap includes Claude-on-LiteLLM enforcement wrapper, per-tenant audit anchors, and SAML Single Logout — tracked in Epic #204.
 

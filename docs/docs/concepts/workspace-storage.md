@@ -5,7 +5,9 @@ sidebar_position: 11
 
 # Durable workspace storage
 
-> *Snapshot project workspaces to S3-compatible storage at task phase boundaries. Combined with [Redis pub/sub](./multi-replica), this is what makes `replicas > 1` survive pod death without losing in-flight task state. Opt-in.*
+> *Snapshot project workspaces to S3-compatible storage. Opt-in. Partly wired: see the note below.*
+>
+> **What works today:** an upload starts only when a build's plan is found missing or invalid. The normal phase changes do not reach it, and nothing restores a snapshot. Do not rely on this to survive pod or volume loss. The trigger and the restore are tracked in issue #2540.
 
 AIFactory's workspace storage today is a local-disk PVC: when a project is cloned, it lands at `~/.aifactory/workspaces/<repo>/` (laptop) or `/var/lib/aifactory/workspaces/<repo>/` (K8s). That works fine for single-replica and single-node setups — if the pod restarts on the same node, the PVC re-mounts and everything's still there.
 
@@ -14,11 +16,13 @@ The gap shows up in two places:
 1. **Multi-replica.** Pod A clones a project; pod B serves the next request for that project. Without shared storage, pod B has no workspace. (A RWX volume helps but isn't always available — EFS, Azure Files, CephFS only.)
 2. **Node death.** PVC is gone. All project state, all in-flight task progress, lost.
 
-S3-compatible durable storage closes both. AIFactory snapshots each project's workspace dir to a configurable bucket at task phase transitions (`coding` → `review_pending` → `completed` / `failed`), and any pod that subsequently needs that workspace and doesn't have it locally restores from the snapshot. The PVC becomes a hot cache; S3 is the durable source of truth.
+S3-compatible durable storage is meant to close both: upload each project's workspace dir to a configurable bucket at task phase changes, and restore it on a pod that lacks it. Today neither half is complete (see the note at the top), so the local disk or PVC is the only durable copy you can count on.
 
 Disabled by default — laptop installs and single-replica K8s pilots have zero new infra dep.
 
 ## When you need this
+
+The aims of the design. None of them is met yet.
 
 - You're running AIFactory on K8s with `replicas > 1` and want cross-replica workspace access.
 - You can't (or won't) provision RWX persistent storage and want a Helm-installable alternative.
@@ -34,8 +38,9 @@ You **don't** need it for:
 ## Architecture in 3 bullets
 
 - **What gets snapshotted:** the whole project workspace dir (cloned repo + all nested `.aifactory/specs/*/` + `.aifactory/worktrees/tasks/*/`). One snapshot per project — covers every task that lives under it.
-- **When it fires:** at task phase transitions (`coding`, `review_pending`, `completed`, `failed`). ~3-4 uploads per task. Phase boundaries are when state is most coherent (between agent runs).
-- **When it restores:** lazily on first access. A pod that loads a project record whose local path doesn't exist downloads the snapshot before returning. Hot path (workspace already present locally) does zero S3 work.
+- **When it fires:** meant for the `coding`, `review_pending`, `completed` and `failed` phase changes. Today the server sends other status names for normal phase changes, so only a missing or invalid plan (`failed`) starts an upload.
+- **How it uploads:** on a background thread, one upload at a time in each server process, so the web server keeps answering. The status change that starts an upload does not wait for it. A stuck upload holds back later ones until a restart, and nothing logs that they wait. In the shipped container image, a server stop waits for running and queued uploads until the pod's grace period ends; elsewhere the stop may cut them. A cut upload has no manifest and counts as no snapshot. Two replicas can still upload one project at the same time.
+- **When it restores:** not automatically. `WorkspaceStore.download_project` exists, but nothing calls it yet.
 
 For the full design rationale (why snapshot instead of CSI mount, why per-project instead of per-task, etc.), see `docs/plans/2026-05-28-s3-workspaces-design.md`.
 
@@ -91,7 +96,7 @@ Before you turn storage on, check two things.
 
 A snapshot holds every regular file in the project, including `.env` files and `.git`. Restrict who can read the bucket.
 
-The chart's default NetworkPolicy lets the app reach only DNS and public addresses on port 443. Add a `networkPolicy.egress.extraRules` entry first for an in-cluster or private endpoint (MinIO on 9000), or for credentials served by a metadata address (EC2 instance role, [GKE Workload Identity](https://docs.cloud.google.com/kubernetes-engine/docs/how-to/network-policy)). Uploads run on the server's event loop, so an endpoint it cannot reach stalls the server. For the MinIO example below:
+The chart's default NetworkPolicy lets the app reach only DNS and public addresses on port 443. Add a `networkPolicy.egress.extraRules` entry first for an in-cluster or private endpoint (MinIO on 9000), or for credentials served by a metadata address (EC2 instance role, [GKE Workload Identity](https://docs.cloud.google.com/kubernetes-engine/docs/how-to/network-policy)). An endpoint it cannot reach holds up later uploads, not the server. For the MinIO example below:
 
 ```yaml
 networkPolicy:
@@ -131,7 +136,7 @@ workspaces:
       addressingStyle: "path"  # MinIO needs path-style
 ```
 
-`helm upgrade` and the next pod rollout will land with `APP_WORKSPACE_S3_URI_BASE` and the AWS-style envs injected. Boot log shows:
+`helm upgrade` and the next pod rollout will land with `APP_WORKSPACE_S3_URI_BASE` and the AWS-style envs injected. Nothing is uploaded at boot. After an upload, the log shows:
 
 ```
 workspace_store.upload_project: snapshotted /var/lib/aifactory/workspaces/my-repo (1843 files, 234567890 bytes) to s3://my-aifactory-prod/workspaces/default/<project-id>
@@ -188,11 +193,11 @@ Per-tenant isolation lands properly with Epic #36 — for now everything goes un
 
 ### S3 unreachable mid-task
 
-The store is failure-safe by design. A failed upload logs a WARNING and the task continues running. Next phase-transition's upload attempt retries automatically — you don't lose the entire task. Cross-replica restore is a hot path so the user impact is "task takes a bit longer to start on the next pod" rather than "task is lost".
+The store is failure-safe by design. A failed upload logs a WARNING and the task continues running. There is no retry until another upload is started for that project.
 
 ### Half-written snapshot
 
-The store writes `_manifest.json` LAST. A download that sees a missing manifest treats the snapshot as incomplete and falls back to a fresh `git clone` from the project's remote. No half-restored worktree ever reaches an agent.
+The store writes `_manifest.json` LAST. `download_project` treats a snapshot with no manifest as incomplete and downloads nothing. Nothing calls it yet.
 
 ### Credential rotation
 
@@ -200,7 +205,7 @@ Update the Secret (or rotate the IRSA role), restart pods. The fsspec client get
 
 ### S3 cost runaway
 
-Snapshots fire at phase boundaries, not continuously. Typical: 3-4 PUTs of the entire workspace per task. If a project workspace is 500 MB, a task with 4 phase transitions writes 2 GB. S3 PUT pricing is `$0.005 / 1000 requests` so per-task PUT cost is negligible; per-task storage cost is bucketed by S3 lifecycle rules.
+Each upload writes the whole workspace. As designed (3-4 uploads per task), a 500 MB workspace would write up to 2 GB per task. Today far fewer uploads happen. S3 PUT pricing is `$0.005 / 1000 requests` so request cost is negligible; storage cost is bounded by S3 lifecycle rules.
 
 ### Retention
 
@@ -215,7 +220,7 @@ Where `lifecycle.json` has a rule like "delete objects under `workspaces/` older
 
 ## What this does NOT do
 
-- **Restore agent processes on pod death.** Workspaces survive; in-flight agent runs do not. After a pod dies, the user re-triggers the affected task; it picks up from the last phase-boundary snapshot.
+- **Restore anything on pod death.** Neither agent runs nor workspaces are restored automatically.
 - **Bypass audit logging.** Snapshot uploads happen alongside, not instead of, the regular `AuditLog` writes for task state changes.
 - **Replace your backup story.** S3 versioning + cross-region replication + lifecycle rules are operator-managed.
 
