@@ -112,6 +112,14 @@ None yet.
 
 ## Evidence
 
+- 1 red: `pytest tests/test_stale_liveness.py` on dev's code → 9 failed, 2 passed (one failure is the missing helper)
+- 1: `pytest --asyncio-mode=auto tests` in apps/web-server → 2866 passed, 1 skipped
+- 1: `pytest tests/test_stale_liveness.py tests/test_stale_tasks.py` with an unreachable DATABASE_URL → 34 passed
+- O1: `pytest tests/test_stale_liveness.py` → 11 passed, with the running-here, other-replica, fixer and started-during-the-sweep cases
+- O2: `pytest tests/test_stale_liveness.py` → 11 passed, with the unreadable store, the missing database and the unreadable time cases
+- O3: `pytest tests/test_stale_liveness.py` → 11 passed, with the rewritten file and worktree cases
+- O4: `pytest tests/test_stale_liveness.py` → 11 passed, with test_a_dead_task_is_still_listed_and_cancelled
+
 ## Review triage
 
 - agy-plan r1: 2 findings
