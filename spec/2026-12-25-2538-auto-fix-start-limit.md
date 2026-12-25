@@ -19,9 +19,18 @@ Decided by the manager on the owner's pre-approval of 2026-12-23.
 - `check_new_issues` asks for up to 1000 issues on GitHub (the default was
   100). GitLab caps a page at 100 and Azure DevOps fetches each item with its
   own call, so both stay at 100.
-- `_existing_issue_numbers` also reads `provenance.issue_number` from each
-  spec's `requirements.json`, so from-issue and intake-label specs, which have
-  no `-gh<N>-` marker, are not started again.
+- `check_new_issues` returns each issue number once. GitHub lists by offset,
+  so an issue opened mid-read repeats one on the next page, which would take
+  two of the round's places and start it twice.
+- `_existing_issue_numbers` also reads `provenance.issue_number`,
+  `metadata.githubIssueNumber` and `githubIssue.number` from each spec's
+  `requirements.json`, so from-issue, intake-label and `POST /tasks` specs,
+  which have no `-gh<N>-` marker, are not started again. It parses each value
+  with `as_issue_int` and skips a missing or non-numeric one.
+- The `gh`/`mr`/`wi` marker counts only right after the spec number
+  (`NNN-mr5-...`), there and where `start_auto_fix` looks for a spec to reuse.
+  A slug holding `-gh2-` hid the real number, and that issue was started again
+  on every poll.
 - The limit counts attempts, not successes. A broken agent service then
   cannot walk through all 100 issues in one poll.
 - The whole poll runs under the existing `inbox_service._InboxLock` on
@@ -75,6 +84,9 @@ Not guaranteed:
 - More paid runs over time than before on a GitHub repo with over 100 open
   issues: the older ones were never seen, now they start, a few per poll. Up
   to 10 list requests per poll there.
+- A batch task made from several issues records none of them (the task model
+  drops `githubIssueNumbers`), so a poll can start those issues again. This is
+  older behaviour; a follow-up.
 - A provenance number from another repository also hides this project's issue
   of that number from polls. It errs towards not paying.
 - A large backlog listed through `gh` may exceed its 30 s timeout. Not
@@ -83,7 +95,8 @@ Not guaranteed:
 ## Verification
 
 - O1: `tests/test_auto_fix_round_limit.py` (oldest three; limit changed to 1 and 0;
-  oldest issue beyond the newest 100).
-- O2: the same test checks `waiting` over two polls.
-- O3: the overlapping-polls test in the same file.
+  oldest issue beyond the newest 100; GitLab and Azure DevOps ask for 100;
+  specs without a marker, and a marker inside a slug).
+- O2: the same test checks `waiting` over two polls and the log line.
+- O3: the overlapping-polls and listed-twice tests in the same file.
 - O4: `useAutoFix.test.ts`.

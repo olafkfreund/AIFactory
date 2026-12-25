@@ -37,6 +37,8 @@ A test on the old code also showed overlapping polls starting one issue twice.
 
 - At most `AUTO_FIX_MAX_STARTS_PER_ROUND` (default 3, `ge=0`, 0 starts none)
   new issues per poll, lowest number first. Attempts count, not successes.
+- A list paged by offset can repeat an issue (one opened mid-read shifts the
+  rest down a page), so `check_new_issues` returns each number once.
 - Waiting issues get no spec, so later polls find them. The answer gains
   `waiting` and one log line gives it. Polls happen only while the GitHub
   Issues page is open, on Refresh or on a direct call.
@@ -52,10 +54,15 @@ A test on the old code also showed overlapping polls starting one issue twice.
   take the lock; oldest first holds only within the listed window.
 - After the upgrade, reload open tabs: an old page still sends the second
   start. A server guard on the start route is a follow-up.
-- from-issue and intake-label specs have no `-gh<N>-` marker. A poll now also
-  reads `requirements.json` `provenance.issue_number`, or the wider window and
-  oldest first would pay for those issues a second time. Any repo's number
+- from-issue, intake-label and `POST /tasks` specs have no `-gh<N>-` marker. A
+  poll now also reads `requirements.json` `provenance.issue_number`,
+  `metadata.githubIssueNumber` and `githubIssue.number`, or the wider window
+  and oldest first would pay for those issues a second time. Any repo's number
   counts, so the doubtful case is not auto-started.
+- The `gh`/`mr`/`wi` marker counts only at the start (`NNN-mr5-...`). Before, a
+  slug holding `-gh2-` hid the real number and that issue started every poll.
+- Not covered: a batch task made from several issues records none of them (the
+  task model drops `githubIssueNumbers`). Older behaviour; a follow-up.
 - Not covered: if the oldest issues up to the limit keep failing before a spec
   is written, they take every place in every poll and nothing newer starts.
 - Not covered: GitLab and Azure DevOps read the newest 100 only, so an older
@@ -68,9 +75,8 @@ A test on the old code also showed overlapping polls starting one issue twice.
 - Intake poller (`services/intake_poller.py`, `apps/backend/intake/poller.py`
   `poll_once`): no limit per tick. Reported, not changed.
 
-A tried patch and both test files are in the planning run's scratchpad
-(`wave4/aif2538.patch`, `wave4/aif2538-tests/`); the steps below are enough
-without them.
+A tried patch, both new test files included, is in the planning run's
+scratchpad (`wave4/aif2538.patch`); the steps below are enough without it.
 
 ## Done when
 
@@ -93,9 +99,18 @@ without them.
    `{"checked": 0, "started": [], "waiting": 0, "errors": [], "delegation": {},
    "busy": True}`. In `check_new_issues` pass
    `limit=100 if provider_type in ("gitlab", "azure_devops") else 1000` to
-   `IssueFilters`. In `_existing_issue_numbers` also add
-   `int(requirements["provenance"]["issue_number"])` from each spec dir's
-   `requirements.json` (ignore a missing or bad file).
+   `IssueFilters`. Before its log line, keep one entry per number:
+   `new = list({i["number"]: i for i in new}.values())`. In
+      `_existing_issue_numbers` read each spec dir's `requirements.json` inside
+   `contextlib.suppress(OSError, ValueError)`, then add `as_issue_int` of
+   `provenance.issue_number`, `metadata.githubIssueNumber` and
+   `githubIssue.number`, each in its own
+   `contextlib.suppress(ValueError, KeyError, TypeError)`: a missing file or
+   key, a non-object or a non-number (also `true` and `Infinity`, which
+   `int()` would read as 1 or crash on) is skipped. Replace the `-gh`/`-mr`/`-wi`
+   string loop there with `re.match(r"\d+-(?:gh|mr|wi)(\d+)", d.name)`, and in
+   `start_auto_fix` find the spec to reuse with
+   `re.match(rf"\d+-{prefix}{issue_number}-", d.name)`.
    In `_run_round`, start only
    `sorted(new_issues, key=lambda i: i["number"])[:limit]`, log and return
    `waiting`. `routes/auto_fix.py` docstring and the same line in
@@ -103,9 +118,14 @@ without them.
    `tests/test_auto_fix_round_limit.py`: five issues listed newest first;
    two polls start 1-3 then 4-5; two gathered polls start 1-3 once, the second
    is `busy`, both in under 2 s; limit 1 starts 1 and reports 4 waiting; limit
-   0 starts none; a marker-less spec with `provenance.issue_number: 1` makes
-   the poll start 2-4; with 150 issues and a fake that honours `filters.limit`, 1-3
-   start. Verify with
+   0 starts none; a marker-less spec with `provenance.issue_number: 1`,
+   `metadata.githubIssueNumber: 1` or `githubIssue.number: 1` makes the poll
+   start 2-4; GitLab specs `001-mr5-gh2-actions` and `002-mr4-like-mr1-crash`
+   leave 1-3 to start; with 150 issues and a fake that honours `filters.limit`, 1-3
+   start; a list with issue 1 twice starts 1-3, with `checked` 5 and `waiting`
+   2; bad `provenance` values hide no issue; the first poll's log (`caplog`)
+   says 2 wait; `filters.limit` is 1000 for GitHub and 100 for GitLab and Azure
+   DevOps. Verify with
    `pytest tests/test_auto_fix_round_limit.py` (red first).
    Deps: none
    Traps: tests need a temp HOME; `_InboxLock` is imported inside the function.
@@ -113,9 +133,11 @@ without them.
 2. `useAutoFix.ts`: in the interval callback and in `checkForNewIssues`, keep
    `await window.API.github.checkNewIssues(projectId)` and the `catch`; delete
    the loop that calls `startAutoFix` and its `console.log` lines. Fix the
-   comment above `checkNewIssues` in `api-adapter.ts`. Add
-   `useAutoFix.test.ts`: enabled config, fake timers, one timer tick and one
-   manual check give two `checkNewIssues` calls and no `startAutoFix`. Verify
+   comment above `checkNewIssues` in `api-adapter.ts`, and the one in
+   `startAutoFix`: only the button calls it now. Add
+   `useAutoFix.test.ts`: enabled config, `checkNewIssues` answering
+   `[{ number: 1 }]` (an empty list passes on the old code too), fake timers,
+   one timer tick and one manual check give two `checkNewIssues` calls and no `startAutoFix`. Verify
    with `npx vitest run` on that file and eslint on the three files.
    Deps: none
    Traps: the lint limit is 2039 warnings; add none.
@@ -139,8 +161,10 @@ without them.
   src/components/github-issues/hooks/useAutoFix.test.ts`
 - `npm run lint` in `apps/frontend-web` (the whole-page limit, 2039) and
   `tsc --noEmit`; ruff check and format.
-- `python scripts/generate-openapi-spec.py`, then `git diff`: no drift in the
-  two OpenAPI files (CI checks this; step 1 edits one line by hand).
+- `APP_DISABLE_AUTH=true python scripts/generate-openapi-spec.py` with a
+  temporary HOME, then `git diff`: only the one `check-new` line in
+  `openapi.yaml` (CI checks this; step 1 edits it by hand). The route is not
+  opt-in, so `openapi-optin.yaml` does not hold it.
 
 ## Rollback
 
@@ -154,3 +178,9 @@ None yet.
 ## Evidence
 
 ## Review triage
+
+- agy-plan r1: 4 findings
+- agy-plan r1 F1 [blocker] an issue repeated across pages is started twice and takes two places => fixed (apps/web-server/server/services/auto_fix_service.py keeps one entry per number; tests/test_auto_fix_round_limit.py::test_an_issue_listed_twice_is_started_once)
+- agy-plan r1 F2 provenance parsing can record #1 from true, or raise => fixed (apps/web-server/server/services/auto_fix_service.py uses as_issue_int; tests/test_auto_fix_round_limit.py::test_a_bad_provenance_number_hides_no_issue). Missing keys and non-numbers were already suppressed in the tried patch, but true read as 1 and Infinity raised an uncaught OverflowError
+- agy-plan r1 F3 test gaps: non-empty check-new mock, log line, GitLab/ADO limit => fixed (tests/test_auto_fix_round_limit.py asserts the log line and the limit per provider; plan step 2 requires the non-empty mock, which apps/frontend-web/src/components/github-issues/hooks/useAutoFix.test.ts has)
+- agy-plan r1 F4 OpenAPI generator command and opt-in file wrong in the plan => fixed (plan/2026-12-25-2538-auto-fix-start-limit.md Tests; running it changes only the one check-new line in apps/web-server/openapi.yaml)
