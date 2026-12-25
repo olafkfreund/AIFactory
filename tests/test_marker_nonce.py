@@ -316,6 +316,10 @@ async def test_spec_creation_spawns_with_a_nonce(tmp_path, monkeypatch):
     svc._emit_progress = AsyncMock()
     svc._resolve_claude_token_pooled = lambda _t: (None, None, None)
     svc._kubejob_backend_enabled = lambda: False
+    # The Postgres CI run shares one job store between tests (#2495).
+    svc.claim_fixer = AsyncMock(
+        return_value=types.SimpleNamespace(release=AsyncMock(), followed=False)
+    )
     proc = await svc.start_spec_creation("p:s1", tmp_path, "t", "d")
     assert proc.pid == 1
     assert seen["env"]["AIFACTORY_MARKER_NONCE"] == svc._task_marker_nonces["p:s1"]

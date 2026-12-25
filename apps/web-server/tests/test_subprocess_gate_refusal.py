@@ -6,7 +6,9 @@ import asyncio
 import json
 from collections import deque
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 from server.error_ref import InputRejectedError
@@ -145,6 +147,12 @@ async def test_start_spec_creation_refuses_before_spawn(
     svc = AgentService.__new__(AgentService)
     svc.running_tasks = {}
     svc._store_enabled = False
+    svc._spec_claims = {}
+    # No job store here: the claim (#2495) has its own tests.
+    release = AsyncMock()
+    svc.claim_fixer = AsyncMock(
+        return_value=SimpleNamespace(release=release, followed=False)
+    )
 
     spawned: list[Any] = []
 
@@ -163,3 +171,4 @@ async def test_start_spec_creation_refuses_before_spawn(
             description="d",
         )
     assert spawned == []
+    release.assert_awaited_once()

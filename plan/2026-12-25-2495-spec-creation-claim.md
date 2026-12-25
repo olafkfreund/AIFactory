@@ -149,6 +149,9 @@ Revert the PR. A leftover claim row expires after two minutes.
 
 ## Deviations
 
+- `apps/web-server/tests/test_subprocess_gate_refusal.py` and `tests/test_marker_nonce.py`
+  get a stand-in claim: they start a spec without a job store of their own. CI found it.
+
 ## Evidence
 
 - 1 red: `pytest tests/test_spec_creation_claim.py` on dev → 14 failed, 8 passed
