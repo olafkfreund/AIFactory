@@ -61,7 +61,8 @@
     "unknownError": "An unknown error occurred",
     "networkError": "Network error",
     "notFound": "Not found",
-    "unauthorized": "Unauthorized"
+    "unauthorized": "Unauthorized",
+    "requestRefused": "The server refused the request"
   },
   "notification": {
     "accountSwitched": "Account Switched",
