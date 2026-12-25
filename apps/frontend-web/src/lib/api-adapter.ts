@@ -976,8 +976,9 @@ export const webAPI: API & { _isWebMode: boolean } = {
   // ========== File Explorer ==========
   listDirectory: (dirPath: string) => get(`/files/list?path=${encodeURIComponent(dirPath)}`),
   readFile: (filePath: string) => get(`/files/read?path=${encodeURIComponent(filePath)}`),
-  writeFile: (filePath: string, content: string) =>
-    post(`/files/write?path=${encodeURIComponent(filePath)}`, { content }),
+  // The route takes an absolute path too, and confines it to the project.
+  writeFile: (projectId: string, filePath: string, content: string) =>
+    put(`/files/${encodeURIComponent(projectId)}/write?path=${encodeURIComponent(filePath)}`, { content }),
 
   // ========== Project Discovery ==========
   discoverProjects: (basePath: string, maxDepth?: number) =>
