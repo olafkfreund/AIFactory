@@ -13,6 +13,16 @@
 
 ### Fixed
 
+- `docker compose up` now passes `.env` to the app, and a data folder that uid 65532
+  cannot write (the first start on Linux) now stops the app with the one `chown`
+  command to run, instead of a traceback (#2506). No file is re-owned for you. Values in
+  `.env` that were ignored before now apply, except `HOME`, `APP_HOST`, `APP_PORT`,
+  `APP_DEBUG`, `APP_PROJECTS_DATA_DIR` and `APP_BACKEND_PATH`. Check `.env` before
+  upgrading: `APP_API_TOKEN` replaces the generated token, and `APP_DISABLE_AUTH=true`
+  makes the server refuse to start unless `APP_ALLOW_INSECURE_AUTH=true` is set. A
+  wildcard `APP_CORS_ORIGINS` or an incomplete KMS setting also stops the server, and
+  `DATABASE_URL` switches to that database. `./data` is no longer part of the image
+  build context. Needs Docker Compose 2.24.0 or newer, or podman-compose 1.2.0 or newer.
 - Merge, discard, delete, conflict resolution and the start of spec creation are now refused with 409 while a build or a fixer works on the task; archive, abort-merge, the hand-over to TFactory and the Copilot dispatch are refused while a fixer works (#2491). A hung fixer of the pull request watcher is now cancelled after two hours, and a cancelled or timed-out Codex, Antigravity, Copilot or OpenCode session, or bash tool call of the local and OpenAI-compatible providers, kills its process and that process's children.
 - A task now has at most one agent in its worktree. While a correction fixer or the pull request watcher's fixer works, a second correction, Start, Recover and a plan approval that restarts the task answer 409 and the watcher waits. A correction fixer still running after two hours is cancelled. Before, a second correction or a build ran next to the fixer. A redelivered hand-back that arrives while its fix runs is now answered 409 (and retried) instead of `duplicate`.
 - A confirmed correction for a task that is running is now refused with 409 and changes nothing. Before, it started the QA fixer in the worktree next to the running build. The 409 says "The task is running or waits in the build queue", for both cases, so TFactory sends the hand-back again later. A preview (`confirm: false`) works as before. The PR verdict watcher now waits while a build of its task runs: it starts no fixer, rebase, push or merge (#2488).
