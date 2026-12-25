@@ -15,6 +15,8 @@ for _p in (_ROOT / "apps" / "web-server", _ROOT / "apps" / "backend", _ROOT / "t
     if str(_p) not in sys.path:
         sys.path.insert(0, str(_p))
 
+import test_queued_second_worker as _second  # noqa: E402
+import test_stop_queued_task as _stop  # noqa: E402
 from server.routes import execution, projects, worktree_merge  # noqa: E402
 from server.routes.task_service import (  # noqa: E402
     hold_worktree,
@@ -25,13 +27,10 @@ from server.services import (  # noqa: E402
     delegation_runner,
     process_monitor,
 )
-from test_queued_second_worker import TASK, issue_spec  # noqa: E402,F401
-from test_stop_queued_task import (  # noqa: E402,F401 - shared fixtures
-    _Proc,
-    _service,
-    factory,
-    spec,
-)
+
+TASK, _Proc, _service = _second.TASK, _stop._Proc, _stop._service
+# Shared fixtures; pytest finds them by these names.
+issue_spec, factory, spec = _second.issue_spec, _stop.factory, _stop.spec
 
 
 class _Spec(_Proc):

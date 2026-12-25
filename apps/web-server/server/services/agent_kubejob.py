@@ -46,7 +46,7 @@ from .tfactory_route import SpecRoutingError, refuse_tfactory_spec
 from .worktree_cleanup import cleanup_orphaned_worktrees
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterator
+    from collections.abc import Awaitable, Callable, Iterator
 
 _log = logging.getLogger(__name__)
 
@@ -242,8 +242,7 @@ class KubejobMixin:
         backend_path: Path
         _store_enabled: bool
 
-        async def fixer_works(self, task_id: str) -> bool: ...
-
+        fixer_works: Callable[[str], Awaitable[bool]]
         is_running: Callable[[str], bool]
         _task_profiles: dict[str, Any]
         _drain_queue: Callable[..., Any]
