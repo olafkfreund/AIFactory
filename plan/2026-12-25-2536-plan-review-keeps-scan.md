@@ -153,7 +153,15 @@ Tasks sent back before this release have no record and behave as before.
 
 ## Evidence
 
-None yet.
+- 1 red: `pytest apps/web-server/tests/test_scan_approval_kept.py apps/web-server/tests/test_scan_pause_delegation.py` with dev's code → 5 failed, 35 passed
+- 1: `pytest apps/web-server/tests/test_scan_approval_kept.py apps/web-server/tests/test_scan_pause_delegation.py` → passed
+- 1: `pytest apps/web-server/tests` → 2974 passed, 1 skipped
+- 1: `pytest` over the 1153 related tests in tests/ → 1153 passed
+- 1: `scripts/ratchet_lint.py` → 0 regressed
+- 2: 73b72ac0
+- O1: `pytest apps/web-server/tests/test_scan_approval_kept.py` → passed
+- O2: `pytest apps/web-server/tests/test_scan_approval_kept.py apps/web-server/tests/test_scan_pause_delegation.py` → passed
+- O3: `pytest apps/web-server/tests/test_scan_approval_kept.py` → passed
 
 ## Review triage
 
