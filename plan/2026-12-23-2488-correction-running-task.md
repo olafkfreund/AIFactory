@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 2488
 spec: spec/2026-12-23-2488-correction-running-task.md
 tiers:
@@ -115,3 +115,9 @@ Revert the commit. No data or schema changes.
 ## Evidence
 
 ## Review triage
+
+- agy-plan r1: 4 findings
+- agy-plan r1 F1 a build that waits in the queue does not hold the watcher => fixed (6d251e9c)
+- agy-plan r1 F2 a later build does not run its own endgame => fixed (6d251e9c)
+- agy-plan r1 F3 a test file is named with the wrong folder => fixed (6d251e9c)
+- agy-plan r1 F4 the import cycle and the log line are not mentioned => fixed (6d251e9c)
