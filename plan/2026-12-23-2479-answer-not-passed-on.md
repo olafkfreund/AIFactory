@@ -233,9 +233,10 @@ old values.
 
 ## Evidence
 
-- 1 red: `pytest tests/test_questions_api.py` in apps/web-server with the code of dev → 9 failed, 46 passed
+- 1 red: `pytest tests/test_questions_api.py` in apps/web-server with the code of dev → 11 failed, 46 passed
 - 1: 10c93ab2
-- 1: `pytest tests` in apps/web-server → 2851 passed, 1 skipped
+- 1: ef16e00a
+- 1: `pytest tests` in apps/web-server → 2853 passed, 1 skipped
 - 1: `pytest pfactory/` in apps/backend → 113 passed
 - 1: `pytest` on the 47 root test files that name TFactory or questions → 1023 passed, 1 failed (test_standalone_omits_ask_human, which fails in the same run on dev and passes alone)
 - 2 red: `vitest run NeedsInputBanner.test.tsx` with the code of dev → 3 failed, 12 passed
@@ -244,10 +245,10 @@ old values.
 - 2: `tsc --noEmit` → no errors
 - 3: CHANGELOG.md
 - 3: guides/PFACTORY_TAG_TAXONOMY.md
-- O1: `pytest tests/test_questions_api.py` → 55 passed
+- O1: `pytest tests/test_questions_api.py` → 57 passed
 - O2: `vitest run` in apps/frontend-web → 524 passed, 6 skipped
-- O3: `pytest tests/test_questions_api.py` → 55 passed
-- O4: `pytest tests/test_questions_api.py` → 55 passed
+- O3: `pytest tests/test_questions_api.py` → 57 passed
+- O4: `pytest tests/test_questions_api.py` → 57 passed
 
 ## Review triage
 
