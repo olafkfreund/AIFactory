@@ -75,21 +75,36 @@ setting or dependency.
 A note needs the task's own worktree on a branch. Without it the server answers
 409 before it writes anything. This covers tasks built by the kubejob build
 backend, which has no `worktrees/tasks/<spec>`. A leftover plain folder does not
-count.
+count. The worktree can go after that check, so the fixer checks again and never
+falls back to the main checkout: the pod run stops, the Job is not dispatched
+(503) or its result is not applied, and nothing is committed outside a folder
+with its own `.git`.
 
-After the fixer, the server runs the assertion guard. If it passes, it commits
+A note on a paused task (`plan_review`, `injection_scan`, `needs_input`, or a
+control file that cannot be read) is a 409 before anything is written. A
+rejected approval is not refused: `apply-correction` is how it is retried.
+
+After the fixer, the server runs the assertion guard, also when the fixer
+failed. In the pod the fixer commits on its own (`qa_fixer.md`, phase 6), so a
+refusal resets the branch to the commit it had before the run. The files stay,
+uncommitted. The refused run's baseline is kept in
+`note_assertion_baseline.json` in the spec folder. A later note is judged against
+it while the worktree has uncommitted changes, so a retry cannot pass the guard
+by itself. A passing guard removes the file. If it passes, the server commits
 the fix in the worktree and pushes the branch when `origin` already has it, so an
 open PR gets the fix. LFS objects are uploaded before the push. A paused task is
-not pushed. Nothing is committed when HEAD is not a branch.
+not pushed, also one paused after the request. Nothing is committed when HEAD is
+not a branch.
 
 Only the portal's note works this way. `handback_received.json` records it as
-`human_note: true`. The PR watcher's two fixers (rebase conflicts and review
-findings) and the MCP tool without `source: human_review` behave as before: no
+`human_note: true`, and only the portal's own fixer start reads it. A note that
+cannot be recorded does not start. The PR watcher's two fixers (rebase conflicts
+and review findings), also after an earlier note, and the MCP tool without `source: human_review` behave as before: no
 worktree move, commit or push from this change. The watcher keeps its own.
 
 State rules are the existing ones. The button shows only in `human_review`
 where `showsMergeReview` is true. The server answers 409 while a build or fixer
-runs or is queued, while an approval question is pending, and under
+runs or is queued, while an approval question is pending, while the task is paused, and under
 `AIFACTORY_FORBID_INPOD_AGENTS` without the Job backend. All of these now show
 on screen.
 
@@ -113,9 +128,22 @@ Risks:
 - A recorded correction turns auto-merge off for that task (existing rule in
   `pr_endgame.py`). This is wanted after a person asked for changes.
 - A note whose fix the assertion guard refuses stays uncommitted in the
-  worktree, also when the person asked to remove a test. A later note commits it
-  if the guard passes then.
+  worktree, also when the person asked to remove a test. Every later note is
+  refused too, until a person restores the test or commits the change. The
+  portal does not show the refusal. In the pod, a later note that restores the
+  assertions commits the leftovers with its fix.
+- A Job clones the worktree's HEAD, so a later Job note does not see the
+  leftovers. It commits nothing while they weaken a test. It fails when it
+  touches a changed file, and otherwise commits only its own files. A person
+  restores or commits the leftovers.
+- A pod that stops between the fixer's own commit and the guard leaves that
+  commit on the branch, unjudged.
+- A machine hand-back after a refused note treats the leftovers as before. The
+  hand-back's own fixer can also commit before its guard runs. This is so before
+  this change too and needs its own issue.
 - A pause after the request leaves the fix committed and unpushed.
+- A worktree removed after the request loses that fix. Only the log or the
+  correction record says so.
 - Not fixed here: the PR watcher's fixers run in the main checkout, not in the
   worktree the watcher pushes. This is so before this change too. It needs its
   own issue.
@@ -128,8 +156,12 @@ Risks:
 | Outcome | Proven by | When |
 |---|---|---|
 | O1 The note reaches the fixer without triage, or is refused | `RequestChanges.test.tsx`, `test_human_review_note_needs_no_triage`, `test_human_note_without_a_worktree_is_refused` | pre-merge |
+| O1 A paused task refuses the note, nothing written | `test_human_note_on_a_paused_task_is_refused` | pre-merge |
 | O2 Text kept and error shown on refusal | `RequestChanges.test.tsx` | pre-merge |
 | O3 Fixer works in the task worktree, pod and Job | `test_human_correction_fixer_uses_the_task_worktree`, `test_human_correction_works_on_the_task_worktree` | pre-merge |
+| O3 Never the main checkout, also when the worktree goes later | `test_human_note_never_falls_back_to_the_main_checkout`, `test_human_correction_is_not_dispatched_without_a_worktree`, `test_human_correction_works_on_the_task_worktree[tree_gone]`, `test_unrecorded_human_note_does_not_start` | pre-merge |
+| O3 No push while paused or when the pause cannot be read | `test_human_correction_works_on_the_task_worktree[paused]` and `[unreadable]`, `test_unreadable_control_file_counts_as_paused` | pre-merge |
+| O3 A refused note leaves no commit, and a retry does not pass, pod and Job | `test_refused_note_leaves_no_commit_and_a_second_note_is_refused`, `test_a_second_job_note_cannot_pass_a_refused_guard` | pre-merge |
 | O3 Other fixer runs are not moved, committed or pushed | `test_other_fixer_runs_are_not_moved_or_committed`, `test_land_correction_leaves_a_stopped_rebase_alone` | pre-merge |
 | O4 Machine hand-back without triage is 422 | `test_machine_handback_still_needs_triage` | pre-merge |
 
@@ -138,6 +170,9 @@ Risks:
 1. Triage exemption. `routes/execution.py`, `apply_task_correction`:
    - `human = request.source == "human_review" and not request.tfactory_task_id`.
    - Require triage only when `not human`.
+   - Add `_require_note_target(spec_dir, human)`, used in step 2: for a note,
+     `require_unpaused` unless the approval was rejected, then the worktree
+     check.
    - Say so in the docstring and in the comment on `REQUIRE_CORRECTION_TRIAGE`
      in `config.py`.
    - Tests go at the end of `test_question_guards.py` (it has the `client`
@@ -149,27 +184,45 @@ Risks:
    - `qa/correction.py`: `apply_correction` and `record_handback` take
      `human_note` and record it. Add `is_human_note(spec_dir)`,
      `has_task_worktree(spec_dir)` (the folder has its own `.git` and HEAD is a
-     branch) and `land_correction(spec_dir, tree, paths=None)`. It first reads
-     the branch and stops when HEAD is detached. It commits with the AIFactory
+     branch) and `land_correction(spec_dir, tree, paths=None)`. It returns False
+     unless `tree` has its own `.git`. It then reads the branch and stops when
+     HEAD is detached. It commits with the AIFactory
      identity, no hooks and `--literal-pathspecs`, limited to `paths` if given,
      else without bookkeeping files. If the task is paused it does not push.
      Else it uploads LFS objects (`lfs_upload`) and pushes when `origin` has the
      branch. It returns False and never raises on a git error.
+     `_paused` calls `require_unpaused` and counts any `HTTPException`, an
+     unreadable control file included, as paused. `record_handback` raises when
+     a note's record cannot be written.
    - `routes/execution.py`: pass `human_note=human`. After the Job or in-pod
-     choice, a confirmed human note without a task worktree is a 409.
+     choice, call `_require_note_target`: a confirmed note on a paused task or
+     without a task worktree is a 409.
    - `_run_fixer_bg`: choose `.aifactory/worktrees/tasks/<spec>` for a hand-back
-     or a human note, non-Job only. A human note without it returns False. Keep
+     or a human note, non-Job only. It takes `human: bool = False`, and only
+     `_default_fixer` passes it (from `is_human_note`), so the watcher's run
+     ignores an old record. A note needs `has_task_worktree`, else it returns
+     False. A hand-back keeps its directory test. Keep
      `_checkout_handback_branch` for hand-backs only. Call
-     `snapshot_correction_workspace` in that branch, inside
-     `contextlib.suppress(OSError, ValueError)`. After a fixed run, run
-     `check_fix_cycle_assertions`, then `publish_correction` (hand-back) or
-     `land_correction` (human note).
-   - `agent_job_backend.py`: add `_correction_tree(spec_dir)` (the worktree for
-     a human note when it is a directory, else the project, as before). Read the
+     `snapshot_correction_workspace` in that branch, unguarded as before: a
+     failed snapshot stops the fixer. For a note, record the branch and HEAD,
+     and after the fixer (in a `finally`) run `check_note_assertions`; a refusal
+     runs `git reset -q <sha>` when the branch is unchanged. Then
+     `check_fix_cycle_assertions` and `publish_correction` (hand-back), or
+     `land_correction` (human note), after a fixed run.
+   - `snapshot_correction_workspace`, for a note: use the baseline in
+     `note_assertion_baseline.json` if that file exists and the tree has
+     uncommitted changes outside the bookkeeping paths, else take a new one.
+     Write the used baseline to the file. `check_note_assertions` removes it
+     when the guard passes.
+   - `agent_job_backend.py`: add `_correction_tree(spec_dir)` (the project, as
+     before; for a human note the worktree, and
+     `BuildBackendUnavailableError` without `has_task_worktree`). Read the
      receipt before the clone, and clone the project for a hand-back, else that
      tree. Take the assertion baseline from the clone if it exists, else the
-     tree. When the tree is not the project and paths were applied, run the
-     guard, then `land_correction`. `_await_correction` takes
+     tree. Snapshot only with a clone or for a note, unguarded as before.
+     Without a clone, `_apply_in_tree` fetches into the tree. When
+     the tree is not the project it first checks `has_task_worktree` again, and
+     after applied paths it runs `check_note_assertions`, then `land_correction`. `_await_correction` takes
      `tree: Path | None = None` and guards `clone or tree`.
    - Tests use a real worktree and a bare `origin`: pod and stopped rebase
      (`test_handback_contract.py`), Job with pause, guard refusal and bracket
@@ -188,7 +241,7 @@ Risks:
      `state.requestChanges`.
    - Add `labels.changesRequested` in en, fr and pt-BR.
    - New `RequestChanges.test.tsx`: the modal with the real `webAPI` and a
-     stubbed `fetch`; success and 409.
+     stubbed `fetch`; success and 409, each also in `MissionControl`.
    Deps: 1, 2. Traps: `pt-BR` has no `labels.error`; English is the fallback, as
    for the other task errors. Skills: none.
 4. `CHANGELOG.md`, `[Unreleased]`, Fixed. In `environment-reference.md`, the
@@ -205,12 +258,14 @@ Risks:
 - `NODE_ENV=test npx vitest run`, `npx tsc --noEmit -p .`, `npm run lint` in
   `apps/frontend-web`: all pass, lint with 0 errors.
 - In `apps/web-server`: `pytest tests -o asyncio_mode=auto`.
-- At the root: `pytest tests/test_handback_contract.py tests/test_correction_job.py`.
+- At the root: `pytest tests/test_handback_contract.py tests/test_correction_job.py`, and the
+  files that use the correction or the watcher's fixer.
+- `scripts/cq_ratchet.py` (ruff and mypy) against `origin/dev`: no regression.
 
 ## Rollback
 
 Revert the merge commit. No schema changes. Data from accepted requests stays:
-`handback_received.json`, the `HandbackReceipt` row and the fix commits (also on
+`handback_received.json`, `note_assertion_baseline.json` (after a refusal), the `HandbackReceipt` row and the fix commits (also on
 `origin`). Auto-merge stays off for those tasks. The merge gate reports such a
 note as a `handback` verdict.
 
@@ -220,38 +275,4 @@ None yet.
 
 ## Evidence
 
-Trial copy, 2026-12-25, after the last change:
-
-- Web-server, pause, job, question-guard, endgame and gate files: 215 passed, 1
-  skipped, and 282 passed, 1 skipped.
-- Root correction and hand-back files: 599 passed. Root files that use the
-  watcher: 237 passed.
-- `RequestChanges.test.tsx`: passes. The frontend did not change since the last
-  check run: 526 passed, `tsc` and lint clean.
-- `ruff check` and `ruff format` pass on the changed Python files.
-- Not run: the full web-server and root suites after the last change, a real
-  fixer, a Kubernetes Job or a GitHub PR.
-
 ## Review triage
-
-Plan check by three reviewers, 2026-12-25:
-
-- Main checkout used when there is no worktree: confirmed, now a 409.
-- Fix not pushed to an open PR: confirmed, now pushed.
-- No commit in the pod path, commit could raise, whole index committed:
-  confirmed, fixed by `land_correction`.
-- Missing tests for baseline, guard tree and hand-back clone: confirmed, added.
-- Rollback note incomplete: confirmed, fixed.
-- Step 2 should be heavy: kept standard. No manifest, secret or schema changes,
-  and the tests now check the branch and `origin` directly.
-
-Second check, 2026-12-25:
-
-- The watcher's conflict fixer committed inside a rebase, and its review fix was
-  pushed past the pause check: confirmed by reading the callers. Now only the
-  portal's note is moved, committed and pushed, and `land_correction` stops on a
-  detached HEAD.
-- Human push without pause check or LFS upload: confirmed, both added.
-- Push before the assertion guard: confirmed, the guard now runs first.
-- Bracket file names matched other files: fixed with `--literal-pathspecs`.
-- Untyped test helpers and `noqa` without a reason on new lines: fixed.
