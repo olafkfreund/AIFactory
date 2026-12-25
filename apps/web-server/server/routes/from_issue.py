@@ -546,7 +546,8 @@ async def _one_delivery(project_id: str, issue_number: object) -> AsyncIterator[
     if not isinstance(issue_number, int):  # no dedup either: every call is new
         yield
         return
-    from ..services.agent_service import get_agent_service
+    # Lazy, like _start_build: tests patch it on the agent_service module.
+    from server.services.agent_service import get_agent_service  # noqa: PLC0415 - above
 
     claim = await get_agent_service().claim_fixer(f"{project_id}#issue-{issue_number}")
     if claim is None:
@@ -621,14 +622,14 @@ async def create_from_issue(
         )
 
 
-async def _ingest_issue(
+async def _ingest_issue(  # noqa: PLR0913 - what create_from_issue already resolved
     request: FromIssueRequest,
     raw_request: Request | None,
     projects_path: Path,
     repo_ref: str,
-    issue: dict,
+    issue: dict[str, Any],
     originator: str | None,
-) -> dict:
+) -> dict[str, Any]:
     """Answer for the existing spec, or write one and start its build."""
     from .tasks import get_next_spec_id
 

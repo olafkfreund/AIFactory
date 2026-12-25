@@ -430,7 +430,7 @@ def _build_exists(cfg: RepoConfig, issue_number: int) -> bool:
     idempotency lookup from-issue itself uses (#878). An unresolvable project is
     treated as "exists" so a lookup failure never triggers a re-dispatch.
     """
-    from ..routes.from_issue import (
+    from server.routes.from_issue import (
         _check_declared_repo,
         _find_existing_spec,
         _resolve_project_path,

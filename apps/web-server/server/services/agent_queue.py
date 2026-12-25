@@ -187,6 +187,7 @@ class QueueMixin:
         _store_enabled: bool
         _task_queue: Any
         _concurrency_cap: Callable[..., Any]
+        is_queued: Callable[[str], bool]
         _spawn_task_execution: Callable[..., Any]
         _start_build_unit: Callable[..., Any]
         _store: Callable[..., Any]
