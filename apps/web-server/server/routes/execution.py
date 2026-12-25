@@ -1310,9 +1310,8 @@ async def recover_task(  # noqa: PLR0912 - refusals precede the writes they guar
     await refuse_while_fixing(task_id, agent_service)
     if task_id in agent_service.running_tasks:
         try:
-            proc = agent_service.running_tasks[task_id]
-            proc.terminate()
-            await proc.wait()
+            # The one stop path: bounded, and its monitor starts nothing (#2494).
+            await agent_service.stop_task(task_id)
         except Exception as e:
             logger.warning(
                 "[RecoverTask] Failed to terminate stale process for %s: %s",

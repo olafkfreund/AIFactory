@@ -557,6 +557,7 @@ class CredentialMixin:
             stderr=asyncio.subprocess.PIPE,
             cwd=str(project_path),
             env=env,
+            start_new_session=True,  # its own group: Stop signals it (#2494)
         )
 
         os.close(slave_fd)
@@ -657,6 +658,7 @@ class CredentialMixin:
             stderr=asyncio.subprocess.PIPE,
             cwd=str(project_path),
             env=env,
+            start_new_session=True,  # its own group: Stop signals it (#2494)
         )
 
         os.close(slave_fd)

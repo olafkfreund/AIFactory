@@ -21,6 +21,8 @@ from datetime import UTC
 from pathlib import Path
 from typing import Any
 
+from core.proc_tree import kill_tree
+
 try:
     from .rate_limiter import RateLimiter, RateLimitExceeded
 except (ImportError, ValueError, SystemError):
@@ -167,8 +169,7 @@ class GHClient:
                 except TimeoutError:
                     # Kill the hung process
                     try:
-                        proc.kill()
-                        await proc.wait()
+                        await kill_tree(proc)  # bounded wait (#2494)
                     except Exception as e:
                         logger.warning(f"Failed to kill hung process: {e}")
 

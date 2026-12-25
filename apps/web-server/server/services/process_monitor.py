@@ -218,17 +218,12 @@ async def monitor_process(
                             sanitize_log(task_id),
                         )
                         rate_limit_forced_restart = True
-                        try:
-                            proc.terminate()
-                        except Exception as terminate_exc:  # noqa: BLE001
+                        try:  # bounded: a child may keep the pipes open (#2494)
+                            await service._stop_process(proc)
+                            return_code = proc.returncode
+                        except Exception as stop_exc:  # noqa: BLE001
                             logger.debug(
-                                f"[AgentService] terminate() raised (ignored): {terminate_exc}"
-                            )
-                        try:
-                            return_code = await proc.wait()
-                        except Exception as wait_exc:  # noqa: BLE001
-                            logger.debug(
-                                f"[AgentService] proc.wait() after terminate raised (ignored): {wait_exc}"
+                                f"[AgentService] stop after rate limit raised (ignored): {stop_exc}"
                             )
                             return_code = 1
                         break
@@ -242,6 +237,12 @@ async def monitor_process(
         # Process exited - do final sync
         if project_path and spec_id:
             await service._sync_worktree_files(project_path, spec_id, task_id)
+
+        # #2494: a stopped run takes no further step: no model fallback, no
+        # profile failover, no next stage. stop_task has done the clean-up.
+        if getattr(proc, "stopped_by_user", False) is True:
+            service._task_stopped.discard(task_id)
+            return
 
         exit_model = service._task_profiles.get(task_id, {}).get("model", "unknown")
         logger.info(
