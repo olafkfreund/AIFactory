@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 2484
 intent: intent/2026-12-23-2484-one-start-per-task.md
 ---
