@@ -143,24 +143,13 @@ Revert the merge commit. Test code only.
 
 ## Evidence
 
-## Known, not changed
-
-- Only the five modules in `_MODULES_TO_EVICT` are restored. A submodule first
-  imported inside such a block (for example `server.crypto.rotation`) stays in
-  `sys.modules`, may hold the block's objects, and is not an attribute of the
-  restored parent. The old helpers did the same, and no failing order is known.
-
-- `tests/test_worktree_commit_logging.py` was reported to fail (7 cases) in a
-  large run inside a git worktree. It did not fail in a full serial run inside a
-  worktree, nor after the test files that edit `sys.modules`. No cause is known,
-  so it is not changed.
-- `tests/test_worktree_cleanup.py::test_failed_removal_is_returned_and_logged`
-  fails when an earlier test leaves a GitHub token in the process environment
-  (the file alone passes). It is outside the four cases; follow-up reported to
-  the manager.
-- `tests/oidc/helpers.py:reimport_oidc` also evicts modules and writes the
-  environment without restoring. It runs only with a real IdP and no failing
-  order was shown, so it stays.
+- 1 red: `pytest tests/test_qa_loop.py tests/test_ask_human_tool.py` on dev → 4 failed, 49 passed
+- 1: the five commands under Done when, on dev → 9 failed; with the change → 0 failed
+- O1: `pytest tests/test_qa_loop.py tests/test_ask_human_tool.py` → 53 passed, 1 xpassed
+- O2: `pytest tests/test_child_process_env.py -k warns_once` → 2 passed; 1 failed on dev
+- O3: `pytest tests/audit/test_p5_audit.py tests/secrets tests/audit/test_security_event_coverage.py` → 39 passed, 6 skipped; 2 failed on dev
+- O3: `pytest tests/audit/test_p5_audit.py tests/postgres/test_p1_driver.py tests/audit/test_security_event_coverage.py` → 10 passed, 2 skipped; 2 failed on dev
+- O4: `pytest tests/test_error_ref.py` in apps/web-server → 8 passed
 
 ## Review triage
 
