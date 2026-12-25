@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 2512
 spec: spec/2026-12-25-2512-refused-actions-shown.md
 tiers:
