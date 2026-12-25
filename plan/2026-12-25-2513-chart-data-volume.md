@@ -161,6 +161,15 @@ folder out first: without the template the claim is deleted on upgrade.
 
 ## Evidence
 
+- 1 red: `pytest tests/helm/test_data_persistence.py` on dev → 10 failed, 3 passed
+- 1: `pytest tests/helm/test_data_persistence.py` → 13 passed
+- 1: `helm template aifactory charts/aifactory | sha256sum` before and after → both 6703829891afdf09
+- 2: CHANGELOG.md
+- O1: `pytest tests/helm/test_data_persistence.py` → passed within the 13
+- O2: `helm template aifactory charts/aifactory | sha256sum` before and after → both 6703829891afdf09
+- O3: `pytest tests/helm/test_data_persistence.py` → passed within the 13
+- O4: `pytest tests/helm/test_data_persistence.py` → passed within the 13
+
 ## Review triage
 
 - agy-plan r1: 3 findings
