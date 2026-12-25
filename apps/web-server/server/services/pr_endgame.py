@@ -1841,6 +1841,7 @@ async def watch_and_finish(  # noqa: PLR0911, PLR0915 - merge-gate human-stop (#
     max_fix_cycles: int = 2,
     on_approved_merged: Callable[[], None] | None = None,
     conflict_fixer: ConflictFixer | None = None,
+    busy: Callable[[], Awaitable[bool]] | None = None,
     worktree: str | None = None,
     base_branch: str = "main",
     max_conflict_cycles: int = 1,
@@ -1899,8 +1900,10 @@ async def watch_and_finish(  # noqa: PLR0911, PLR0915 - merge-gate human-stop (#
             if stale_fn is None
             else min(poll_interval, stop - time.monotonic())
         )
-        if _paused(spec_dir):  # no verdict, fixer, push or merge while paused
-            logger.info("[pr-endgame] pr=%d task is paused; waiting", pr)
+        # no verdict, fixer, rebase, push or merge while paused, or (#2488)
+        # while a build of the task works in the same worktree
+        if _paused(spec_dir) or (busy is not None and await busy()):
+            logger.info("[pr-endgame] pr=%d task is paused or building; waiting", pr)
             paused = True
             continue
         paused = False
@@ -2985,6 +2988,7 @@ async def run_pr_endgame(  # noqa: PLR0911, PLR0912, PLR0915 - existing state ma
     review_fn: Callable[[], ReviewState] | None = None,
     fix_fn: Callable[[list], bool] | None = None,
     conflict_fixer: ConflictFixer | None = None,
+    busy: Callable[[], Awaitable[bool]] | None = None,
     on_pr_opened: Callable[[int], None] | None = None,
     re_test: Callable[[], None] | None = None,
     project_id: str | None = None,
@@ -3276,6 +3280,7 @@ async def run_pr_endgame(  # noqa: PLR0911, PLR0912, PLR0915 - existing state ma
         review_fn=review_fn,
         fix_fn=fix_fn,
         conflict_fixer=conflict_fixer,
+        busy=busy,
         worktree=str(worktree),
         base_branch=base,
         on_approved_merged=lambda: _after_merge(

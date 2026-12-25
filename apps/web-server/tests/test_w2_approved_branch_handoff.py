@@ -404,6 +404,8 @@ async def test_w2_apply_correction_to_send_fix_completed_ignores_caller_url_and_
     monkeypatch.setattr(execution, "record_handback_receipt", AsyncMock())
     monkeypatch.setattr(execution, "audit_task_action", AsyncMock())
     monkeypatch.setattr(execution, "keeps_queued_place", AsyncMock(return_value=False))
+    idle = SimpleNamespace(is_running_anywhere=AsyncMock(return_value=False))  # #2488
+    monkeypatch.setattr(execution, "get_agent_service", lambda: idle)
     monkeypatch.setattr(
         tfactory_client,
         "_locate_build_commit",

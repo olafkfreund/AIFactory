@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import sys
 from pathlib import Path
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from fastapi import HTTPException
@@ -100,6 +100,8 @@ async def test_apply_correction_refused_writes_nothing(monkeypatch, tmp_path):
     )
     monkeypatch.setattr(execution, "apply_correction", _boom)
     monkeypatch.setattr(execution, "keeps_queued_place", AsyncMock(return_value=False))
+    idle = MagicMock(is_running_anywhere=AsyncMock(return_value=False))  # #2488
+    monkeypatch.setattr(execution, "get_agent_service", lambda: idle)
     with pytest.raises(HTTPException) as exc:
         await execution.apply_task_correction("p:s", _correction_req(), _access={})
     assert exc.value.status_code == 409 and "disabled" in exc.value.detail

@@ -112,6 +112,11 @@ Revert the commit. No data or schema changes.
 
 ## Deviations
 
+- `apps/web-server/tests/test_investigations_switch.py` also changes. It left a
+  shared agent service with a database behind for later tests. On dev, running
+  it before `test_worktree_merge_abort.py` fails too; the new stubs removed an
+  earlier test that hid this.
+
 ## Evidence
 
 ## Review triage
