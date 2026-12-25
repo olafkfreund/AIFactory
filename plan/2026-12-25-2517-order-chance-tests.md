@@ -156,3 +156,4 @@ Revert the merge commit. Test code only.
 - agy-plan r1: 2 findings
 - agy-plan r1 F1 modules first imported inside the block are never put back => fixed (tests/secrets/helpers.py imports every evicted module before saving it, so it is always restored; test_first_import_is_undone in tests/secrets/test_p2_encrypted_string.py fails without that import; plan Design and Steps). The review suggested popping such modules instead. Not done: the cached server.database.models imports EncryptedString from server.crypto and would be left on the old copy.
 - agy-plan r1 F2 ClaudeAgentOptions is conftest's stand-in, not the real class => fixed (plan/2026-12-25-2517-order-chance-tests.md, Design). The code was right and is unchanged.
+- agy-diff r1: 0 findings
