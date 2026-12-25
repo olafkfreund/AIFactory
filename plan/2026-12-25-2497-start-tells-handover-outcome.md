@@ -212,6 +212,19 @@ None yet.
 
 ## Evidence
 
+- 1 red: `pytest` on the start, question and audit tests on dev → 16 failed, 75 passed
+- 1: `pytest --asyncio-mode=auto` on the three changed web-server files → 91 passed
+- 1: `pytest --asyncio-mode=auto tests` in apps/web-server → 2873 passed, 1 skipped
+- 1: `pytest` on the related root tests → 1901 passed, 26 skipped
+- 2 red: `npx vitest run task-store.tfactory.test.ts` on dev → 6 failed, 1 passed
+- 2: `npx vitest run` → 531 passed
+- 2: `npm run lint` → 0 errors, 2039 warnings (limit 2039)
+- 3: CHANGELOG.md
+- O1: `pytest tests/test_start_tfactory_outcome_2497.py` and `npx vitest run task-store.tfactory.test.ts` → all passed
+- O2: `pytest tests/test_start_tfactory_outcome_2497.py` and `npx vitest run task-store.tfactory.test.ts` → all passed
+- O3: `pytest tests/audit/test_task_action_audit.py tests/test_pfactory_routing.py` → 51 passed
+- O4: `pytest tests/test_start_tfactory_outcome_2497.py` → passed within the 91
+
 ## Review triage
 
 - agy-plan r1: 5 findings
