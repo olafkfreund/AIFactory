@@ -117,3 +117,4 @@ None yet.
 - agy-plan r1 F2 no step owns the changelog => fixed (plan/2026-12-25-4064-hub-providers-and-fetch-retry.md, step 2)
 - agy-plan r1 F3 the design overstates what label intake gets => fixed (plan/2026-12-25-4064-hub-providers-and-fetch-retry.md, Design)
 - agy-plan r1 F4 the tree already holds the changes => rejected: they were uncommitted trials; the code is committed after this approval
+- agy-diff r1: 0 findings
