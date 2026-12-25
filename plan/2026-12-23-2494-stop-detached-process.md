@@ -120,7 +120,8 @@ Revert the commit. No data, schema or setting changes.
 ## Deviations
 
 - `docs/docs/compliance/autonomy-matrix.md`, `docs/static/compliance/autonomy-matrix.json`:
-  regenerated, because the script records line numbers of the changed files.
+  regenerated, because `agent_service.py` now imports `core.proc_tree`, which the
+  script counts.
 
 ## Evidence
 
@@ -145,3 +146,5 @@ Revert the commit. No data, schema or setting changes.
 - agy-plan r1 F1 [blocker] old monitor of a stopped run writes over a queued restart's job row => fixed (apps/web-server/server/services/agent_service.py, `_monitor_process` returns early for a stopped process; tests/test_stop_detached_process.py::test_late_monitor_leaves_a_queued_restart_queued)
 - agy-plan r1 F2 `_ended` uses at_eof on fakes and on unread bytes => rejected: no test double used with Stop has AsyncMock or non-StreamReader streams (the fakes have no stdout or stderr, and 168 targeted tests pass). Unread bytes need a dead reader, because readers drain every stopped process. Even then Stop ends within both graces (10 s) and closes the transport. Noted under spec Risks.
 - agy-plan r1 F3 retry spawns lack start_new_session, so Stop signals the web server's group => fixed (apps/web-server/server/services/agent_credential.py, both retry spawns; tests/test_stop_detached_process.py::test_a_retried_build_leads_its_own_group)
+- agy-diff r1: 1 finding
+- agy-diff r1 F1 the deviation names the wrong reason for the matrix change => fixed (plan/2026-12-23-2494-stop-detached-process.md)
