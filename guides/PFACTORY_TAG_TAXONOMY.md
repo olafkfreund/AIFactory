@@ -121,10 +121,17 @@ spec text (`spec_text`), one line per question and answer. TFactory reads that
 text; an answer is never used as a label or an acceptance criterion. Some
 recognised secret shapes are replaced, but not all (a typed password is not), so
 do not type secrets into answers.
-TFactory accepts a spec once. An answer given after TFactory already took the
-spec does not reach it: TFactory answers `409` unless that attempt's planning was
-stopped and failed, the hand-over reports `sent: false`, and the answer stays
-undelivered and is retried. The task page does not show this.
+TFactory accepts a spec once (it replaces it only when that attempt's planning
+was stopped and failed). An answer given after TFactory already took the spec is
+not passed on: the hand-over gets `409` "spec already exists", the answer stays
+saved and marked `not_passed_on`, the task keeps waiting for input, and the task
+page says so. An answer that our last successful hand-over already carried
+(`answer_ids` in `tfactory_handoff.json`) counts as delivered instead, and the
+pause clears. The retry goes on as before (about every 15 minutes). To give
+TFactory the answer, an operator deletes TFactory's task for the spec with
+`DELETE /api/tasks/{spec_id}` on TFactory's API (TFactory's page has no button
+for a handed-over spec, and the test results are deleted too). The next retry
+then passes the answer on and the pause clears.
 If the server stops between the send and the write of `tfactory_handoff.json`,
 the spec is sent once more.
 

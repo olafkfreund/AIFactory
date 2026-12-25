@@ -7,12 +7,13 @@ import json
 import re
 import secrets
 import shutil
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Protocol
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, Mock, patch
 
 import pytest
 from agents.inbox import drain_unread, format_for_prompt
@@ -24,6 +25,7 @@ from agents.questions import (
 )
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
+from pfactory import tfactory_client
 from pfactory.tfactory_client import write_handoff_record
 from server import auth, project_registry
 from server.database.engine import get_db
@@ -41,6 +43,7 @@ URL = f"/api/tasks/{TASK_ID}/questions"
 BEARER = {"Authorization": "Bearer session-a"}
 COOKIE = {"Cookie": "access_token=session-a"}
 REVIEW = {"reason": "needs_input", "approved": True, "operator_note": "retain"}
+REAL_START = execution.start_task  # the fixture replaces it
 
 
 class Response(Protocol):
@@ -855,3 +858,221 @@ async def test_retained_claim_is_replayed_unless_handed_over(
     await question_answers.advance_delivery(app.spec, TASK_ID, qid)
 
     assert app.start.await_count == 2
+
+
+TAKEN = (409, '{"detail": "spec already exists (reference abc)"}')
+
+
+def _tfactory(
+    app: QuestionApp, monkeypatch: pytest.MonkeyPatch, *answers: tuple[int, str]
+) -> AsyncMock:
+    """The real Start route on a TFactory spec; only the HTTP POST is faked."""
+    (app.spec / "requirements.json").write_text(
+        json.dumps(
+            {
+                "task_description": "AC#1: exports use UTC",
+                "githubIssue": {"labels": ["handoff:tfactory"]},
+            }
+        )
+    )
+    (app.spec / "spec.md").write_text("# Export\n\n- AC#1: exports use UTC\n")
+    monkeypatch.setenv("TFACTORY_BASE_URL", "http://tfactory.invalid")
+    monkeypatch.setenv("TFACTORY_PROJECT_ID", "tf-proj")
+    monkeypatch.delenv("TFACTORY_HANDOFF_PATH", raising=False)
+    monkeypatch.setattr(
+        tfactory_client, "_handoff_preflight_block", lambda _payload: None
+    )
+    poster = AsyncMock(
+        side_effect=[
+            {"status": code, "ok": code < 300, "body": body} for code, body in answers
+        ]
+    )
+    monkeypatch.setattr(tfactory_client, "_httpx_poster", poster)
+    monkeypatch.setattr(execution, "load_projects", task_service.load_projects)
+    app.start.side_effect = REAL_START
+    return poster
+
+
+def _start_by_hand() -> None:
+    request = SimpleNamespace(state=SimpleNamespace(user={"id": "alice"}))
+    asyncio.run(REAL_START(TASK_ID, execution.StartTaskRequest(), request))
+
+
+def _delivery(app: QuestionApp, qid: str) -> str | None:
+    return question_answers.read_record(app.spec, qid)["delivery"]
+
+
+def test_an_answer_tfactory_cannot_take_is_reported(
+    app: QuestionApp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    qid = app.ask()
+    # Refused, then accepted: an operator deleted the TFactory task in between.
+    _tfactory(app, monkeypatch, TAKEN, (201, "{}"))
+
+    question = app.answer(qid, {"answer": "UTC"}).json()["question"]
+
+    assert question["not_passed_on"] is True
+    assert (question["delivery"], question["answer"]) == ("inboxed", "UTC")
+    listed = app.client.get(URL, headers=BEARER).json()
+    assert listed["review_reason"] == "needs_input"
+    assert listed["questions"][0]["not_passed_on"] is True
+
+    asyncio.run(question_answers.advance_delivery(app.spec, TASK_ID, qid))
+
+    assert _delivery(app, qid) == "launched"
+    assert question_answers.review_reason(app.spec) is None
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        (409, '{"detail": "repo does not match project"}'),
+        (409, "not json"),
+        (503, '{"detail": "spec already exists (reference abc)"}'),
+    ],
+)
+def test_any_other_refusal_stays_retryable(
+    app: QuestionApp, monkeypatch: pytest.MonkeyPatch, failure: tuple[int, str]
+) -> None:
+    qid = app.ask()
+    _tfactory(app, monkeypatch, failure)
+
+    response = app.answer(qid, {"answer": "UTC"})
+
+    assert response.json()["question"]["delivery"] == "inboxed"
+    assert "not_passed_on" not in response.json()["question"]
+
+
+def _send_to_tfactory() -> None:
+    asyncio.run(execution.handoff_to_tfactory(TASK_ID, {"user": {"id": "alice"}}))
+
+
+def _fake_second_route(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(execution, "audit_task_action", AsyncMock())
+    monkeypatch.setattr(
+        tfactory_client,
+        "build_ingest_payload",
+        lambda *_args, **_kwargs: {"spec_id": "s", "project_id": "tf-proj"},
+    )
+
+
+def _retry(app: QuestionApp, qid: str) -> None:
+    asyncio.run(question_answers.advance_delivery(app.spec, TASK_ID, qid))
+
+
+@pytest.mark.parametrize("hand_over", [_start_by_hand, _send_to_tfactory])
+def test_an_answer_a_later_hand_over_carried_is_delivered(
+    app: QuestionApp,
+    monkeypatch: pytest.MonkeyPatch,
+    hand_over: Callable[[], None],
+) -> None:
+    qid = app.ask()
+    _tfactory(app, monkeypatch, TAKEN, (201, "{}"), TAKEN)
+    _fake_second_route(monkeypatch)
+    assert app.answer(qid, {"answer": "UTC"}).json()["question"]["not_passed_on"]
+
+    hand_over()
+    _retry(app, qid)
+
+    assert _delivery(app, qid) == "launched"
+    assert question_answers.review_reason(app.spec) is None
+    app.ask(run_id="c" * 32)  # a later pause lists the delivered answer again
+    task_control.write_control(app.spec, review_reason="needs_input")
+    listed = app.client.get(URL, headers=BEARER).json()
+    assert len(listed["questions"]) == 2
+    assert not any(q.get("not_passed_on") for q in listed["questions"])
+
+
+def test_a_failed_send_keeps_what_the_last_one_carried(
+    app: QuestionApp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    qid = app.ask()
+    _tfactory(app, monkeypatch, TAKEN, (201, "{}"), (503, ""), TAKEN)
+    app.answer(qid, {"answer": "UTC"})
+    _start_by_hand()
+    _start_by_hand()
+
+    _retry(app, qid)
+
+    assert _delivery(app, qid) == "launched"
+
+
+def test_an_answer_no_hand_over_carried_is_not_taken_as_delivered(
+    app: QuestionApp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first = app.ask()
+    _tfactory(app, monkeypatch, TAKEN, (201, "{}"), TAKEN)
+    app.answer(first, {"answer": "UTC"})
+    _start_by_hand()
+    second = app.ask(run_id="b" * 32)
+
+    question = app.answer(second, {"answer": "CET"}).json()["question"]
+
+    assert question["not_passed_on"] is True
+    assert (_delivery(app, first), _delivery(app, second)) == ("inboxed", "inboxed")
+    assert question_answers.review_reason(app.spec) == "needs_input"
+    records = {r["id"]: r for r in question_answers.list_records(app.spec)}
+    assert records[first]["not_passed_on"] is False
+
+
+def test_a_crash_while_finishing_a_carried_answer_is_retried(
+    app: QuestionApp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    qid = app.ask()
+    _tfactory(app, monkeypatch, TAKEN, (201, "{}"), TAKEN)
+    app.answer(qid, {"answer": "UTC"})
+    _start_by_hand()
+    with monkeypatch.context() as broken:
+        broken.setattr(question_answers, "_review_state", Mock(side_effect=OSError))
+        _retry(app, qid)
+    assert _delivery(app, qid) == "inboxed"
+
+    _retry(app, qid)
+
+    assert _delivery(app, qid) == "launched"
+    assert question_answers.review_reason(app.spec) is None
+
+
+@pytest.mark.parametrize(
+    ("carried", "ours"),
+    [(["a"], False), (["a", "b"], True), (None, True)],  # None: an older record
+)
+def test_only_a_hand_over_with_these_answers_ends_the_claim(
+    app: QuestionApp,
+    monkeypatch: pytest.MonkeyPatch,
+    carried: list[str] | None,
+    ours: bool,
+) -> None:
+    record: dict[str, Any] = {"sent": True, "record_id": "new"}
+    if carried is not None:
+        record["answer_ids"] = carried
+    (app.spec / "tfactory_handoff.json").write_text(json.dumps(record))
+    monkeypatch.setattr(question_answers, "tfactory_route", lambda _spec: {})
+    claim = {"_launch_previous_handoff": "old", "_launch_answer_ids": ["a", "b"]}
+
+    assert question_answers._handed_over_since(app.spec, claim) is ours
+
+
+def test_an_unreadable_carried_list_counts_as_nothing_carried(
+    app: QuestionApp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    qid = app.ask()
+    (app.spec / "tfactory_handoff.json").write_text('{"answer_ids": 1}')
+    _tfactory(app, monkeypatch, TAKEN)
+
+    question = app.answer(qid, {"answer": "UTC"}).json()["question"]
+
+    assert question["not_passed_on"] is True
+
+
+def test_only_the_answers_a_payload_can_hold_count_as_carried(
+    app: QuestionApp, tmp_path: Path
+) -> None:
+    records = [{"status": "answered", "answer_id": str(number)} for number in range(11)]
+    records.insert(0, {"status": "open"})
+    with patch.object(question_answers, "list_records", return_value=iter(records)):
+        assert question_answers.answered_ids(app.spec) == set(map(str, range(10)))
+
+    (tmp_path / "questions").symlink_to(tmp_path)
+
+    assert question_answers.answered_ids(tmp_path) == set()

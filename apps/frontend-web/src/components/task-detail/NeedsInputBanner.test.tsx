@@ -123,4 +123,44 @@ describe('NeedsInputBanner', () => {
     expect(screen.queryByRole('button', { name: /start|resume/i })).not.toBeInTheDocument();
     expect(screen.queryByRole('textbox')).not.toBeInTheDocument();
   });
+
+  const notPassedOn = { ...list.questions.find((q) => q.status === 'answered')!, delivery: 'inboxed', not_passed_on: true };
+
+  it('says on load that a saved answer was not passed on to TFactory', async () => {
+    vi.mocked(fetch).mockResolvedValueOnce(ok({ ...list, questions: [notPassedOn] }));
+    render(<NeedsInputBanner taskId={list.task_id} />);
+    expect(await screen.findByRole('status')).toHaveTextContent(en.needsInput.notPassedOn);
+    expect(screen.getByRole('status')).toHaveTextContent(`Saved answer: ${notPassedOn.answer}`);
+    expect(screen.queryByRole('textbox')).not.toBeInTheDocument();
+  });
+
+  it.each([true, false])('after sending, shows the notice when not_passed_on is %s', async (shown) => {
+    const open = { ...notPassedOn, status: 'open', delivery: null, not_passed_on: false, choices: null, needs_approval: false };
+    const earlier = { ...notPassedOn, id: 'q-earlier', question: 'Earlier question?' };
+    vi.mocked(fetch).mockResolvedValueOnce(ok({ ...list, questions: [open] }))
+      .mockResolvedValueOnce(ok({ question: { ...notPassedOn, not_passed_on: shown } }))
+      .mockResolvedValueOnce(ok({ ...list, questions: [earlier, notPassedOn] }));
+    const { container } = render(<NeedsInputBanner taskId={list.task_id} />);
+    fireEvent.change(await screen.findByRole('textbox'), { target: { value: 'UTC' } });
+    fireEvent.click(screen.getByRole('button', { name: en.needsInput.send }));
+    await waitFor(() => expect(screen.queryByRole('textbox')).not.toBeInTheDocument());
+    // The answer route returns one question; the reload brings the others of the batch.
+    if (shown) expect(await screen.findByText(earlier.question)).toBeInTheDocument();
+    else expect(container).toBeEmptyDOMElement();
+  });
+
+  it('does not promise a retry under a rejected approval', async () => {
+    const rejected = list.questions.find((q) => q.status === 'rejected')!;
+    vi.mocked(fetch).mockResolvedValueOnce(ok({ ...list, questions: [rejected, notPassedOn] }));
+    render(<NeedsInputBanner taskId={list.task_id} rejected />);
+    expect(await screen.findByText(rejected.question)).toBeInTheDocument();
+    expect(screen.queryByRole('status')).not.toBeInTheDocument();
+  });
+
+  it('shows the decision of an approval answered without a note', async () => {
+    const approval = { ...notPassedOn, answer: null, decision: 'approve', note: '' };
+    vi.mocked(fetch).mockResolvedValueOnce(ok({ ...list, questions: [approval] }));
+    render(<NeedsInputBanner taskId={list.task_id} />);
+    expect(await screen.findByRole('status')).toHaveTextContent('Saved answer: approve');
+  });
 });
