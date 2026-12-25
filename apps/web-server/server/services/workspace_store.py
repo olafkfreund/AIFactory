@@ -26,9 +26,9 @@ rationale.
 
 ## Upload thread
 
-Uploads run one at a time on their own thread. The web server keeps
-answering, and the status change that started one does not wait for it. ``download_project`` has no caller yet: nothing
-restores a snapshot automatically.
+Uploads run one at a time on their own thread. The web server keeps answering, and the
+status change that started one does not wait for it. ``download_project`` has no caller
+yet: nothing restores a snapshot automatically.
 
 ## Failure-safe
 
