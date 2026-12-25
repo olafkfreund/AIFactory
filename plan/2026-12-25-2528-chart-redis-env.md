@@ -70,7 +70,7 @@ saved outside the repo by the planner.
    - `charts/aifactory/values.yaml`, `redis:` comment: say which names the pod
      gets and that egress needs `extraRules`.
    - `tests/helm/test_redis_toggle.py`: assert the new env names (not the Secret
-     key); add `test_app_reads_every_name_redis_adds`, which parses `config.py`
+     key), and with Redis off neither the old nor the new names; add `test_app_reads_every_name_redis_adds`, which parses `config.py`
      with `ast` because the CI helm job has no web-server dependencies.
    - `docs/docs/concepts/multi-replica.md`: correct the injected names and add
      "Before you upgrade or enable" (URL scheme, image version, egress rule for
@@ -87,7 +87,9 @@ saved outside the repo by the planner.
    Skills: none
 2. `apps/backend/core/auth.py`, `_AGENT_ENV_DENY_EXACT` (after
    `APP_DATABASE_URL`, about line 127): add `APP_REDIS_URL` with a short reason.
-   Do not add plain `REDIS_URL`. Test in `tests/test_agent_env_scrub.py`. The
+   Do not add plain `REDIS_URL`. Test in `tests/test_agent_env_scrub.py`:
+   it asks `is_denied_env_key`, because the blanking of unknown names would hide a
+   missing entry. The
    web terminal shell is not covered: it keeps the server's environment.
    Check: `pytest tests/test_agent_env_scrub.py` passes.
    Deps: none
@@ -129,3 +131,7 @@ None yet.
 ## Evidence
 
 ## Review triage
+
+- agy-plan r1: 2 findings
+- agy-plan r1 F1 the child process test could pass without the change => fixed (plan/2026-12-25-2528-chart-redis-env.md, step 2)
+- agy-plan r1 F2 with Redis off the test should refuse both the old and the new names => fixed (plan/2026-12-25-2528-chart-redis-env.md, step 1)
