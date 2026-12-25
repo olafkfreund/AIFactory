@@ -23,9 +23,10 @@ fake fixer and local repositories reproduces this on `dev` with the #2503 and
 - **O1.** Both watcher fixers run in the task's worktree. A review fix is
   committed there and reaches the pushed branch.
 - **O2.** The main checkout is not edited and gets no commit.
-- **O3.** Without a worktree no fixer starts, and the log says why.
+- **O3.** Without a worktree no fixer starts, nothing is rebased, and the log says
+  why.
 - **O4.** A fixer that does not report a fix, or leaves the branch, gets nothing
-  pushed.
+  pushed, then or later.
 - **O5.** A replayed commit keeps its message and author, and the server adds no
   env file.
 
@@ -37,6 +38,7 @@ QA fixer, the task's worktree and its branch on `origin`.
 ## Constraints
 
 - A fixer never runs in or commits to the main checkout.
+- No commit of the task is lost, and a failed fix is never pushed.
 - A paused task publishes nothing.
 - #2503 and #2502 merge first; reuse the worktree helpers of #2503.
 - No new route, setting, table or dependency.
