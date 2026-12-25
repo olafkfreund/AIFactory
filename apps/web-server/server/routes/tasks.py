@@ -471,7 +471,7 @@ async def update_task_status(
     # Validate "done" status - ensure all subtasks are completed
     # Skip validation when force=True (e.g., after successful merge)
     if update.status == "done" and not update.force:
-        is_valid, error_msg = validate_done_status(plan)
+        is_valid, error_msg = validate_done_status(plan, spec_dir)
         if not is_valid:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
@@ -576,7 +576,7 @@ async def update_task(
 
         # Validate "done" status - ensure all subtasks are completed
         if update.status == "done":
-            is_valid, error_msg = validate_done_status(plan)
+            is_valid, error_msg = validate_done_status(plan, spec_dir)
             if not is_valid:
                 raise HTTPException(
                     status_code=status.HTTP_400_BAD_REQUEST,

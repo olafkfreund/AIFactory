@@ -1,7 +1,8 @@
 import { useState, useRef, useEffect, useCallback, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useProjectStore } from '../../../stores/project-store';
-import { checkTaskRunning, isIncompleteHumanReview, getTaskProgress } from '../../../stores/task-store';
+import { checkTaskRunning, isIncompleteHumanReview, getTaskProgress, submitReview } from '../../../stores/task-store';
+import { toast } from '../../../hooks/use-toast';
 import { showsMergeReview } from '../../../shared/constants';
 import type { Task, TaskLogs, TaskLogPhase, TaskPhaseLog, TaskLogStreamChunk, TaskLogEntry, WorktreeStatus, WorktreeDiff, MergeConflict, MergeStats, GitConflictInfo } from '../../../shared/types';
 
@@ -560,6 +561,20 @@ export function useTaskDetail({ task }: UseTaskDetailOptions) {
     }
   }, [needsReview, task.reviewReason, worktreeStatus?.exists, isLoadingPreview, task.id, loadMergePreview]);
 
+  // Request Changes: the typed text stays until the server has accepted it.
+  const requestChanges = async () => {
+    if (!feedback.trim()) return;
+    setIsSubmitting(true);
+    const result = await submitReview(task.id, feedback);
+    setIsSubmitting(false);
+    if (result.success) {
+      setFeedback('');
+      toast({ title: t('tasks:labels.changesRequested') });
+    } else {
+      toast({ variant: 'destructive', title: t('tasks:labels.error'), description: result.error });
+    }
+  };
+
   return {
     // State
     feedback,
@@ -605,6 +620,7 @@ export function useTaskDetail({ task }: UseTaskDetailOptions) {
 
     // Setters
     setFeedback,
+    requestChanges,
     setIsSubmitting,
     setActiveTab,
     setIsUserScrolledUp,

@@ -87,6 +87,20 @@ kubectl create secret generic aifactory-s3-creds \
 
 ### 3. Flip the chart toggle
 
+Before you turn storage on, check two things.
+
+A snapshot holds every regular file in the project, including `.env` files and `.git`. Restrict who can read the bucket.
+
+The chart's default NetworkPolicy lets the app reach only DNS and public addresses on port 443. Add a `networkPolicy.egress.extraRules` entry first for an in-cluster or private endpoint (MinIO on 9000), or for credentials served by a metadata address (EC2 instance role, [GKE Workload Identity](https://docs.cloud.google.com/kubernetes-engine/docs/how-to/network-policy)). Uploads run on the server's event loop, so an endpoint it cannot reach stalls the server. For the MinIO example below:
+
+```yaml
+networkPolicy:
+  egress:
+    extraRules:
+      - to: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: minio}}}]
+        ports: [{protocol: TCP, port: 9000}]
+```
+
 ```yaml
 # values.yaml — IRSA path
 workspaces:
@@ -117,7 +131,7 @@ workspaces:
       addressingStyle: "path"  # MinIO needs path-style
 ```
 
-`helm upgrade` and the next pod rollout will land with `WORKSPACE_S3_URI_BASE` and the AWS-style envs injected. Boot log shows:
+`helm upgrade` and the next pod rollout will land with `APP_WORKSPACE_S3_URI_BASE` and the AWS-style envs injected. Boot log shows:
 
 ```
 workspace_store.upload_project: snapshotted /var/lib/aifactory/workspaces/my-repo (1843 files, 234567890 bytes) to s3://my-aifactory-prod/workspaces/default/<project-id>
@@ -130,10 +144,23 @@ workspace_store.upload_project: snapshotted /var/lib/aifactory/workspaces/my-rep
 These backends work via fsspec's `adlfs` and `gcsfs` packages but aren't first-class in the chart. To use them:
 
 1. Install the extra dep in your image overlay: `pip install adlfs` or `pip install gcsfs`.
-2. Set `uriBase: "azure://container/aifactory"` or `uriBase: "gs://my-bucket/workspaces"`.
-3. Set the SDK's native env vars via `extraEnv` on the chart:
-   - **Azure:** `AZURE_STORAGE_CONNECTION_STRING` or `AZURE_CLIENT_ID` + workload identity
-   - **GCS:** mount a service-account JSON to a path + set `GOOGLE_APPLICATION_CREDENTIALS=/path/to/sa.json`, or use Workload Identity Federation
+2. Set `workspaces.storage.enabled: true` and `uriBase: "az://container/aifactory"` or `uriBase: "gs://my-bucket/workspaces"`.
+3. Set the SDK's native env vars via `extraEnv` on the chart (app container only; do not repeat a name the chart already sets):
+   - **Azure:** `AZURE_STORAGE_CONNECTION_STRING`. Azure workload identity does not work here: the chart cannot set the pod label it needs.
+   - **GCS:** use Workload Identity Federation (annotate the ServiceAccount through `serviceAccount.annotations`). No `extraEnv` entry is needed. The chart cannot mount a JSON key for storage; do not use `mcpCredentials.providers.gcp` for it, because that key is given to the agents' GCP tools.
+
+   Agents run in the app pod and may reach the same identity, so grant it access to the workspace bucket or container only.
+
+   Take secrets from a Kubernetes Secret with `valueFrom`:
+
+   ```yaml
+   extraEnv:
+     - name: AZURE_STORAGE_CONNECTION_STRING
+       valueFrom:
+         secretKeyRef:
+           name: azure-storage
+           key: connection-string
+   ```
 
 We don't ship typed chart blocks for either until a real pilot exercises them. PRs welcome.
 

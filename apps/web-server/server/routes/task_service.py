@@ -34,6 +34,7 @@ from server.services.completion import (
 )
 from server.services.task_branch import recorded_branch
 from server.services.task_status import PLAN_UNREADABLE, read_plan
+from server.services.tfactory_route import tfactory_route
 from server.specpath import safe_spec_component, spec_dir_for
 
 logger = logging.getLogger(__name__)
@@ -262,11 +263,36 @@ def sync_worktree_to_main_spec(
         return False
 
 
-def validate_done_status(plan: dict) -> tuple[bool, str]:
+def _handed_to_tfactory(spec_dir: Path) -> bool:
+    """Whether Start gave this spec to TFactory and it still belongs there.
+
+    A coder Start keeps the old reason until the build ends, so the labels are
+    asked too; unreadable labels are a no. ``read_control`` falls back to the
+    plan, which a build agent writes: that never counts.
+    """
+    control = task_control.read_control(spec_dir)
+    if (
+        control.get("status") != "human_review"
+        or control.get("reviewReason") != "handed_to_tfactory"
+        or "_migratedFromPlan" in control
+    ):
+        return False
+    try:
+        return tfactory_route(spec_dir) is not None
+    except (OSError, ValueError):
+        return False
+
+
+def validate_done_status(plan: dict, spec_dir: Path | None = None) -> tuple[bool, str]:
     """Validate that all subtasks are completed before allowing 'done' status.
 
     Returns (is_valid, error_message).
     """
+    # AIFactory built nothing for a handed-over card, so its subtasks stay open
+    # and TFactory sends no verdict back: the person closes it (#2516).
+    if spec_dir is not None and _handed_to_tfactory(spec_dir):
+        return True, ""
+
     phases = plan.get("phases", [])
     if not phases:
         # No phases means no subtasks to validate
