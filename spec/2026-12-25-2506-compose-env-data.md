@@ -9,78 +9,80 @@ intent: intent/2026-12-25-2506-compose-env-data.md
 ## Design
 
 In `docker-compose.yml`, plus one line each in `.dockerignore` and `.gitignore`.
+No new service.
 
 1. `app.env_file: [{path: .env, required: false}]`. Needs Docker Compose 2.24.0.
    `podman-compose` needs 1.2.0: 1.1.0 and older fail on this form, 1.2.0 reads
    `required: false` (both read in their source).
-2. `app.environment` also fixes `APP_HOST=0.0.0.0`, `APP_PORT=3101`,
-   `APP_PROJECTS_DATA_DIR=/home/nonroot/.aifactory` and
+2. `app.environment` also fixes `HOME=/home/nonroot`, `APP_HOST=0.0.0.0`,
+   `APP_PORT=3101`, `APP_PROJECTS_DATA_DIR=/home/nonroot/.aifactory` and
    `APP_BACKEND_PATH=/home/projects/MagesticAI/apps/backend`, next to
-   `APP_DEBUG=false`. `environment` wins over `env_file` and over the image. These
-   must match the port mapping, the volume and the image layout; a host path from
-   `.env` would break the app or write data outside the volume.
-3. A one-shot `data-init` service, from the same image (`aifactory:local`, `pull_policy: never`): root,
-   all capabilities dropped except `CHOWN`, no network. It mounts the data folder
-   at `/data`, not under `/home/nonroot`: the image has that home as 0700, uid
-   65532, and root without `DAC_OVERRIDE` cannot enter it. It runs
-   `chown 65532:65532` on the folder itself, only when root owns it and it is
-   empty. Not recursive. A folder with files or another owner is left alone.
-4. `app.command` waits until the folder is writable, printing one line every two
-   seconds, then `exec`s the image's own command. No `depends_on`.
-
-Why no `depends_on`: `podman-compose` turns it into `podman run --requires`.
-Podman 6.2.1 `handleRestartPolicy` (libpod/container_internal.go) refuses to
-restart a container whose dependency is not running, so a finished init
-container would disable `restart: unless-stopped`.
-
-Under rootless Docker or Podman, "root" in the container is the host user. So
-the check also covers an empty `./data` that the host user made. The emptiness
-test keeps it away from live data, for example with a `user` or `userns_mode`
-override on `app` only.
-
-5. `.dockerignore` gets `data/` and `.gitignore` gets `/data/`. The folder holds
+   `APP_DEBUG=false`. `environment` wins over `env_file` and over the image.
+   These must match the port mapping, the volume and the image layout. `HOME`
+   holds `.token`, `.jwt_secret` and the default SQLite database
+   (`server/paths.py`), so a `HOME` from `.env` would write them outside the
+   volume. `PATH` and `APP_DEFAULT_SHELL` are not fixed (a copy of the image's
+   `PATH` would go stale); `.env.example` and `ContainerAPP.md` warn about them.
+3. `app.command` is a small `sh` script. If the data folder is not writable it
+   prints why and the one `docker run ... chown -R 65532:65532` command, and
+   exits 1. Compose fills `${AIFACTORY_DATA_DIR:-./data}` into that command, so
+   it mounts the same folder as the app. The text is in a quoted heredoc, so a
+   path with a quote does not break the script. It says to add `sudo` if the
+   stack was started with `sudo`, else the image or socket is not found.
+   Otherwise it `exec`s the image's own command. `unless-stopped`
+   retries, so the app starts by itself once the command has run. Nothing
+   changes an owner without the user running that command.
+4. `.dockerignore` gets `data/` and `.gitignore` gets `/data/`. The folder holds
    the token and database, and `COPY .` would take it into the next build.
 
 `.env.example` is checked against the server. One comment is wrong once the value
 takes effect: `APP_CORS_ORIGINS` replaces the localhost defaults
-(`server/config.py` `_parse_cors_origins`), it does not add to them. The other
-entries are read as described.
+(`server/config.py` `_parse_cors_origins`), it does not add to them.
+`ContainerAPP.md` also gets its false statements fixed (base image, user, venv,
+data folder, `down -v`, when `.token` is generated).
 
 ## Alternatives rejected
 
+- A one-shot root `data-init` service that takes an empty root-owned folder
+  (the first draft). Its `aifactory:local` image is built by `app`, and that it
+  exists first in every order (fresh clone, `up -d`, `up --build`, Compose and
+  `podman-compose`) cannot be shown without running containers. It also needed
+  its own emptiness, capability and `user` override rules.
 - Named volume as the default: an existing user's `./data` would silently be
   replaced by an empty volume.
-- Documented `mkdir` and `chown` only: the command differs per engine and a
-  reader who skips it still gets the crash loop.
-- `depends_on: service_completed_successfully`: see above.
+- `mkdir` and `chown` in the guide only: a reader who skips it gets a traceback loop.
+- `depends_on`: `podman-compose` turns it into `--requires`, and Podman then does
+  not apply the restart policy.
 - App starts as root and drops to 65532: `docker exec` would then run as root
   without the capability to read the 0600 token file.
 - `user:` from a new host-uid setting: a new setting, and the image home is owned by 65532.
 
 ## Risks
 
+- A first start on Linux needs one manual command. The log gives it.
 - Values in `.env` that were ignored now apply. `APP_API_TOKEN` replaces the
   generated token. `APP_DISABLE_AUTH=true` makes the server refuse to start
-  unless `APP_ALLOW_INSECURE_AUTH` is set (#324). Both are in the changelog and
-  `ContainerAPP.md`. So are a wildcard `APP_CORS_ORIGINS` or an incomplete KMS
-  setting (the server stops) and `DATABASE_URL` (another database).
+  unless `APP_ALLOW_INSECURE_AUTH` is set (#324). So do a wildcard
+  `APP_CORS_ORIGINS` or an incomplete KMS setting; `DATABASE_URL` selects another
+  database. All are in the changelog and `ContainerAPP.md`.
 - Compose expands `$` in unquoted `.env` values. Noted in `.env.example`.
 - Docker Compose older than 2.24.0 and `podman-compose` older than 1.2.0 fail
   on the file. Documented.
 - `app.command` repeats the Dockerfile `CMD`; a test keeps them equal.
-- A root-owned folder that is not empty (files from an earlier run as root, or
-  `lost+found` on a disk mounted there) is not changed. The app waits, and
-  `ContainerAPP.md` gives the recursive `chown`.
-- A `user` or `userns_mode` override on `app` must be set on `data-init` too, or
-  an empty folder is given to the wrong uid. Documented.
-- Under `podman-compose`, `data-init` runs again only if the whole stack is
-  started again; it is harmless to repeat.
+- The printed command may hold a relative path (`./data`): Docker CLI 23+ and
+  Podman accept it. A `~/...` value of `AIFACTORY_DATA_DIR` is printed as is;
+  the user writes the full path instead.
+- The check looks at the folder only. Root-owned files inside a writable folder
+  still give a `PermissionError`; the guide gives the same command.
 - SELinux hosts without a volume label are not changed by this work.
 
 ## Verification
 
-- O1: `tests/test_compose_file.py`; `docker compose config` with and without `.env`.
-- O2: the same test runs both shell scripts on the host.
-- O3: the test runs `data-init` with owners 1000 and 65532, and with a root-owned
-  folder that has a file, and sees no `chown`.
+- O1: `tests/test_compose_file.py`; `docker compose config --quiet` with and
+  without `.env`; after the merge, a `.env` value read in the running container.
+- O2: the test runs the script on a writable and an unwritable folder, checks
+  that the printed command is the one in `ContainerAPP.md`, and that it mounts
+  the same folder as the app.
+- O3: a test sees no other service, and no `chown` in the script outside the
+  printed text.
 - O4: after the merge, a real start with Docker and with Podman.

@@ -4,7 +4,7 @@ issue: 2506
 author: olafkfreund
 ---
 
-# Intent: docker compose passes .env to the app and starts on a fresh Linux host
+# Intent: docker compose passes .env to the app and says how to start on a fresh Linux host
 
 ## Problem
 
@@ -21,9 +21,11 @@ Both are still true at `d0d1580c` (dev).
 ## Proposed outcome
 
 - **O1.** A value set in `.env` reaches the app; with no `.env`, compose still works.
-- **O2.** On a fresh Linux host `docker compose up -d` does not crash on a root-owned data folder.
+- **O2.** On a fresh Linux host a data folder the app cannot write stops the app
+  with the one command that fixes it, not a traceback.
 - **O3.** A data folder that already works keeps working; no data is moved, deleted or re-owned.
-- **O4.** A real first start works with Docker and with Podman.
+- **O4.** A real first start works with Docker and with Podman, after that one
+  command where the folder needs it.
 
 ## Affected users and systems
 
