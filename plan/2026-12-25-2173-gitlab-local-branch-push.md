@@ -157,9 +157,19 @@ Revert the commit. A pushed branch stays on GitLab and is harmless.
 
 ## Deviations
 
-None yet.
+- `docs/docs/compliance/autonomy-matrix.md`, `docs/static/compliance/autonomy-matrix.json`:
+  regenerated, because the script records line numbers of the changed files.
 
 ## Evidence
+
+- 1 red: `pytest tests/test_gitlab_pr_endgame.py` on dev → 8 failed, 62 passed
+- 1: `pytest --asyncio-mode=auto tests/test_gitlab_pr_endgame.py` → 70 passed
+- 1: `pytest --asyncio-mode=auto tests` in apps/web-server → 2887 passed, 1 skipped
+- 2: CHANGELOG.md
+- O1: `pytest --asyncio-mode=auto tests/test_gitlab_pr_endgame.py` → 70 passed
+- O2: `pytest --asyncio-mode=auto tests/test_gitlab_pr_endgame.py` → 70 passed
+- O3: `pytest --asyncio-mode=auto tests/test_gitlab_pr_endgame.py` → 70 passed
+- O4: `pytest --asyncio-mode=auto tests/test_gitlab_pr_endgame.py` → 70 passed
 
 ## Review triage
 
