@@ -71,6 +71,14 @@ after the plan review:
     `_finish_delivery` runs, so the answers are `launched` and the pause ends.
   - Otherwise the answers not in the list get `not_passed_on: true`. The whole
     batch stays `inboxed` and the retry goes on as today. The pause stays.
+- `_handed_over_since` (skip a second send after a crash) also needs every
+  answer of the claim in `answer_ids`. A hand-over by hand can start before the
+  answer is saved and end after the claim. A record without the list, from
+  before this change, counts as today.
+- `answer_ids` holds each record's `answer_id`, not the question id. It is read
+  through `list_records`, which skips files that are not question records. The
+  spec section reads every `q-*.json`; such a stray file can only shift which
+  answer is tenth.
 - Nothing changes for a coder spec. Only Start's TFactory route returns
   `spec_taken`. "Send to TFactory" on a coder spec records the ids, and nothing
   reads them.
@@ -118,7 +126,10 @@ Risks and known limits:
 - A hand-over by hand does not end the pause at once. The next retry does.
 - A batch with one carried and one new answer stays `inboxed` as a whole until
   the new one gets through. Only the new one is marked.
-- Answers past the limit of 10 are not in the spec and are marked. With more
+- The spec carries 10 answers and says how many it left out. If the first send
+  succeeds, the delivery ends as today, also for the answers left out: they
+  could never be passed on, and the task would stay paused. After a `409` they
+  are marked. With more
   than 10, one given while "Send to TFactory" builds can shift which 10 are
   recorded. An answer with no spec text is counted as carried (rare).
 
@@ -134,7 +145,7 @@ not change and needs no regeneration.
 | O2 the page says so | `NeedsInputBanner.test.tsx`: "says on load ...", "after sending ...", "does not promise a retry ...", "shows the decision ..." | pre-merge |
 | O3 other failures | `test_any_other_refusal_stays_retryable` | pre-merge |
 | O4 carried answers end the pause | `test_an_answer_a_later_hand_over_carried_is_delivered` (both routes) | pre-merge |
-| O4 nothing falsely delivered | `test_an_answer_no_hand_over_carried_is_not_taken_as_delivered`, `test_an_unreadable_carried_list_counts_as_nothing_carried`, `test_only_the_answers_a_payload_can_hold_count_as_carried` | pre-merge |
+| O4 nothing falsely delivered | `test_an_answer_no_hand_over_carried_is_not_taken_as_delivered`, `test_an_unreadable_carried_list_counts_as_nothing_carried`, `test_only_the_answers_a_payload_can_hold_count_as_carried`, `test_only_a_hand_over_with_these_answers_ends_the_claim` | pre-merge |
 | O4 survives a failed send and a crash | `test_a_failed_send_keeps_what_the_last_one_carried`, `test_a_crash_while_finishing_a_carried_answer_is_retried` | pre-merge |
 
 ## Steps
