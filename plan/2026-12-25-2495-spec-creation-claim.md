@@ -151,6 +151,19 @@ Revert the PR. A leftover claim row expires after two minutes.
 
 ## Evidence
 
+- 1 red: `pytest tests/test_spec_creation_claim.py` on dev → 14 failed, 8 passed (with the watchdog tests)
+- 1: `pytest` on the six changed root files → 152 passed
+- 1: `pytest` on the related root tests → 730 passed
+- 1: `pytest --asyncio-mode=auto` on the related web-server tests → 654 passed
+- 1: `DATABASE_URL=<unreachable> pytest` on the affected files → 50 passed
+- 2 red: `pytest tests/test_reap_abandoned_tasks.py tests/test_spec_creation_claim.py` on dev → 14 failed, 8 passed
+- 2: `pytest tests/test_reap_abandoned_tasks.py` → passed within the 152
+- 3: CHANGELOG.md
+- O1: `pytest tests/test_spec_creation_claim.py` → passed within the 152
+- O2: `pytest tests/test_spec_creation_claim.py` → passed within the 152
+- O3: `pytest tests/test_spec_creation_claim.py` → passed within the 152
+- O4: `pytest tests/test_reap_abandoned_tasks.py` → passed within the 152
+
 ## Review triage
 
 - agy-plan r1: 5 findings
