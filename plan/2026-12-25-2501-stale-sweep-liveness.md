@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 2501
 spec: spec/2026-12-25-2501-stale-sweep-liveness.md
 tiers:
