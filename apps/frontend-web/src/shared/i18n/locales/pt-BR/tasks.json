@@ -61,6 +61,8 @@
     "forbidden": "Você não tem acesso para responder esta pergunta",
     "notFound": "Esta pergunta não foi encontrada",
     "invalidAnswer": "Esta resposta é inválida",
+    "notPassedOn": "Salva, mas não repassada: o TFactory já tem esta especificação e a aceita apenas uma vez. Para entregar a resposta ao TFactory, peça a quem administra o TFactory que exclua a tarefa desta especificação. A página do TFactory não tem um botão para isso, e os resultados de teste da tarefa também são excluídos. O AIFactory então reenvia a resposta automaticamente; ele tenta cerca de a cada 15 minutos ou antes.",
+    "savedAnswer": "Resposta salva: {{answer}}",
     "suggested": "Sugestão: {{suggestion}}",
     "rejectedTitle": "Aprovação rejeitada",
     "rejectedNotice": "A aprovação foi rejeitada. A execução não será retomada. Arquive a tarefa ou tente novamente com novas instruções.",

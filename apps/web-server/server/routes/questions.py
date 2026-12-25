@@ -107,7 +107,7 @@ def _verified_digest(request: Request, task_id: str, qid: str, token: object) ->
 
 
 def serialize_question(task_id: str, record: dict[str, Any]) -> dict[str, Any]:
-    return {
+    body = {
         "id": record["id"],
         "task_id": task_id,
         "status": record["status"],
@@ -130,6 +130,10 @@ def serialize_question(task_id: str, record: dict[str, Any]) -> dict[str, Any]:
         "answered_at": record.get("answered_at"),
         "delivery": record.get("delivery"),
     }
+    # Present only when true, so the published question shape stays as it was.
+    if record.get("not_passed_on") is True and record.get("delivery") != "launched":
+        body["not_passed_on"] = True
+    return body
 
 
 def _source_spec(task_id: str, qid: str | None = None) -> Path:

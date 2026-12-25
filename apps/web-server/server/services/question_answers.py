@@ -27,6 +27,7 @@ from agents.questions import (
 )
 from factory_common.logsafe import sanitize_log
 from fastapi import HTTPException, Request
+from pfactory.tfactory_client import _QUESTIONS_MAX, handed_over_answers
 
 from . import inbox_service, task_control
 from .tfactory_route import tfactory_route
@@ -339,6 +340,12 @@ def _handed_over_since(spec_dir: Path, claim: dict[str, Any]) -> bool:
     seen = (None, claim.get("_launch_previous_handoff"))
     if record.get("sent") is not True or record.get("record_id") in seen:
         return False
+    # A hand-over by hand can start before the answer and end after the claim.
+    carried = record.get("answer_ids")
+    if isinstance(carried, list) and not all(
+        answer_id in carried for answer_id in claim.get("_launch_answer_ids", [])
+    ):
+        return False
     try:
         # "Send to TFactory" writes the same file for coder specs.
         return tfactory_route(spec_dir) is not None
@@ -503,6 +510,32 @@ def _retire_launched_answers(spec_dir: Path, records: list[dict[str, Any]]) -> N
     )
 
 
+def answered_ids(spec_dir: Path) -> set[str]:
+    """The answers a hand-over built now would carry."""
+    try:
+        answered = [r for r in list_records(spec_dir) if r["status"] == "answered"]
+        return {str(record["answer_id"]) for record in answered[:_QUESTIONS_MAX]}
+    except (HTTPException, KeyError, OSError, ValueError, RecursionError):
+        return set()
+
+
+def _taken_with_answers(
+    spec_dir: Path, batch: list[dict[str, Any]], result: dict[str, Any]
+) -> bool:
+    """TFactory takes a spec once (#2479). Answers our last successful hand-over
+    carried are there; mark the ones that are not. Those are retried as before."""
+    if not result.get("transport", {}).get("spec_taken"):
+        return False
+    carried = handed_over_answers(spec_dir)
+    lost = [record for record in batch if record["answer_id"] not in carried]
+    if lost:
+        with _lock(spec_dir) as directory:
+            for record in batch:
+                record["not_passed_on"] = record in lost
+                _save(directory, record)
+    return not lost
+
+
 async def _admit_delivery(
     spec_dir: Path,
     task_id: str,
@@ -569,16 +602,20 @@ async def _admit_delivery(
         logger.warning("Question resume failed for %s", sanitize_log(task_id))
         result = {}
     # The start can fail after the hand-over was sent (#2474).
-    if _handed_over_since(spec_dir, claim) or (
-        result.get("success")
-        and (
-            # "planning"/"started": a delegated task, its Job queued or dispatched.
-            result.get("status") in ("queued", "delegated", "planning", "started")
-            or result.get("message") == "Task execution started"
-            # Handed over instead of built (#2474). A failed send stays retryable.
-            or (
-                result.get("routed_to") == "tfactory"
-                and result.get("transport", {}).get("sent") is True
+    if (
+        _taken_with_answers(spec_dir, batch, result)
+        or _handed_over_since(spec_dir, claim)
+        or (
+            result.get("success")
+            and (
+                # "planning"/"started": a delegated task, its Job queued or dispatched.
+                result.get("status") in ("queued", "delegated", "planning", "started")
+                or result.get("message") == "Task execution started"
+                # Handed over instead of built (#2474). A failed send stays retryable.
+                or (
+                    result.get("routed_to") == "tfactory"
+                    and result.get("transport", {}).get("sent") is True
+                )
             )
         )
     ):
