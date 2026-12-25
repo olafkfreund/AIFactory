@@ -64,7 +64,7 @@ async def _running_build(tmp_path, monkeypatch, script):
     monkeypatch.setattr(mod, "_STOP_GRACE_S", 0.3, raising=False)
     service = mod.AgentService()
     service._store_enabled = True
-    store = MagicMock(mark_terminal=AsyncMock())
+    store = MagicMock(mark_terminal=AsyncMock(), remove_finished=AsyncMock())
     service._job_store = store
     spies = {
         name: AsyncMock(return_value=None)
