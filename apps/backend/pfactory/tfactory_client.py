@@ -685,7 +685,7 @@ def handover_commit(spec_dir: Path, spec_id: str) -> str | None:
     return located[1]
 
 
-def _git_info_and_push(  # noqa: PLR0911, PLR0912, PLR0913 - explicit push outcomes
+def _git_info_and_push(  # noqa: PLR0911 - explicit push outcomes
     spec_dir: Path,
     spec_id: str,
     adopted: dict[str, Any] | None = None,
@@ -790,7 +790,7 @@ def _git_info_and_push(  # noqa: PLR0911, PLR0912, PLR0913 - explicit push outco
         return None, None
 
 
-def publish_build(  # noqa: PLR0913 - the hand-over's inputs and two push guards
+def publish_build(
     spec_dir: Path,
     spec_id: str,
     contract: dict[str, Any] | None,
