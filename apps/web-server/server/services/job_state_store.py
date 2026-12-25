@@ -22,9 +22,11 @@ store is never constructed in that mode (see ``store_enabled``).
 
 from __future__ import annotations
 
+import asyncio
 import os
 import socket
 import uuid
+from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from typing import Any
@@ -210,6 +212,7 @@ class JobStateStore:
         spawn_args: SpawnArgs,
         cap: int,
         correlation_key: str | None = None,
+        on_park: Callable[[], None] | None = None,
     ) -> str:
         """Grant a slot or queue the job — atomic across replicas.
 
@@ -220,6 +223,9 @@ class JobStateStore:
 
         ``cap <= 0`` means unlimited (back-compat). The decision uses the live
         ``running`` count read under the advisory lock + ``FOR UPDATE``.
+
+        ``on_park`` runs for a queued row before the commit, so no drain or stop
+        can see the row yet (#2476). It raising rolls the admission back.
         """
         from ..database.models import JobState
 
@@ -282,6 +288,9 @@ class JobStateStore:
                     existing.result = None
                     existing.error = None
                     existing.ended_at = None
+
+                if not grant and on_park:
+                    await asyncio.to_thread(on_park)
 
                 return "started" if grant else "queued"
 

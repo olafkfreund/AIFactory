@@ -1317,6 +1317,8 @@ async def recover_task(  # noqa: PLR0912 - refusals precede the writes they guar
     )
     auto_restarted = False
     auto_restart_error = None
+    reset_to = reset_status
+    review_reason: list[str] = []  # a parked restart a drain already failed
 
     # Reset any reviewReason when moving out of human review states
     clears_review = reset_status in ("backlog", "in_progress", "ai_review", "done")
@@ -1349,6 +1351,13 @@ async def recover_task(  # noqa: PLR0912 - refusals precede the writes they guar
             if restarted is None:
                 # Parked: the queue wrote "queued". Do not write over it (#2442).
                 reset_status = "queued"
+                # A drain may have settled it already; do not say Queued (#2476).
+                control = task_control.read_control(spec_dir)
+                # Unchanged since Recover wrote it above: parked, or a Kubernetes Job.
+                if (stored := control.get("status")) not in (None, reset_to):
+                    reset_status = stored
+                    if reason := control.get("reviewReason"):
+                        review_reason = [reason]
             else:
                 # Persist updated status so UI doesn't immediately revert to backlog on refresh
                 plan["status"] = reset_status
@@ -1373,7 +1382,7 @@ async def recover_task(  # noqa: PLR0912 - refusals precede the writes they guar
             auto_restart_error = client_error(logger, "Auto-restart failed", e)
 
     # Emit status change via WebSocket (single final status to avoid UI flicker)
-    await emit_task_status(task_id, reset_status)
+    await emit_task_status(task_id, reset_status, *review_reason)
 
     # Return wrapped response to match frontend expectations
     await audit_task_action(_access, ACTION_TASK_RECOVER, task_id)
@@ -1384,6 +1393,7 @@ async def recover_task(  # noqa: PLR0912 - refusals precede the writes they guar
             "message": "Task recovered"
             + (" and restarted" if auto_restarted else f" and reset to {reset_status}"),
             "newStatus": reset_status,
+            "reviewReason": review_reason[0] if review_reason else None,
             "autoRestarted": auto_restarted,
             "autoRestartError": auto_restart_error,
             "recovered": True,

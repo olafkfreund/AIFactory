@@ -608,6 +608,21 @@ const statusBefore = (task?: Task) => (task?.queued ? 'queued' : task?.status) a
 const keepsQueuedPlace = (task: Task | undefined, status: TaskStatus) => Boolean(task?.queued) && status === 'in_progress';
 
 /**
+ * What the server says while a request is in flight is newer than its answer
+ * `queued`: the build may have started or failed meanwhile (#2476).
+ */
+function watchStatus(taskId: string, task: Task | undefined) {
+  let announced: string | undefined;
+  const stop = window.API.onTaskStatusChange?.((id, status) => {
+    if (id === taskId || id === task?.id) announced = status;
+  });
+  return {
+    outdates: (answer: string) => answer === 'queued' && (announced ?? answer) !== answer,
+    stop: () => stop?.()
+  };
+}
+
+/**
  * Start a task - updates status to in_progress and starts execution
  */
 export async function startTask(taskId: string, options?: { parallel?: boolean; workers?: number }): Promise<void> {
@@ -620,14 +635,17 @@ export async function startTask(taskId: string, options?: { parallel?: boolean; 
 
   // Persist status change to backend
   let statusUpdated = false;
+  let watch: ReturnType<typeof watchStatus> | undefined;
   try {
     const statusResult = await window.API.updateTaskStatus(taskId, 'in_progress');
     if (!statusResult.success) throw new Error(statusResult.error || 'Failed to update task status');
     statusUpdated = true;
+    watch = watchStatus(taskId, task);
     const startResult = await window.API.startTask(taskId, options);
     if (!startResult.success) throw new Error(startResult.error || 'Failed to start task');
     // Parked at the build cap: show it now, the status event may not arrive.
-    if ((startResult as { status?: string }).status === 'queued') {
+    const parked = (startResult as { status?: string }).status === 'queued';
+    if (parked && !watch.outdates('queued')) {
       store.updateTaskStatus(taskId, 'queued' as TaskStatus);
     }
   } catch (error) {
@@ -639,6 +657,8 @@ export async function startTask(taskId: string, options?: { parallel?: boolean; 
       console.error('Failed to persist task status:', error);
     }
     throw error; // Re-throw so caller can handle
+  } finally {
+    watch?.stop();
   }
 
 }
@@ -789,13 +809,16 @@ export async function recoverStuckTask(
   options: { targetStatus?: TaskStatus; autoRestart?: boolean } = { autoRestart: true }
 ): Promise<{ success: boolean; message: string; autoRestarted?: boolean; autoRestartError?: string | null }> {
   const store = useTaskStore.getState();
+  const watch = watchStatus(taskId, store.tasks.find(t => t.id === taskId || t.specId === taskId));
 
   try {
     const result = await window.API.recoverStuckTask(taskId, options);
 
     if (result.success && result.data) {
       // Update local state
-      store.updateTaskStatus(taskId, result.data.newStatus);
+      if (!watch.outdates(result.data.newStatus)) {
+        store.updateTaskStatus(taskId, result.data.newStatus, result.data.reviewReason ?? undefined);
+      }
       return {
         success: true,
         message: result.data.message,
@@ -814,6 +837,8 @@ export async function recoverStuckTask(
       success: false,
       message: error instanceof Error ? error.message : 'Unknown error'
     };
+  } finally {
+    watch.stop();
   }
 }
 
