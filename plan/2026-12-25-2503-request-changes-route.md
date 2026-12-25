@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 2503
 spec: spec/2026-12-25-2503-request-changes-route.md
 tiers:
