@@ -133,6 +133,15 @@ None yet.
 
 ## Evidence
 
+- 1 red: `pytest tests/test_dispatch_to_copilot_running.py tests/test_status_edit_queued.py` with dev's code → 18 failed, 75 passed
+- 1: `pytest` over the test files that start, dispatch or import a task → 1183 passed
+- 1: `pytest apps/web-server/tests` → 2943 passed, 1 skipped
+- 1: `gates (ruff and mypy ratchet, format, constructs, matrix)` → 0 regressed
+- 2: 352f5558
+- O1: `pytest tests/test_dispatch_to_copilot_running.py` → passed
+- O2: `pytest tests/test_dispatch_to_copilot_running.py` → passed
+- O3: `pytest tests/test_dispatch_to_copilot_running.py` → passed
+
 ## Review triage
 
 - agy-plan r1: 4 findings
