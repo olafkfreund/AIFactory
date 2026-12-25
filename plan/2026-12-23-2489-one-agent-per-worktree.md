@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 2489
 spec: spec/2026-12-23-2489-one-agent-per-worktree.md
 tiers:
@@ -182,3 +182,8 @@ code.
 ## Evidence
 
 ## Review triage
+
+- agy-plan r1: 3 findings
+- agy-plan r1 F1 the wording of the refusal must not match what callers swallow => fixed (a3ed22ba)
+- agy-plan r1 F2 the two hour cap leaves a Job runner working after the claim ends => fixed (a3ed22ba)
+- agy-plan r1 F3 where the claim is taken is not exact => fixed (a3ed22ba)
