@@ -94,6 +94,8 @@ Write the tests first and see them fail.
      agent_service, late=True)` around `start_spec_creation`; change its
      `except BuildBackendUnavailableError: raise` to also re-raise
      `HTTPException`, or the `except Exception` below swallows the 409.
+   - `routes/execution.py:679`: the simple fast path asks `refuse_while_fixing`
+     again right before it writes; it writes without an await in between.
    - Tests: add the new file; give the fake agent services a `claim_fixer`
      (test_merge_paused_guard.py, which also needs `fixer_works`,
      test_keep_local_work.py, test_build_backend_503.py, the delete case in
@@ -128,12 +130,14 @@ Write the tests first and see them fail.
      before `_claim_fixer` (58), import `MAX_FIXER_SECONDS` from
      `.fixer_claim`, use it at lines 549 and 654.
    - New `apps/backend/core/proc_tree.py`: `kill_descendants` (`/proc`, by
-     parent id) and `kill_tree` (that, then kill and await). No new process
-     group, so a build stop still reaches every child.
+     parent id; SIGSTOP each found process and scan again until none is new,
+     then SIGKILL all; does nothing for an ended process or pid <= 1) and
+     `kill_tree` (that, then kill and await, at most 5 s). No new process group,
+     so a build stop still reaches every child.
    - The five providers: `except asyncio.CancelledError:` calls `kill_tree`
-     and re-raises; the timeout branch calls `kill_descendants` before its
-     `proc.kill()`. codex_agentic `__aexit__` calls `kill_descendants` when the
-     session ends with an exception.
+     and re-raises; the timeout branch calls `kill_tree` too. codex_agentic
+     `__aexit__` calls `kill_tree` when the session ends with an exception or
+     the server does not stop in time; test it with a server that has a child.
    - `tools/executor.py` `_exec_bash`: `kill_tree` on cancel and on timeout.
    → verify by the hung-fixer, CLI and bash-tool tests, and
    `pytest apps/web-server/tests/test_pr_endgame.py tests/test_tool_executor_env.py
@@ -165,3 +169,10 @@ None yet.
 ## Evidence
 
 ## Review triage
+
+- agy-plan r1: 5 findings
+- agy-plan r1 F1 [blocker] Timeout branches and the Codex server exit kill without waiting, so the claim can end before the process has stopped => fixed (plan/2026-12-23-2491-worktree-actions-ask-fixer.md)
+- agy-plan r1 F2 The kill by parent id does not state its guards and can miss a process forked during the scan => fixed (plan/2026-12-23-2491-worktree-actions-ask-fixer.md)
+- agy-plan r1 F3 Start's simple fast path writes spec files after an early check only => fixed (plan/2026-12-23-2491-worktree-actions-ask-fixer.md)
+- agy-plan r1 F4 The decorated routes take the claim before the spec id is validated => rejected: project access is checked before the route runs, and the claim is released as soon as the route refuses the id
+- agy-plan r1 F5 No test for the Codex server session, and both watcher closures should be covered (the closures already are, by test_a_hung_watcher_fixer_is_cancelled) => fixed (plan/2026-12-23-2491-worktree-actions-ask-fixer.md)

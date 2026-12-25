@@ -84,9 +84,11 @@ its session ends with an exception. `_exec_grep` only reads and is unchanged.
 - A fixer blocked in synchronous code cannot be cancelled; it keeps its claim
   until a restart. That is safe, not solved.
 - The kill finds processes by parent id (`/proc`, Linux only). A process whose
-  parent already exited (`cmd &` and the shell returned) is not found. If it
-  holds the CLI's pipes, the claim is held until it ends; if it redirected its
-  output, it can still write after the release. Follow-up: a cgroup per agent
+  parent already exited (`cmd &` and the shell returned) is not found and can still write
+  after the release. The wait for the killed process ends after 5 seconds,
+  because such a process may hold its pipes: waiting for ever would hang every
+  ordinary command timeout. The tree is stopped (SIGSTOP) before it is killed,
+  so nothing can fork between the scan and the kill. Follow-up: a cgroup per agent
   session. No new process group: a build stop kills the build's own group and
   must keep reaching these processes.
 - The Claude SDK client's handling of a cancel was not checked. Follow-up.
