@@ -43,9 +43,10 @@ Reproduced on dev with the new test: 2 failed (both Done routes), 14 passed.
 Decided by the manager on the owner's pre-approval of 2026-12-23:
 
 - `validate_done_status` also takes `spec_dir`. It skips the subtask check only
-  when all three hold: the control record's `reviewReason` is
-  `handed_to_tfactory`; it was not read from the plan (`_migratedFromPlan`
-  absent); and the coder is still refused for the spec (`not coder_allowed`).
+  when all of this holds: the control record says `human_review` with
+  `reviewReason` `handed_to_tfactory`; it was not read from the plan
+  (`_migratedFromPlan` absent); and the labels still route the spec to TFactory.
+  Labels that cannot be read count as "no": the subtask check then applies.
   Both callers in `tasks.py` pass `spec_dir`. The argument is optional, so other
   callers do not change.
 - The plan check is needed because a spec with no control file takes its reason
@@ -88,11 +89,13 @@ Decided by the manager on the owner's pre-approval of 2026-12-23:
      `asyncio.run`, which fails silently inside an async test.
    - `server/routes/task_service.py:265`:
      `validate_done_status(plan: dict, spec_dir: Path | None = None)`. Before
-     reading `phases`, return `(True, "")` when `spec_dir` is set, the control
-     record's `reviewReason` is `"handed_to_tfactory"`, the record has no
-     `_migratedFromPlan` key and `coder_allowed(spec_dir)` is false. Import
-     `coder_allowed` from `server.services.tfactory_route`; `task_control` and
-     `Path` are already imported.
+     reading `phases`, return `(True, "")` when `_handed_to_tfactory(spec_dir)`:
+     the control record has `status` `"human_review"`, `reviewReason`
+     `"handed_to_tfactory"` and no `_migratedFromPlan` key, and
+     `tfactory_route(spec_dir)` is not `None`; `OSError` and `ValueError` from it
+     mean no. Import `tfactory_route` from `server.services.tfactory_route`;
+     `task_control` and `Path` are already imported. One test case more: an
+     unreadable `requirements.json` is refused.
      Add a one-line comment saying why.
    - `server/routes/tasks.py:473` (`update_task_status`) and `:577`
      (`update_task`): pass `spec_dir`. `guard_task_status` already runs before
@@ -123,3 +126,7 @@ Revert the commit. No stored data changes shape.
 ## Review triage
 
 ## Deviations
+
+- agy-plan r1: 2 findings
+- agy-plan r1 F1 [blocker] labels that cannot be read let an unfinished build be closed => fixed (plan/2026-12-25-2516-close-handed-over-card.md, Design and step 1)
+- agy-plan r1 F2 the guard does not ask for the Human Review status => fixed (plan/2026-12-25-2516-close-handed-over-card.md, Design and step 1)
