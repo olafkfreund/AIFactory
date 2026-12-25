@@ -72,8 +72,7 @@ async def _run_fixer_limited(spec_dir: Path, tree: Path) -> bool:
 
 
 def _own_worktree(
-    project_path: Path,
-    spec_id: str,
+    spec_dir: Path,
     cwd: str,
     branch: str,
     logger: Any,
@@ -98,7 +97,8 @@ def _own_worktree(
                 return str(head.read_text()).strip().removeprefix("refs/heads/")
         return ""
 
-    tree = project_path / ".aifactory/worktrees/tasks" / spec_id
+    spec_id = spec_dir.name
+    tree = spec_dir.parents[1] / "worktrees/tasks" / spec_id
     # Without its own .git, git would answer for the project around it, and a
     # link may lead to the main checkout.
     own = Path(cwd) == tree and not tree.is_symlink() and (tree / ".git").exists()
@@ -137,8 +137,6 @@ def _set_aside(spec_dir: Path, tree: Path, spec_id: str, branch: str, to: str) -
 
 async def _run_watcher_fixer(
     spec_dir: Path,
-    project_path: Path,
-    spec_id: str,
     tree: Path,
     branch: str,
     logger: Any,
@@ -157,6 +155,7 @@ async def _run_watcher_fixer(
         out = str(_git_run(tree, *ls, ":(exclude,glob)**/.env*").stdout)
         return {name for name in out.split("\0") if name}
 
+    spec_id = spec_dir.name
     before, step = _head(tree)[1], stopped_at()
     had = untracked() if rebasing else set()
     try:
@@ -167,9 +166,7 @@ async def _run_watcher_fixer(
                 sanitize_log(str(tree)),
             )
             raise RuntimeError("fixer failed")
-        if not _own_worktree(
-            project_path, spec_id, str(tree), branch, logger, rebasing=rebasing
-        ):
+        if not _own_worktree(spec_dir, str(tree), branch, logger, rebasing=rebasing):
             raise RuntimeError("fixer left the branch")
         # A fixer that moved the rebase on: a reset would drop replayed commits.
         if stopped_at() != step:
@@ -181,9 +178,13 @@ async def _run_watcher_fixer(
         # A commit the fixer made in a stopped rebase would replace the replayed one,
         # with its message and author. Keep the changes, let the rebase commit them.
         name, head = _head(tree)
-        if rebasing and not name and head != before:
-            if _git_run(tree, "reset", "-q", "--soft", before).returncode:
-                raise RuntimeError("could not undo the fixer's commit")
+        if (
+            rebasing
+            and not name
+            and head != before
+            and _git_run(tree, "reset", "-q", "--soft", before).returncode
+        ):
+            raise RuntimeError("could not undo the fixer's commit")
     except BaseException:
         if not rebasing:
             _set_aside(spec_dir, tree, spec_id, branch, before)
@@ -870,8 +871,7 @@ async def run_terminal_completion(
                                         )
 
                                         tree = _own_worktree(
-                                            project_path,
-                                            spec_id,
+                                            spec_dir,
                                             _wt,
                                             ctx["branch"],
                                             logger,
@@ -896,8 +896,6 @@ async def run_terminal_completion(
                                         async def _fixer_to_completion(_spec):
                                             await _run_watcher_fixer(
                                                 _spec,
-                                                project_path,
-                                                spec_id,
                                                 tree,
                                                 ctx["branch"],
                                                 logger,
@@ -982,8 +980,7 @@ async def run_terminal_completion(
                                 # The rebase runs before the fixer (#2515).
                                 def _conflict_ready() -> bool:
                                     tree = _own_worktree(
-                                        project_path,
-                                        spec_id,
+                                        spec_dir,
                                         str(_wt),
                                         ctx["branch"],
                                         logger,
@@ -1009,8 +1006,7 @@ async def run_terminal_completion(
                                         )
 
                                         tree = _own_worktree(
-                                            project_path,
-                                            spec_id,
+                                            spec_dir,
                                             wt,
                                             ctx["branch"],
                                             logger,
@@ -1036,8 +1032,6 @@ async def run_terminal_completion(
                                         async def _fixer_to_completion(_spec):
                                             await _run_watcher_fixer(
                                                 _spec,
-                                                project_path,
-                                                spec_id,
                                                 tree,
                                                 ctx["branch"],
                                                 logger,

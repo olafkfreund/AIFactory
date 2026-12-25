@@ -272,6 +272,8 @@ def land_correction(
             # --no-renames: git would hide an env file behind a similar deletion.
             new = git(
                 "diff",
+                "--no-ext-diff",
+                "--no-textconv",
                 "--no-renames",
                 "--cached",
                 "--name-only",
@@ -297,12 +299,11 @@ def land_correction(
                 "fix: apply requested changes",
                 *(spec if paths is not None else []),
             )
-        if not push:  # #2515: the PR watcher pushes itself
-            return True
-        if _paused(spec_dir):
+        # #2515: without ``push`` the PR watcher pushes itself.
+        if push and _paused(spec_dir):
             _log.warning("task is paused; the fix stays unpushed in %s", tree)
             return False
-        if "origin" in git("remote").split():
+        if push and "origin" in git("remote").split():
             with authed_push_url(git("remote", "get-url", "origin")) as (url, env):
                 if git("ls-remote", url, f"refs/heads/{branch}", env=env):
 
