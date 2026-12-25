@@ -43,7 +43,7 @@ def spec_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     service = get_agent_service()
     monkeypatch.setattr(service, "running_tasks", {})
     monkeypatch.setattr(service, "_store_enabled", False)
-    monkeypatch.setattr(service, "_fixers", {})
+    monkeypatch.setattr(service, "_fixers", set())
     return directory
 
 
@@ -128,6 +128,7 @@ def test_a_task_started_during_the_sweep_is_not_cancelled(
     report = _sweep()
     assert report["reaped"] == []
     assert report["tasks"] == []
+    assert report["stale_count"] == 0
     assert _status(spec_dir) == "in_progress"
 
 

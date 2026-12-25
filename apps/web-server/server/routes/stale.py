@@ -50,6 +50,7 @@ from server.services.stale_tasks import (
     DEFAULT_STALE_AFTER,
     REAPED_STATUS,
     find_stale,
+    is_reapable,
     summarise,
 )
 from server.services.task_control import ControlUnreadableError
@@ -153,7 +154,10 @@ def _all_tasks(project_ids: Collection[str] | None = None) -> list[dict[str, Any
                     "id": task.id,
                     "status": task.status,
                     "phase": task.phase,
-                    "updated_at": _last_activity(Path(project_path), spec_dir),
+                    # Read files only for a task find_stale would judge.
+                    "updated_at": _last_activity(Path(project_path), spec_dir)
+                    if is_reapable(task.status)
+                    else "",
                     "_spec_dir": str(spec_dir),
                 }
             )

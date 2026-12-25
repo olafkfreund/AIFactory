@@ -115,6 +115,7 @@ None yet.
 - 1 red: `pytest tests/test_stale_liveness.py` on dev's code → 9 failed, 2 passed (one failure is the missing helper)
 - 1: `pytest --asyncio-mode=auto tests` in apps/web-server → 2866 passed, 1 skipped
 - 1: `pytest tests/test_stale_liveness.py tests/test_stale_tasks.py` with an unreachable DATABASE_URL → 34 passed
+- 2: CHANGELOG.md
 - O1: `pytest tests/test_stale_liveness.py` → 11 passed, with the running-here, other-replica, fixer and started-during-the-sweep cases
 - O2: `pytest tests/test_stale_liveness.py` → 11 passed, with the unreadable store, the missing database and the unreadable time cases
 - O3: `pytest tests/test_stale_liveness.py` → 11 passed, with the rewritten file and worktree cases
@@ -125,3 +126,8 @@ None yet.
 - agy-plan r1: 2 findings
 - agy-plan r1 F1 nested folders and the case where no time can be read are not specified => fixed (apps/web-server/server/routes/stale.py)
 - agy-plan r1 F2 the second check must correct the count too, and the tests must not leave a changed service behind => fixed (apps/web-server/tests/test_stale_liveness.py)
+- agy-diff r1: 4 findings
+- agy-diff r1 F1 the scan reads the files of finished tasks too => fixed (apps/web-server/server/routes/stale.py)
+- agy-diff r1 F2 the count after the second check is not tested => fixed (apps/web-server/tests/test_stale_liveness.py)
+- agy-diff r1 F3 the test uses a dict where the service has a set => fixed (apps/web-server/tests/test_stale_liveness.py)
+- agy-diff r1 F4 the plan's Tests text has the trial's counts => rejected: it describes the trial; Evidence has the counts of the branch
