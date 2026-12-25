@@ -218,6 +218,16 @@ approval again. New completion markers still suppress a re-send.
 
 ## Evidence
 
+- 1 red: `pytest tests/test_qa_rejected_not_completed.py` on dev → 19 failed, 2 passed
+- 1: `pytest tests/test_qa_rejected_not_completed.py` → 21 passed
+- 1: `pytest -n 4` on the related root tests → 2493 passed, 3 skipped, 1 xpassed
+- 2: `pytest --asyncio-mode=auto -n 4 tests` in apps/web-server → 2855 passed, 1 skipped
+- 2: `cq_ratchet.py --base origin/dev` for ruff and mypy → 0 regressed
+- 3: CHANGELOG.md
+- O1: `pytest tests/test_qa_rejected_not_completed.py` → 21 passed
+- O2: `pytest tests/test_qa_rejected_not_completed.py` → 21 passed
+- O3: `pytest tests/test_qa_rejected_not_completed.py` → 21 passed
+
 ## Review triage
 
 - agy-plan r1: 3 findings
