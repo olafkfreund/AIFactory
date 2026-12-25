@@ -368,6 +368,7 @@ export async function saveSettings(updates: Partial<AppSettings>): Promise<boole
       store.updateSettings(updates);
       return true;
     }
+    toast({ variant: 'destructive', title: i18n.t('common:errors.requestRefused'), description: result.error });
     return false;
   } catch {
     return false;

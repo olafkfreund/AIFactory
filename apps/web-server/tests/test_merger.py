@@ -456,6 +456,7 @@ def test_process_spec_merged_pr_opens_nothing_even_when_branch_ahead(
     monkeypatch.setenv("AIFACTORY_AUTO_PR", "true")
     spec_dir = _spec(tmp_path, "001-x")
     r = FakeRunner(_routes(**{"pr list": _prs((35, "MERGED", "2026-09-08"))}))
+    monkeypatch.setattr(mg, "merged_pr_gap", lambda *_a: None)  # no real git here
     out = mg._process_spec("proj", tmp_path, spec_dir, dry_run=False, runner=r)
     assert out == {"task": "proj:001-x", "action": "merged", "pr": 35, "reason": None}
     assert not r.saw("pr create")
@@ -1043,6 +1044,7 @@ def _sweep_env(tmp_path, monkeypatch, pr_list: CmdResult):
     monkeypatch.setenv("AIFACTORY_AUTO_PR", "true")
     proj = tmp_path / "proj"
     spec_dir = _in_review(_spec(proj, "001-x"))
+    monkeypatch.setattr(mg, "merged_pr_gap", lambda *_a: None)  # no real git here
     monkeypatch.setattr(mg, "load_projects", lambda: {"p1": {"path": str(proj)}})
     monkeypatch.setattr(mg, "resolve_project_path", lambda _pid: proj)
     return spec_dir, FakeRunner(_routes(**{"pr list": pr_list}))

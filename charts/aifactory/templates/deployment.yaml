@@ -43,8 +43,15 @@ spec:
       # the cluster — see values.yaml's ``sandbox.gvisor`` block.
       runtimeClassName: {{ .Values.sandbox.gvisor.runtimeClassName | quote }}
       {{- end }}
+      {{- /* Parenthesised: `helm upgrade --reuse-values` has no `persistence` key. */}}
+      {{- $data := ((.Values.persistence).data) | default dict }}
+      {{- $podSecurity := .Values.podSecurityContext }}
+      {{- if $data.enabled }}
+      {{- /* The default (Always) re-chmods every file group-writable on each mount; the app then refuses its 0600 credential files. */}}
+      {{- $podSecurity = merge (deepCopy ($podSecurity | default dict)) (dict "fsGroupChangePolicy" "OnRootMismatch") }}
+      {{- end }}
       securityContext:
-        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+        {{- toYaml $podSecurity | nindent 8 }}
       {{- if .Values.priorityClassName }}
       priorityClassName: {{ .Values.priorityClassName }}
       {{- end }}
@@ -199,12 +206,12 @@ spec:
             {{- end }}
             {{- if .Values.workspaces.storage.enabled }}
             # S3-compatible durable workspace storage (Epic #35 #40
-            # half-B PR-2). ``WORKSPACE_S3_URI_BASE`` switches the
+            # half-B PR-2). ``APP_WORKSPACE_S3_URI_BASE`` switches the
             # WorkspaceStore from local-only no-op into fsspec-driven
             # snapshot+restore mode. The required-validator below
             # blocks helm template when uriBase is empty AND for s3://
             # URIs when neither IRSA nor a credentials Secret is set.
-            - name: WORKSPACE_S3_URI_BASE
+            - name: APP_WORKSPACE_S3_URI_BASE
               value: {{ required "workspaces.storage.enabled=true requires workspaces.storage.uriBase (e.g. s3://my-bucket/workspaces)." .Values.workspaces.storage.uriBase | quote }}
             {{- if .Values.workspaces.storage.aws.endpointUrl }}
             # MinIO / S3-compatible endpoint. AIFactory's own env
@@ -742,6 +749,10 @@ spec:
                   name: {{ .Values.agentGithubToken.secretName | quote }}
                   key: {{ .Values.agentGithubToken.secretKey }}
             {{- end }}
+            {{- with .Values.extraEnv }}
+            # Operator-supplied variables (values.extraEnv, #2507).
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
           livenessProbe:
             httpGet:
               path: /api/health
@@ -854,7 +865,20 @@ spec:
         - name: tmp
           emptyDir: {}
         - name: aifactory-data
+          {{- if $data.enabled }}
+          {{- /* The HPA can start below the Deployment's own replicas, so count the larger. */}}
+          {{- $pods := ternary 1 .Values.replicaCount .Values.rmux.enabled }}
+          {{- if .Values.autoscaling.enabled }}
+          {{- $pods = max $pods .Values.autoscaling.maxReplicas }}
+          {{- end }}
+          {{- if and (gt (int $pods) 1) (ne ($data.accessMode | default "ReadWriteOnce") "ReadWriteMany") }}
+          {{- fail "persistence.data.enabled with more than one replica needs persistence.data.accessMode=ReadWriteMany: a ReadWriteOnce volume cannot attach across nodes." }}
+          {{- end }}
+          persistentVolumeClaim:
+            claimName: {{ $data.existingClaim | default (printf "%s-data" (include "aifactory.fullname" .)) }}
+          {{- else }}
           emptyDir: {}
+          {{- end }}
         {{- if .Values.rmux.enabled }}
         - name: aifactory-rmux
           emptyDir:

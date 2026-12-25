@@ -78,7 +78,7 @@ Set via `APP_`-prefixed env (pydantic `Settings`). All read in
 | `APP_AGENT_MAX_CONTINUATION_ROUNDS` | `10` | no | Max auto-continue rounds for a finished-but-incomplete build. |
 | `APP_REDIS_URL` | `""` | no | Redis for cross-replica WebSocket fan-out. Empty = in-process only (single replica). |
 | `APP_REDIS_CHANNEL` | `aifactory:events` | no | Redis pub/sub channel (override for shared Redis). |
-| `APP_WORKSPACE_S3_URI_BASE` | `""` | no | fsspec URI base (`s3://`, `gs://`, `azure://`) enabling workspace snapshot/restore. Empty = local PVC only. |
+| `APP_WORKSPACE_S3_URI_BASE` | `""` | no | fsspec URI base (`s3://`, `gs://`, `az://`) enabling workspace snapshot/restore. Empty = local PVC only. |
 | `APP_CFACTORY_SEARCH_URL` | `http://cfactory.factory.svc.cluster.local:3111` | no | Cockpit base for federated command-palette (Cmd-K) search proxy (#149). |
 | `APP_CFACTORY_READ_KEY` | `""` | no | Read-scoped cockpit key for federated search. Empty = feature off. |
 | `APP_SKILLS_PATH` | (built-in) | no | Override path to the agent skills directory. Read in `services/skills_service.py`. |
@@ -371,6 +371,14 @@ ignored, and a task with a requested agent gets no fallback model: it fails with
 the reason in its log. A redelivered issue returns the existing task unchanged.
 When the request carries `agent`, the response does too: the one the task was
 created with, or null. Compare it with what you sent.
+
+A redelivery also starts the build when the first start failed and left no
+record of it (no job row past admission, log, plan or card status). It uses the
+stored agent, tier and base branch. It answers 503 while another request is
+starting the same build, and 409 when an earlier start ended without a record.
+A build that ran, runs, waits, was stopped or waits for plan approval is never
+started again; use Start. When a kubejob Job create gets no clear answer, the
+card waits in human review: check the cluster for the Job, then press Start.
 
 `GET /api/health` reports the poller as `intake`: `enabled`, `watched` (repos in
 the list) and `missing_projects` (watched repos whose project no longer exists).
