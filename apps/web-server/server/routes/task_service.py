@@ -20,7 +20,7 @@ import re
 from collections.abc import AsyncIterator, Awaitable, Callable
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from factory_common.logsafe import sanitize_log
 from fastapi import HTTPException
@@ -49,6 +49,9 @@ from .task_models import (
     TaskMetadata,
     TaskStatus,
 )
+
+if TYPE_CHECKING:
+    from server.services.fixer_claim import FixerClaim
 
 
 def _resolve_task(task_id: str) -> tuple[str, str, Path, Path]:
@@ -1521,7 +1524,8 @@ async def refuse_while_fixing(
         unchanged = "" if late else "; nothing was changed"
         raise HTTPException(
             status_code=409,
-            detail=f"A fixer is working on this task{unchanged}. "
+            detail="A fixer is working on this task or its spec is being "
+            f"written{unchanged}. "
             "Try again after it ends.",
         )
 
@@ -1529,7 +1533,7 @@ async def refuse_while_fixing(
 @contextlib.asynccontextmanager
 async def hold_worktree(
     task_id: str, agent_service: Any = None, *, late: bool = False
-) -> AsyncIterator[None]:
+) -> AsyncIterator[FixerClaim]:
     """Hold the fixer claim while a route changes or removes the task (#2491).
 
     409 while a build is queued or running, a fixer works, or the claim cannot
@@ -1542,13 +1546,15 @@ async def hold_worktree(
         unchanged = "" if late else "; nothing was changed"
         raise HTTPException(
             status_code=409,
-            detail=f"A build or a fixer is working on this task{unchanged}. "
+            detail="A build or a fixer is working on this task, or its spec is "
+            f"being written{unchanged}. "
             "Try again after it ends.",
         )
     try:
-        yield
+        yield claim
     finally:
-        await claim.release()
+        if not claim.followed:  # else spec creation took it over (#2495)
+            await claim.release()
 
 
 def holds_worktree(

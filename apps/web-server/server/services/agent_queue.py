@@ -151,7 +151,14 @@ class QueueMixin:
         )
 
     async def fixer_works(self, task_id: str) -> bool:
-        """True while a fixer holds the task. A failed store read reads as True."""
+        """True while a fixer holds the task. A failed store read reads as True.
+
+        A spec this server writes holds the same claim but is not a fixer here once
+        its process is in ``running_tasks``: Recover must still work then. While
+        it is being spawned the claim is all there is, so it reads True (#2495).
+        """
+        if task_id in self._spec_claims and task_id in self.running_tasks:
+            return False
         if not self._store_enabled:
             return task_id in self._fixers
         try:
@@ -165,6 +172,7 @@ class QueueMixin:
         # sibling mixins; declared so mypy resolves the self.* refs (#703 pattern).
         _admission_lock: Any
         _fixers: set[str]
+        _spec_claims: dict[str, FixerClaim]
         running_tasks: dict[str, Any]
         _store_enabled: bool
         _task_queue: Any
