@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 2488
 intent: intent/2026-12-23-2488-correction-running-task.md
 ---
