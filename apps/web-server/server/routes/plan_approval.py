@@ -34,7 +34,7 @@ from server.specpath import safe_spec_component
 
 from ..services import task_control
 from .project_authz import require_task_access
-from .task_service import keeps_queued_place
+from .task_service import keeps_queued_place, refuse_while_fixing
 
 router = APIRouter()
 
@@ -203,6 +203,7 @@ async def approve_plan(
                 status_code=status.HTTP_409_CONFLICT,
                 detail="Task is already running (possibly on another replica)",
             )
+        await refuse_while_fixing(task_id, agent_service)
         _require_plan_review(spec_dir, request.scan_digest)
 
     # Approve the plan

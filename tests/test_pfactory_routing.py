@@ -32,6 +32,7 @@ def _empty_build_queue(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
         AgentService, "is_queued_anywhere", AsyncMock(return_value=False)
     )
+    monkeypatch.setattr(AgentService, "fixer_works", AsyncMock(return_value=False))
 
 
 def test_priority_rank_orders_p0_first():

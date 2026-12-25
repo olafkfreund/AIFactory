@@ -4477,9 +4477,9 @@ paths:
 
         With APP_REQUIRE_CORRECTION_TRIAGE on, a request without ``triage`` is a 422.
 
-        A confirmed correction for a task that is running or waits in the build
+        A confirmed correction is a 409 while the task runs, waits in the build
 
-        queue is a 409.'
+        queue or has a fixer working.'
       operationId: apply_task_correction_api_tasks__task_id__apply_correction_post
       parameters:
       - name: task_id

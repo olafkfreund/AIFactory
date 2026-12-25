@@ -208,6 +208,8 @@ class AgentService(
     def __init__(self):
         self.settings = get_settings()
         self.running_tasks: dict[str, asyncio.subprocess.Process] = {}
+        # #2489: tasks a fixer holds, when there is no durable store.
+        self._fixers: set[str] = set()
         # #1619: kubejob builds run as k8s Jobs, never as an entry in
         # ``running_tasks`` (only ``_spawn_task_execution``'s subprocess writes
         # there). The reconcile loop replaces this set wholesale each tick from
@@ -930,6 +932,8 @@ class AgentService(
                 raise ValueError(f"Task {task_id} is already queued")
             if task_id in self.running_tasks:
                 raise ValueError(f"Task {task_id} is already running")
+            if task_id in self._fixers:
+                raise ValueError(f"Task {task_id} has a fixer working")
             cap = self._concurrency_cap()
             # cap <= 0 => unlimited (back-compat). Otherwise admit immediately
             # only when strictly below the cap.

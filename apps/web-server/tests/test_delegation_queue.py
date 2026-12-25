@@ -52,6 +52,7 @@ def _setup(
         running_tasks={},
         start_task_execution=plan,
         is_running_anywhere=AsyncMock(return_value=False),
+        fixer_works=AsyncMock(return_value=False),
         is_queued_anywhere=AsyncMock(return_value=False),
         stop_stale_spec_creation=AsyncMock(),
     )

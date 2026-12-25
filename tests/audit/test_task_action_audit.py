@@ -14,7 +14,7 @@ import importlib
 import inspect
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from server.routes import (
@@ -37,7 +37,12 @@ USER = {"id": "u-1", "org_id": "o-1"}
 def _nothing_queued(monkeypatch):
     """apply-correction reads the queue and the running builds: not a real store."""
     monkeypatch.setattr(execution, "keeps_queued_place", AsyncMock(return_value=False))
-    idle = SimpleNamespace(is_running_anywhere=AsyncMock(return_value=False))
+    idle = SimpleNamespace(
+        is_running_anywhere=AsyncMock(return_value=False),
+        claim_fixer=AsyncMock(
+            return_value=MagicMock(followed=False, release=AsyncMock())
+        ),
+    )
     monkeypatch.setattr(execution, "get_agent_service", lambda: idle)  # #2488
 
 

@@ -436,6 +436,9 @@ class _KjStore:
     async def get_state(self, _job_id: str) -> dict[str, Any]:
         return {"lifecycle_state": "running", "worker_ref": {"kind": "k8s-job"}}
 
+    async def fixer_claimed(self, _job_id: str) -> bool:
+        return False
+
     async def mark_terminal(self, *a: Any, **_kw: Any) -> None:
         self.terminal.append(a)
 

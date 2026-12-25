@@ -165,6 +165,7 @@ async def test_the_endgame_waits_for_a_queued_build_too(
     service = SimpleNamespace(
         is_queued_anywhere=AsyncMock(return_value=queued),
         is_running_anywhere=AsyncMock(return_value=running),
+        fixer_works=AsyncMock(return_value=False),
     )
     monkeypatch.setattr(
         "server.services.agent_service.get_agent_service", lambda: service

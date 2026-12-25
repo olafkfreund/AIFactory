@@ -7,7 +7,7 @@ from dataclasses import asdict
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock, MagicMock, Mock
 
 import pytest
 from fastapi import FastAPI, HTTPException
@@ -56,6 +56,10 @@ def build_start(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
     service = SimpleNamespace(
         is_queued_anywhere=AsyncMock(return_value=False),
         is_running_anywhere=AsyncMock(return_value=False),
+        fixer_works=AsyncMock(return_value=False),
+        claim_fixer=AsyncMock(
+            return_value=MagicMock(followed=False, release=AsyncMock())
+        ),
         start_task_execution=start,
     )
     monkeypatch.setattr(execution, "get_agent_service", lambda: service)
@@ -152,6 +156,10 @@ async def test_approve_plan_holds_pending_approval(
         is_queued_anywhere=AsyncMock(return_value=False),
         stop_stale_spec_creation=stop,
         is_running_anywhere=AsyncMock(return_value=False),
+        fixer_works=AsyncMock(return_value=False),
+        claim_fixer=AsyncMock(
+            return_value=MagicMock(followed=False, release=AsyncMock())
+        ),
         start_task_execution=start,
     )
     monkeypatch.setattr(agent_service, "get_agent_service", lambda: service)
@@ -200,6 +208,10 @@ async def test_approve_plan_rechecks_after_restart_preflight(
         is_queued_anywhere=AsyncMock(return_value=False),
         stop_stale_spec_creation=AsyncMock(),
         is_running_anywhere=publish_question,
+        fixer_works=AsyncMock(return_value=False),
+        claim_fixer=AsyncMock(
+            return_value=MagicMock(followed=False, release=AsyncMock())
+        ),
         start_task_execution=start,
     )
     monkeypatch.setattr(agent_service, "get_agent_service", lambda: service)

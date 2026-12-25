@@ -1508,6 +1508,22 @@ def _pfactory_priority_rank(spec_dir: Path) -> int:
     return 99
 
 
+async def refuse_while_fixing(
+    task_id: str, agent_service: Any, *, late: bool = False
+) -> None:
+    """409 while a correction or review fixer works in the worktree (#2489).
+
+    ``late``: the caller has already written, so the text does not deny it.
+    """
+    if await agent_service.fixer_works(task_id):
+        unchanged = "" if late else "; nothing was changed"
+        raise HTTPException(
+            status_code=409,
+            detail=f"A fixer is working on this task{unchanged}. "
+            "Try again after it ends.",
+        )
+
+
 async def keeps_queued_place(
     task_id: str, new_status: str, service: Any = None
 ) -> bool:

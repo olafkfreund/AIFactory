@@ -375,6 +375,7 @@ def _dispatch_service(start: AsyncMock) -> MagicMock:
     return MagicMock(
         start_task_execution=start,
         is_running_anywhere=AsyncMock(return_value=False),
+        fixer_works=AsyncMock(return_value=False),
         is_queued_anywhere=AsyncMock(return_value=False),
         remove_queued=AsyncMock(return_value=False),
         stop_stale_spec_creation=AsyncMock(),
