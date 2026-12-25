@@ -18,21 +18,28 @@ merge request and the existing head check decide the result.
   project's `gitRepo` setting (case ignored); unset: no push. The task's files
   name the repo, so they alone must not choose where the token writes.
 - D2. The worktree's `remote.origin.url` must be an https URL of the same host
-  and project as `{base_url}/{repo}.git` (userinfo and `.git` ignored). This
+  and project as `{base_url}/{repo}.git` (userinfo and `.git` ignored; a query,
+  a fragment or a port written on one side only means no push). This
   stops code from a checkout of another project being sent there.
 - D3. The worktree's `.git/config` is agent-writable. The push runs in a fresh
   temporary bare repository that borrows the worktree's objects (alternates, and
-  the `shallow` file when present), with `GIT_CONFIG_GLOBAL` set to the null
+  a checked copy of the `shallow` file when present), with `GIT_CONFIG_GLOBAL` set to the null
   device, `http.followRedirects=false` and `credential.helper=` (a system helper
   must not see or store the token). `GIT_SSL_CAINFO` is set from `SSL_CERT_FILE`
   when unset, because the chart sets only the latter for a private CA.
   Git calls made in the worktree set `GIT_NO_LAZY_FETCH=1` and
   `GIT_NO_REPLACE_OBJECTS=1`, and `merge_driver_pins` runs first: a changed git
-  configuration means no push.
+  configuration means no push. The `shallow` file is agent-writable: it is
+  copied only when it is not a link, is a regular file of at most 64 KiB and
+  holds only 40-hex lines; anything else means no push. Git's output is never
+  logged, only its exit code, because it can quote lines of files in the
+  checkout (for example `objects/info/alternates`).
 - D4. The token goes through the existing `_git_askpass_env` (user `oauth2`).
   It is in no argument and no environment variable.
 - D5. Push only the branch `aifactory/<spec_id>`, never one equal to base, so
-  the agent cannot make the push write `main`. Push `expected_head` when given, else the local branch tip. No local
+  the agent cannot make the push write `main`; the name must also pass
+  `_safe_branch`. Push `expected_head` when given (a full 40-hex id, else no
+  push), else the local branch tip. No local
   branch or unknown commit: no push (the build job pushed it). No `--force`.
 - D6. A branch whose tree sets `filter=lfs` is not pushed: there is no LFS
   upload for GitLab, and pointers without objects are worse than no push.
@@ -67,6 +74,8 @@ Decided by the manager on the owner's pre-approval of 2026-12-23: D1 to D7.
 - A project without `gitRepo` in its settings is not pushed.
 - A handed-over `source_branch` that is not `aifactory/<spec_id>` is not pushed.
 - A skipped or failed push is not retried.
+- The log of a failed push has no git message, so the cause (token scope,
+  rejected ref, TLS) is found by pushing by hand.
 - Opening the merge request still takes the repo from the task files (merged
   code, API only). Listed as a follow-up.
 
@@ -81,6 +90,9 @@ repository as GitLab:
   `no_configured_repo` cases, and the token, redirect, helper and CA asserts
 - O3: `test_push_never_overwrites_the_remote_branch`,
   `test_push_sends_the_verified_commit_not_a_later_tip`
+- Hostile input: `head_not_a_sha`, `origin_query`, `origin_fragment`,
+  `shallow_link`, `shallow_long_line`, `shallow_too_big`,
+  `test_a_shallow_fifo_is_not_read`, `test_git_output_is_never_logged`
 - O4: `test_push_is_skipped` and all existing tests of the file
 - D5: `main_branch`, `branch_is_base`; D6: `lfs`, `lfs_nested`; D3 shallow:
   `test_a_shallow_checkout_is_pushed`; D3 git guards:
