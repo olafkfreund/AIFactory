@@ -177,6 +177,19 @@ None yet.
 
 ## Evidence
 
+- 1 red: `pytest tests/test_auto_fix_round_limit.py` with dev's code → 12 failed, 2 passed (the GitLab and Azure DevOps limit guards)
+- 1: `pytest` over the nine auto-fix, delegation and ingestion test files → 95 passed
+- 1: `pytest apps/web-server/tests` → 2916 passed, 1 skipped
+- 2 red: `npx vitest run useAutoFix.test.ts` with dev's page → 1 failed
+- 2: `npm test` → 578 passed, 6 skipped; typecheck, lint (2031 warnings, limit 2039) and build pass
+- 3: 24140ccd
+- 3: `gates (ruff and mypy ratchet, format, constructs, matrix)` → 0 regressed
+- O1: `pytest tests/test_auto_fix_round_limit.py` → passed
+- O2: `pytest tests/test_auto_fix_round_limit.py` → passed
+- O3: `pytest tests/test_auto_fix_round_limit.py` → passed
+- O4: `npx vitest run useAutoFix.test.ts` → 1 passed
+- O1: `gh issue list --limit 1000 on two large public repositories` → 11.2 s and 9.9 s, under the 30 s limit
+
 ## Review triage
 
 - agy-plan r1: 4 findings
