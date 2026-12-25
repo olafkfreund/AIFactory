@@ -335,6 +335,8 @@ export function sendMessage(projectId: string, message: string, modelConfig?: In
     timestamp: new Date()
   };
   store.addMessage(userMessage);
+  // Taken after addMessage, which creates a session when there was none.
+  const sentIn = useInsightsStore.getState().session?.id;
 
   // Clear pending and set status
   store.setPendingMessage('');
@@ -363,7 +365,7 @@ export function sendMessage(projectId: string, message: string, modelConfig?: In
       // Refused: no stream will follow. The status is shared, so after a project
       // or session change only clear "thinking" and toast the reason.
       const now = useInsightsStore.getState();
-      if (useProjectStore.getState().selectedProjectId !== projectId || (session && now.session?.id !== session.id)) {
+      if (useProjectStore.getState().selectedProjectId !== projectId || now.session?.id !== sentIn) {
         now.setStatus({ phase: 'idle', message: '' });
         toast({ variant: 'destructive', title: i18n.t('common:errors.requestRefused'), description: result.error });
         return;

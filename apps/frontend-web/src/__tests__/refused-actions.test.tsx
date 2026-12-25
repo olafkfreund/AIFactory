@@ -36,6 +36,18 @@ const settle = () => act(() => new Promise<void>((resolve) => setTimeout(resolve
 const shown = () => expect(toast).toHaveBeenCalledWith(expect.objectContaining({ description: REASON }));
 const project = { id: 'p1', name: 'p', path: '/p', autoBuildPath: '', settings: { mainBranch: 'main', gitToken: 'old' } };
 
+function Host() {
+  const env = useProjectSettings(project as never, false);
+  const [value, setValue] = useState({ gitProvider: 'github' } as unknown as ProjectSettings);
+  const { envConfig, setEnvConfig } = env;
+  if (!envConfig) setEnvConfig({ githubEnabled: true, githubTokenSet: true } as never);
+  return (
+    <GitHubIntegration settings={value} setSettings={setValue} envConfig={envConfig}
+      updateEnvConfig={(u) => { void env.updateEnvConfig(u); }} showGitHubToken={false} setShowGitHubToken={() => {}}
+      gitHubConnectionStatus={null} isCheckingGitHub={false} projectId="p1" />
+  );
+}
+
 describe('a refused action a person started', () => {
   it('settings save: shows the reason, store unchanged', async () => {
     useSettingsStore.setState((s) => ({ settings: { ...s.settings, theme: 'light' } }));
@@ -92,6 +104,26 @@ describe('a refused action a person started', () => {
     shown();
   });
 
+  it('GitHub token field: a token still being typed does not replace the stored one', async () => {
+    useProjectStore.setState({ projects: [project] as never });
+    const bodies: string[] = [];
+    vi.mocked(fetch).mockImplementation((_url, init) => {
+      bodies.push((init?.body ?? '') as string);
+      return Promise.resolve(new Response(JSON.stringify({ success: true, data: {} })));
+    });
+    render(<Host />);
+    const field = () => screen.getByPlaceholderText<HTMLInputElement>('ghp_xxxxxxxx or github_pat_xxxxxxxx');
+    for (const key of 'ghp_12345') {
+      fireEvent.change(field(), { target: { value: field().value + key } });
+      await settle();
+    }
+    expect(bodies.filter((body) => body.includes('ghp_') || body.includes('Token'))).toEqual([]);
+    fireEvent.change(field(), { target: { value: 'ghp_123456' } });
+    await settle();
+    expect(field().value).toBe('ghp_123456');
+    expect(bodies.filter((body) => body.includes('ghp_123456'))).toHaveLength(2);
+  });
+
   it.each([true, false])('GitHub repo field, save accepted %s: typing faster than the save loses nothing', async (ok) => {
     useProjectStore.setState({ projects: [project] as never });
     const sent: string[] = [];
@@ -104,17 +136,6 @@ describe('a refused action a person started', () => {
       }
       return new Response(JSON.stringify(ok ? { success: true, data: {} } : { success: false, error: REASON }));
     });
-    function Host() {
-      const env = useProjectSettings(project as never, false);
-      const [value, setValue] = useState({ gitProvider: 'github' } as unknown as ProjectSettings);
-      const { envConfig, setEnvConfig } = env;
-      if (!envConfig) setEnvConfig({ githubEnabled: true, githubTokenSet: true } as never);
-      return (
-        <GitHubIntegration settings={value} setSettings={setValue} envConfig={envConfig}
-          updateEnvConfig={(u) => { void env.updateEnvConfig(u); }} showGitHubToken={false} setShowGitHubToken={() => {}}
-          gitHubConnectionStatus={null} isCheckingGitHub={false} projectId="p1" />
-      );
-    }
     render(<Host />);
     const field = () => screen.getByPlaceholderText<HTMLInputElement>('owner/repository');
     for (const key of 'owner/repository') {
@@ -281,6 +302,10 @@ describe('a refused background call', () => {
     expect(result.current.envConfig?.githubRepo).toBeUndefined();
     expect(await updateProjectSettings('p1', { mainBranch: 'dev' }, true)).toBe(false);
     expect(toast).not.toHaveBeenCalled();
+    expect(error.mock.calls.map(([text]) => text as string)).toEqual([
+      '[useProjectSettings] Failed to auto-save env config:',
+      '[ProjectStore] Failed to save project settings:',
+    ]);
     error.mockRestore();
   });
 

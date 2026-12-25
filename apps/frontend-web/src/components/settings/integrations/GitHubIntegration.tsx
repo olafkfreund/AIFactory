@@ -76,6 +76,11 @@ export function GitHubIntegration({
       });
     }
 
+    // Still being typed: saving it would replace the stored token (the server
+    // refuses one this short in .env too).
+    const typed = updates.gitToken?.trim();
+    if (typed && typed.length < 10) return;
+
     // Auto-persist git provider fields to projects.json + .env so they survive
     // dialog close without an explicit Save click. Backend PATCH /settings maps
     // all six fields to both .env (GIT_PROVIDER, GIT_TOKEN, …) and projects.json.
