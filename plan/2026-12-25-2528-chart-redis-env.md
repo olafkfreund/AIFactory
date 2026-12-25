@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 2528
 spec: spec/2026-12-25-2528-chart-redis-env.md
 tiers:
