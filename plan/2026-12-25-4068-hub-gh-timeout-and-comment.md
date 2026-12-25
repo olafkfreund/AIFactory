@@ -26,7 +26,7 @@ Decided by the manager on the owner's pre-approval of 2026-12-23.
   the output open, so the caller could wait for ever. The hub fixed that
   (Factory#4068).
 - The hub's GitLab provider can now change a comment on a merge request
-  (Factory#4070).
+  (Factory#4070, `GitLabProvider.update_pr_comment`).
 - This repository keeps a copy of both files, pinned to a hub commit, so neither
   is here yet.
 
@@ -47,7 +47,8 @@ Decided by the manager on the owner's pre-approval of 2026-12-23.
 - `gh` now starts in its own session, so the time-out can end it with everything
   it started. Ctrl-C in a terminal no longer reaches `gh` by itself; the client
   ends it when its call is cancelled.
-- Users of the client here: `runners/github` (`orchestrator.py`, `context_gatherer.py`, `permissions.py`, the two follow-up reviewers) and the GitHub providers.
+- Users of the client here: `runners/github` (`orchestrator.py`, `context_gatherer.py`, `permissions.py`,
+  `parallel_followup_reviewer.py`, `parallel_orchestrator_reviewer.py`) and `GitHubProvider`.
 - A small test shows that this copy has both fixes; the hub tests every case.
 
 Rejected: a change in this copy only (the next copy would undo it).
@@ -66,7 +67,8 @@ Risk: a write that timed out is still tried again, as before (Factory#4072).
 
 1. Copy the two files, set `HUB_SHA` in `factory-github-drift.yml`, add
    `tests/test_hub_client_copy.py` and one line in `CHANGELOG.md`.
-   Check: `pytest tests/test_hub_client_copy.py tests/test_hub_provider_lists.py apps/backend/runners/github/test_gh_client.py apps/backend/runners/github/test_permissions.py`; `cmp` with the hub.
+   Check: `pytest tests/test_hub_client_copy.py tests/test_hub_provider_lists.py apps/backend/runners/github/test_gh_client.py apps/backend/runners/github/test_permissions.py`; `cmp` with the hub, and
+   `git merge-base --is-ancestor` of the pin and the hub's `main`.
    Deps: none
    Traps: never edit or format the copies
    Skills: none
@@ -82,3 +84,7 @@ None yet.
 ## Evidence
 
 ## Review triage
+
+- agy-plan r1: 2 findings
+- agy-plan r1 F1 the caller list is not exact => fixed (plan/2026-12-25-4068-hub-gh-timeout-and-comment.md)
+- agy-plan r1 F2 the pin's place on the hub's main has no local check => fixed (plan/2026-12-25-4068-hub-gh-timeout-and-comment.md)
