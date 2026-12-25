@@ -55,9 +55,7 @@ _BACKEND_PATH = Path(__file__).resolve().parents[3] / "backend"
 if str(_BACKEND_PATH) not in sys.path:
     sys.path.insert(0, str(_BACKEND_PATH))
 
-from runners.github.providers.protocol import (  # type: ignore[import-not-found]  # noqa: E402
-    as_issue_int,
-)
+from runners.github.providers.protocol import as_issue_int  # noqa: E402
 
 # Default AutoFixConfig — matches the AutoFixConfig type at
 # apps/frontend-web/src/shared/types/github-api.ts:21
@@ -712,7 +710,7 @@ async def check_new_and_start_all(project_id: str) -> dict[str, Any]:
     project_path = Path(load_projects()[project_id]["path"])
     try:
         with _InboxLock(project_path / ".aifactory" / "auto_fix", timeout=0):
-            return await _run_round(project_id)
+            result = await _run_round(project_id)
     except InboxError as e:
         # Also raised when the volume cannot flock at all: then no round ever runs.
         logger.warning(
@@ -728,11 +726,12 @@ async def check_new_and_start_all(project_id: str) -> dict[str, Any]:
             "delegation": {},
             "busy": True,  # nothing was listed: waiting=0 says nothing
         }
+    return result
 
 
 async def _run_round(project_id: str) -> dict[str, Any]:
     """One poll; the caller holds the project's round lock."""
-    from server.config import get_settings
+    from server.config import get_settings  # noqa: PLC0415
 
     # Fast-forward portal-managed clones before we look for new issues.
     await _pull_clone_if_any(project_id)
