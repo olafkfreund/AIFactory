@@ -23,7 +23,9 @@ import json
 import logging
 import os
 import re
+import stat
 import subprocess
+import tempfile
 import time
 import urllib.parse
 from collections.abc import Awaitable, Callable, Iterable, Mapping
@@ -37,6 +39,7 @@ from factory_common.logsafe import sanitize_log
 from server.services import github_app, project_settings_store, scope_check
 from server.services.build_backend import task_repo_dir
 from server.services.fixer_claim import FixerClaim
+from server.services.project_workspace_service import _git_askpass_env
 from server.services.task_branch import resolve_task_branch
 from server.utils.subprocess_env import (
     child_env,
@@ -2740,6 +2743,156 @@ async def gitlab_mr_head(project_id: str | None, repo: str, iid: int) -> str | N
     return sha if isinstance(sha, str) and sha else None
 
 
+def _same_https_repo(a: str, b: str) -> bool:
+    """True when both URLs name one https host and project (userinfo ignored)."""
+
+    def key(url: str) -> tuple[str, str] | None:
+        p = urllib.parse.urlsplit(url)
+        if p.scheme != "https" or p.query or p.fragment:
+            return None
+        path = p.path.strip("/").removesuffix(".git")
+        return p.netloc.rpartition("@")[2].casefold(), path.casefold()
+
+    return key(a) is not None and key(a) == key(b)
+
+
+def _shallow_list(path: Path) -> bytes | None:
+    """A checkout's shallow file, ``b""`` when none, ``None`` when unsafe to copy.
+
+    The agent can write it: no link, a regular file, 64 KiB at most, commit ids only.
+    """
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
+        return b""
+    with os.fdopen(fd, "rb") as f:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return None
+        data = f.read(65537)
+    ids = all(re.fullmatch(rb"[0-9a-f]{40}", line) for line in data.splitlines())
+    return data if ids and len(data) <= 65536 else None
+
+
+def _push_gitlab_branch(  # noqa: PLR0913 - one linear flow, called once
+    spec_dir: Path,
+    spec_id: str,
+    project_id: str,
+    client: Any,
+    repo: str,
+    branch: str,
+    base: str,
+    worktree: Path,
+    expected_head: str | None,
+) -> None:
+    """Push this task's local-only branch (a co-mounted build). Never forces.
+
+    Best-effort: any doubt means no push, and opening the MR then decides. The
+    worktree's ``.git/config`` is agent-writable, so the token never meets it:
+    the push runs in a fresh bare repo that only borrows the worktree's objects,
+    to a URL built from the project's GitLab connection. ``repo`` and ``branch``
+    come from task files, so both are held to the operator's settings and the
+    task's own branch name.
+    """
+    from trusted_plan import _safe_branch  # noqa: PLC0415
+
+    from server.project_registry import load_projects  # noqa: PLC0415 - tests patch it
+
+    token = getattr(client, "_token", None)
+    host = (getattr(client, "_base_url", None) or "").rstrip("/")
+    if (
+        not token
+        or branch != f"aifactory/{spec_id}"
+        or branch == base
+        or not _safe_branch(branch)
+        or (expected_head and not _FULL_SHA.fullmatch(expected_head))
+    ):
+        logger.info("[pr-endgame] gitlab push skipped: no token, task branch or commit")
+        return
+    url = f"{host}/{repo}.git"
+
+    def git(*args: str, env: dict[str, str] | None = None) -> tuple[int, str, str]:
+        p = subprocess.run(  # noqa: S603
+            ["git", *args],  # noqa: S607
+            cwd=str(worktree),
+            # The agent can write this checkout: never lazy-fetch a missing object
+            # (a promisor remote names a program) or honour a replace ref.
+            env={
+                **(env or child_env()),
+                "GIT_NO_LAZY_FETCH": "1",
+                "GIT_NO_REPLACE_OBJECTS": "1",
+            },
+            capture_output=True,
+            text=True,
+            timeout=120,
+            check=False,
+        )
+        return p.returncode, p.stdout.strip(), p.stderr.strip()
+
+    try:
+        settings = load_projects().get(project_id, {}).get("settings", {})
+        if str(settings.get("gitRepo") or "").casefold() != repo.casefold():
+            logger.info("[pr-endgame] gitlab push skipped: not the project's gitRepo")
+            return
+        merge_driver_pins(worktree)  # raises when the git config drifted
+        # Push only to the project this checkout came from.
+        if not _same_https_repo(git("config", "--get", "remote.origin.url")[1], url):
+            logger.info("[pr-endgame] gitlab push skipped: origin is not %s", repo)
+            return
+        rev = f"{expected_head or 'refs/heads/' + branch}^{{commit}}"
+        rc, sha, _ = git("rev-parse", "--verify", "--quiet", "--end-of-options", rev)
+        if rc != 0:  # not built in this checkout: the build job pushed it
+            logger.info("[pr-endgame] gitlab push skipped: no local commit")
+            return
+        tip = git("rev-parse", "--verify", "--quiet", f"refs/remotes/origin/{branch}")
+        ahead = git("merge-base", "--is-ancestor", sha, f"refs/remotes/origin/{base}")
+        if tip[1] == sha or ahead[0] == 0:
+            logger.info("[pr-endgame] gitlab push skipped: nothing new to push")
+            return
+        # No LFS upload for GitLab yet: never publish pointers without objects.
+        attrs = ":(glob)**/.gitattributes"
+        if git("grep", "-q", "-F", "-e", "filter=lfs", sha, "--", attrs)[0] != 1:
+            logger.warning("[pr-endgame] gitlab push skipped: the branch uses LFS")
+            return
+        common = Path(git("rev-parse", "--path-format=absolute", "--git-common-dir")[1])
+        shallow = _shallow_list(common / "shallow")
+        if shallow is None:
+            logger.warning("[pr-endgame] gitlab push skipped: unsafe shallow file")
+            return
+        with (
+            tempfile.TemporaryDirectory(prefix="aif-gl-push-") as tmp,
+            _git_askpass_env("oauth2", token) as cred,
+        ):
+            env = {**child_env(), **cred, "GIT_CONFIG_GLOBAL": os.devnull}
+            # git ignores the variable the chart uses for a private CA.
+            ca = os.environ.get("GIT_SSL_CAINFO") or os.environ.get("SSL_CERT_FILE")
+            if ca:
+                env["GIT_SSL_CAINFO"] = ca
+            git("init", "--bare", "--quiet", tmp, env=env)
+            alternates = Path(tmp, "objects", "info", "alternates")
+            alternates.write_text(f"{common / 'objects'}\n")
+            if shallow:
+                Path(tmp, "shallow").write_bytes(shallow)
+            if _paused(spec_dir):
+                return
+            rc, _, _ = git(
+                "--git-dir",
+                tmp,
+                "-c",
+                "http.followRedirects=false",  # a redirect must not get the token
+                "-c",
+                "credential.helper=",  # a system helper must not see or store it
+                "push",
+                "--",
+                url,
+                f"{sha}:refs/heads/{branch}",
+                env=env,
+            )
+        if rc != 0:  # never log git's text: it can quote files of the checkout
+            logger.warning("[pr-endgame] gitlab push failed: git exit %d", rc)
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
+        logger.warning("[pr-endgame] gitlab push failed: %s", type(exc).__name__)
+
+
 async def _gitlab_open_mr(  # noqa: PLR0911, PLR0913 - one linear flow
     client: Any,
     pid: str,
@@ -2920,9 +3073,10 @@ async def _run_gitlab_endgame(  # noqa: PLR0913 - mirrors run_pr_endgame
     adopted_pr: int | None,
     runner: Runner,
     background: bool,
+    worktree: Path,
 ) -> dict[str, Any]:
-    """GitLab endgame: draft MR, verify the exact head, mark ready. Never merges,
-    never runs a subprocess (no ``gh``, no ``git``). Never raises."""
+    """GitLab endgame: push a local-only branch, draft MR, verify the exact head,
+    mark ready. Never merges, never runs ``gh``. Never raises."""
     client = _gitlab_client(project_id, repo)
     if client is None:
         logger.info(
@@ -2940,6 +3094,20 @@ async def _run_gitlab_endgame(  # noqa: PLR0913 - mirrors run_pr_endgame
         return {"ok": False, "reason": "paused"}
     pid = urllib.parse.quote(repo, safe="")
     if adopted_pr is None:
+        await asyncio.to_thread(
+            _push_gitlab_branch,
+            spec_dir,
+            spec_id,
+            str(project_id),
+            client,
+            repo,
+            branch,
+            base,
+            worktree,
+            expected_head,
+        )
+        if _paused(spec_dir):
+            return {"ok": False, "reason": "paused"}
         iid, failure = await _gitlab_open_mr(
             client,
             pid,
@@ -3024,7 +3192,7 @@ async def run_pr_endgame(  # noqa: PLR0911, PLR0912, PLR0915 - existing state ma
     ``background=False`` (tests await it inline). Never raises.
 
     ``provider="gitlab"`` opens a draft MR and marks it ready on a verified
-    head through the provider API (no ``gh``, no merge); see ``_run_gitlab_endgame``.
+    head (a local-only branch is pushed first; no ``gh``, no merge); see ``_run_gitlab_endgame``.
     """
     # RFC-0020 3.5, Factory#366: GitHub runs the `gh` endgame below, GitLab
     # runs `_run_gitlab_endgame` (draft MR, verify, ready, never merge), and any
@@ -3149,6 +3317,7 @@ async def run_pr_endgame(  # noqa: PLR0911, PLR0912, PLR0915 - existing state ma
             adopted_pr=adopted_pr,
             runner=runner,
             background=background,
+            worktree=worktree,
         )
 
     parts = _split_repo(repo)

@@ -8,6 +8,7 @@
 
 ### Added
 
+- GitLab co-mounted builds (#2173): a branch that only exists in the worktree is pushed with the project's GitLab token before the draft merge request is opened. Never forced; the token never meets the worktree's git configuration.
 - GitLab projects get the PR endgame (#2173): a clean build opens a draft merge request, records the verify evidence as a note, and marks it ready only when TFactory passed the exact head, the merge request is still open, and the head, source branch and target branch are unchanged. A paused task opens nothing and marks nothing ready. A GitLab merge request is never merged automatically, comment approvals are not read, and until TFactory can verify GitLab projects the issue ends at `factory:needs-human`.
 - A scope check, report only (#2277): before a pull request is opened, files and dependencies the build changed outside its plan are recorded under `scopeCheck` in `task_metadata.json` and listed in the PR body. It never withholds a pull request.
 
