@@ -44,6 +44,7 @@ import {
 } from './ui/dialog';
 import { useSettingsStore } from '../stores/settings-store';
 import { useProjectStore } from '../stores/project-store';
+import { toast } from '../hooks/use-toast';
 import type { ProjectEnvConfig, AgentMcpOverride, CustomMcpServer, McpHealthCheckResult } from '../shared/types';
 import { CustomMcpDialog } from './CustomMcpDialog';
 import { useTranslation } from 'react-i18next';
@@ -640,6 +641,19 @@ export function AgentTools() {
     }
   }, [selectedProjectId, selectedProject?.autoBuildPath]);
 
+  // Optimistic save. updateProjectEnv never throws: a refusal is { success: false }.
+  const saveEnv = useCallback(async (patch: Partial<ProjectEnvConfig>) => {
+    if (!selectedProjectId || !envConfig) return;
+    setEnvConfig((prev) => prev ? { ...prev, ...patch } : null);
+    const result = await window.API.updateProjectEnv(selectedProjectId, patch);
+    if (result.success) return;
+    toast({ variant: 'destructive', title: t('settings:mcp.saveFailed'), description: result.error });
+    if (useProjectStore.getState().selectedProjectId !== selectedProjectId) return;
+    const server = await window.API.getProjectEnv(selectedProjectId);
+    if (useProjectStore.getState().selectedProjectId !== selectedProjectId) return;
+    setEnvConfig(server.success && server.data ? server.data : envConfig);
+  }, [selectedProjectId, envConfig, t]);
+
   // Update MCP server toggle
   const updateMcpServer = useCallback(async (
     key: keyof NonNullable<ProjectEnvConfig['mcpServers']>,
@@ -652,20 +666,8 @@ export function AgentTools() {
       [key]: value,
     };
 
-    // Optimistic update
-    setEnvConfig((prev) => prev ? { ...prev, mcpServers: newMcpServers } : null);
-
-    // Save to backend
-    try {
-      await window.API.updateProjectEnv(selectedProjectId, {
-        mcpServers: newMcpServers,
-      });
-    } catch (error) {
-      // Revert on error
-      console.error('Failed to update MCP config:', error);
-      setEnvConfig((prev) => prev ? { ...prev, mcpServers: envConfig.mcpServers } : null);
-    }
-  }, [selectedProjectId, envConfig]);
+    await saveEnv({ mcpServers: newMcpServers });
+  }, [selectedProjectId, envConfig, saveEnv]);
 
   // Handle adding an MCP to an agent
   const handleAddMcp = useCallback(async (agentId: string, mcpId: string) => {
@@ -700,19 +702,8 @@ export function AgentTools() {
       newOverrides[agentId] = newOverride;
     }
 
-    // Optimistic update
-    setEnvConfig((prev) => prev ? { ...prev, agentMcpOverrides: newOverrides } : null);
-
-    // Save to backend
-    try {
-      await window.API.updateProjectEnv(selectedProjectId, {
-        agentMcpOverrides: newOverrides,
-      });
-    } catch (error) {
-      console.error('Failed to update agent MCP config:', error);
-      setEnvConfig((prev) => prev ? { ...prev, agentMcpOverrides: currentOverrides } : null);
-    }
-  }, [selectedProjectId, envConfig]);
+    await saveEnv({ agentMcpOverrides: newOverrides });
+  }, [selectedProjectId, envConfig, saveEnv]);
 
   // Handle removing an MCP from an agent
   const handleRemoveMcp = useCallback(async (agentId: string, mcpId: string) => {
@@ -751,19 +742,8 @@ export function AgentTools() {
       newOverrides[agentId] = newOverride;
     }
 
-    // Optimistic update
-    setEnvConfig((prev) => prev ? { ...prev, agentMcpOverrides: newOverrides } : null);
-
-    // Save to backend
-    try {
-      await window.API.updateProjectEnv(selectedProjectId, {
-        agentMcpOverrides: newOverrides,
-      });
-    } catch (error) {
-      console.error('Failed to update agent MCP config:', error);
-      setEnvConfig((prev) => prev ? { ...prev, agentMcpOverrides: currentOverrides } : null);
-    }
-  }, [selectedProjectId, envConfig]);
+    await saveEnv({ agentMcpOverrides: newOverrides });
+  }, [selectedProjectId, envConfig, saveEnv]);
 
   // Handle saving a custom MCP server
   const handleSaveCustomServer = useCallback(async (server: CustomMcpServer) => {
@@ -782,19 +762,8 @@ export function AgentTools() {
       newServers = [...currentServers, server];
     }
 
-    // Optimistic update
-    setEnvConfig((prev) => prev ? { ...prev, customMcpServers: newServers } : null);
-
-    // Save to backend
-    try {
-      await window.API.updateProjectEnv(selectedProjectId, {
-        customMcpServers: newServers,
-      });
-    } catch (error) {
-      console.error('Failed to save custom MCP server:', error);
-      setEnvConfig((prev) => prev ? { ...prev, customMcpServers: currentServers } : null);
-    }
-  }, [selectedProjectId, envConfig]);
+    await saveEnv({ customMcpServers: newServers });
+  }, [selectedProjectId, envConfig, saveEnv]);
 
   // Handle deleting a custom MCP server
   const handleDeleteCustomServer = useCallback(async (serverId: string) => {
@@ -822,24 +791,11 @@ export function AgentTools() {
       }
     }
 
-    // Optimistic update
-    setEnvConfig((prev) => prev ? {
-      ...prev,
+    await saveEnv({
       customMcpServers: newServers,
       agentMcpOverrides: newOverrides,
-    } : null);
-
-    // Save to backend
-    try {
-      await window.API.updateProjectEnv(selectedProjectId, {
-        customMcpServers: newServers,
-        agentMcpOverrides: newOverrides,
-      });
-    } catch (error) {
-      console.error('Failed to delete custom MCP server:', error);
-      setEnvConfig((prev) => prev ? { ...prev, customMcpServers: currentServers, agentMcpOverrides: currentOverrides } : null);
-    }
-  }, [selectedProjectId, envConfig]);
+    });
+  }, [selectedProjectId, envConfig, saveEnv]);
 
   // Check health of all custom MCP servers
   const checkAllServersHealth = useCallback(async () => {
