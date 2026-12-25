@@ -2,10 +2,15 @@
 
 from __future__ import annotations
 
+import contextlib
 import importlib
 import os
 import sys
+from collections.abc import Iterator
 from pathlib import Path
+from unittest import mock
+
+import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 WEB_SERVER_ROOT = REPO_ROOT / "apps" / "web-server"
@@ -24,6 +29,35 @@ _MODULES_TO_EVICT = (
     "server.crypto.kms",
     "server.crypto",
 )
+
+
+@contextlib.contextmanager
+def restored_modules_and_env() -> Iterator[None]:
+    """Undo the evictions and ``os.environ`` writes made inside the block (#2517).
+
+    Code imported earlier keeps the old objects, so a later test that patches
+    ``server.database.engine`` would patch a module nobody reads.
+    """
+    # Import first: a module nobody had imported yet would otherwise keep the
+    # block's settings. Popping it instead would split it from cached importers
+    # (server.database.models holds EncryptedString).
+    saved = {n: importlib.import_module(n) for n in _MODULES_TO_EVICT}
+    with mock.patch.dict(os.environ):
+        try:
+            yield
+        finally:
+            for name in sorted(saved):  # parents first
+                parent, _, child = name.rpartition(".")
+                sys.modules[name] = saved[name]
+                # ``from server import database`` reads the parent attribute.
+                setattr(sys.modules[parent], child, saved[name])
+
+
+@pytest.fixture(autouse=True)
+def restore_reimported_modules() -> Iterator[None]:
+    """Autouse in every file that imports it."""
+    with restored_modules_and_env():
+        yield
 
 
 def reimport_crypto(env: dict[str, str]) -> None:

@@ -78,7 +78,7 @@ Set via `APP_`-prefixed env (pydantic `Settings`). All read in
 | `APP_AGENT_MAX_CONTINUATION_ROUNDS` | `10` | no | Max auto-continue rounds for a finished-but-incomplete build. |
 | `APP_REDIS_URL` | `""` | no | Redis for cross-replica WebSocket fan-out. Empty = in-process only (single replica). |
 | `APP_REDIS_CHANNEL` | `aifactory:events` | no | Redis pub/sub channel (override for shared Redis). |
-| `APP_WORKSPACE_S3_URI_BASE` | `""` | no | fsspec URI base (`s3://`, `gs://`, `azure://`) enabling workspace snapshot/restore. Empty = local PVC only. |
+| `APP_WORKSPACE_S3_URI_BASE` | `""` | no | fsspec URI base (`s3://`, `gs://`, `az://`) enabling workspace snapshot/restore. Empty = local PVC only. |
 | `APP_CFACTORY_SEARCH_URL` | `http://cfactory.factory.svc.cluster.local:3111` | no | Cockpit base for federated command-palette (Cmd-K) search proxy (#149). |
 | `APP_CFACTORY_READ_KEY` | `""` | no | Read-scoped cockpit key for federated search. Empty = feature off. |
 | `APP_SKILLS_PATH` | (built-in) | no | Override path to the agent skills directory. Read in `services/skills_service.py`. |
@@ -280,7 +280,7 @@ How `run.py` executes and what lets a build schedule on any node. Read in
 | `AIFACTORY_SPEC_BACKEND` | `subprocess` | no | `subprocess` (spec creation runs in the web-server pod) or `kubejob` (spec creation runs as its own k8s Job, #1932). Any other value refuses spec creation; it never falls back to in-pod. `kubejob` needs `S3_*` object storage (the workspace is packed, no PVC is mounted). The Job gets no GitHub token, database URL, JWT secret or API token; it does get the model credentials a build Job gets (CLI logins, provider keys, and the GCP credential mount when `FACTORY_GCP_CREDS_SECRET` is set). Only an allowlist of spec files is fetched back. Set it in factory-gitops after a soak. |
 | `AIFACTORY_REVIEW_BACKEND` | `subprocess` | no | `subprocess` (PR review and task clarification run in the web-server pod) or `kubejob` (each runs as its own k8s Job, 1800 s deadline, #1932 slice A4). Any other value refuses the session; it never falls back to in-pod. Needs `DATABASE_URL` and `S3_*` object storage. A PR review Job gets the project packed as its workspace and returns only `review_{N}.json` (8 MiB cap, JSON object); a clarification Job has no workspace, no GitHub token and no object-store key, and its answer is the Job log (64 KiB cap). Set it in factory-gitops after the spec Job soak. |
 | `AIFACTORY_CORRECTION_BACKEND` | `subprocess` | no | `subprocess` (apply-correction runs the QA fixer in the web-server pod, refused with 409 under `AIFACTORY_FORBID_INPOD_AGENTS`) or `kubejob` (the fixer runs as its own k8s Job, 1800 s deadline, #2116). Any other value, or a failed dispatch, is a 503; it never falls back to in-pod. Needs `DATABASE_URL`, `S3_*` object storage and scoped Job S3 credentials (`AIFACTORY_SCOPED_JOB_S3`). The Job gets a clone of the project's committed state plus the spec's top-level files and no GitHub token; its changes return as a file set (500 entries, 8 MiB, no `.git`/`.aifactory` paths, no symlinks) that is applied all-or-nothing, and rejected when a local file changed since dispatch. The outcome is in `handback_job_result.json` in the spec dir. |
-| `AIFACTORY_FORBID_INPOD_AGENTS` | unset (off) | no | When truthy, in-pod agent spawns (spec creation, builds, PR review, clarification) are refused; only Jobs may run agents (#1932). Also refused (#2095 slice D): insights chat and generate-task, changelog generation, AI merge-conflict resolution, and `POST /tasks/{id}/apply-correction`. See [Refused in production](#refused-in-production-slice-d). The settings probe runs `--version` and `pgrep`, not an agent, so it is not covered. `AIFACTORY_LOCAL_DEV=1` re-allows them for local development. Turn it on in factory-gitops only after the spec, build, PR-review and clarification Jobs have soaked. |
+| `AIFACTORY_FORBID_INPOD_AGENTS` | unset (off) | no | When truthy, in-pod agent spawns (spec creation, builds, PR review, clarification) are refused; only Jobs may run agents (#1932). Also refused (#2095 slice D): insights chat and generate-task, changelog generation, AI merge-conflict resolution, and `POST /tasks/{id}/apply-correction` (also what the portal's Request Changes calls; it shows the 409). See [Refused in production](#refused-in-production-slice-d). The settings probe runs `--version` and `pgrep`, not an agent, so it is not covered. `AIFACTORY_LOCAL_DEV=1` re-allows them for local development. Turn it on in factory-gitops only after the spec, build, PR-review and clarification Jobs have soaked. |
 | `AIFACTORY_IMAGE` | (built-in) | no | Running image; fallback build-Job image when `AIFACTORY_BUILD_IMAGE` unset. |
 | `AIFACTORY_BUILD_IMAGE` | (unset) | no | Override the image for the `kubejob` build Job only. Point at a `:sha-<short>-nix` tag for in-image Nix. |
 | `AIFACTORY_PACK_WORKSPACE` | off | no | Pack `/work` to object storage and unpack in the Job (removes the workspace node-pin). |
@@ -371,6 +371,14 @@ ignored, and a task with a requested agent gets no fallback model: it fails with
 the reason in its log. A redelivered issue returns the existing task unchanged.
 When the request carries `agent`, the response does too: the one the task was
 created with, or null. Compare it with what you sent.
+
+A redelivery also starts the build when the first start failed and left no
+record of it (no job row past admission, log, plan or card status). It uses the
+stored agent, tier and base branch. It answers 503 while another request is
+starting the same build, and 409 when an earlier start ended without a record.
+A build that ran, runs, waits, was stopped or waits for plan approval is never
+started again; use Start. When a kubejob Job create gets no clear answer, the
+card waits in human review: check the cluster for the Job, then press Start.
 
 `GET /api/health` reports the poller as `intake`: `enabled`, `watched` (repos in
 the list) and `missing_projects` (watched repos whose project no longer exists).

@@ -685,11 +685,12 @@ def handover_commit(spec_dir: Path, spec_id: str) -> str | None:
     return located[1]
 
 
-def _git_info_and_push(  # noqa: PLR0911 - explicit push failure outcomes
+def _git_info_and_push(  # noqa: PLR0911 - explicit push outcomes
     spec_dir: Path,
     spec_id: str,
     adopted: dict[str, Any] | None = None,
     handed: list[str] | None = None,
+    held: Callable[[], object] | None = None,
 ) -> tuple[str | None, str | None]:
     """Return ``(git_url, source_branch)`` for the build, pushing the BUILD BRANCH
     to origin so TFactory (separate PVC) can fetch the built code.
@@ -706,6 +707,8 @@ def _git_info_and_push(  # noqa: PLR0911 - explicit push failure outcomes
     push (``_recorded_hand_over``), and written to ``handed``. Otherwise the push
     never overwrites a head the task does not know (``_push_with_lease``, #2421).
     A push git calls successful that cannot be read back returns ``(url, None)``.
+
+    Nothing is pushed once ``held`` answers true; it is asked right before.
 
     Raises ``RemoteBranchMoved`` or ``PushFailed``, so that nothing is handed
     over. Other errors give ``(None, None)``, as does a task with no local build
@@ -755,6 +758,8 @@ def _git_info_and_push(  # noqa: PLR0911 - explicit push failure outcomes
                 )
                 return p.returncode, p.stdout, p.stderr
 
+            if held and held():
+                return url, None
             err = lfs_upload(run, sha)
             if err:
                 _log.warning(
@@ -762,6 +767,8 @@ def _git_info_and_push(  # noqa: PLR0911 - explicit push failure outcomes
                     build_branch,
                     err[:200],
                 )
+                return url, None
+            if held and held():  # the upload can take minutes
                 return url, None
             landed = _push_with_lease(
                 repo, (push_url, git_env), build_branch, sha, adopted
@@ -774,11 +781,49 @@ def _git_info_and_push(  # noqa: PLR0911 - explicit push failure outcomes
                 build_branch,
             )
             return url, None
+        if handed is not None:
+            handed.append(sha)
         return url, build_branch
     except (RemoteBranchMoved, PushFailed):
         raise  # logged, or answered to the person, by the caller
     except Exception:  # noqa: BLE001 - handoff prep must never break the build
         return None, None
+
+
+def publish_build(
+    spec_dir: Path,
+    spec_id: str,
+    contract: dict[str, Any] | None,
+    *,
+    push: bool,
+    held: Callable[[], object] | None = None,
+) -> dict[str, str]:
+    """``{branch, source_sha}`` of the build as origin holds it, or ``{}`` (#2518).
+
+    ``contract`` is what the hand-over would get, and is refused as it would be.
+    ``push`` False pushes nothing and names only what a packed build Job pushed
+    and origin still holds.
+    Raises what ``_git_info_and_push`` raises.
+    """
+    _refuse_held_adoption(spec_dir, contract)
+    verified = bool(contract)
+    if contract is None:
+        contract = load_task_contract(spec_dir)
+    try:
+        req = json.loads((spec_dir / "requirements.json").read_text())
+    except (OSError, ValueError):
+        req = {}
+    adopted = _adopted_provenance(spec_dir, req, contract, verified)
+    if push:
+        handed: list[str] = []
+        _, branch = _git_info_and_push(spec_dir, spec_id, adopted, handed, held)
+        sha = handed[0] if handed else ""
+    else:
+        recorded = _recorded_hand_over(spec_dir, spec_id, adopted)
+        _, branch, sha = recorded or (None, None, "")
+    if not branch or not sha:
+        return {}
+    return {"branch": branch, "source_sha": sha}
 
 
 def _remote_commit_count(spec_dir: Path, spec_id: str) -> int | None:
@@ -1034,6 +1079,70 @@ def _signed_snapshot(
     return copy.deepcopy(contract)
 
 
+def _refuse_held_adoption(spec_dir: Path, contract: dict[str, Any] | None) -> None:
+    """A held contract (``{}``, not ``None``) of an adopted task publishes nothing."""
+    if contract is None or contract:
+        return
+    from core.contract_trust import has_trusted_trace  # noqa: PLC0415
+
+    provenance = load_task_contract(spec_dir).get("provenance") or {}
+    if (
+        has_trusted_trace(spec_dir)
+        and isinstance(provenance, dict)
+        and provenance.get("source_branch")
+    ):
+        raise ValueError("trusted contract unavailable for TFactory handoff")
+
+
+def _adopted_provenance(
+    spec_dir: Path, req: dict[str, Any], contract: Any, verified: bool
+) -> dict[str, Any] | None:
+    """The adopted pull request to push to, or None; raises before any push."""
+    adopted = None
+    provenance = contract.get("provenance") if isinstance(contract, dict) else None
+    if (
+        isinstance(provenance, dict)
+        and provenance.get("pr_number")
+        and not provenance.get("source_branch")
+    ):
+        raise ValueError("incomplete adopted handoff in trusted contract")
+    if (
+        not verified
+        and isinstance(provenance, dict)
+        and provenance.get("source_branch")
+    ):
+        raise ValueError("adopted branch has no verified contract")
+    if not isinstance(provenance, dict) or not provenance.get("source_branch"):
+        try:
+            metadata = json.loads((spec_dir / "task_metadata.json").read_text())
+        except (OSError, ValueError):
+            metadata = {}
+        if isinstance(metadata, dict) and (
+            metadata.get("pr_number") or metadata.get("approved_head_sha")
+        ):
+            raise ValueError("adopted branch has no verified contract")
+    if isinstance(provenance, dict) and provenance.get("source_branch"):
+        adopted = provenance
+        meta = json.loads((spec_dir / "task_metadata.json").read_text())
+        local = req.get("provenance")
+        if (
+            not isinstance(meta, dict)
+            or not isinstance(local, dict)
+            or any(
+                meta.get(target) != adopted.get(source)
+                or local.get(source) != adopted.get(source)
+                for source, target in (
+                    ("source_branch", "source_branch"),
+                    ("approved_head_sha", "approved_head_sha"),
+                    ("pr_number", "pr_number"),
+                    ("repo", "github_repo"),
+                )
+            )
+        ):
+            raise ValueError("adopted handoff differs from trusted contract")
+    return adopted
+
+
 def build_ingest_payload(  # noqa: PLR0912, PLR0915 - existing payload matrix
     spec_dir: Path,
     spec_id: str,
@@ -1080,16 +1189,7 @@ def build_ingest_payload(  # noqa: PLR0912, PLR0915 - existing payload matrix
     # TFactory infers instead of trusting the agent-writable spec copy.
     verified = bool(contract)
     held = contract is not None and not contract
-    if held:
-        from core.contract_trust import has_trusted_trace  # noqa: PLC0415
-
-        provenance = load_task_contract(spec_dir).get("provenance") or {}
-        if (
-            has_trusted_trace(spec_dir)
-            and isinstance(provenance, dict)
-            and provenance.get("source_branch")
-        ):
-            raise ValueError("trusted contract unavailable for TFactory handoff")
+    _refuse_held_adoption(spec_dir, contract)
     contract = load_task_contract(spec_dir) if contract is None else dict(contract)
     signed = _signed_snapshot(contract, held)
     # Propagate the build's per-phase model choice to TFactory's verify lanes so a
@@ -1120,48 +1220,7 @@ def build_ingest_payload(  # noqa: PLR0912, PLR0915 - existing payload matrix
     # PARR seam: hand TFactory the repo + the build branch so it can fetch the
     # ACTUAL built code (separate PVC). Pushes the branch (best-effort) and lets
     # TFactory self-register the project from git_url when it isn't pre-registered.
-    adopted = None
-    provenance = contract.get("provenance") if isinstance(contract, dict) else None
-    if (
-        isinstance(provenance, dict)
-        and provenance.get("pr_number")
-        and not provenance.get("source_branch")
-    ):
-        raise ValueError("incomplete adopted handoff in trusted contract")
-    if (
-        not verified
-        and isinstance(provenance, dict)
-        and provenance.get("source_branch")
-    ):
-        raise ValueError("adopted branch has no verified contract")
-    if not isinstance(provenance, dict) or not provenance.get("source_branch"):
-        try:
-            metadata = json.loads((spec_dir / "task_metadata.json").read_text())
-        except (OSError, ValueError):
-            metadata = {}
-        if isinstance(metadata, dict) and (
-            metadata.get("pr_number") or metadata.get("approved_head_sha")
-        ):
-            raise ValueError("adopted branch has no verified contract")
-    if isinstance(provenance, dict) and provenance.get("source_branch"):
-        adopted = provenance
-        meta = json.loads((spec_dir / "task_metadata.json").read_text())
-        local = req.get("provenance")
-        if (
-            not isinstance(meta, dict)
-            or not isinstance(local, dict)
-            or any(
-                meta.get(target) != adopted.get(source)
-                or local.get(source) != adopted.get(source)
-                for source, target in (
-                    ("source_branch", "source_branch"),
-                    ("approved_head_sha", "approved_head_sha"),
-                    ("pr_number", "pr_number"),
-                    ("repo", "github_repo"),
-                )
-            )
-        ):
-            raise ValueError("adopted handoff differs from trusted contract")
+    adopted = _adopted_provenance(spec_dir, req, contract, verified)
     handed: list[str] = []  # set when the recorded build commit is handed over
     git_url, source_branch = _git_info_and_push(spec_dir, spec_id, adopted, handed)
     if adopted and not source_branch:
@@ -1351,7 +1410,11 @@ async def send_handoff(
     try:
         result = await poster(url, payload, headers)
     except Exception as exc:  # noqa: BLE001 — transport must never crash routing
-        return {"sent": False, "reason": "error", "error": str(exc)[:300]}
+        failed = {"sent": False, "reason": "error", "error": str(exc)[:300]}
+        # Nothing left this process; any other error may follow a received spec.
+        if type(exc).__name__ in ("ConnectError", "ConnectTimeout"):
+            failed["unreached"] = True
+        return failed
 
     ok = bool(result.get("ok"))
     handoff = {

@@ -1,5 +1,7 @@
 import { create } from 'zustand';
 import type { Project, ProjectSettings, AutoBuildVersionInfo, InitializationResult } from '../shared/types';
+import { toast } from '../hooks/use-toast';
+import i18n from '../shared/i18n';
 
 // localStorage keys for persisting project state (legacy - now using IPC)
 const LAST_SELECTED_PROJECT_KEY = 'lastSelectedProjectId';
@@ -240,7 +242,8 @@ function saveTabStateToMain(): void {
     };
     console.log('[ProjectStore] Saving tab state to main process:', tabState);
     try {
-      await window.API.saveTabState(tabState);
+      const result = await window.API.saveTabState(tabState);
+      if (!result.success) console.error('[ProjectStore] Failed to save tab state:', result.error);
     } catch (err) {
       console.error('[ProjectStore] Failed to save tab state:', err);
     }
@@ -440,7 +443,8 @@ export async function removeProject(projectId: string): Promise<boolean> {
  */
 export async function updateProjectSettings(
   projectId: string,
-  settings: Partial<ProjectSettings>
+  settings: Partial<ProjectSettings>,
+  background = false
 ): Promise<boolean> {
   const store = useProjectStore.getState();
 
@@ -458,6 +462,8 @@ export async function updateProjectSettings(
       }
       return true;
     }
+    if (background) console.error('[ProjectStore] Failed to save project settings:', result.error);
+    else toast({ variant: 'destructive', title: i18n.t('common:errors.requestRefused'), description: result.error });
     return false;
   } catch {
     return false;

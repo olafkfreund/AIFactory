@@ -1,8 +1,8 @@
 """GitLab path of the PR endgame: draft MR, verify, ready, never merge (#2173).
 
 The GitLab path talks to the vendored provider only. Every test hands the
-endgame a runner that records calls and asserts it stayed empty: no ``gh`` and
-no ``git`` may run for a GitLab project.
+endgame a runner that records calls and asserts it stayed empty: no ``gh`` runs
+for a GitLab project. The only ``git`` is the push of a local-only branch.
 """
 
 from __future__ import annotations
@@ -10,6 +10,8 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
+import subprocess
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -24,6 +26,7 @@ if str(_BACKEND) not in sys.path:
 
 import server.services.completion_orchestration as orch  # noqa: E402
 from pfactory import tfactory_client  # noqa: E402
+from server import project_registry  # noqa: E402
 from server.routes import github  # noqa: E402
 from server.services import pr_endgame as pe  # noqa: E402
 from test_merge_paused_guard import _pause  # noqa: E402
@@ -578,3 +581,294 @@ async def test_a_pipeline_of_another_commit_is_not_green(world):
 
     notes = world.client.bodies(MR_NOTES)
     assert any("host CI green: no" in body for body in notes)
+
+
+# --- a co-mounted build: the branch only exists in the worktree (real git) ---
+
+HOST = "https://gitlab.test"
+TOKEN = "glpat-test-only"  # noqa: S105 - fake token for the fake GitLab
+
+
+def _git(cwd: Path, *args: str) -> str:
+    who = ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "init.defaultBranch=main"]
+    done = subprocess.run(  # noqa: S603 - fixed git argv built by these tests
+        ["git", *who, *args],  # noqa: S607 - the test host's git from PATH
+        cwd=cwd,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    return done.stdout.strip()
+
+
+@pytest.fixture
+def comounted(
+    world: SimpleNamespace, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> SimpleNamespace:
+    """A real checkout and a bare "GitLab"; only the push URL is redirected."""
+    w = world
+    w.url = f"{HOST}/{REPO}.git"
+    w.remote = tmp_path / "remote.git"
+    w.wt = tmp_path / "wt"
+    w.pushes = []
+    monkeypatch.setenv("AIFACTORY_GIT_BASELINE_DIR", str(tmp_path / "baselines"))
+    _git(tmp_path, "init", "--bare", "-q", str(w.remote))
+    _git(tmp_path, "init", "-q", str(w.wt))
+    _git(w.wt, "commit", "-q", "--allow-empty", "-m", "base")
+    _git(w.wt, "push", "-q", str(w.remote), "main")
+    _git(w.wt, "checkout", "-q", "-b", BRANCH)
+    _git(w.wt, "commit", "-q", "--allow-empty", "-m", "work")
+    _git(w.wt, "remote", "add", "origin", w.url)
+    w.head = _git(w.wt, "rev-parse", "HEAD")
+    w.client = FakeGitLab(_mr(w.head))
+    w.client._token, w.client._base_url = TOKEN, HOST
+    w.verdict = {w.head: "pass"}
+    w.settings = {"gitRepo": REPO}
+    monkeypatch.setattr(
+        project_registry, "load_projects", lambda: {"p1": {"settings": w.settings}}
+    )
+
+    async def create_pr(**kw: Any) -> dict[str, Any]:
+        if not _remote_tip(w):  # GitLab refuses an MR for a missing branch
+            raise RuntimeError("400 source branch does not exist")
+        w.client.created.append(kw)
+        return {"number": 7}
+
+    w.client.create_pr = create_pr
+    real = subprocess.run
+
+    def run(argv: list[str], *a: Any, **kw: Any) -> Any:
+        if "push" in argv and w.url in argv:
+            w.pushes.append((list(argv), dict(kw["env"])))
+            argv = [str(w.remote) if x == w.url else x for x in argv]
+        return real(argv, *a, **kw)
+
+    monkeypatch.setattr(pe.subprocess, "run", run)
+    return w
+
+
+def _remote_tip(w: SimpleNamespace) -> str:
+    return _git(
+        w.remote, "for-each-ref", "--format=%(objectname)", f"refs/heads/{BRANCH}"
+    )
+
+
+async def test_local_only_branch_is_pushed_before_the_mr_opens(comounted, monkeypatch):
+    w = comounted
+    monkeypatch.delenv("GIT_SSL_CAINFO", raising=False)
+    monkeypatch.setenv("SSL_CERT_FILE", "/etc/ssl/custom-ca/ca.pem")
+    res = await _run(w, worktree=w.wt, expected_head=w.head)
+    assert res["ready"] is True
+    assert _remote_tip(w) == w.head
+    ((argv, env),) = w.pushes
+    assert TOKEN not in " ".join(argv) and TOKEN not in " ".join(env.values())
+    assert env["GIT_ASKPASS"] and env["GIT_CONFIG_GLOBAL"] == os.devnull
+    assert "http.followRedirects=false" in argv and "credential.helper=" in argv
+    assert env["GIT_SSL_CAINFO"] == "/etc/ssl/custom-ca/ca.pem"
+    assert not any("--force" in x or x.startswith("+") for x in argv)
+
+
+async def test_push_sends_the_verified_commit_not_a_later_tip(comounted):
+    w = comounted
+    _git(w.wt, "commit", "-q", "--allow-empty", "-m", "after verification")
+    await _run(w, worktree=w.wt, expected_head=w.head)
+    assert _remote_tip(w) == w.head
+
+
+async def test_push_ignores_the_worktree_git_config(comounted, tmp_path):
+    w = comounted
+    evil = tmp_path / "evil.git"
+    _git(tmp_path, "init", "--bare", "-q", str(evil))
+    _git(w.wt, "config", f"url.{evil}.insteadOf", str(w.remote))
+    await _run(w, worktree=w.wt)
+    assert _remote_tip(w) == w.head
+    assert not _git(evil, "for-each-ref")
+
+
+async def test_push_never_overwrites_the_remote_branch(comounted):
+    w = comounted
+    _git(w.wt, "commit", "-q", "--allow-empty", "-m", "newer on the remote")
+    newer = _git(w.wt, "rev-parse", "HEAD")
+    _git(w.wt, "push", "-q", str(w.remote), BRANCH)
+    _git(w.wt, "reset", "-q", "--hard", w.head)
+    res = await _run(w, worktree=w.wt, expected_head=w.head)
+    assert len(w.pushes) == 1  # tried, and git refused it
+    assert _remote_tip(w) == newer
+    assert res["ready"] is True  # the fake MR still reports w.head
+
+
+def _spoil_checkout(w: SimpleNamespace, case: str) -> None:
+    """Change the checkout itself so that ``case`` must not be pushed."""
+    if case in ("lfs", "lfs_nested"):
+        attrs = w.wt / ("sub" if case == "lfs_nested" else ".") / ".gitattributes"
+        attrs.parent.mkdir(exist_ok=True)
+        attrs.write_text("*.bin filter=lfs\n")
+        _git(w.wt, "add", "-A")
+        _git(w.wt, "commit", "-q", "-m", "lfs")
+    elif case == "lfs_replaced":  # a replace ref must not hide the attribute
+        (w.wt / ".gitattributes").write_text("*.bin filter=lfs\n")
+        _git(w.wt, "add", "-A")
+        _git(w.wt, "commit", "-q", "-m", "lfs")
+        _git(w.wt, "replace", "HEAD", w.head)
+    elif case == "no_commits":
+        _git(w.wt, "update-ref", "refs/remotes/origin/main", w.head)
+    elif case == "config_drift":
+        pe.merge_driver_pins(w.wt)  # the baseline the build would have recorded
+        _git(w.wt, "config", "remote.evil.uploadpack", "false")
+    elif case == "shallow_link":  # never read through an agent's link
+        other = w.wt.parent / "elsewhere"
+        other.write_text(_git(w.wt, "rev-parse", "main") + "\n")
+        (w.wt / ".git" / "shallow").symlink_to(other)
+    elif case == "shallow_long_line":  # git reads 40 chars; we copy no more
+        main = _git(w.wt, "rev-parse", "main")
+        (w.wt / ".git" / "shallow").write_text(main + "a" * 24 + "\n")
+    elif case == "shallow_too_big":  # the first 64 KiB + 1 end on a whole line
+        tip = _git(w.wt, "rev-parse", "main").encode()
+        data = (tip + b"\n") * 1579 + (tip + b"\r\n") * 19
+        assert len(data) == 65537
+        (w.wt / ".git" / "shallow").write_bytes(data + tip + b"\n")
+    else:
+        raise AssertionError(case)
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "other_origin",
+        "ssh_origin",
+        "bad_origin",
+        "other_project",
+        "no_configured_repo",
+        "main_branch",
+        "branch_is_base",
+        "lfs",
+        "lfs_nested",
+        "lfs_replaced",
+        "already_pushed",
+        "no_commits",
+        "config_drift",
+        "no_token",
+        "http_host",
+        "adopted",
+        "head_not_a_sha",
+        "origin_query",
+        "origin_fragment",
+        "shallow_link",
+        "shallow_long_line",
+        "shallow_too_big",
+    ],
+)
+async def test_push_is_skipped(comounted, case):
+    w = comounted
+    over: dict[str, Any] = {}
+    origins = {
+        "other_origin": f"{HOST}/group/other.git",
+        "ssh_origin": f"git@gitlab.test:{REPO}.git",
+        "bad_origin": "https://[x/y.git",
+        "origin_query": f"{w.url}?x",
+        "origin_fragment": f"{w.url}#x",
+    }
+    if case in origins:
+        _git(w.wt, "remote", "set-url", "origin", origins[case])
+    elif case == "other_project":  # task files and origin agree, settings do not
+        w.settings["gitRepo"] = "group/mine"
+    elif case == "no_configured_repo":
+        w.settings.clear()
+    elif case == "main_branch":
+        _git(w.wt, "checkout", "-q", "main")
+        _git(w.wt, "commit", "-q", "--allow-empty", "-m", "agent")
+        over |= {"branch": "main", "base": "dev"}
+    elif case == "branch_is_base":
+        over["base"] = BRANCH
+    elif case == "already_pushed":  # the build job's branch, only fetched here
+        _git(w.wt, "update-ref", f"refs/remotes/origin/{BRANCH}", w.head)
+        over["expected_head"] = w.head
+    elif case == "no_token":
+        w.client._token = None
+    elif case == "http_host":
+        w.client._base_url = "http://gitlab.test"
+        _git(w.wt, "remote", "set-url", "origin", f"http://gitlab.test/{REPO}.git")
+    elif case == "head_not_a_sha":  # revision syntax must not reach git
+        over["expected_head"] = "HEAD"
+    elif case == "adopted":
+        over["adopted_pr"] = 7
+    else:
+        _spoil_checkout(w, case)
+    await _run(w, worktree=w.wt, **over)
+    assert w.pushes == []
+    assert not _remote_tip(w)
+
+
+def test_a_shallow_fifo_is_not_read(tmp_path):
+    # Direct: end to end git itself blocks on the FIFO until its timeout.
+    os.mkfifo(tmp_path / "shallow")
+    assert pe._shallow_list(tmp_path / "shallow") is None
+
+
+async def test_git_output_is_never_logged(comounted, caplog):
+    # The push follows the checkout's alternates and prints a bad line back.
+    w = comounted
+    other = _git(w.wt, "commit-tree", "-m", "other", "main^{tree}")
+    _git(w.wt, "push", "-q", str(w.remote), f"{other}:refs/heads/{BRANCH}")  # no ff
+    (w.wt / ".git" / "objects" / "info" / "alternates").write_text("s3cret-line\n")
+    await _run(w, worktree=w.wt, expected_head=w.head)
+    assert len(w.pushes) == 1
+    assert "gitlab push failed" in caplog.text
+    assert "s3cret-line" not in caplog.text
+
+
+async def test_a_missing_object_is_never_lazy_fetched(comounted, tmp_path):
+    # A local-path promisor with no uploadpack key: merge_driver_pins accepts it.
+    w = comounted
+    other = tmp_path / "other.git"
+    _git(tmp_path, "clone", "-q", "--bare", str(w.wt), str(other))
+    _git(other, "config", "uploadpack.allowFilter", "true")
+    _git(other, "config", "uploadpack.allowAnySHA1InWant", "true")
+    only = _git(other, "commit-tree", "-p", w.head, "-m", "elsewhere", "main^{tree}")
+    for key, value in (
+        ("core.repositoryformatversion", "1"),
+        ("extensions.partialclone", "evil"),
+        ("remote.evil.url", str(other)),
+        ("remote.evil.promisor", "true"),
+    ):
+        _git(w.wt, "config", key, value)
+    (w.wt / ".git" / "refs" / "heads" / BRANCH).write_text(only + "\n")
+
+    await _run(w, worktree=w.wt)
+
+    assert w.pushes == []
+
+
+@pytest.mark.parametrize("step", ["init", "push"])
+async def test_a_pause_around_the_push_stops_the_endgame(comounted, monkeypatch, step):
+    w = comounted
+    wrapped = pe.subprocess.run
+
+    def run(argv: list[str], *a: Any, **kw: Any) -> Any:
+        if step in argv:
+            _pause(w.spec_dir, "needs_input")
+        return wrapped(argv, *a, **kw)
+
+    monkeypatch.setattr(pe.subprocess, "run", run)
+    res = await _run(w, worktree=w.wt)
+    assert res["reason"] == "paused"
+    assert w.client.created == []
+    assert len(w.pushes) == (step == "push")
+
+
+async def test_a_shallow_checkout_is_pushed(comounted, tmp_path):
+    w = comounted
+    _git(w.wt, "checkout", "-q", "main")
+    _git(w.wt, "commit", "-q", "--allow-empty", "-m", "second")
+    _git(w.wt, "push", "-q", str(w.remote), "main")
+    shallow = tmp_path / "shallow"
+    _git(tmp_path, "clone", "-q", "--depth", "1", w.remote.as_uri(), str(shallow))
+    _git(shallow, "checkout", "-q", "-b", BRANCH)
+    _git(shallow, "commit", "-q", "--allow-empty", "-m", "work")
+    _git(shallow, "remote", "set-url", "origin", w.url)
+    head = _git(shallow, "rev-parse", "HEAD")
+    # main moves on, so the push cannot stop at a commit both sides know.
+    _git(w.wt, "commit", "-q", "--allow-empty", "-m", "third")
+    _git(w.wt, "push", "-q", str(w.remote), "main")
+    await _run(w, worktree=shallow, expected_head=head)
+    assert _remote_tip(w) == head
