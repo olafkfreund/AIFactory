@@ -183,6 +183,17 @@ Revert the commit. No data or API change.
 
 ## Evidence
 
+- 1 red: `vitest run src/__tests__/refused-actions.test.tsx` on dev → 21 failed, 3 passed
+- 1: `vitest run` → 548 passed, 6 skipped
+- 2: `vitest run` → 548 passed, 6 skipped
+- 3: `vitest run` → 548 passed, 6 skipped
+- 3: `tsc`, `eslint` and `vite build` → no errors, 2025 warnings of 2039 allowed
+- 4: CHANGELOG.md
+- O1: `vitest run src/__tests__/refused-actions.test.tsx` → passed within the 548
+- O2: `vitest run src/__tests__/refused-actions.test.tsx` → passed within the 548
+- O3: `vitest run src/__tests__/refused-actions.test.tsx` → passed within the 548
+- O4: `vitest run src/__tests__/refused-actions.test.tsx` → passed within the 548
+
 ## Review triage
 
 First round (design, operations, proof reviewers):
