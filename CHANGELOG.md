@@ -13,6 +13,11 @@
 
 ### Fixed
 
+- A merged pull request no longer marks a task done when the task branch has newer
+  commits that are not in it. Approve says so, and creating a pull request opens a
+  new one (#2502).
+- The auto-merge watch retries a temporary merge error. It rebases and pushes the
+  branch only when GitHub reports a conflict or an out-of-date branch (#2502).
 - Merge, discard, delete, conflict resolution and the start of spec creation are now refused with 409 while a build or a fixer works on the task; archive, abort-merge, the hand-over to TFactory and the Copilot dispatch are refused while a fixer works (#2491). A hung fixer of the pull request watcher is now cancelled after two hours, and a cancelled or timed-out Codex, Antigravity, Copilot or OpenCode session, or bash tool call of the local and OpenAI-compatible providers, kills its process and that process's children.
 - A task now has at most one agent in its worktree. While a correction fixer or the pull request watcher's fixer works, a second correction, Start, Recover and a plan approval that restarts the task answer 409 and the watcher waits. A correction fixer still running after two hours is cancelled. Before, a second correction or a build ran next to the fixer. A redelivered hand-back that arrives while its fix runs is now answered 409 (and retried) instead of `duplicate`.
 - A confirmed correction for a task that is running is now refused with 409 and changes nothing. Before, it started the QA fixer in the worktree next to the running build. The 409 says "The task is running or waits in the build queue", for both cases, so TFactory sends the hand-back again later. A preview (`confirm: false`) works as before. The PR verdict watcher now waits while a build of its task runs: it starts no fixer, rebase, push or merge (#2488).

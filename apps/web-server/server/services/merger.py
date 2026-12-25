@@ -46,6 +46,7 @@ import server.services.qa_gate as gate
 from server.project_registry import load_projects, resolve_project_path
 from server.routes.task_service import get_spec_dirs
 from server.services import pr_endgame as pe
+from server.services.approval import merged_pr_gap
 from server.services.github_app import project_github_token
 from server.services.pr_endgame import Runner
 from server.services.question_guards import held_reason
@@ -397,6 +398,15 @@ def _decide(  # noqa: PLR0912 - each branch returns a distinct sweep outcome
         action = {"MERGED": "merged", "CLOSED": "closed"}.get(
             state or "", "already_open"
         )
+        if action == "merged":
+            # Newer commits are not merged: leave the task as it is (#2502).
+            gap = merged_pr_gap(project_path, spec_id, branch, existing, pr_head)
+            if gap:
+                raise _SkipTask(
+                    "merged_pr_lacks_newer_commits"
+                    if gap[0]
+                    else "merged_pr_unconfirmed"
+                )
         if action == "already_open":
             head = pr_head or pe._pr_head(owner, name, existing, runner)
             gate_reason = gate.check(spec_dir, head)
