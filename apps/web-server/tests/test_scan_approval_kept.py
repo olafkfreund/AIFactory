@@ -49,7 +49,10 @@ def _replan(spec_dir: Path) -> None:
 
 
 def _held_now(spec_dir: Path) -> bool:
-    return question_guards.scan_held(spec_dir, task_control.read_control(spec_dir))
+    held: bool = question_guards.scan_held(
+        spec_dir, task_control.read_control(spec_dir)
+    )
+    return held
 
 
 def test_the_plan_approval_is_still_removed(
@@ -133,8 +136,8 @@ async def test_the_review_gate_exit_keeps_the_record(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("reason", [None, "plan_review"])
 async def test_a_build_stopped_after_a_replan_is_not_completed(
-    tmp_path, monkeypatch, reason
-):
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, reason: str | None
+) -> None:
     # The build's own gate stops on the stale plan approval and exits 0.
     spec_dir, client = _approved_then_sent_back(tmp_path, monkeypatch)
     if reason is None:
