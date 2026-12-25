@@ -51,6 +51,7 @@ from core.auth import is_denied_env_key
 # of this (legacy) module still uses local ``import logging`` inside methods.
 _log = logging.getLogger(__name__)
 _HTTP_NOT_FOUND = 404
+_UNWATCHED_GRACE_S = 5.0
 _SA_NAMESPACE_FILE = Path("/var/run/secrets/kubernetes.io/serviceaccount/namespace")
 
 
@@ -923,6 +924,12 @@ class AgentService(
             )
 
         async with self._admission_lock:
+            # Again, under the lock: another Start may have got in while this
+            # one waited for it (#2484).
+            if any(q.task_id == task_id for q in self._task_queue):
+                raise ValueError(f"Task {task_id} is already queued")
+            if task_id in self.running_tasks:
+                raise ValueError(f"Task {task_id} is already running")
             cap = self._concurrency_cap()
             # cap <= 0 => unlimited (back-compat). Otherwise admit immediately
             # only when strictly below the cap.
@@ -1372,45 +1379,51 @@ class AgentService(
         # stderr lines into it.
         self._spec_stderr_logs[task_id] = spec_stderr_log
 
-        self.running_tasks[task_id] = proc
+        # Until the monitor below is attached nothing watches the process, so a
+        # failed step stops it before the caller frees the slot (#2484).
+        try:
+            self.running_tasks[task_id] = proc
 
-        # Initialize tracking for sequence numbers and start time
-        self._task_sequence_numbers[task_id] = 0
-        self._task_start_times[task_id] = datetime.now(UTC).isoformat()
-        # Store spec directory for reading implementation plans during progress updates
-        self._spec_dirs[task_id] = spec_dir
+            # Initialize tracking for sequence numbers and start time
+            self._task_sequence_numbers[task_id] = 0
+            self._task_start_times[task_id] = datetime.now(UTC).isoformat()
+            # Store spec directory for reading implementation plans during progress updates
+            self._spec_dirs[task_id] = spec_dir
 
-        # Create TaskLogWriter for detailed phase logs
-        # Write to worktree spec dir (will be synced to main spec dir)
-        worktree_spec_dir = spec_dir_for(
-            project_path / ".aifactory" / "worktrees" / "tasks" / spec_id,
-            spec_id,
-        )
-        worktree_spec_dir.mkdir(parents=True, exist_ok=True)
-        _log_pid = task_id.split(":", 1)[0] if ":" in task_id else None
-        log_writer = TaskLogWriter(worktree_spec_dir, _log_pid)
-
-        # Also write to main spec dir for immediate visibility
-        main_spec_dir = spec_dir_for(project_path, spec_id)
-        main_spec_dir.mkdir(parents=True, exist_ok=True)
-        main_log_writer = TaskLogWriter(main_spec_dir, _log_pid)
-
-        # Store log writers for cleanup
-        self._task_log_writers[task_id] = (log_writer, main_log_writer)
-
-        # Emit initial progress (100% within planning phase → 20% overall)
-        await self._emit_progress(
-            TaskProgress(
-                task_id=task_id,
-                phase=TaskPhase.PLANNING,
-                message="Starting task execution...",
-                percentage=100,
+            # Create TaskLogWriter for detailed phase logs
+            # Write to worktree spec dir (will be synced to main spec dir)
+            worktree_spec_dir = spec_dir_for(
+                project_path / ".aifactory" / "worktrees" / "tasks" / spec_id,
+                spec_id,
             )
-        )
+            worktree_spec_dir.mkdir(parents=True, exist_ok=True)
+            _log_pid = task_id.split(":", 1)[0] if ":" in task_id else None
+            log_writer = TaskLogWriter(worktree_spec_dir, _log_pid)
 
-        # Initialize planning phase in logs
-        log_writer.set_phase_status(spec_id, TaskPhase.PLANNING, "active")
-        main_log_writer.set_phase_status(spec_id, TaskPhase.PLANNING, "active")
+            # Also write to main spec dir for immediate visibility
+            main_spec_dir = spec_dir_for(project_path, spec_id)
+            main_spec_dir.mkdir(parents=True, exist_ok=True)
+            main_log_writer = TaskLogWriter(main_spec_dir, _log_pid)
+
+            # Store log writers for cleanup
+            self._task_log_writers[task_id] = (log_writer, main_log_writer)
+
+            # Initialize planning phase in logs
+            log_writer.set_phase_status(spec_id, TaskPhase.PLANNING, "active")
+            main_log_writer.set_phase_status(spec_id, TaskPhase.PLANNING, "active")
+
+            # Emit initial progress (100% within planning phase → 20% overall)
+            await self._emit_progress(
+                TaskProgress(
+                    task_id=task_id,
+                    phase=TaskPhase.PLANNING,
+                    message="Starting task execution...",
+                    percentage=100,
+                )
+            )
+        except BaseException:
+            await self._discard_unwatched_process(task_id, proc)
+            raise
 
         # Start output processing in background with log writers
         spawn(
@@ -1473,6 +1486,42 @@ class AgentService(
         # Fall back to signalling just the process (e.g. non-POSIX, or no pgrp).
         with contextlib.suppress(ProcessLookupError, OSError):
             proc.send_signal(sig)
+
+    async def _discard_unwatched_process(
+        self, task_id: str, proc: "asyncio.subprocess.Process"
+    ) -> None:
+        """Stop a build no monitor was attached to, then forget it (#2484)."""
+        try:
+            await self._kill_process_group(proc)
+        finally:
+            self.running_tasks.pop(task_id, None)
+            self._spec_stderr_logs.pop(task_id, None)
+            self._task_sequence_numbers.pop(task_id, None)
+            self._last_emitted_task_update.pop(task_id, None)
+            self._task_start_times.pop(task_id, None)
+            self._spec_dirs.pop(task_id, None)
+            self._task_log_writers.pop(task_id, None)
+            self._task_current_phases.pop(task_id, None)
+            self._release_task_credential(task_id)
+            self._task_marker_nonces.pop(task_id, None)
+            self._task_user_ids.pop(task_id, None)
+
+    async def _kill_process_group(self, proc: "asyncio.subprocess.Process") -> None:
+        """SIGTERM, then SIGKILL, within a bounded time (#2484)."""
+        self._signal_process_tree(proc, signal.SIGTERM)
+        # communicate, not wait: nothing else reads the pipes yet.
+        try:
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(proc.communicate(), _UNWATCHED_GRACE_S)
+        finally:
+            # By group id, not through the leader: asyncio may have reaped it
+            # while a child in its group lives on. Group 0 is the server's own.
+            if isinstance(proc.pid, int) and proc.pid > 0:
+                with contextlib.suppress(ProcessLookupError, PermissionError):
+                    os.killpg(proc.pid, signal.SIGKILL)
+        # Bounded: a child outside the group may hold a pipe open.
+        with contextlib.suppress(TimeoutError):
+            await asyncio.wait_for(proc.communicate(), _UNWATCHED_GRACE_S)
 
     async def stop_stale_spec_creation(self, task_id: str) -> None:
         proc = self.running_tasks.get(task_id)
