@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 2533
 intent: intent/2026-12-25-2533-copilot-running-build.md
 ---
