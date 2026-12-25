@@ -130,6 +130,20 @@ None yet.
 
 ## Evidence
 
+- 1 red: `pytest tests/helm/test_redis_toggle.py tests/test_agent_env_scrub.py tests/test_event_bus.py tests/test_env_passthrough_credentials.py tests/rmux/test_redis_transport.py tests/test_redis_ws_fanout_integration.py` with the dev source → 10 failed, 54 passed, 2 skipped
+- 1: `pytest` with the same files and the fix → 64 passed, 2 skipped
+- 1: `helm template r charts/aifactory --set postgres.externalSecretName=p | sha256sum` → 90e7a17afcc13d92 before and after
+- 2 red: `pytest tests/test_agent_env_scrub.py::test_app_redis_url_never_reaches_a_child` with the dev source → failed
+- 2: `pytest tests/test_agent_env_scrub.py` → passed within the 64
+- 3 red: `pytest tests/test_event_bus.py tests/rmux/test_redis_transport.py` with the dev source → 2 failed
+- 3: `pytest tests/test_event_bus.py tests/rmux/test_redis_transport.py` → passed within the 64
+- 3: `pytest` over the test files that name the event bus, the transport or the deny list → 1429 passed, 2 skipped; web-server 40 passed
+- O1: `pytest tests/helm/test_redis_toggle.py` → passed within the 64
+- O2: `helm template r charts/aifactory --set postgres.externalSecretName=p | sha256sum` → the same before and after
+- O3: `pytest tests/test_agent_env_scrub.py` → passed within the 64
+- O4: `pytest tests/test_event_bus.py tests/rmux/test_redis_transport.py` → passed within the 64
+- O5: docs/docs/concepts/multi-replica.md
+
 ## Review triage
 
 - agy-plan r1: 2 findings
