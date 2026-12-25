@@ -15,6 +15,7 @@ files:
   - apps/web-server/server/routes/execution.py
   - apps/web-server/server/services/copilot_dispatch_service.py
   - apps/web-server/server/services/agent_service.py
+  - apps/web-server/server/services/agent_kubejob.py
   - guides/pr-endgame.md
   - apps/web-server/openapi.yaml
   - CHANGELOG.md
@@ -39,17 +40,23 @@ Decided by the manager on the owner's pre-approval of 2026-12-23.
 - `refuse_while_fixing` and `keeps_queued_place` leave that route. A queued task
   is refused, not dequeued (changes #2442 for this route only).
 - No local build starts for `_MAX_POLL_MINUTES` after
-  `copilot_dispatch.dispatched_at`, with or without a pull request. Missing or
-  unreadable values do not refuse.
-- The refusal lives in `start_task_execution`, beside the approval check, as
-  `GatedTaskRefusedError`. Recover, plan approval, auto-fix and the other callers
-  get it there. Start also checks before any write and again under the
-  spec-creation claim.
+  `copilot_dispatch.dispatched_at`, with or without a pull request. A missing,
+  unreadable or zone-less value refuses nothing.
+- The refusal is `refuse_while_copilot_works`, which raises `SpecRoutingError`
+  (409). Routes already pass it on, so a late refusal is not a 500; auto-fix,
+  plan approval, Recover and the start after spec creation already handle it.
+- `start_task_execution` calls it beside the approval check, and
+  `_start_build_unit` again after admission (it also serves the queue drains).
+- Start also checks before any write, before the simple-task fast path writes,
+  and again under the spec-creation claim.
 - Recover with `autoRestart` calls `refuse_while_copilot_works` before any
   write. Without it, Recover works as before.
 - Known limits (see the spec risks): a spec-creation run on another replica
   writes no store row and is not refused; a `gh` timeout after GitHub accepted
   the assignment records nothing, so Start is not refused. Neither is fixed here.
+- Not covered: a hand-over by delegation (#2422, `delegation_runner.py`) takes
+  no claim and records no `dispatched_at`. The issue names only the dispatch
+  route; this is left for a follow-up.
 - No new setting.
 
 ## Done when
@@ -58,7 +65,8 @@ Decided by the manager on the owner's pre-approval of 2026-12-23.
 |---|---|---|
 | O1 no hand-over beside a queued, starting or running build | tests/test_dispatch_to_copilot_running.py, test_dispatch_to_copilot_refuses_a_queued_task | pre-merge |
 | O2 a finished or stopped task can be sent | test_a_finished_build_is_sent_and_the_claim_freed | pre-merge |
-| O3 Start refused while Copilot may work | test_start_is_refused_while_copilot_may_work, test_start_goes_on_after_the_session_limit, test_no_other_path_starts_a_build_of_a_sent_task, test_start_does_not_create_a_spec_after_a_late_hand_over, test_recover_with_restart_is_refused_before_any_write | pre-merge |
+| O3 Start refused while Copilot may work | test_start_is_refused_while_copilot_may_work, test_start_goes_on_after_the_session_limit, test_no_other_path_starts_a_build_of_a_sent_task, test_start_does_not_create_a_spec_after_a_late_hand_over, test_recover_with_restart_is_refused_before_any_write, test_a_late_hand_over_is_a_409_not_a_500, test_a_build_past_the_first_check_is_refused_once_admitted | pre-merge |
+| A bad record does not block Start | test_an_unreadable_record_refuses_nothing | pre-merge |
 | The claim covers the GitHub call and the metadata write | test_the_claim_is_held_until_the_dispatch_is_recorded | pre-merge |
 
 ## Steps
@@ -67,12 +75,16 @@ Decided by the manager on the owner's pre-approval of 2026-12-23.
    - `services/copilot_dispatch_service.py`: add
      `copilot_refusal(spec_dir: Path) -> str | None` ("This task was sent to
      Copilot, which may still be working on it; nothing was changed. Try again
-     after HH:MM UTC.") and `refuse_while_copilot_works`, its 409 form.
+     after HH:MM UTC.") and `refuse_while_copilot_works`, which raises it as
+     `SpecRoutingError`.
    - `services/agent_service.py` `start_task_execution`: after the approval
-     check, raise `GatedTaskRefusedError(copilot_refusal(spec_dir))` when set.
-   - `routes/execution.py` `start_task`: call `refuse_while_copilot_works` after
-     `require_approval_clear`, and again inside the `hold_worktree` around
-     `start_spec_creation`; add one docstring sentence.
+     check, call `refuse_while_copilot_works(spec_dir)`.
+   - `services/agent_kubejob.py` `_start_build_unit`: call it after
+     `refuse_tfactory_spec`, in the same `try`.
+   - `routes/execution.py` `start_task`: call it after
+     `require_approval_clear`, after the fast path's late `refuse_while_fixing`,
+     and inside the `hold_worktree` around `start_spec_creation`; add one
+     docstring sentence.
    - `routes/execution.py` `recover_task`: after `require_recover_clear`, call
      `refuse_while_copilot_works` when `request.autoRestart`.
    - `routes/execution.py` `dispatch_task_to_copilot`: wrap dispatch and
@@ -82,7 +94,11 @@ Decided by the manager on the owner's pre-approval of 2026-12-23.
    - New `tests/test_dispatch_to_copilot_running.py` (GitHub and Copilot are
      stand-ins).
    - `tests/test_status_edit_queued.py`: `test_dispatch_to_copilot_dequeues`
-     becomes `..._refuses_a_queued_task`; drop `dispatch` from
+     becomes `..._refuses_a_queued_task`, because a queued task is now refused.
+     `test_a_failed_dispatch_leaves_the_card_in_backlog` queued the task first,
+     which now answers 409 before GitHub is called; it keeps its name and runs
+     on a task that is not queued (502, card unchanged, claim freed). Drop
+     `dispatch` from
      `test_unreadable_queue_refuses_the_edit` (the route no longer removes from
      the queue).
    - `tests/test_kubejob_delegation.py`: the `copilot` case stubs `claim_fixer`,
@@ -118,3 +134,9 @@ None yet.
 ## Evidence
 
 ## Review triage
+
+- agy-plan r1: 4 findings
+- agy-plan r1 F1 [blocker] plan omits test_a_failed_dispatch_leaves_the_card_in_backlog, which would get 409 instead of 502 => fixed (tests/test_status_edit_queued.py; plan step 1 says why it changed). The tried patch had deleted the test without the plan saying so. It is now kept and runs on a task that is not queued: 502, card unchanged, claim freed.
+- agy-plan r1 F2 late hand-over gives 500 from start_task, and the simple fast path writes four files first => fixed (apps/web-server/server/services/copilot_dispatch_service.py raises SpecRoutingError, a 409 that routes pass on; apps/web-server/server/routes/execution.py checks again before the fast-path writes). On the tried patch the new test got 500 == 409 on both paths. The same change covers the other routes that turned the old error into 500, such as a from-issue retry.
+- agy-plan r1 F3 a build past the first check can be admitted after a whole dispatch => fixed (apps/web-server/server/services/agent_kubejob.py _start_build_unit checks again after admission; test_a_build_past_the_first_check_is_refused_once_admitted, in-memory and store). The spec no longer lists this as a risk.
+- agy-plan r1 F4 a zone-less dispatched_at could raise TypeError and block Start => rejected: the comparison datetime.now(UTC) >= until is inside the try that catches TypeError, so copilot_refusal returns None. Shown by the added test_an_unreadable_record_refuses_nothing (zone-less, broken JSON and list cases all pass).
