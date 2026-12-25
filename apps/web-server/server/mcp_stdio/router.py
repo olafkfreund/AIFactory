@@ -82,6 +82,7 @@ from ..services.audit_service import (
     ACTION_MCP_TASK_RECOVER,
     ACTION_MCP_TASK_START,
     ACTION_MCP_TASK_STOP,
+    ACTION_TASK_HANDOFF,
     log_audit_event_bg,
 )
 from .auth import (
@@ -575,6 +576,8 @@ async def proxy_start_task(
 
     body = await _read_json_body(request)
     result = await start_task(task_id, StartTaskRequest(**body), request)
+    if isinstance(result, JSONResponse):  # refused (409): nothing started
+        return result
     await _audit_mcp_write(
         key,
         ACTION_MCP_TASK_START,
@@ -582,6 +585,9 @@ async def proxy_start_task(
         task_id,
         request,
     )
+    # The route writes no row for a proxy call, so the hand-over's is written here.
+    if result.get("routed_to") == "tfactory" and result["transport"].get("sent"):
+        await _audit_mcp_write(key, ACTION_TASK_HANDOFF, "task", task_id, request)
     return result
 
 
