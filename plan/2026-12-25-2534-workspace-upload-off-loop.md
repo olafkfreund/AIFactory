@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 2534
 spec: spec/2026-12-25-2534-workspace-upload-off-loop.md
 tiers:
