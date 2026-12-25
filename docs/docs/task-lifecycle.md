@@ -36,6 +36,13 @@ create task ─▶ SPEC (3–8 phases) ─▶ PLAN (implementation_plan.json)
   Start again. A task takes one place only: a second Start that arrives at the
   same moment answers "queued" or is refused, and a build whose start fails part
   way is stopped before its slot is freed.
+- With the durable job store on, a task the plan on disk still calls Backlog is
+  shown from the record of its last run (running, completed or errors). Moving a
+  task to Backlog (Recover, the board or a status edit) removes the record of a
+  finished run, so it stays in Backlog. A queued or running record is kept. The
+  request answers 503 if the record cannot be removed; try again. The finished
+  run's Kubernetes Job log goes with the record, so read it before you move the
+  task.
 
 ---
 
