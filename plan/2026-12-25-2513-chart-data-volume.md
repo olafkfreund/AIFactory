@@ -176,3 +176,4 @@ folder out first: without the template the claim is deleted on upgrade.
 - agy-plan r1 F1 [blocker] no restart after the copy back, setgid risk => fixed (charts/aifactory/README.md runs `rollout restart` then `rollout status` after the copy back; plan and spec say so. The archive holds the folder's entries, not the root, so setgid stays; tests/helm/test_data_persistence.py asserts root mode 2775 and the restart order)
 - agy-plan r1 F2 plan leans on an absent tried diff; commands, deepCopy and test names unstated => fixed (plan/2026-12-25-2513-chart-data-volume.md: exact commands with `helm get values -o yaml`, deepCopy only when enabled. All 10 test names are listed; 13 is the case count, and the plan says so)
 - agy-plan r1 F3 rmux test passes on the unchanged chart => rejected: it unpacks exactly one PVC and reads `persistentVolumeClaim.claimName`. Rerun on the old chart, test_rmux_pins_one_pod_so_read_write_once_renders is FAILED
+- agy-diff r1: 0 findings
