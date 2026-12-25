@@ -223,3 +223,4 @@ Revert the merge commit. Frontend only, no stored data.
 - agy-plan r1 F2 refused env save still reloads a project that is no longer selected => fixed (apps/frontend-web/src/components/AgentTools.tsx)
 - agy-plan r1 F3 custom server dialog closes and loses typed values on refusal => fixed (plan/2026-12-25-2505-refused-saves-show-error.md)
 - agy-plan r1 F4 plan does not note the new useProjectStore import => fixed (plan/2026-12-25-2505-refused-saves-show-error.md)
+- agy-diff r1: 0 findings
