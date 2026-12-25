@@ -63,6 +63,9 @@ covers the durable queue, where the second request answers 500 today.
 - `stop_task` signals the group through the leader and waits without a bound
   after SIGKILL, so it has the same weakness. Not changed here.
 - A durable start that is cancelled still leaves its row `running`, as today.
+- A direct Start that is cancelled during its first progress event has already
+  written the planning phase as active in `task_logs.json`. A card without a
+  stored status can then read In Progress until it is started or moved again.
 - Spec creation also registers its process before it attaches the monitor, with
   one progress event in between. Not changed here.
 

@@ -37,7 +37,7 @@ file exist from planning; the steps below are complete without them.
 
 | Outcome | Proven by | When |
 |---|---|---|
-| O1 A failed start leaves no process, then frees its slot | `test_failed_start_leaves_no_process`, `test_failed_start_cleanup_is_bounded_and_kills_the_group` | pre-merge |
+| O1 A failed start leaves no process, then frees its slot | `test_failed_start_leaves_no_process`, `test_failed_start_cleanup_is_bounded_and_kills_the_group`, `test_a_second_cancel_does_not_stop_the_cleanup`, `test_the_cleanup_never_signals_group_zero` | pre-merge |
 | O2 Two Starts at once give the task one place | `test_two_starts_at_once_take_one_place` | pre-merge |
 | O3 The second Start gets the queued answer | `test_start_route_answers_the_second_start` | pre-merge |
 
@@ -56,7 +56,10 @@ file exist from planning; the steps below are complete without them.
    nothing else reads the pipes yet); then always
    `os.killpg(proc.pid, SIGKILL)` with `ProcessLookupError` and
    `PermissionError` suppressed (by group id, because the leader may already be
-   reaped); then the same bounded `communicate` again. Add
+   reaped), only when `proc.pid` is an int above 0, because group 0 is the
+   server's own; then the same bounded `communicate` again. The SIGKILL is in
+   a `finally` of the first wait, and the clean-up below in a `finally` of
+   both, so a second cancel cannot skip them. Add
    `_UNWATCHED_GRACE_S = 5.0` at module level. Then pop `running_tasks`, `_spec_stderr_logs`,
    `_task_sequence_numbers`, `_last_emitted_task_update`, `_task_start_times`,
    `_spec_dirs`, `_task_log_writers`, `_task_current_phases`,
@@ -74,7 +77,8 @@ file exist from planning; the steps below are complete without them.
    `... is already running` if the task is in `running_tasks`. Keep the check
    above the lock. `routes/execution.py`, `start_task`: in the
    `except Exception` of the `start_task_execution` call, if the error is a
-   `ValueError` and `await keeps_queued_place(task_id, "in_progress",
+   `ValueError` (any other error still answers 500, for both answers here):
+   if `await keeps_queued_place(task_id, "in_progress",
    agent_service)`, return `_queued_response(task_id)`; else, if
    `await agent_service.is_running_anywhere(task_id)`, raise the same 409
    "Task is already running" as above
