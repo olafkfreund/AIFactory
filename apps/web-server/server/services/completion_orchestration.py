@@ -59,14 +59,138 @@ async def _task_has_build(task_id: str) -> bool:
     )
 
 
-async def _run_fixer_limited(spec_dir: Path) -> None:
+async def _run_fixer_limited(spec_dir: Path, tree: Path) -> bool:
     """Run the watcher's QA fixer, cancelled when it hangs (#2491).
 
     Its caller's thread and claim end only after the cancelled agent has closed.
     """
     from qa.correction import _run_fixer_bg  # noqa: PLC0415
 
-    await asyncio.wait_for(_run_fixer_bg(spec_dir), MAX_FIXER_SECONDS)
+    return bool(
+        await asyncio.wait_for(_run_fixer_bg(spec_dir, tree=tree), MAX_FIXER_SECONDS)
+    )
+
+
+def _own_worktree(
+    project_path: Path,
+    spec_id: str,
+    cwd: str,
+    branch: str,
+    logger: Any,
+    *,
+    rebasing: bool = False,
+) -> Path | None:
+    """``cwd`` when the watcher's fixer may run in it, else None and why (#2515).
+
+    Only the task's own worktree, never the main checkout or a build clone.
+    ``rebasing``: HEAD is detached, so the branch is the one being rebased.
+    """
+    from qa.correction import _git_run, _head  # noqa: PLC0415 - backend path shim
+
+    def on_branch() -> str:
+        name = str(_head(tree)[0])
+        if name or not rebasing:
+            return name
+        for state in ("rebase-merge", "rebase-apply"):
+            where = _git_run(tree, "rev-parse", "--git-path", f"{state}/head-name")
+            head = tree / where.stdout.strip()
+            if head.is_file():
+                return str(head.read_text()).strip().removeprefix("refs/heads/")
+        return ""
+
+    tree = project_path / ".aifactory/worktrees/tasks" / spec_id
+    # Without its own .git, git would answer for the project around it, and a
+    # link may lead to the main checkout.
+    own = Path(cwd) == tree and not tree.is_symlink() and (tree / ".git").exists()
+    if own and on_branch() == branch:
+        return tree
+    logger.warning(
+        "[pr-endgame] no fixer for %s: %s is not the task's worktree on its branch",
+        sanitize_log(spec_id),
+        sanitize_log(str(cwd)),
+    )
+    return None
+
+
+def _set_aside(spec_dir: Path, tree: Path, spec_id: str, branch: str, to: str) -> None:
+    """Take a failed fix off the task branch, so no later push carries it (#2515).
+
+    What the fixer committed or left is kept under ``refs/aifactory/failed-fix/``.
+    """
+    from qa.correction import _git_run, _head, land_correction  # noqa: PLC0415
+
+    on = _head(tree)[0] == branch
+    if on and not land_correction(spec_dir, tree, push=False):
+        raise RuntimeError("could not set the failed fix aside")
+    ref = f"refs/heads/{branch}"
+    tip = str(_git_run(tree, "rev-parse", ref).stdout).strip()
+    if tip == to:
+        return
+    keep = f"refs/aifactory/failed-fix/{spec_id}/{tip[:12]}"
+    undo = ("reset", "-q", "--keep", to) if on else ("update-ref", ref, to, tip)
+    if (
+        _git_run(tree, "update-ref", keep, tip).returncode
+        or _git_run(tree, *undo).returncode
+    ):
+        raise RuntimeError("could not set the failed fix aside")
+
+
+async def _run_watcher_fixer(
+    spec_dir: Path,
+    project_path: Path,
+    spec_id: str,
+    tree: Path,
+    branch: str,
+    logger: Any,
+    *,
+    rebasing: bool = False,
+) -> None:
+    """Run the fixer in ``tree``; raise unless it fixed and stayed on the branch."""
+    from qa.correction import _git_run, _head  # noqa: PLC0415 - backend path shim
+
+    def stopped_at() -> str:
+        ref = ("rev-parse", "-q", "--verify", "REBASE_HEAD")
+        return str(_git_run(tree, *ref).stdout).strip() if rebasing else ""
+
+    def untracked() -> set[str]:
+        ls = ("ls-files", "-z", "-o", "--exclude-standard", "--", ".")
+        out = str(_git_run(tree, *ls, ":(exclude,glob)**/.env*").stdout)
+        return {name for name in out.split("\0") if name}
+
+    before, step = _head(tree)[1], stopped_at()
+    had = untracked() if rebasing else set()
+    try:
+        if not await _run_fixer_limited(spec_dir, tree):
+            logger.warning(
+                "[pr-endgame] the fixer for %s reported no fix; nothing is pushed, see %s",
+                sanitize_log(spec_id),
+                sanitize_log(str(tree)),
+            )
+            raise RuntimeError("fixer failed")
+        if not _own_worktree(
+            project_path, spec_id, str(tree), branch, logger, rebasing=rebasing
+        ):
+            raise RuntimeError("fixer left the branch")
+        # A fixer that moved the rebase on: a reset would drop replayed commits.
+        if stopped_at() != step:
+            logger.warning(
+                "[pr-endgame] the fixer for %s continued the rebase; nothing is pushed",
+                sanitize_log(spec_id),
+            )
+            raise RuntimeError("fixer continued the rebase")
+        # A commit the fixer made in a stopped rebase would replace the replayed one,
+        # with its message and author. Keep the changes, let the rebase commit them.
+        name, head = _head(tree)
+        if rebasing and not name and head != before:
+            if _git_run(tree, "reset", "-q", "--soft", before).returncode:
+                raise RuntimeError("could not undo the fixer's commit")
+    except BaseException:
+        if not rebasing:
+            _set_aside(spec_dir, tree, spec_id, branch, before)
+        elif added := sorted(untracked() - had):
+            # Staged, so the rebase abort drops them like the other edits.
+            _git_run(tree, "--literal-pathspecs", "add", "--", *added)
+        raise
 
 
 async def _claim_fixer(task_id: str) -> Any:
@@ -686,6 +810,7 @@ async def run_terminal_completion(
                             _on_pr_opened = None
                             _fix_fn = None
                             _conflict_fixer = None
+                            _conflict_ready = None
                             if _reviewer == "aifactory":
                                 from . import pr_endgame  # noqa: PLC0415
                                 from .pr_data_service import get_pr_data_service
@@ -741,7 +866,18 @@ async def run_terminal_completion(
 
                                         from qa.correction import (
                                             apply_correction,
+                                            land_correction,
                                         )
+
+                                        tree = _own_worktree(
+                                            project_path,
+                                            spec_id,
+                                            _wt,
+                                            ctx["branch"],
+                                            logger,
+                                        )
+                                        if tree is None:
+                                            return False
 
                                         md = (
                                             "## Pre-merge review findings (auto-fix)\n\n"
@@ -758,7 +894,14 @@ async def run_terminal_completion(
                                         # re-review — otherwise we'd re-review the
                                         # un-fixed code and waste the cycle budget.
                                         async def _fixer_to_completion(_spec):
-                                            await _run_fixer_limited(_spec)
+                                            await _run_watcher_fixer(
+                                                _spec,
+                                                project_path,
+                                                spec_id,
+                                                tree,
+                                                ctx["branch"],
+                                                logger,
+                                            )
                                             return {
                                                 "status": "qa_fixed",
                                                 "completed": True,
@@ -775,6 +918,11 @@ async def run_terminal_completion(
                                                     correlation_key=f"pr-{prn}",
                                                 )
                                             )
+                                            # What the fixer left uncommitted.
+                                            if not land_correction(
+                                                spec_dir, tree, push=False
+                                            ):
+                                                return False
                                         _pr_box["unpushed"] = True
                                         push = pr_endgame.push_with_lfs(
                                             ["git", "push", "origin", "HEAD"],
@@ -831,6 +979,17 @@ async def run_terminal_completion(
                                         )
                                         return False
 
+                                # The rebase runs before the fixer (#2515).
+                                def _conflict_ready() -> bool:
+                                    tree = _own_worktree(
+                                        project_path,
+                                        spec_id,
+                                        str(_wt),
+                                        ctx["branch"],
+                                        logger,
+                                    )
+                                    return tree is not None
+
                                 def _conflict_fixer(conflicted_files, wt) -> bool:
                                     # #543: resolve git conflict markers in-place via
                                     # the QA-fixer. resolve_pr_conflicts owns the
@@ -849,20 +1008,41 @@ async def run_terminal_completion(
                                             apply_correction,
                                         )
 
+                                        tree = _own_worktree(
+                                            project_path,
+                                            spec_id,
+                                            wt,
+                                            ctx["branch"],
+                                            logger,
+                                            rebasing=True,
+                                        )
+                                        if tree is None:
+                                            return False
+
                                         md = (
                                             "## Auto-resolve merge conflicts\n\n"
                                             "Resolve the git conflict markers "
                                             "(<<<<<<<, =======, >>>>>>>) in these "
                                             "files, keeping BOTH sides' intent where "
                                             "possible. The result must contain NO "
-                                            "conflict markers:\n"
+                                            "conflict markers. Do not run "
+                                            "git rebase --continue or --abort; "
+                                            "the server does that:\n"
                                             + "\n".join(
                                                 f"- {f}" for f in conflicted_files
                                             )
                                         )
 
                                         async def _fixer_to_completion(_spec):
-                                            await _run_fixer_limited(_spec)
+                                            await _run_watcher_fixer(
+                                                _spec,
+                                                project_path,
+                                                spec_id,
+                                                tree,
+                                                ctx["branch"],
+                                                logger,
+                                                rebasing=True,
+                                            )
                                             return {
                                                 "status": "qa_fixed",
                                                 "completed": True,
@@ -923,6 +1103,7 @@ async def run_terminal_completion(
                                 review_fn=_review_fn,
                                 fix_fn=_fix_fn,
                                 conflict_fixer=_conflict_fixer,
+                                conflict_ready=_conflict_ready,
                                 busy=lambda: _task_has_build(task_id),
                                 claim=lambda: _claim_fixer(task_id),
                                 on_pr_opened=_on_pr_opened,

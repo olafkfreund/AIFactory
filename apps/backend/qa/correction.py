@@ -225,7 +225,13 @@ def _paused(spec_dir: Path) -> bool:
     return False
 
 
-def land_correction(spec_dir: Path, tree: Path, paths: list[str] | None = None) -> bool:
+def land_correction(
+    spec_dir: Path,
+    tree: Path,
+    paths: list[str] | None = None,
+    *,
+    push: bool = True,
+) -> bool:
     """Commit a fix on the task branch and push it if origin has that branch (#2503).
 
     A local merge takes commits only, and a PR merge takes what origin has.
@@ -262,7 +268,22 @@ def land_correction(spec_dir: Path, tree: Path, paths: list[str] | None = None) 
             return False
         git("add", "-A", *spec)
         if paths is None:
-            git("reset", "--quiet", "HEAD", "--", *_BOOKKEEPING_PATHS)
+            # Env files are copied into the worktree (#2515): never add one.
+            # --no-renames: git would hide an env file behind a similar deletion.
+            new = git(
+                "diff",
+                "--no-renames",
+                "--cached",
+                "--name-only",
+                "--diff-filter=A",
+                "-z",
+            )
+            env_files = [p for p in new.split("\0") if Path(p).name.startswith(".env")]
+            if env_files:
+                _log.warning(
+                    "new env files are not committed: %s", ", ".join(env_files)
+                )
+            git("reset", "--quiet", "HEAD", "--", *_BOOKKEEPING_PATHS, *env_files)
         if git(
             "diff", "--no-ext-diff", "--no-textconv", "--cached", "--name-only", *spec
         ):
@@ -276,6 +297,8 @@ def land_correction(spec_dir: Path, tree: Path, paths: list[str] | None = None) 
                 "fix: apply requested changes",
                 *(spec if paths is not None else []),
             )
+        if not push:  # #2515: the PR watcher pushes itself
+            return True
         if _paused(spec_dir):
             _log.warning("task is paused; the fix stays unpushed in %s", tree)
             return False
@@ -523,7 +546,9 @@ def _drop_commits(tree: Path, branch: str, sha: str) -> None:
         _log.warning("refused fix may still be committed in %s", tree)
 
 
-async def _run_fixer_bg(spec_dir: Path, *, human: bool = False) -> bool:  # noqa: PLR0912, PLR0915
+async def _run_fixer_bg(  # noqa: PLR0912, PLR0915
+    spec_dir: Path, *, human: bool = False, tree: Path | None = None
+) -> bool:
     """Run a real QA-fixer session to completion (detached background task).
 
     Mirrors ``qa/loop.py``'s human-feedback fixer path (model + provider
@@ -562,7 +587,12 @@ async def _run_fixer_bg(spec_dir: Path, *, human: bool = False) -> bool:  # noqa
             adopted = state == "verified" and bool(
                 (contract or {}).get("provenance", {}).get("source_branch")
             )
-        if (handback or human) and not job_fixer:
+        if tree is not None:
+            project_dir = tree  # #2515: the PR watcher checked it
+            # The assertion guard compares the tree the fixer edits with itself.
+            with contextlib.suppress(OSError, ValueError):
+                snapshot_correction_workspace(spec_dir, tree)
+        elif (handback or human) and not job_fixer:
             # #2503: a person's note works on the task's code too.
             task_worktree = project_dir / ".aifactory/worktrees/tasks" / spec_dir.name
             # A note needs a real worktree; a hand-back is as before.
@@ -661,7 +691,7 @@ async def _default_fixer(spec_dir: Path) -> dict:
     # garbage-collected mid-run -- with no exception and no log -- after this
     # function has already answered ``scheduled: True``.
     # #2503: only here. The PR watcher's fixer must not inherit an old note.
-    note = {"human": True} if is_human_note(spec_dir) else {}
+    note: dict[str, Any] = {"human": True} if is_human_note(spec_dir) else {}
     task = asyncio.create_task(_run_fixer_bg(spec_dir, **note))
     _BACKGROUND_FIXERS.add(task)
     task.add_done_callback(_BACKGROUND_FIXERS.discard)

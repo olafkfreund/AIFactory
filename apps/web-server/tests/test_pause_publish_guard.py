@@ -285,7 +285,12 @@ def test_adopted_pr_is_not_marked_ready(tmp_path, monkeypatch):
 
 
 def _complete(tmp_path: Path, spec: Path, endgame: AsyncMock) -> None:
-    ctx = {"worktree": tmp_path, "branch": BRANCH, "base": "main", "repo": "o/r"}
+    # #2515: the watcher's fixer only runs in the task's worktree.
+    tree = tmp_path / ".aifactory/worktrees/tasks" / SPEC
+    if not tree.exists():
+        _init(tree)
+        _git(tree, "checkout", "-qb", BRANCH)
+    ctx = {"worktree": tree, "branch": BRANCH, "base": "main", "repo": "o/r"}
     with (
         patch("server.services.completion.emit_terminal_completion"),
         patch(

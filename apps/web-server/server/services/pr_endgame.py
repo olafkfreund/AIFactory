@@ -1751,7 +1751,19 @@ def _resolve_pr_conflicts(  # noqa: PLR0911
     except RuntimeError as exc:
         return ConflictResolution(False, [], f"rebase refused: {exc}"[:200])
 
-    reb = runner(["git", *pins, "rebase", base_ref], worktree)
+    was = runner(["git", "rev-parse", "HEAD"], worktree).out.strip()
+    branch = runner(["git", "symbolic-ref", "-q", "--short", "HEAD"], worktree)
+
+    def abort() -> None:
+        # A fixer that ended the rebase itself left its result on the branch.
+        # The rebase started on a clean tree (no autostash), so -f drops only
+        # what the fixer did, as --abort does.
+        ended = not runner(["git", "rebase", "--abort"], worktree).ok
+        if ended and branch.ok and was:
+            name = branch.out.strip()
+            runner(["git", "checkout", "-qf", "-B", name, was], worktree)
+
+    reb = runner(["git", *pins, "rebase", base_ref, "--no-autostash"], worktree)
     if reb.ok:
         return ConflictResolution(True, [], "rebase clean (no conflict)")
 
@@ -1776,7 +1788,7 @@ def _resolve_pr_conflicts(  # noqa: PLR0911
         )
 
     if not fixer(conflicted, worktree):
-        runner(["git", "rebase", "--abort"], worktree)
+        abort()
         return ConflictResolution(
             False, conflicted, "fixer did not resolve the conflicts"
         )
@@ -1787,16 +1799,18 @@ def _resolve_pr_conflicts(  # noqa: PLR0911
             worktree, run=lambda a: ((r := runner(a, worktree)).rc, r.out)
         )
     except RuntimeError as exc:
-        runner(["git", "rebase", "--abort"], worktree)
+        abort()
         return ConflictResolution(False, conflicted, f"rebase refused: {exc}"[:200])
 
-    runner(["git", *pins, "add", "-A"], worktree)
+    runner(["git", *pins, "add", "-u"], worktree)
+    # New files too, but never an env file copied into the worktree (#2515).
+    runner(["git", *pins, "add", "-A", "--", ".", ":(exclude,glob)**/.env*"], worktree)
     # core.editor=true: non-interactive `rebase --continue` (no $EDITOR prompt).
     cont = runner(
         ["git", *pins, "-c", "core.editor=true", "rebase", "--continue"], worktree
     )
     if not cont.ok:
-        runner(["git", "rebase", "--abort"], worktree)
+        abort()
         return ConflictResolution(
             False, conflicted, f"rebase --continue failed: {cont.err[:200]}"
         )
@@ -1899,6 +1913,7 @@ async def watch_and_finish(  # noqa: PLR0911, PLR0915 - merge-gate human-stop (#
     max_fix_cycles: int = 2,
     on_approved_merged: Callable[[], None] | None = None,
     conflict_fixer: ConflictFixer | None = None,
+    conflict_ready: Callable[[], bool] | None = None,
     busy: Callable[[], Awaitable[bool]] | None = None,
     claim: Callable[[], Awaitable[FixerClaim | None]] | None = None,
     worktree: str | None = None,
@@ -2123,13 +2138,19 @@ async def watch_and_finish(  # noqa: PLR0911, PLR0915 - merge-gate human-stop (#
                         conflict_cycles,
                         max_conflict_cycles,
                     )
-                    cr = await asyncio.to_thread(
-                        resolve_pr_conflicts,
-                        worktree,
-                        base_branch,
-                        fixer=conflict_fixer,
-                        runner=runner,
-                    )
+                    # #2515: the rebase itself must not touch another folder.
+                    if conflict_ready is None or await asyncio.to_thread(
+                        conflict_ready
+                    ):
+                        cr = await asyncio.to_thread(
+                            resolve_pr_conflicts,
+                            worktree,
+                            base_branch,
+                            fixer=conflict_fixer,
+                            runner=runner,
+                        )
+                    else:
+                        cr = ConflictResolution(False, [], "not the task's worktree")
                     if cr.resolved:
                         try:
                             push = await asyncio.to_thread(
@@ -3246,6 +3267,7 @@ async def run_pr_endgame(  # noqa: PLR0911, PLR0912, PLR0915 - existing state ma
     review_fn: Callable[[], ReviewState] | None = None,
     fix_fn: Callable[[list], bool] | None = None,
     conflict_fixer: ConflictFixer | None = None,
+    conflict_ready: Callable[[], bool] | None = None,
     busy: Callable[[], Awaitable[bool]] | None = None,
     claim: Callable[[], Awaitable[FixerClaim | None]] | None = None,
     on_pr_opened: Callable[[int], None] | None = None,
@@ -3540,6 +3562,7 @@ async def run_pr_endgame(  # noqa: PLR0911, PLR0912, PLR0915 - existing state ma
         review_fn=review_fn,
         fix_fn=fix_fn,
         conflict_fixer=conflict_fixer,
+        conflict_ready=conflict_ready,
         busy=busy,
         claim=claim,
         worktree=str(worktree),
