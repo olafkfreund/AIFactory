@@ -588,7 +588,10 @@ def test_extra_trusted_contract_survives_strip(secret_env: None) -> None:
 @pytest.fixture
 def github_tokens(monkeypatch: pytest.MonkeyPatch) -> None:
     from core import mcp_credentials  # noqa: PLC0415
+    from server.utils import subprocess_env  # noqa: PLC0415
 
+    # The scope check calls GitHub and warns once per token and process (#2517).
+    monkeypatch.setattr(subprocess_env, "admin_scopes", lambda _token: frozenset())
     monkeypatch.setattr(
         mcp_credentials,
         "_load_operator_config",

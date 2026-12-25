@@ -210,7 +210,8 @@ async def test_a_cancelled_cli_session_kills_its_subprocess(tmp_path, monkeypatc
     with pytest.raises(TimeoutError):
         await asyncio.wait_for(session(), 0.5)
     # Not held up by a child that kept the pipes open, and nothing written later.
-    assert spawned and spawned[0].returncode == -9
+    # asyncio reports 255 when something else in the process reaped the child first.
+    assert spawned and spawned[0].returncode in (-9, 255)
     await asyncio.sleep(2)
     assert not (tmp_path / "late.txt").exists()
 

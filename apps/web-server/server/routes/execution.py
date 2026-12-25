@@ -90,8 +90,10 @@ from .project_authz import (
     require_task_access,
 )
 from .task_service import (
+    drop_finished_run,
     hold_worktree,
     keeps_queued_place,
+    map_backend_status_to_frontend,
     refuse_while_fixing,
 )
 from .tasks import (
@@ -113,6 +115,7 @@ from core.commit_trailers import (  # noqa: E402 — needs sys.path above (#2109
 from qa.correction import (  # noqa: E402 — needs sys.path above
     _default_fixer,
     apply_correction,
+    has_task_worktree,
     on_fixer_task,
 )
 from review.state import ReviewState  # noqa: E402 — needs sys.path above (#1922)
@@ -1412,6 +1415,10 @@ async def recover_task(  # noqa: PLR0912 - refusals precede the writes they guar
 
     await _refuse_recovery_while_running(task_id, agent_service, force=request.force)
     await refuse_while_fixing(task_id, agent_service)
+    # targetStatus is free text; "planning" or "cancelled" show as Backlog too.
+    await drop_finished_run(
+        task_id, map_backend_status_to_frontend(target), agent_service
+    )
     if task_id in agent_service.running_tasks:
         try:
             # The one stop path: bounded, and its monitor starts nothing (#2494).
@@ -2129,6 +2136,23 @@ def _correction_busy() -> HTTPException:
     )
 
 
+def _require_note_target(spec_dir: Path, human: bool) -> None:
+    """Refuse a person's Request Changes before anything is written (#2503)."""
+    if not human:
+        return
+    # A paused task keeps the note with the person. A rejected approval is not
+    # refused here: apply-correction is how it is retried.
+    if not approval_rejected(spec_dir):
+        require_unpaused(spec_dir)
+    # Without it the fixer would edit the main checkout's branch.
+    if not has_task_worktree(spec_dir):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="This task has no local worktree, so requested changes "
+            "cannot be applied here. Make the change on the task's branch.",
+        )
+
+
 @router.post("/{task_id}/apply-correction")
 async def apply_task_correction(
     task_id: str,
@@ -2140,7 +2164,9 @@ async def apply_task_correction(
     Writes ``QA_FIX_REQUEST.md`` onto the original spec and runs the QA Fixer.
     Confirm-first: ``confirm=false`` previews; ``confirm=true`` writes + runs.
     Part of the bidirectional AIFactory ↔ TFactory loop (#317).
-    With APP_REQUIRE_CORRECTION_TRIAGE on, a request without ``triage`` is a 422.
+    With APP_REQUIRE_CORRECTION_TRIAGE on, a request without ``triage`` is a 422,
+    except the portal's Request Changes (``source="human_review"``, no
+    ``tfactory_task_id``).
     A confirmed correction is a 409 while the task runs, waits in the build
     queue or has a fixer working.
     """
@@ -2148,7 +2174,13 @@ async def apply_task_correction(
     if request.confirm:
         require_approval_clear(spec_dir, retry_rejected=True)
 
-    if get_settings().REQUIRE_CORRECTION_TRIAGE and request.triage is None:
+    # #2503: a person's Request Changes note has no triage report; TFactory's does.
+    human = request.source == "human_review" and not request.tfactory_task_id
+    if (
+        get_settings().REQUIRE_CORRECTION_TRIAGE
+        and request.triage is None
+        and not human
+    ):
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail="A triage report is required (APP_REQUIRE_CORRECTION_TRIAGE); "
@@ -2170,6 +2202,7 @@ async def apply_task_correction(
         use_job = correction_kubejob_enabled()
         if not use_job and (problem := inpod_agent_refusal()):
             raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=problem)
+        _require_note_target(spec_dir, human)
 
     fixer: Callable[[Path], Awaitable[dict[str, Any]]] | None = (
         dispatch_correction_fixer if use_job else None
@@ -2205,6 +2238,7 @@ async def apply_task_correction(
             tfactory_task_id=request.tfactory_task_id,
             tested_sha=request.tested_sha,
             retry=retry,
+            human_note=human,
         )
     finally:
         if claim is not None:

@@ -24,12 +24,16 @@
     "task_id": { "type": "string", "minLength": 1 },
     "status": { "type": "string", "minLength": 1 },
     "phase": { "type": "string", "minLength": 1 },
+    "source_sha": { "type": "string", "minLength": 40 },
     "correlation": {
       "type": "object",
       "properties": {
         "issue_number": { "type": ["integer", "null"] },
         "spec_id": { "type": ["string", "null"] },
-        "project_id": { "type": ["string", "null"] }
+        "project_id": { "type": ["string", "null"] },
+        "branch": { "type": "string", "minLength": 1 },
+        "source_sha": { "type": "string", "minLength": 40 },
+        "pr_number": { "type": "integer", "minimum": 1 }
       }
     },
     "id": {
