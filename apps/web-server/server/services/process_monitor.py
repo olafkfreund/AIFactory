@@ -25,6 +25,7 @@ from typing import TYPE_CHECKING
 from factory_common.logsafe import sanitize_log
 
 from server.background import spawn
+from server.services.task_phase import is_qa_incomplete
 from server.specpath import spec_dir_for
 
 from . import question_pause, task_control
@@ -33,7 +34,6 @@ from .agent_service import (
     TaskProgress,
     _control_or_none,
     is_failed_build,
-    is_qa_incomplete,
 )
 from .question_guards import scan_held
 from .task_log_writer import TaskLogWriter
