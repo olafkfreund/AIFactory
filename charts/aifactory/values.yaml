@@ -566,6 +566,26 @@ rmux:
   # socket + lockfile with plenty of margin.
   rmuxEmptyDirSizeLimit: 10Mi
 
+persistence:
+  # App data directory, /home/nonroot/.aifactory (#2513).  Holds portal
+  # settings, saved CLI profiles and MCP credentials, the generated
+  # .jwt_secret and .token, and -- with ``workspaces.enabled: false`` --
+  # cloned repositories with their task specs.  Off (default) it is an
+  # emptyDir: all of that is lost when the pod is replaced.
+  #
+  # Turning it on replaces the pod, so copy the folder out first -- see
+  # README.md "App data persistence".  More than one replica needs
+  # ReadWriteMany; the chart refuses to render otherwise.
+  data:
+    enabled: false
+    # Use a claim you made yourself; the chart then creates none.
+    existingClaim: ""
+    size: 10Gi
+    # Empty string picks the cluster default.
+    storageClass: ""
+    # ReadWriteMany only lets several pods attach; running several is not supported.
+    accessMode: ReadWriteOnce
+
 # ---------------------------------------------------------------------------
 # Portal-managed project workspaces (epic #82).
 #
