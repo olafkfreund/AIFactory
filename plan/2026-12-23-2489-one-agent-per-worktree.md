@@ -187,6 +187,24 @@ code.
 
 ## Evidence
 
+- 1 red: `pytest tests/test_one_fixer_per_task.py` with the code of dev → 18 failed
+- 1: 0e6ac445
+- 1: `pytest tests/test_one_fixer_per_task.py` → 18 passed
+- 2 red: `pytest tests/test_one_fixer_per_task.py` with the code of dev → 18 failed
+- 2: 0e6ac445
+- 2: `pytest tests` in apps/web-server → 2855 passed, 1 skipped
+- 2: `pytest` on 101 related root test files with an unreachable database → 1603 passed
+- 3 red: `pytest tests/test_one_fixer_per_task.py` with the code of dev → 18 failed
+- 3: 0e6ac445
+- 4: CHANGELOG.md
+- 4: guides/pr-endgame.md
+- 4: apps/web-server/openapi.yaml
+- O1: `pytest tests/test_one_fixer_per_task.py` → 18 passed
+- O2: `pytest tests/test_one_fixer_per_task.py` → 18 passed
+- O3: `pytest tests/test_one_fixer_per_task.py` → 18 passed
+- O4: `pytest tests/test_one_fixer_per_task.py` → 18 passed
+- O5: `pytest tests/test_one_fixer_per_task.py` → 18 passed
+
 ## Review triage
 
 - agy-plan r1: 3 findings
