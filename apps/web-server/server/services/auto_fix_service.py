@@ -55,7 +55,9 @@ _BACKEND_PATH = Path(__file__).resolve().parents[3] / "backend"
 if str(_BACKEND_PATH) not in sys.path:
     sys.path.insert(0, str(_BACKEND_PATH))
 
-from runners.github.providers.protocol import as_issue_int  # noqa: E402
+from runners.github.providers.protocol import (  # type: ignore[import-not-found]  # noqa: E402
+    as_issue_int,
+)
 
 # Default AutoFixConfig — matches the AutoFixConfig type at
 # apps/frontend-web/src/shared/types/github-api.ts:21
@@ -701,9 +703,9 @@ async def check_new_and_start_all(project_id: str) -> dict[str, Any]:
     if not cfg:
         raise InputRejectedError(f"Project {project_id} not found")
 
-    from server.project_registry import load_projects
+    from server.project_registry import load_projects  # noqa: PLC0415
 
-    from .inbox_service import InboxError, _InboxLock
+    from .inbox_service import InboxError, _InboxLock  # noqa: PLC0415
 
     # One round per project at a time (#2538): two tabs, or replicas on one data
     # volume, would list the same issues and start each of them twice.
