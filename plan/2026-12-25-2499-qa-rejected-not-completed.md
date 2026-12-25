@@ -73,15 +73,21 @@ Decided by the manager on the owner's pre-approval of 2026-12-23.
 - The exit code stays 0. A non-zero exit would set off the monitor's early
   retry, profile failover and Job failure handling, and would report a crash.
 - The CLI clears the key at the top of `handle_build_command`, before any
-  early exit, and again on the worktree's plan before the agent runs.
-- If the verdict cannot be written (plan unreadable or save failed), the CLI
-  exits 1. This is the one non-zero exit: exit 0 would read as completed.
+  early exit, on the source plan and on a kept task worktree's copy (the
+  server's sync copies that one over the source plan). It clears the
+  worktree's copy again before the agent runs.
+- If the verdict cannot be written (plan unreadable or save failed), or, in a
+  worktree build, not copied to the source spec (`sync_plan_to_source` returns
+  False), the CLI exits 1. This is the one non-zero exit: the server reads the
+  source plan, so exit 0 would read as completed.
 - `qa_incomplete` joins the other verdict keys: `PLAN_PROGRESS_KEYS`, so it
   does not void the plan approval, and `_PLAN_VERDICT_KEYS`, so a spec session
   cannot set it.
 - `.terminal_completion_emitted` now starts with the status sent, plus `:qa`
   when QA had not approved. A different status is sent again only when the
-  earlier event or this one carries a rejection. Everything else still fires
+  earlier event or this one carries a rejection. The tag stays on the marker
+  until `completed` has been sent, so a run in between that ends another way
+  does not swallow the later approval. Everything else still fires
   once, so a build with QA skipped or not reached is unchanged, and so is an
   approved one. A marker from before this change has no tag: its spec sends
   again only if QA now rejects it. CFactory dedups by (service,
@@ -104,6 +110,9 @@ Not done: no new exit code, `qa_signoff` value, setting or frontend change.
 
 Known limits, unchanged by this plan:
 
+- That exit 1 on a cluster Job also skips the pushes after the build in
+  `cli/main.py`, the branch push among them, so the Job's commits are lost. It
+  needs a failed plan write or copy.
 - The merger sweep (`AIFACTORY_MERGER_SWEEP`, off by default) can still open
   its "not verified" PR for such a task later, and then sets the reason from
   the PR, as it does for other Human Review tasks.
@@ -127,7 +136,9 @@ Known limits, unchanged by this plan:
 | Outcome | Proven by | When |
 |---|---|---|
 | O1 QA Issues on both paths | `test_monitor_does_not_report_completed`, `test_job_completion_is_downgraded`, `test_emit_progress_sends_the_given_reason` | pre-merge |
-| O2 no success side effects | same monitor and Job tests (event status, no `.terminal_side_effects_done`), `test_completion_resend_is_limited_to_qa` | pre-merge |
+| O2 no success side effects | same monitor and Job tests (event status, `merger.process_one` not called, no `.terminal_side_effects_done`; the monitor test also: only a `task_failed` notification), `test_completion_resend_is_limited_to_qa` | pre-merge |
+| O2 exception: branch push failed | `test_branch_push_failure_wins_over_the_qa_rejection` | pre-merge |
+| Verdict never lost silently | `test_unrecordable_verdict_does_not_exit_0`, `test_verdict_that_cannot_reach_the_source_plan_does_not_exit_0` | pre-merge |
 | O3 others unchanged | `test_cli_records_qa_verdict[approved]`, `[skipped]`, `test_verdict_does_not_void_the_plan_approval`, `test_completion_resend_is_limited_to_qa[no-rejection]`, and the existing completion tests | pre-merge |
 
 ## Steps
@@ -138,13 +149,18 @@ Known limits, unchanged by this plan:
      `qa_incomplete`, saves only on a change. It returns False, with an error
      printed, when a True verdict cannot be written or a save fails. Import `load_implementation_plan` and `save_implementation_plan`
      from `qa_loop` inside the function.
-   - Call it with False for `spec_dir` right after the lazy imports, and
-     again next to the `qa_evidence` cleanup (about line 527).
+   - Add `_clear_qa_incomplete(project_dir, spec_dir)`: set False on the
+     spec dir of `get_existing_build_worktree(...)`, when there is one, and
+     on `spec_dir`.
+   - Call it right after the lazy imports. Call `_set_qa_incomplete(spec_dir,
+     False)` again next to the `qa_evidence` cleanup (about line 527).
    - Inside the `if not skip_qa and should_run_qa(...)` block, after its
      `try`/`except KeyboardInterrupt` (about line 670): when not
      `qa_approved`, set True, call `sync_plan_to_source` again, and
-     `sys.exit(1)` if the write failed.
-   Verify: the CLI tests (verdict, worktree, early exit, unwritable plan).
+     `sys.exit(1)` if the write failed, or if `source_spec_dir` is set, is not
+     `spec_dir`, and `sync_plan_to_source` returned False.
+   Verify: the CLI tests (verdict, worktree, early exit, unwritable plan,
+   failed copy).
    Deps: none
    Traps: #2494, #2495 and #2497 edit nearby code; keep the diff local.
 2. `apps/web-server/server/services/`: read the verdict.
@@ -164,7 +180,8 @@ Known limits, unchanged by this plan:
      build the same way, writing control `human_review` / `qa_rejected`
      (`updated_by="qa_gate"`). This is the cluster path's gate. Store the sent
      status, tagged `:qa` on a rejection, in `.terminal_completion_emitted`.
-     Skip when it matches, or when neither side carries the tag.
+     Keep the tag on a later status other than `completed`. Skip when the
+     new mark matches, or when neither side carries the tag.
      Correct the Factory#2586 comment above the merger call.
    - `agent_emit.py`, `_parse_phase_event`: drop `review_reason`.
    - `apps/backend/plan_progress.py` and `core/workspace_fetch.py`: add
@@ -181,13 +198,14 @@ Known limits, unchanged by this plan:
 
 Through `t2.sh` (temporary HOME), one process at a time:
 
-- `tests/test_qa_rejected_not_completed.py`: new, 17 cases. All pass on the
-  trial copy. On current `dev` 16 fail (some only because they seed the new
-  key); `[no-rejection]` passes, as it guards present behaviour.
-- Related files (agent, completion, QA, build, monitor, task, kubejob, CLI,
-  approval, review, workspace, phase, plan, spec, merger, usage): 210 files.
-  Root `tests/`: 2726 passed, 31 skipped, 2 xpassed. `apps/web-server/tests`,
-  with `-o asyncio_mode=auto`: 567 passed.
+- `tests/test_qa_rejected_not_completed.py`: new, 21 cases. All pass on the
+  trial copy. On current `dev` 19 fail (some only because they seed the new
+  key); `[no-rejection]` and the branch-push precedence test pass, as they
+  guard present behaviour.
+- Related existing files, those that name a changed module or function.
+  Root `tests/`, 112 files (the new one among them): 1579 passed.
+  `apps/web-server/tests`, 43 files,
+  with `--asyncio-mode=auto`: 980 passed, 1 skipped.
 - `ruff check` and `ruff format --check` on the changed files.
 
 ## Rollback
@@ -201,3 +219,8 @@ approval again. New completion markers still suppress a re-send.
 ## Evidence
 
 ## Review triage
+
+- agy-plan r1: 3 findings
+- agy-plan r1 F1 no test for the success notification or for branch_push_failed winning over qa_rejected => fixed (tests/test_qa_rejected_not_completed.py: the monitor test sets a notify user and expects only task_failed; test_branch_push_failure_wins_over_the_qa_rejection)
+- agy-plan r1 F2 sync_plan_to_source failure ignored, so a rejected worktree build could exit 0 with a stale source plan => fixed (apps/backend/cli/build_commands.py: exits 1 when the source spec differs and the copy returned False; test_verdict_that_cannot_reach_the_source_plan_does_not_exit_0)
+- agy-plan r1 F3 no-merger-landing only inferred from the side-effects marker => fixed (tests/test_qa_rejected_not_completed.py: the monitor, Job and branch-push tests assert merger.process_one is not called)
