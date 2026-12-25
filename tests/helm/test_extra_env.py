@@ -63,6 +63,13 @@ def test_extra_env_as_a_map_is_refused(helm_available, chart_dir: Path) -> None:
 
 
 @pytest.mark.helm
+def test_empty_extra_env_renders_like_the_default(helm_available, chart_dir: Path) -> None:
+    result = _render(chart_dir, "--set-json", "extraEnv=null")
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == _render(chart_dir).stdout
+
+
+@pytest.mark.helm
 @pytest.mark.parametrize("entry", ['{"value": "x"}', '{"name": ""}', '{"name": 123}'])
 def test_extra_env_entry_without_a_name_is_refused(
     helm_available, chart_dir: Path, entry: str
