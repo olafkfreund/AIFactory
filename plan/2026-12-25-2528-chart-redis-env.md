@@ -126,7 +126,7 @@ set `redis.enabled=false`.
 
 ## Deviations
 
-- Three more chart tests expected the old name and now expect `APP_REDIS_URL`:
+- Three more chart tests expected the old names and now expect the `APP_REDIS_*` ones:
   `tests/helm/test_otel_toggle.py`, `tests/helm/test_saml_scim_toggle.py`,
   `tests/helm/test_workspace_storage_toggle.py`. CI found them; the plan's search had
   covered `test_redis_toggle.py` only.

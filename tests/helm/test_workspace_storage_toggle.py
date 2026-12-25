@@ -288,4 +288,4 @@ class TestWorkspaceStorageCoexistsWithRedis:
         names = [e["name"] for e in env]
         assert "APP_WORKSPACE_S3_URI_BASE" in names
         assert "APP_REDIS_URL" in names
-        assert "REDIS_CHANNEL" in names
+        assert "APP_REDIS_CHANNEL" in names
