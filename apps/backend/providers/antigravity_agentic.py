@@ -36,7 +36,6 @@ CLI invocation shape::
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import logging
 import re
 import shutil
@@ -46,6 +45,7 @@ from typing import Any
 
 from core.agent_home import AgentHome
 from core.child_env import child_env
+from core.proc_tree import kill_tree
 from providers import BaseLLMProvider
 from providers._antigravity_cli import get_antigravity_binary
 from providers.antigravity import _GEMINI_KEEP, _emit_sunset_warning  # Issue #22
@@ -216,12 +216,13 @@ class AntigravityAgenticProvider(BaseLLMProvider):
                 timeout=float(self._timeout),
             )
 
+        except asyncio.CancelledError:
+            if proc is not None:
+                await kill_tree(proc)
+            raise
         except TimeoutError:
             if proc is not None:
-                # ponytail: process may have already exited between the
-                # timeout firing and kill() running -- nothing to do either way
-                with contextlib.suppress(ProcessLookupError):
-                    proc.kill()
+                await kill_tree(proc)
             raise TimeoutError(
                 f"Antigravity CLI (yolo) timed out after {self._timeout}s."
             )

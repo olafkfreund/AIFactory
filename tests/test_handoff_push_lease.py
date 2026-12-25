@@ -77,6 +77,7 @@ def route(repo):
         patch.object(execution, "load_projects", return_value={"p": {"path": repo}}),
         patch.object(execution, "lookup", new=AsyncMock(return_value=None)),
         patch.object(execution, "handoff_contract", return_value=None),
+        patch.object(execution, "refuse_while_fixing", new=AsyncMock()),
         patch.object(execution, "audit_task_action", new=AsyncMock()),
         patch.object(tc, "send_handoff", new=send),
     ):

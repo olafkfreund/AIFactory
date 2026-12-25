@@ -1925,6 +1925,15 @@ class UnarchiveTasksRequest(BaseModel):
     taskIds: list[str] = Field(..., description="List of task IDs to unarchive")
 
 
+async def _busy(service: Any, project_id: str, spec_id: str) -> str | None:
+    """Why this task must not be archived now, None when nothing works on it."""
+    if await service.is_running_anywhere(f"{project_id}:{spec_id}"):
+        return f"Task {spec_id} is running; stop it first"
+    if await service.fixer_works(f"{project_id}:{spec_id}"):  # #2491
+        return f"Task {spec_id} has a fixer working; try again later"
+    return None
+
+
 @router.post("/{project_id}/tasks/archive")
 async def archive_tasks(
     project_id: str,
@@ -1985,8 +1994,8 @@ async def archive_tasks(
             unreadable = True
             continue
         # Checked after the dequeue: a drain may have started it in between.
-        if await service.is_running_anywhere(f"{project_id}:{spec_id}"):
-            errors.append(f"Task {spec_id} is running; stop it first")
+        if busy := await _busy(service, project_id, spec_id):
+            errors.append(busy)
             continue
 
         # Update implementation_plan.json with archive metadata

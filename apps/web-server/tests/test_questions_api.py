@@ -143,6 +143,7 @@ def app(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> QuestionApp:
             _task_queue=[],
             _store_enabled=False,
             remove_queued=AsyncMock(return_value=False),
+            fixer_works=AsyncMock(return_value=False),
         ),
     )
 

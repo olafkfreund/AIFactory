@@ -60,7 +60,12 @@ from server.specpath import safe_spec_component
 from server.utils.subprocess_env import child_env, merge_driver_pins
 
 from .project_authz import require_task_access
-from .task_service import keeps_queued_place
+from .task_service import (
+    hold_worktree,
+    holds_worktree,
+    keeps_queued_place,
+    refuse_while_fixing,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -997,6 +1002,7 @@ async def _finish_own_merge(
 
 @router.post("/{task_id}/worktree/resolve-conflicts")
 @honest_status
+@holds_worktree
 async def resolve_worktree_conflicts(
     task_id: str,
     options: ConflictResolveOptions = None,
@@ -1483,6 +1489,7 @@ async def _merge_uncommitted_file(run: _Run, path: str) -> str | None:
 
 @router.post("/{task_id}/worktree/resolve-uncommitted")
 @honest_status
+@holds_worktree
 async def resolve_uncommitted_conflicts(
     task_id: str, _access: dict = Depends(require_task_access("member"))
 ):
@@ -1717,6 +1724,7 @@ async def resolve_uncommitted_conflicts(
 
 @router.post("/{task_id}/worktree/resolve-git-merge")
 @honest_status
+@holds_worktree
 async def resolve_git_merge_conflicts(
     task_id: str, _access: dict = Depends(require_task_access("member"))
 ):
@@ -1920,6 +1928,8 @@ async def abort_worktree_merge(
 
     if await get_agent_service().is_running_anywhere(task_id):
         return {"success": False, "error": "Task is running; stop it first"}
+    # Nothing below awaits, so the question is enough (#2491).
+    await refuse_while_fixing(task_id, get_agent_service())
     if refusal := _abort_refusal(project_path, worktree_path):
         return {"success": False, "error": refusal}
 
@@ -2117,155 +2127,159 @@ async def merge_worktree(
     # A merge moves the card to done: leave the queue before anything is merged,
     # so a parked rework build cannot start during or after it (#2442).
     await keeps_queued_place(f"{project_id}:{spec_id}", "done")
-
-    # #1076: merge the PULL REQUEST, not a local branch, when one exists.
-    #
-    # The local `git merge` below updates the control plane's own checkout and
-    # never pushes -- there is not one push in this handler -- so GitHub never
-    # saw the result and the PR stayed open. Under the kubejob build backend it
-    # cannot even do that: the branch lives in the build's separate clone and on
-    # origin, so `git merge <branch>` in the project repo fails with "not
-    # something we can merge".
-    #
-    # The PR is the artefact the button's own label refers to, exists for both
-    # build backends, and merging it is visible to everyone rather than to one
-    # pod's filesystem.
-    # A worker thread, so the org's token can be minted off the event loop (#1700).
-    stale: dict[str, str] = {}
-    pr_merged, pr_detail = await asyncio.to_thread(
-        merge_pull_request,
-        project_path,
-        worktree_branch,
-        spec_dir=spec_dir,
-        stale=stale,
-    )
-    if pr_merged:
-        return approved(project_path, spec_id, pr_detail)
-    if stale:
-        from server.services.pr_endgame import (  # noqa: PLC0415
-            REVERIFY_BLOCKED,
-            _reverify_path,
-        )
-
-        link = await asyncio.to_thread(
-            _reverify_path, spec_dir, spec_id, project_id, stale["head_sha"]
-        )
-        return {
-            "success": False,
-            "error": pr_detail if link else f"{pr_detail}: {REVERIFY_BLOCKED}",
-            "reason": "verification_stale",
-            **stale,
-            "reverify": link,
-        }
-    if pr_detail:
-        # A PR exists and GitHub REFUSED the merge (conflicts, required checks,
-        # branch protection). Falling through to a local merge would report
-        # success for something GitHub declined.
-        return {"success": False, "error": pr_detail}
-
-    # No PR for this branch: the historical local-merge path, which merges the
-    # branch into this checkout and so does need the task's worktree.
-    if not worktree_path.exists():
-        return {"success": False, "error": "No worktree found for this task"}
-
-    try:
-        try:
-            pins = merge_driver_pins(project_path)
-        except RuntimeError:
-            return {
-                "success": False,
-                "error": "Merge refused: cannot read merge drivers (#1761)",
-            }
-        # Pinned: the branch can move between the check below and the merge.
-        commit = _commit_id(project_path, worktree_branch)
-        message = f"Merge branch '{worktree_branch}'"
-        merge_cmd = ["git", *pins, "merge", "-m", message, commit]
-        if options.noCommit:
-            merge_cmd.append("--no-commit")
-
-        if refusal := await _merge_refusal(project_path, commit, pins):
-            return {"success": False, "error": refusal}
-
-        # The lookups above were slow; a pause written meanwhile counts.
-        require_unpaused(spec_dir)
-        result = subprocess.run(
-            merge_cmd,
-            cwd=project_path,
-            capture_output=True,
-            text=True,
-            check=True,
-            env=child_env(),
-        )
-
-        # Newer work on the branch would lose its worktree and count as approved.
-        if moved := _branch_moved(project_path, worktree_path, worktree_branch, commit):
-            return {"success": False, "error": moved}
-
-        # Clean up worktree after successful merge
-        worktree_deleted = False
-        branch_deleted = False
-        try:
-            # Remove git worktree
-            cleanup_result = subprocess.run(
-                ["git", "worktree", "remove", str(worktree_path), "--force"],
-                cwd=project_path,
-                capture_output=True,
-                text=True,
-                env=child_env(),
-            )
-            worktree_deleted = cleanup_result.returncode == 0
-        except OSError as e:
-            logger.warning(f"Failed to remove worktree after merge: {e}")
-
-        # Again, now that nothing can commit there any more. Not inside a cleanup
-        # handler: an error here must not end in an approval.
-        if moved := _branch_moved(project_path, worktree_path, worktree_branch, commit):
-            return {"success": False, "error": moved}
-
-        try:
-            # Delete the branch (it's merged now)
-            branch_result = subprocess.run(
-                ["git", "branch", "-d", worktree_branch],
-                cwd=project_path,
-                capture_output=True,
-                text=True,
-                env=child_env(),
-            )
-            branch_deleted = branch_result.returncode == 0
-        except Exception as e:
-            logger.warning(f"Failed to cleanup worktree after merge: {e}")
-            # Don't fail the merge just because cleanup failed
-
-        # #1071: the merge IS the approval -- see _approved. Success path only:
-        # a conflict or a failed merge returns below and must never be recorded
-        # as done.
-        return approved(
+    async with hold_worktree(f"{project_id}:{spec_id}"):
+        # #1076: merge the PULL REQUEST, not a local branch, when one exists.
+        #
+        # The local `git merge` below updates the control plane's own checkout and
+        # never pushes -- there is not one push in this handler -- so GitHub never
+        # saw the result and the PR stayed open. Under the kubejob build backend it
+        # cannot even do that: the branch lives in the build's separate clone and on
+        # origin, so `git merge <branch>` in the project repo fails with "not
+        # something we can merge".
+        #
+        # The PR is the artefact the button's own label refers to, exists for both
+        # build backends, and merging it is visible to everyone rather than to one
+        # pod's filesystem.
+        # A worker thread, so the org's token can be minted off the event loop (#1700).
+        stale: dict[str, str] = {}
+        pr_merged, pr_detail = await asyncio.to_thread(
+            merge_pull_request,
             project_path,
-            spec_id,
-            f"Successfully merged {worktree_branch} into {base_branch}",
-            output=result.stdout,
-            worktreeDeleted=worktree_deleted,
-            branchDeleted=branch_deleted,
+            worktree_branch,
+            spec_dir=spec_dir,
+            stale=stale,
         )
+        if pr_merged:
+            return approved(project_path, spec_id, pr_detail)
+        if stale:
+            from server.services.pr_endgame import (  # noqa: PLC0415
+                REVERIFY_BLOCKED,
+                _reverify_path,
+            )
 
-    except subprocess.CalledProcessError as e:
-        # Check if it's a conflict
-        if "CONFLICT" in e.stdout or "CONFLICT" in e.stderr:
+            link = await asyncio.to_thread(
+                _reverify_path, spec_dir, spec_id, project_id, stale["head_sha"]
+            )
             return {
                 "success": False,
-                "error": "Merge conflicts detected. Please resolve manually.",
-                "conflicts": True,
+                "error": pr_detail if link else f"{pr_detail}: {REVERIFY_BLOCKED}",
+                "reason": "verification_stale",
+                **stale,
+                "reverify": link,
+            }
+        if pr_detail:
+            # A PR exists and GitHub REFUSED the merge (conflicts, required checks,
+            # branch protection). Falling through to a local merge would report
+            # success for something GitHub declined.
+            return {"success": False, "error": pr_detail}
+
+        # No PR for this branch: the historical local-merge path, which merges the
+        # branch into this checkout and so does need the task's worktree.
+        if not worktree_path.exists():
+            return {"success": False, "error": "No worktree found for this task"}
+
+        try:
+            try:
+                pins = merge_driver_pins(project_path)
+            except RuntimeError:
+                return {
+                    "success": False,
+                    "error": "Merge refused: cannot read merge drivers (#1761)",
+                }
+            # Pinned: the branch can move between the check below and the merge.
+            commit = _commit_id(project_path, worktree_branch)
+            message = f"Merge branch '{worktree_branch}'"
+            merge_cmd = ["git", *pins, "merge", "-m", message, commit]
+            if options.noCommit:
+                merge_cmd.append("--no-commit")
+
+            if refusal := await _merge_refusal(project_path, commit, pins):
+                return {"success": False, "error": refusal}
+
+            # The lookups above were slow; a pause written meanwhile counts.
+            require_unpaused(spec_dir)
+            result = subprocess.run(
+                merge_cmd,
+                cwd=project_path,
+                capture_output=True,
+                text=True,
+                check=True,
+                env=child_env(),
+            )
+
+            # Newer work on the branch would lose its worktree and count as approved.
+            if moved := _branch_moved(
+                project_path, worktree_path, worktree_branch, commit
+            ):
+                return {"success": False, "error": moved}
+
+            # Clean up worktree after successful merge
+            worktree_deleted = False
+            branch_deleted = False
+            try:
+                # Remove git worktree
+                cleanup_result = subprocess.run(
+                    ["git", "worktree", "remove", str(worktree_path), "--force"],
+                    cwd=project_path,
+                    capture_output=True,
+                    text=True,
+                    env=child_env(),
+                )
+                worktree_deleted = cleanup_result.returncode == 0
+            except OSError as e:
+                logger.warning(f"Failed to remove worktree after merge: {e}")
+
+            # Again, now that nothing can commit there any more. Not inside a cleanup
+            # handler: an error here must not end in an approval.
+            if moved := _branch_moved(
+                project_path, worktree_path, worktree_branch, commit
+            ):
+                return {"success": False, "error": moved}
+
+            try:
+                # Delete the branch (it's merged now)
+                branch_result = subprocess.run(
+                    ["git", "branch", "-d", worktree_branch],
+                    cwd=project_path,
+                    capture_output=True,
+                    text=True,
+                    env=child_env(),
+                )
+                branch_deleted = branch_result.returncode == 0
+            except Exception as e:
+                logger.warning(f"Failed to cleanup worktree after merge: {e}")
+                # Don't fail the merge just because cleanup failed
+
+            # #1071: the merge IS the approval -- see _approved. Success path only:
+            # a conflict or a failed merge returns below and must never be recorded
+            # as done.
+            return approved(
+                project_path,
+                spec_id,
+                f"Successfully merged {worktree_branch} into {base_branch}",
+                output=result.stdout,
+                worktreeDeleted=worktree_deleted,
+                branchDeleted=branch_deleted,
+            )
+
+        except subprocess.CalledProcessError as e:
+            # Check if it's a conflict
+            if "CONFLICT" in e.stdout or "CONFLICT" in e.stderr:
+                return {
+                    "success": False,
+                    "error": "Merge conflicts detected. Please resolve manually.",
+                    "conflicts": True,
+                    "output": e.stdout + e.stderr,
+                }
+            # git names the user's files that are in the way; a reference id does not.
+            blocked = "would be overwritten by merge" in e.stderr
+            return {
+                "success": False,
+                "error": e.stderr.strip()
+                if blocked
+                else client_error(logger, "Merge failed", e),
                 "output": e.stdout + e.stderr,
             }
-        # git names the user's files that are in the way; a reference id does not.
-        blocked = "would be overwritten by merge" in e.stderr
-        return {
-            "success": False,
-            "error": e.stderr.strip()
-            if blocked
-            else client_error(logger, "Merge failed", e),
-            "output": e.stdout + e.stderr,
-        }
 
 
 @router.get("/{task_id}/worktree/status")
@@ -2754,6 +2768,7 @@ async def get_worktree_diff(
 
 @router.post("/{task_id}/worktree/discard")
 @honest_status
+@holds_worktree
 async def discard_worktree(
     task_id: str, _access: dict = Depends(require_task_access("admin"))
 ):

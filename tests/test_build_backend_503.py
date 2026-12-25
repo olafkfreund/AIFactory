@@ -6,6 +6,8 @@ import json
 import logging
 import sys
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 from fastapi.testclient import TestClient
@@ -30,6 +32,9 @@ _KEY = "super-secret-cfactory-key"
 class _RefusingAgentService:
     def _kubejob_backend_enabled(self) -> bool:
         return False
+
+    async def claim_fixer(self, _task_id: str) -> object:
+        return SimpleNamespace(release=AsyncMock())
 
     async def fixer_works(self, _task_id: str) -> bool:
         return False
@@ -90,6 +95,40 @@ def test_start_spec_creation_returns_503(env):
         json.dumps({"title": "T", "description": "D"})
     )
     _assert_503(client.post("/api/tasks/p:001-task/start", json={}))
+
+
+def test_start_spec_creation_is_409_when_the_claim_is_refused(env, monkeypatch):
+    """#2491: a fixer that arrives after Start's first question still wins."""
+    client, project = env
+    spec_dir = project / ".aifactory" / "specs" / "001-task"
+    spec_dir.mkdir()
+    (spec_dir / "requirements.json").write_text(
+        json.dumps({"title": "T", "description": "D"})
+    )
+    monkeypatch.setattr(
+        _RefusingAgentService, "claim_fixer", AsyncMock(return_value=None)
+    )
+    response = client.post("/api/tasks/p:001-task/start", json={})
+    assert response.status_code == 409, response.text
+    assert "fixer" in response.json()["detail"]
+
+
+def test_a_simple_start_writes_nothing_when_a_fixer_arrives_late(env, monkeypatch):
+    """#2491: the fast path asks again right before it writes the spec."""
+    client, project = env
+    spec_dir = project / ".aifactory" / "specs" / "001-task"
+    spec_dir.mkdir()
+    (spec_dir / "requirements.json").write_text(
+        json.dumps(
+            {"title": "T", "description": "D", "metadata": {"complexity": "simple"}}
+        )
+    )
+    monkeypatch.setattr(
+        _RefusingAgentService, "fixer_works", AsyncMock(side_effect=[False, True])
+    )
+    response = client.post("/api/tasks/p:001-task/start", json={})
+    assert response.status_code == 409, response.text
+    assert not (spec_dir / "spec.md").exists()
 
 
 def test_start_delegation_returns_503(env, monkeypatch):
