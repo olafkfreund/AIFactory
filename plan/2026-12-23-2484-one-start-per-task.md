@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 2484
 spec: spec/2026-12-23-2484-one-start-per-task.md
 tiers:
@@ -126,3 +126,9 @@ On the trial copy from planning (not on the branch):
 - No test failed without the SIGKILL step, the `BaseException` clause or the
   credential release: cases added.
 - A second Start that lost to a running build got 500: now 409, step 2.
+
+- agy-plan r1: 4 findings
+- agy-plan r1 F1 a second cancel skips the kill and the clean-up => fixed (62c355c1)
+- agy-plan r1 F2 the 409 could be read as valid for every error => fixed (62c355c1)
+- agy-plan r1 F3 the group kill does not guard the process id => fixed (62c355c1)
+- agy-plan r1 F4 a cancelled Start can leave the planning phase active => fixed (62c355c1)
