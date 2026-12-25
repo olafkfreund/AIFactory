@@ -252,6 +252,44 @@ def _resolve_build_contract(
     return None
 
 
+def _set_qa_incomplete(spec_dir: Path, incomplete: bool) -> bool:
+    """Record in the plan that QA ran and did not approve (#2499).
+
+    The process still exits 0, so this is what tells the web server that the
+    build is not completed. A non-zero exit would set off retries instead.
+    """
+    from qa_loop import (  # noqa: PLC0415 - deferred like the loop itself
+        load_implementation_plan,
+        save_implementation_plan,
+    )
+
+    plan = load_implementation_plan(spec_dir)
+    if plan is not None:
+        if bool(plan.get("qa_incomplete")) == incomplete:
+            return True
+        if incomplete:
+            plan["qa_incomplete"] = True
+        else:
+            del plan["qa_incomplete"]
+        if save_implementation_plan(spec_dir, plan):
+            return True
+    elif not incomplete:
+        return True  # nothing readable, so no earlier verdict to remove
+    print_status("Could not record the QA verdict in the plan", "error")
+    return False
+
+
+def _clear_qa_incomplete(project_dir: Path, spec_dir: Path) -> None:
+    """Drop an earlier run's verdict from the plan and a kept worktree's copy.
+
+    The server syncs the worktree's plan over the source plan, so clearing only
+    the source would be undone by a run that ends before it reaches the worktree.
+    """
+    if worktree := get_existing_build_worktree(project_dir, spec_dir.name):
+        _set_qa_incomplete(worktree / ".aifactory" / "specs" / spec_dir.name, False)
+    _set_qa_incomplete(spec_dir, False)
+
+
 def handle_build_command(
     project_dir: Path,
     spec_dir: Path,
@@ -306,6 +344,10 @@ def handle_build_command(
     from qa_loop import run_qa_validation_loop, should_run_qa
 
     from .utils import print_banner, validate_environment
+
+    # #2499: an earlier run's verdict must not survive into this one, even when
+    # this run ends before it reaches QA.
+    _clear_qa_incomplete(project_dir, spec_dir)
 
     # Solo mode (#276) keeps one self-directed plan-and-implement session, but
     # QA still runs: the coder never reviews its own work (#2233).
@@ -525,6 +567,7 @@ def handle_build_command(
     gates = RunGates.capture(spec_dir, source_spec_dir, model)
     for name in ("qa_evidence.json", "qa_evidence_report.md"):
         (source_spec_dir or spec_dir).joinpath(name).unlink(missing_ok=True)
+    _set_qa_incomplete(spec_dir, False)  # the worktree's copy of the plan
     if not os.environ.get("WORKSPACE_URI", "").strip():
         (source_spec_dir or spec_dir).joinpath(".qa_evidence_run").unlink(
             missing_ok=True
@@ -666,6 +709,14 @@ def handle_build_command(
                 print("\n\nQA validation paused.")
                 print(f"Resume: python aifactory/run.py --spec {spec_dir.name} --qa")
                 qa_approved = False
+
+            if not qa_approved:
+                recorded = _set_qa_incomplete(spec_dir, True)
+                synced = sync_plan_to_source(spec_dir, source_spec_dir)
+                # The server reads the source plan; a worktree copy is not enough.
+                stale = source_spec_dir not in (None, spec_dir) and not synced
+                if not recorded or stale:
+                    sys.exit(1)  # with no verdict on disk, exit 0 reads as completed
 
         # Post-build finalization (only for isolated sequential mode)
         # This happens AFTER QA validation so the worktree still exists
