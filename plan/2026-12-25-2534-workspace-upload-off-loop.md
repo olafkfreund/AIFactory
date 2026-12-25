@@ -147,3 +147,7 @@ None yet.
 - agy-plan r1 F3 local-only call still hops to the upload thread => rejected: the only production caller returns before it (agent_emit.py, `if not store.is_remote(): return`), so local installs never reach the pool
 - agy-plan r1 F4 sync load_projects in the snapshot hook => rejected: out of scope. It is a registry read, not the upload, is used synchronously across the server, and awaiting it would add a suspension point to the status-change path
 - agy-plan r1 F5 chart env var name differs from what the app reads => fixed (charts/aifactory/templates/deployment.yaml; #2507 corrected the name and merged first)
+- agy-diff r1: 3 findings
+- agy-diff r1 F1 the thread's function has no defaults for the two optional names => fixed (apps/web-server/server/services/workspace_store.py)
+- agy-diff r1 F2 a heading says 3 bullets and there are 4 => fixed (docs/docs/concepts/workspace-storage.md)
+- agy-diff r1 F3 the example log line shows a scheme that the server does not log => fixed (docs/docs/concepts/workspace-storage.md)

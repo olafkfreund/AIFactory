@@ -148,8 +148,8 @@ class WorkspaceStore:
         org_id: str,
         project_id: str,
         local_path: Path,
-        triggered_by_task_id: str | None,
-        triggered_by_phase: str | None,
+        triggered_by_task_id: str | None = None,
+        triggered_by_phase: str | None = None,
     ) -> None:
         """Blocking body of ``upload_project`` and ``start_upload``.
 

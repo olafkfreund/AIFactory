@@ -35,7 +35,7 @@ You **don't** need it for:
 - Single-replica K8s where PVC durability is sufficient.
 - Single-node deployments where node death = whole cluster death anyway.
 
-## Architecture in 3 bullets
+## Architecture in short
 
 - **What gets snapshotted:** the whole project workspace dir (cloned repo + all nested `.aifactory/specs/*/` + `.aifactory/worktrees/tasks/*/`). One snapshot per project — covers every task that lives under it.
 - **When it fires:** meant for the `coding`, `review_pending`, `completed` and `failed` phase changes. Today the server sends other status names for normal phase changes, so only a missing or invalid plan (`failed`) starts an upload.
@@ -139,7 +139,7 @@ workspaces:
 `helm upgrade` and the next pod rollout will land with `APP_WORKSPACE_S3_URI_BASE` and the AWS-style envs injected. Nothing is uploaded at boot. After an upload, the log shows:
 
 ```
-workspace_store.upload_project: snapshotted /var/lib/aifactory/workspaces/my-repo (1843 files, 234567890 bytes) to s3://my-aifactory-prod/workspaces/default/<project-id>
+workspace_store.upload_project: snapshotted /var/lib/aifactory/workspaces/my-repo (1843 files, 234567890 bytes) to my-aifactory-prod/workspaces/default/<project-id>
 ```
 
 (The `default` org segment is a placeholder until Epic #36 Tenant Isolation populates real `org_id` on each project.)
