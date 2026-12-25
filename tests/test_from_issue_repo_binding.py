@@ -7,6 +7,7 @@ path, not the same path on another host, not another provider.
 
 from __future__ import annotations
 
+import contextlib
 import subprocess
 import sys
 from pathlib import Path
@@ -37,6 +38,9 @@ def fetched(monkeypatch):
 
     monkeypatch.setattr(from_issue, "_fetch_issue_via_provider", _fetch)
     monkeypatch.setattr(from_issue, "_start_build", _no_build)
+    monkeypatch.setattr(
+        from_issue, "_one_delivery", lambda *_: contextlib.nullcontext()
+    )
     return calls
 
 
