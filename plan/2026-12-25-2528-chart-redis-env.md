@@ -149,3 +149,4 @@ None yet.
 - agy-plan r1: 2 findings
 - agy-plan r1 F1 the child process test could pass without the change => fixed (plan/2026-12-25-2528-chart-redis-env.md, step 2)
 - agy-plan r1 F2 with Redis off the test should refuse both the old and the new names => fixed (plan/2026-12-25-2528-chart-redis-env.md, step 1)
+- agy-diff r1: 0 findings
