@@ -29,6 +29,29 @@ def paused_reason(control: dict[str, object]) -> str | None:
     return None
 
 
+def _held_by_record(
+    control: dict[str, object], seen: tuple[str, str], *, named_counts: bool
+) -> bool | None:
+    """What the recorded approval says of this (spec, scan); None: nothing."""
+    # approve-plan covers the spec and the warning a person saw, nothing newer.
+    if "planApprovedScan" not in control:
+        return None
+    if (control.get("planApprovedSpec"), control["planApprovedScan"]) != seen:
+        return True
+    if control.get("planApproved"):
+        return False
+    # Sent back to review (#2536): the kept record releases only the next plan
+    # approval, and only a warning a person named. The build's own gate wants
+    # that approval, so everything else is decided as without the record.
+    if (
+        named_counts
+        and control.get("reviewReason") == "plan_review"
+        and control.get("planScanNamed") == seen[1]
+    ):
+        return False
+    return None
+
+
 def scan_held(
     spec_dir: Path, control: dict[str, object], *, at_approval: bool = False
 ) -> bool:
@@ -53,25 +76,11 @@ def scan_held(
     spec, scan = approval_digest(spec_dir / "spec.md"), approval_digest(verdict)
     if spec is None or scan is None:
         return True
-    # approve-plan covers the spec and the warning a person saw, nothing newer.
-    if "planApprovedScan" in control:
-        if (control.get("planApprovedSpec"), control["planApprovedScan"]) != (
-            spec,
-            scan,
-        ):
-            return True
-        if control.get("planApproved"):
-            return False
-        # Sent back to review (#2536): the kept record releases only the next plan
-        # approval, and only a warning a person named. The build's own gate wants
-        # that approval, so everything else is decided as without the record.
-        if (
-            at_approval
-            and repeatable
-            and control.get("reviewReason") == "plan_review"
-            and control.get("planScanNamed") == scan
-        ):
-            return False
+    held = _held_by_record(
+        control, (spec, scan), named_counts=at_approval and repeatable
+    )
+    if held is not None:
+        return held
     if spec == "missing":  # the review hash cannot tell one unread spec from another
         return True
     from review.state import ReviewState  # noqa: PLC0415 - backend path

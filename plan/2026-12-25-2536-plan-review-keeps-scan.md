@@ -148,7 +148,8 @@ Tasks sent back before this release have no record and behave as before.
 
 ## Deviations
 
-None yet.
+- For the lint limit on returns, `scan_held` asks `_held_by_record` what the recorded
+  approval says. The rules are the same.
 
 ## Evidence
 
