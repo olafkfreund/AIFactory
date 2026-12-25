@@ -79,6 +79,7 @@ async tests fail. `require_unpaused` also raises while the reason is
    - named approval, send-back, new plan, build exits 0 (reason cleared, and
      still `plan_review`): parked, not completed, approvable with the digest;
    - named scanner crash, send-back, new plan: asked again, 409;
+   - `clear_plan_approval` (reject, a changed plan) also removes `planScanNamed`;
    - send-back through the monitor's review-gate exit: `plan_review`, plan
      approval gone, `scanHold` null, `approve-plan` 200.
 
@@ -166,3 +167,6 @@ Three draft reviewers, all checked against the code:
   send-back. The new test failed before the fix.
 - Fixed: the texts now say when a person is asked again.
 - Fixed: the monitor's send-back path now has a test.
+
+- agy-plan r1: 1 finding
+- agy-plan r1 F1 no test that a reject also removes planScanNamed => fixed (plan/2026-12-25-2536-plan-review-keeps-scan.md, step 1)
