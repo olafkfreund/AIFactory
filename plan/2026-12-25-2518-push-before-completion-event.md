@@ -187,7 +187,17 @@ Revert the commit. No data or setting changes.
 
 ## Deviations
 
+- Two lint notes in `tfactory_client.py` that no longer apply are gone.
+
 ## Evidence
+
+- 1 red: `pytest tests/test_completion_names_pushed_branch.py` with dev's code → 12 failed, 20 passed
+- 1: `pytest tests/test_completion_names_pushed_branch.py` → 32 passed
+- 2 red: `pytest tests/test_completion_names_pushed_branch.py` with dev's code → 12 failed, 20 passed
+- 2: `pytest` over the 70 test files that name completion, the pull request step or the hand-over → 1227 passed, 1 xpassed
+- 2: `pytest apps/web-server/tests` → 2943 passed, 1 skipped
+- 2: `gates (ruff and mypy ratchet, format, constructs, matrix)` → 0 regressed
+- 3: docs/docs/task-lifecycle.md
 
 ## Review triage
 
