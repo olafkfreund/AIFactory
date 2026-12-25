@@ -186,6 +186,17 @@ the next Start.
 
 ## Evidence
 
+- 1 red: `pytest` on the new tests on dev → 16 failed, 8 passed
+- 1: `pytest` on the new tests → 24 passed
+- 1: `pytest --asyncio-mode=auto -n 4 tests` in apps/web-server → 2855 passed
+- 1: `pytest` on the related root tests → 967 passed, 4 skipped
+- 2: CHANGELOG.md
+- O1: `pytest` on the new tests → passed within the 24
+- O2: `pytest` on the new tests → passed within the 24
+- O3: `pytest` on the new tests → passed within the 24
+- O4: `pytest` on the new tests → passed within the 24
+- O5: `pytest` on the new tests → passed within the 24
+
 ## Review triage
 
 - agy-plan r1: 2 findings
