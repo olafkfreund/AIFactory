@@ -271,7 +271,7 @@ class TestOtelCoexistsWithRedisAndRmux:
         for n in (
             "OTEL_EXPORTER_OTLP_ENDPOINT",
             "OTEL_TRACES_SAMPLER",
-            "REDIS_URL",
+            "APP_REDIS_URL",
             "REDIS_CHANNEL",
             "AIFACTORY_RMUX_ENABLED",
         ):
