@@ -1,9 +1,10 @@
 ---
 status: draft
 issue: 2503
+spec: spec/2026-12-25-2503-request-changes-route.md
 tiers:
   1: "standard - which apply-correction requests may skip the triage report; access rules unchanged, tested"
-  2: "standard - where the fix lands and whether it ships; real worktree and bare origin tests for pod and Job, and a refusal test"
+  2: "heavy - decides what is committed and pushed: a guard, a pause check and concurrent worktree changes, in the pod and as a Job"
   3: "standard - button wiring, kept text and error message, with a component test"
   4: "light - documentation and changelog"
 reviewers:
@@ -38,35 +39,9 @@ dependencies: []
 Decided by the manager on the owner's pre-approval of 2026-12-23. This covers
 every decision below.
 
-## Why
+Intent: `intent/2026-12-25-2503-request-changes-route.md`. Spec: `spec/2026-12-25-2503-request-changes-route.md`.
 
-The claim of #2503 holds on `origin/dev`.
-
-- `lib/api-adapter.ts` posts to `/api/tasks/{id}/review`. No such route exists,
-  so the answer is 404.
-- `TaskDetailModal.tsx` and `MissionControl.tsx` ignore the false result and
-  clear the textbox.
-
-`POST /api/tasks/{id}/apply-correction` already writes `QA_FIX_REQUEST.md` and
-runs the QA fixer. Two things stop the button from using it as it is:
-
-- It answers 422 without a TFactory triage report
-  (`APP_REQUIRE_CORRECTION_TRIAGE`, on by default).
-- Without `tfactory_task_id` the fixer works in the main checkout, not in the
-  task's worktree. This is so in the pod (`qa/correction.py`, `_run_fixer_bg`)
-  and as a Job (`agent_job_backend.py`, `_prepare_correction_workspace`).
-
-## Proposed outcome
-
-- **O1.** Request Changes on a task under review with a local worktree starts the
-  QA fixer with the typed text. Without one it is refused.
-- **O2.** The text stays until the server accepts it. A refusal shows the
-  server's message.
-- **O3.** The fix lands on the task's branch, not on the main checkout, and
-  reaches `origin` when the branch is already there.
-- **O4.** A machine hand-back without triage is still refused.
-
-## Design
+## Decisions
 
 Reuse `apply-correction`. The client sends
 `{fix_request_md, source: "human_review", confirm: true}`. No new route,
@@ -90,7 +65,8 @@ refusal resets the branch to the commit it had before the run. The files stay,
 uncommitted. The refused run's baseline is kept in
 `note_assertion_baseline.json` in the spec folder. A later note is judged against
 it while the worktree has uncommitted changes, so a retry cannot pass the guard
-by itself. A passing guard removes the file. If it passes, the server commits
+by itself. A guard that could not do its check (a `skipped` report, for example a
+missing record) counts as refused. A passing guard removes the file. If it passes, the server commits
 the fix in the worktree and pushes the branch when `origin` already has it, so an
 open PR gets the fix. LFS objects are uploaded before the push. A paused task is
 not pushed, also one paused after the request. Nothing is committed when HEAD is
@@ -155,15 +131,10 @@ Risks:
 
 | Outcome | Proven by | When |
 |---|---|---|
-| O1 The note reaches the fixer without triage, or is refused | `RequestChanges.test.tsx`, `test_human_review_note_needs_no_triage`, `test_human_note_without_a_worktree_is_refused` | pre-merge |
-| O1 A paused task refuses the note, nothing written | `test_human_note_on_a_paused_task_is_refused` | pre-merge |
-| O2 Text kept and error shown on refusal | `RequestChanges.test.tsx` | pre-merge |
-| O3 Fixer works in the task worktree, pod and Job | `test_human_correction_fixer_uses_the_task_worktree`, `test_human_correction_works_on_the_task_worktree` | pre-merge |
-| O3 Never the main checkout, also when the worktree goes later | `test_human_note_never_falls_back_to_the_main_checkout`, `test_human_correction_is_not_dispatched_without_a_worktree`, `test_human_correction_works_on_the_task_worktree[tree_gone]`, `test_unrecorded_human_note_does_not_start` | pre-merge |
-| O3 No push while paused or when the pause cannot be read | `test_human_correction_works_on_the_task_worktree[paused]` and `[unreadable]`, `test_unreadable_control_file_counts_as_paused` | pre-merge |
-| O3 A refused note leaves no commit, and a retry does not pass, pod and Job | `test_refused_note_leaves_no_commit_and_a_second_note_is_refused`, `test_a_second_job_note_cannot_pass_a_refused_guard` | pre-merge |
-| O3 Other fixer runs are not moved, committed or pushed | `test_other_fixer_runs_are_not_moved_or_committed`, `test_land_correction_leaves_a_stopped_rebase_alone` | pre-merge |
-| O4 Machine hand-back without triage is 422 | `test_machine_handback_still_needs_triage` | pre-merge |
+| O1 The note starts the fixer on a task with a worktree, else it is refused with nothing written | `RequestChanges.test.tsx`, `test_human_review_note_needs_no_triage`, `test_human_note_without_a_worktree_is_refused`, `test_human_note_on_a_paused_task_is_refused`, `test_human_note_retries_a_rejected_approval`, `test_unrecorded_human_note_does_not_start` | pre-merge |
+| O2 The text stays until accepted and a refusal is shown | `RequestChanges.test.tsx` | pre-merge |
+| O3 The fix lands on the task branch only, and reaches `origin` when the branch is there, unless paused or refused by the guard | `test_human_correction_fixer_uses_the_task_worktree`, `test_human_correction_works_on_the_task_worktree` (all cases), `test_human_note_never_falls_back_to_the_main_checkout`, `test_default_fixer_without_a_note_is_not_run_as_one`, `test_human_correction_is_not_dispatched_without_a_worktree`, `test_unreadable_control_file_counts_as_paused`, `test_refused_note_leaves_no_commit_and_a_second_note_is_refused`, `test_a_second_job_note_cannot_pass_a_refused_guard`, `test_other_fixer_runs_are_not_moved_or_committed`, `test_land_correction_leaves_a_stopped_rebase_alone` | pre-merge |
+| O4 A machine hand-back without triage is still refused | `test_machine_handback_still_needs_triage` | pre-merge |
 
 ## Steps
 
@@ -214,6 +185,8 @@ Risks:
      uncommitted changes outside the bookkeeping paths, else take a new one.
      Write the used baseline to the file. `check_note_assertions` removes it
      when the guard passes.
+     `check_note_assertions` returns False when the report is not ok or has
+     `skipped`. `check_fix_cycle_assertions` itself does not change.
    - `agent_job_backend.py`: add `_correction_tree(spec_dir)` (the project, as
      before; for a human note the worktree, and
      `BuildBackendUnavailableError` without `has_task_worktree`). Read the
@@ -276,3 +249,15 @@ None yet.
 ## Evidence
 
 ## Review triage
+
+- agy-plan r1: 5 findings
+- agy-plan r1 F1 [blocker] a note can fall back to the main checkout when the worktree is gone or plain => fixed (apps/web-server/server/services/agent_job_backend.py, apps/backend/qa/correction.py)
+- agy-plan r1 F2 an unreadable control file raises out of land_correction; no pause row in Done when => fixed (apps/backend/qa/correction.py, plan/2026-12-25-2503-request-changes-route.md)
+- agy-plan r1 F3 a note on a paused task is accepted and committed => fixed (apps/web-server/server/routes/execution.py)
+- agy-plan r1 F4 MissionControl wiring is untested => fixed (apps/frontend-web/src/components/task-detail/RequestChanges.test.tsx)
+- agy-plan r1 F5 step 2 should be heavy => rejected: no secrets, migration or manifest change, and the worktree, main-checkout, pause, push and refused-guard invariants each have a direct test on real git repos
+- agy-plan r2: 4 findings
+- agy-plan r2 F1 [blocker] a guard that could not do its check passes, so the note is committed and pushed => fixed (apps/backend/qa/correction.py, tests/test_handback_contract.py, apps/web-server/tests/test_correction_job_backend.py)
+- agy-plan r2 F2 the unreadable control file test passes without the pause rule because HEAD is unborn => fixed (apps/web-server/tests/test_correction_job_backend.py)
+- agy-plan r2 F3 the paused-task test does not isolate the pause refusal, checks no detail, and omits injection_scan and the rejected-approval retry => fixed (apps/web-server/tests/test_question_guards.py)
+- agy-plan r2 F4 step 2 is under-graded and should be heavy => fixed (plan/2026-12-25-2503-request-changes-route.md, spec/2026-12-25-2503-request-changes-route.md, intent/2026-12-25-2503-request-changes-route.md)
