@@ -83,7 +83,9 @@ While a build is queued or running or a fixer works, merge, discard, delete,
 conflict resolution and the start of spec creation answer 409 too. While a fixer
 works, abort-merge, the hand-over to TFactory and the Copilot dispatch answer
 409, and archive skips the task with a reason. A merge or discard also answers
-409 when the job store cannot be read.
+409 when the job store cannot be read. A spec that is being written holds the
+same claim until its process ends, so other replicas treat it like a working
+fixer and refuse all of the above. Stop works only on the replica that writes it.
 
 A fixer still running after two hours is cancelled. A watcher fixer that is
 cancelled ends the watch with `fix_failed`. A fixer blocked in synchronous code

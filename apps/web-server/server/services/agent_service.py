@@ -39,6 +39,7 @@ from .agent_skill_context import SkillContextMixin
 from .agent_spec_creation import SpecCreationMixin
 from .agent_worktree_sync import WorktreeSyncMixin
 from .build_backend import GatedTaskRefusedError, subprocess_gate_refusal
+from .fixer_claim import FixerClaim
 from .question_guards import APPROVAL_PENDING, approval_blocked
 from .spec_job_backend import SpecJobProcess
 from .tfactory_route import refuse_tfactory_spec
@@ -211,6 +212,7 @@ class AgentService(
         self.running_tasks: dict[str, asyncio.subprocess.Process] = {}
         # #2489: tasks a fixer holds, when there is no durable store.
         self._fixers: set[str] = set()
+        self._spec_claims: dict[str, FixerClaim] = {}  # #2495
         # #1619: kubejob builds run as k8s Jobs, never as an entry in
         # ``running_tasks`` (only ``_spawn_task_execution``'s subprocess writes
         # there). The reconcile loop replaces this set wholesale each tick from
@@ -400,7 +402,21 @@ class AgentService(
         if spec_dir_hint is None and project_path is not None and spec_id:
             spec_dir_hint = spec_dir_for(project_path, spec_id)
 
-        await monitor_process(self, task_id, proc, project_path, spec_id, cmd, env)
+        spec_claim = self._spec_claims.get(task_id)
+        try:
+            await monitor_process(self, task_id, proc, project_path, spec_id, cmd, env)
+        finally:  # #2495: the claim lasts as long as the process
+            # Not on a cancel (shutdown): a spec Job may outlive us, let it expire.
+            # Not after a retry: the next monitor releases.
+            monitor = asyncio.current_task()
+            if (
+                spec_claim
+                and not (monitor and monitor.cancelling())
+                and self.running_tasks.get(task_id, proc) is proc
+            ):
+                await proc.wait()  # the monitor can give up on a live process
+                if spec_claim is self._spec_claims.get(task_id):
+                    await self.end_spec_claim(task_id)
 
         # A build just exited (or this monitor instance handed off to a
         # failover/continuation restart). Free the durable slot first (so the
@@ -1643,6 +1659,7 @@ class AgentService(
         # Use pop with default to handle race condition where _monitor_process
         # might have already removed the task
         self.running_tasks.pop(task_id, None)
+        await self.end_spec_claim(task_id)  # #2495
         self._task_sequence_numbers.pop(task_id, None)
         self._last_emitted_task_update.pop(task_id, None)
         self._task_start_times.pop(task_id, None)

@@ -393,6 +393,8 @@ async def monitor_process(
                         )  # #670: return pooled credential + pop profile
                         service._task_rate_limits.pop(task_id, None)
                         service._task_subtask_states.pop(task_id, None)
+                        # #2495: the delegation and the build both refuse a claimed task.
+                        await service.end_spec_claim(task_id)
 
                         # A delegated task is delegated, not built (#2399).
                         from server.project_registry import (  # noqa: PLC0415

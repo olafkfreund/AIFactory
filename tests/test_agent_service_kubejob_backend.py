@@ -481,6 +481,7 @@ def _kj(
     )
     svc = AgentService.__new__(AgentService)
     svc._admission_lock, svc._task_queue = asyncio.Lock(), deque()
+    svc._spec_claims = {}
     svc.settings = SimpleNamespace(BACKEND_PATH=str(tmp_path / "backend"))  # type: ignore[assignment]
     svc._kubejob_log_streamers = {}
     kstore = _KjStore()

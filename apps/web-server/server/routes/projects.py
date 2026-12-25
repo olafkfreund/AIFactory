@@ -1930,7 +1930,7 @@ async def _busy(service: Any, project_id: str, spec_id: str) -> str | None:
     if await service.is_running_anywhere(f"{project_id}:{spec_id}"):
         return f"Task {spec_id} is running; stop it first"
     if await service.fixer_works(f"{project_id}:{spec_id}"):  # #2491
-        return f"Task {spec_id} has a fixer working; try again later"
+        return f"Task {spec_id} has a fixer working or its spec being written; try again later"
     return None
 
 
