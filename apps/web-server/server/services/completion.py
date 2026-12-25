@@ -1229,13 +1229,14 @@ def _record_transcript_uris(spec_dir: Path, uris: list[str]) -> None:
         logger.debug("transcript link skipped (best-effort)", exc_info=True)
 
 
-def emit_terminal_completion(
+def emit_terminal_completion(  # noqa: PLR0913 - event fields
     spec_dir: Path,
     *,
     task_id: str,
     project_id: str,
     spec_id: str,
     status: str,
+    published: dict[str, Any] | None = None,
 ) -> dict:
     """Build + emit the completion event for a task that reached ``status``.
     Returns the event (for callers/tests). Best-effort; never raises."""
@@ -1303,6 +1304,11 @@ def emit_terminal_completion(
         transcript_uri=transcript_uris[-1] if transcript_uris else None,
         **_read_attribution(spec_dir),
     )
+    # #2518: branch, source_sha and pr_number of the build, when known.
+    event["correlation"].update(published or {})
+    if published and "source_sha" in published:
+        # Top level too: the field CFactory reads (it drops ``correlation``).
+        event["source_sha"] = published["source_sha"]
     # Serial single-'main'-worker live sub-event (#45 P1). Parallel workers each
     # emit their live sub-event as they finish (agents/parallel_integration.py);
     # a serial build has no fan-out, so its single implicit 'main' worker has no

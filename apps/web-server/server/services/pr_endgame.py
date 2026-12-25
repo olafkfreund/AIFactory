@@ -881,25 +881,23 @@ def resolve_pr_reviewer(project_path: Path | None = None) -> str:
 # ---------------------------------------------------------------------------
 
 
-def create_pr(
+def push_branch(
     *,
     worktree: Path,
     branch: str,
     base: str,
-    title: str,
-    body: str,
     expected_head: str | None = None,
     runner: Runner = _default_runner,
-) -> int | None:
-    """Push the worktree branch and open a PR. Returns the PR number, or None.
+) -> bool:
+    """The push a new pull request stands on: never forced (#2518).
 
-    Idempotent-ish: if a PR for the branch already exists, gh reports it and we
-    parse the number out.
+    False for an unsafe branch name, or when origin does not hold
+    ``expected_head`` afterwards. Without it a failed push is only logged.
     """
     from trusted_plan import _safe_branch  # noqa: PLC0415
 
     if not _safe_branch(branch) or not _safe_branch(base) or branch == base:
-        return None
+        return False
     # #959: on the kubejob/packed path the build ran in a k8s Job on an ephemeral
     # /work emptyDir and pushed its branch to origin from there
     # (core.workspace_fetch.maybe_push_workspace_branch, #751). THIS control-plane
@@ -949,7 +947,33 @@ def create_pr(
             logger.warning(
                 "[pr-endgame] pushed head differs from reviewed head for %s", branch
             )
-            return None
+            return False
+    return True
+
+
+def create_pr(
+    *,
+    worktree: Path,
+    branch: str,
+    base: str,
+    title: str,
+    body: str,
+    expected_head: str | None = None,
+    runner: Runner = _default_runner,
+) -> int | None:
+    """Push the worktree branch and open a PR. Returns the PR number, or None.
+
+    Idempotent-ish: if a PR for the branch already exists, gh reports it and we
+    parse the number out.
+    """
+    if not push_branch(
+        worktree=worktree,
+        branch=branch,
+        base=base,
+        expected_head=expected_head,
+        runner=runner,
+    ):
+        return None
 
     res = runner(
         [
