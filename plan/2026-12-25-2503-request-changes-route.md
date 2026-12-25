@@ -251,6 +251,9 @@ note as a `handback` verdict.
   `docs/static/compliance/autonomy-matrix.json` were regenerated, because the
   generator records the changed modules.
 
+- `apps/web-server/openapi.yaml` is generated again: it carries the changed description
+  of the correction route.
+
 ## Evidence
 
 - 1 red: `pytest tests/test_handback_contract.py` on dev → 15 failed, 74 passed (with tests/test_correction_job.py)
