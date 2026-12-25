@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 2491
 intent: intent/2026-12-23-2491-worktree-actions-ask-fixer.md
 ---
