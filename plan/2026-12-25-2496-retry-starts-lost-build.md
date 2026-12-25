@@ -176,9 +176,25 @@ Revert the merge commit. No data or schema to undo.
 
 ## Deviations
 
-None yet.
+- `docs/docs/compliance/autonomy-matrix.md`, `docs/static/compliance/autonomy-matrix.json`:
+  regenerated, because the script records line numbers of the changed files.
+- Lint: `_create_job` was split out of the Kubernetes start in `build_backend.py`.
+  The behaviour is the same.
 
 ## Evidence
+
+- 1 red: `pytest` on the from-issue tests on dev → 20 failed, 13 passed
+- 1: `pytest` on the six changed root files → 135 passed
+- 1: `pytest --asyncio-mode=auto tests/test_unreadable_control.py` → 121 passed
+- 1: `pytest` on the related root tests → 724 passed, 1 failed (test_blank_agent_token_warns_once, order-dependent, not in a file this change touches)
+- 1: `pytest --asyncio-mode=auto` on the related web-server tests → 678 passed
+- 1: `DATABASE_URL=<unreachable> pytest` on the affected files → 152 passed
+- 2: CHANGELOG.md
+- O1: `pytest tests/test_from_issue_retry.py` → passed within the 135
+- O2: `pytest tests/test_from_issue_retry.py` → passed within the 135
+- O3: `pytest tests/test_from_issue_retry.py` → passed within the 135
+- O4: `pytest tests/test_from_issue_retry.py` → passed within the 135
+- O5: `pytest tests/test_from_issue_retry.py` → passed within the 135
 
 ## Review triage
 
