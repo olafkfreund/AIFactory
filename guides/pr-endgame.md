@@ -80,10 +80,15 @@ correction, Start, Recover and a plan approval that restarts the task answer
 409. A claim whose control-plane replica died expires after two minutes.
 
 While a build is queued or running or a fixer works, merge, discard, delete,
-conflict resolution and the start of spec creation answer 409 too. While a fixer
-works, abort-merge, the hand-over to TFactory and the Copilot dispatch answer
-409, and archive skips the task with a reason. A merge or discard also answers
-409 when the job store cannot be read.
+conflict resolution, the start of spec creation and the Copilot dispatch answer
+409 too. Stop a queued task before you send it to Copilot. While a fixer works,
+abort-merge and the hand-over to TFactory answer 409, and archive skips the task
+with a reason. A merge, discard or Copilot dispatch also answers 409 when the job
+store cannot be read. A spec-creation run on another replica is not seen.
+
+For 59 minutes after a Copilot hand-over, no local build of the task starts:
+Start and Recover with auto-restart answer 409 and change nothing, and plan
+approval and auto-fix start nothing.
 
 A fixer still running after two hours is cancelled. A watcher fixer that is
 cancelled ends the watch with `fix_failed`. A fixer blocked in synchronous code
