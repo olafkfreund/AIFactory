@@ -205,3 +205,7 @@ Revert the merge commit. No data or schema to undo.
 - agy-plan r1 F4 _start_build does not check the control status => rejected: `_has_build_records` in from_issue.py already ends with `task_control.read_control(spec_dir).get("status")` for retry=False and retry=True, and an unreadable record raises (test_retry_leaves_a_started_build_alone stopped/queued/failed, test_retry_with_unreadable_control_starts_nothing). The plan and spec say so
 - agy-plan r1 F5 _build_exists ignores prior_build for a kubejob with no log or plan => fixed (spec/2026-12-25-2496-retry-starts-lost-build.md Risks documents it: a live build only gets label churn, a stopped one gets 409 and a failed label, and neither starts a second build)
 - agy-plan r1 F6 O1/O2 verification is loose => fixed (tests/test_from_issue_retry.py test_retry_checks_the_stored_agent asserts the stored agent and 422; the plan's Done when names it and says several O2 cases also pass on the old code)
+- agy-diff r1: 3 findings
+- agy-diff r1 F1 the broken-store case replaced the code it should test => fixed (tests/test_from_issue_retry.py)
+- agy-diff r1 F2 unused helper in the test => fixed (tests/test_from_issue_retry.py)
+- agy-diff r1 F3 the stored-agent test does not check for 422 => fixed (tests/test_from_issue_retry.py)

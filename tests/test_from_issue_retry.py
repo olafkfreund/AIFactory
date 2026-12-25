@@ -152,12 +152,6 @@ async def test_retry_after_a_refused_kubejob_dispatch(monkeypatch, project, fact
     assert dispatch.await_count == 2
 
 
-def agent_service_store(factory: Any):
-    from server.services import job_state_store
-
-    return job_state_store.JobStateStore(factory)
-
-
 @pytest.mark.parametrize(
     "record", ["task_logs", "plan", "worktree", "stopped", "queued", "failed"]
 )
@@ -210,25 +204,25 @@ async def test_a_new_spec_ignores_an_old_row(monkeypatch, project, factory):
     assert spawned == [task_id, task_id]
 
 
-@BACKENDS
-@pytest.mark.parametrize("broken", ["held", "store"])
+@pytest.mark.parametrize(
+    ("durable", "broken"), [(False, "held"), (True, "held"), (True, "store")]
+)
 async def test_no_claim_means_503(monkeypatch, project, factory, durable, broken):
     service, spawned = _backend(monkeypatch, factory, durable)
     await _fail_first_start(monkeypatch, service)
-    result = None if broken == "held" else OSError("down")
-    monkeypatch.setattr(
-        service,
-        "claim_fixer",
-        AsyncMock(return_value=result)
-        if broken == "held"
-        else AsyncMock(side_effect=result),
-    )
+    if broken == "held":
+        monkeypatch.setattr(service, "claim_fixer", AsyncMock(return_value=None))
+    else:
+        monkeypatch.setattr(
+            job_state_store.JobStateStore,
+            "claim_fixer",
+            AsyncMock(side_effect=OSError("down")),
+        )
 
-    with pytest.raises((HTTPException, OSError)) as refused:
+    with pytest.raises(HTTPException) as refused:
         await _ingest()
 
-    if broken == "held":
-        assert refused.value.status_code == 503
+    assert refused.value.status_code == 503
     assert spawned == []
 
 
@@ -256,9 +250,10 @@ async def test_retry_checks_the_stored_agent(monkeypatch, project, factory):
     check = MagicMock(side_effect=refuse)
     monkeypatch.setattr(from_issue, "_require_agent_available", check)
 
-    with pytest.raises(HTTPException):
+    with pytest.raises(HTTPException) as refused:
         await _ingest()
 
+    assert refused.value.status_code == 422
     check.assert_called_once_with("x")
     assert spawned == []
 
