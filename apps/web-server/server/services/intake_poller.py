@@ -425,16 +425,41 @@ def _build_exists(cfg: RepoConfig, issue_number: int) -> bool:
 
     The reliable, conservative signal is the spec dir ``/api/tasks/from-issue``
     writes synchronously (stamped with ``provenance.issue_number``) before it
-    dispatches — so its ABSENCE means no build was created. Reuses the exact
+    dispatches — so its absence, or no record of a start on it (#2496), means no
+    build was created. Reuses the exact
     idempotency lookup from-issue itself uses (#878). An unresolvable project is
     treated as "exists" so a lookup failure never triggers a re-dispatch.
     """
-    from ..routes.from_issue import _find_existing_spec, _resolve_project_path
+    from ..routes.from_issue import (
+        _check_declared_repo,
+        _find_existing_spec,
+        _resolve_project_path,
+        _start_was_lost,
+    )
 
     project_path = _resolve_project_path(cfg.project_id)
     if project_path is None:
         return True
-    return _find_existing_spec(project_path, issue_number) is not None
+    try:
+        spec_id = _find_existing_spec(
+            project_path,
+            issue_number,
+            # The same spelling from-issue stores, or another repo's #N answers.
+            _check_declared_repo(cfg.project_id, project_path, _declared_ref(cfg)),
+        )
+        if spec_id is None:
+            # A renamed repo's spec keeps the old name: any #N counts then.
+            return _find_existing_spec(project_path, issue_number) is not None
+        # #2496: a spec whose build never started is not a build.
+        return not _start_was_lost(project_path, spec_id)
+    except Exception:  # noqa: BLE001 - unknown is "exists": never re-dispatch on a guess
+        logger.warning(
+            "intake: cannot tell whether %s#%s has a build",
+            sanitize_log(cfg.repo),
+            issue_number,
+            exc_info=True,
+        )
+        return True
 
 
 def _requeue(cfg: RepoConfig, issue_number: int) -> None:

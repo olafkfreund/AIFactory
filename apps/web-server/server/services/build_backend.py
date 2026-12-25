@@ -126,6 +126,7 @@ from server.utils.subprocess_env import (
     runner_github_env,
 )
 
+from . import task_control
 from .task_phase import (
     _append_parallel_flags,
     _append_quick_mode_flag,
@@ -1566,6 +1567,23 @@ def _populate_self_contained_worktree(
     return populated
 
 
+def _park_unsure_job(project_path: Path, spec_id: str) -> None:
+    """A Job may be running: pause the card, so a retry starts no second one."""
+    try:
+        task_control.write_control(
+            spec_dir_for(project_path, spec_id),
+            status="human_review",
+            review_reason="errors",
+            review_detail="The build Job may or may not exist. Check the cluster "
+            "before pressing Start.",
+            updated_by="kubejob_dispatch",
+        )
+    except Exception:  # noqa: BLE001 - the dispatch error must reach the caller
+        _log.exception(
+            "[build_backend] could not pause the card of %s", sanitize_log(spec_id)
+        )
+
+
 class KubeJobBuildBackend:
     """Dispatch + reconcile + reap the run.py Job (RFC-0016 #671).
 
@@ -1728,7 +1746,15 @@ class KubeJobBuildBackend:
         if owns_client:
             batch = await self._batch_api()
         try:
-            await batch.create_namespaced_job(namespace, manifest)
+            try:
+                await batch.create_namespaced_job(namespace, manifest)
+            except BaseException as exc:
+                # #2496: only a 4xx other than 409 proves there is no Job. Else
+                # pause the card, so a retried from-issue does not start another.
+                code = getattr(exc, "status", None)
+                if not (isinstance(code, int) and 400 <= code < 500 and code != 409):
+                    _park_unsure_job(project_path, spec_id)
+                raise
             try:
                 await self._store.set_worker_ref(
                     task_id,
@@ -1740,7 +1766,13 @@ class KubeJobBuildBackend:
                     await batch.delete_namespaced_job(
                         job_name, namespace, propagation_policy="Background"
                     )
-                except Exception:  # noqa: BLE001 - logged; the original error wins
+                except BaseException as gone:
+                    # #2496: only a 404 proves the Job is gone.
+                    if getattr(gone, "status", None) != 404:
+                        _park_unsure_job(project_path, spec_id)
+                    if not isinstance(gone, Exception):
+                        raise
+                    # Logged; the original error wins.
                     _log.exception(
                         "[build_backend] could not roll back k8s Job %s/%s for task %s "
                         "after the worker_ref write failed",
