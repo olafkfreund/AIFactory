@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 2518
 intent: intent/2026-12-25-2518-push-before-completion-event.md
 ---
