@@ -274,7 +274,7 @@ export interface API {
   updateTask: (taskId: string, updates: { title?: string; description?: string; metadata?: Partial<TaskMetadata> }) => Promise<IPCResult<Task>>;
   startTask: (taskId: string, options?: TaskStartOptions) => Promise<IPCResult>;
   stopTask: (taskId: string) => Promise<IPCResult>;
-  submitReview: (taskId: string, approved: boolean, feedback?: string) => Promise<IPCResult>;
+  submitReview: (taskId: string, feedback: string) => Promise<IPCResult>;
   updateTaskStatus: (taskId: string, status: TaskStatus, options?: { force?: boolean }) => Promise<IPCResult>;
   recoverStuckTask: (taskId: string, options?: TaskRecoveryOptions) => Promise<IPCResult<TaskRecoveryResult>>;
   checkTaskRunning: (taskId: string) => Promise<IPCResult<boolean>>;
@@ -579,7 +579,7 @@ export interface API {
   // Changelog operations
   getChangelogDoneTasks: (projectId: string, tasks?: Task[]) => Promise<IPCResult<ChangelogTask[]>>;
   loadTaskSpecs: (projectId: string, taskIds: string[]) => Promise<IPCResult<TaskSpecContent[]>>;
-  generateChangelog: (request: ChangelogGenerationRequest) => void; // Async with progress events
+  generateChangelog: (request: ChangelogGenerationRequest) => Promise<IPCResult>; // Async with progress events
   saveChangelog: (request: ChangelogSaveRequest) => Promise<IPCResult<ChangelogSaveResult>>;
   readExistingChangelog: (projectId: string) => Promise<IPCResult<ExistingChangelog>>;
   suggestChangelogVersion: (
@@ -623,7 +623,7 @@ export interface API {
   // Insights operations
   getInsightsSession: (projectId: string) => Promise<IPCResult<InsightsSession | null>>;
   detectInsightsProviders: (projectId: string) => Promise<IPCResult<InsightsProviderInfo[]>>;
-  sendInsightsMessage: (projectId: string, message: string, modelConfig?: InsightsModelConfig) => void;
+  sendInsightsMessage: (projectId: string, message: string, modelConfig?: InsightsModelConfig) => Promise<IPCResult>;
   stopInsightsMessage: (projectId: string) => Promise<IPCResult>;
   clearInsightsSession: (projectId: string) => Promise<IPCResult>;
   createTaskFromInsights: (
@@ -670,7 +670,7 @@ export interface API {
   // File explorer operations
   listDirectory: (dirPath: string) => Promise<IPCResult<FileNode[] | DirectoryListing>>;
   readFile: (filePath: string) => Promise<IPCResult<FileReadResult>>;
-  writeFile: (filePath: string, content: string) => Promise<IPCResult<{ success: boolean }>>;
+  writeFile: (projectId: string, filePath: string, content: string) => Promise<IPCResult<{ success: boolean }>>;
 
   // Project discovery
   discoverProjects: (basePath: string, maxDepth?: number) => Promise<IPCResult<DiscoveredProject[]>>;

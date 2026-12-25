@@ -51,6 +51,29 @@ human-stop. (The AIFactory reviewer's verdict vocabulary is `MergeVerdict`:
 `ready_to_merge` ⇒ approve; `merge_with_changes`/`needs_revision`/`blocked` ⇒
 changes; a non-empty `blockers` list also forces changes.)
 
+### When the merge does not go through
+
+Only a pull request that GitHub reports as conflicting or behind its base is
+rebased and pushed. Any other failed merge, such as a rate limit, is tried again
+on the next poll. The branch is not touched, and a merge that keeps failing ends
+the watch with `merge_failed`.
+
+### A pull request that is already merged
+
+A merged pull request counts for the task only when its head contains every
+commit on the task branch, locally and on origin. If newer commits exist, Approve
+says they are not merged, and the merger leaves the task's status unchanged.
+Create pull request opens a new one for them. Without a worktree, push the branch
+if needed and open it on GitHub. It can also fail to push when origin has
+commits that the local branch lacks; update the local branch first. A deleted
+remote branch or a squash merge does not change this.
+
+If the pull request branch was rewritten elsewhere before the merge (Update
+branch with rebase, or a force-push), the old local commits count as newer
+although nothing is new. Do not create a new pull request then. Move the local
+task branch to the pull request's head (`refs/pull/<number>/head`), in the
+project checkout and in the task's clone, then Approve again.
+
 One agent works in a task's worktree at a time. The endgame's fixer and conflict
 fixer wait while a build or a correction fixer works; while they work, a
 correction, Start, Recover and a plan approval that restarts the task answer
@@ -100,6 +123,18 @@ same rule for every merge, not only the endgame's.
 With `AIFACTORY_AUTO_PR` on, a GitLab task gets a shorter endgame. It uses the
 project's GitLab connection, never `gh`:
 
+- A branch that exists only in the worktree (a co-mounted build) is first pushed
+  with the project's GitLab token. Only the task's own `aifactory/<spec>` branch
+  is pushed, only to the project's configured `gitRepo`, and never forced. It is
+  skipped, and the log says why, when no token or `gitRepo` is configured, the
+  checkout's `origin` is not an https URL of the same project, the branch uses
+  LFS or has nothing new, the checkout's git configuration changed during the
+  build, or its `shallow` file is not a plain list of commit ids. A failed push
+  logs only git's exit code, not its message. A handed-over merge request's branch is never pushed.
+- A skipped or failed push is not retried, and tasks already stopped at
+  `create_pr_error` stay there. Push the branch and open the merge request by
+  hand. The token needs the `api` scope (it also opens the merge request) and
+  at least the Developer role.
 - A draft merge request is opened (or the handed-over one is used).
 - The verify evidence is posted as a merge request note. The pipeline result is
   recorded there and does not decide.
@@ -108,9 +143,9 @@ project's GitLab connection, never `gh`:
   changes while it is marked ready, it goes back to draft.
 - It is never merged automatically, whatever `AIFACTORY_AUTO_MERGE` says, and
   approvals by comment are not read. A person merges it.
-- A paused task opens no merge request and marks none ready.
+- A paused task pushes nothing, opens no merge request and marks none ready.
 
-Limits: the branch must already be on the remote, and TFactory cannot verify a
+Limits: LFS and SSH remotes are not pushed, and TFactory cannot verify a
 GitLab project yet, so the issue currently ends at `factory:needs-human`.
 
 ## Flow
@@ -161,7 +196,8 @@ else. For each task it:
 | PR state | Task becomes |
 |---|---|
 | open (new or existing) | `human_review` / `awaiting_merge` ("PR Open") |
-| merged | `done` |
+| merged, and it contains the branch head | `done` |
+| merged, newer commits on the branch or not confirmed | unchanged |
 | closed without merging | `human_review` / `pr_closed` ("PR Closed") |
 | no work to land | `human_review` / `no_work` ("No Work Produced") |
 | could not measure | unchanged |

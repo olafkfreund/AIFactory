@@ -99,6 +99,22 @@ web-server environment:
 Graceful: when unset, the routing decision still records a local
 `TFACTORY_HANDOFF.md` marker and the coder is skipped — nothing is sent.
 
+Start says what happened. When the hand-over was not sent (not configured,
+TFactory unreachable, or refused) it answers `409` with the reason in `message`,
+the card goes back to where it was (one already In progress goes to Backlog), and
+you can start it again. A timeout or a 5xx is no confirmation: the message says
+TFactory may or may not have the spec. Start again to check. When it was
+sent, the task moves to Human Review as "Sent to TFactory", because no AIFactory
+build runs, and a `task.handoff` audit row is written, as "Send to TFactory"
+does. If TFactory answers "spec already exists" (an earlier send arrived but its
+answer was lost) the task is treated the same way and nothing is sent twice.
+AIFactory is not told the test verdict: look it up in TFactory and close the
+task yourself: check the verdict there first, then move the card to Done. Its
+subtasks may still be open, because AIFactory built nothing; no build is started.
+Dragging it to Done also closes the linked GitHub issue. A card handed over
+before it showed "Sent to TFactory" is still refused: move it to Backlog, press
+Start, then move it to Done. A spec TFactory already has is not sent twice.
+
 Start records the outcome in the spec's `tfactory_handoff.json`, as "Send to
 TFactory" does. Once a spec has been sent, the coder is not started for that
 request, even if the send or a later write fails. If `requirements.json` cannot

@@ -37,6 +37,7 @@ migration job mode, customCABundle for TLS-intercepting proxies.
 | `serviceAccount` / `rbac` | Pod identity, and the namespace-scoped Role the RFC-0016 build lane needs (`rbac.jobSandbox.enabled`, on by default — see below). |
 | `networkPolicy` | Default-deny + 443 egress allowlist. |
 | `migrations` | With `autoApply=false`, a pre-install/pre-upgrade hook Job runs `alembic upgrade head` before pods roll (no init container). `jobActiveDeadlineSeconds` bounds the Job; `jobResources` overrides the web resources. The database Secret, custom CA Secret (`global.customCABundle.secretName`) and image pull Secrets must exist before the first install: chart-managed Secrets are unavailable at pre-install, so pre-create them or install once with `autoApply=true`. |
+| `persistence.data` | Optional PVC for the app data directory (off; see below). |
 | `postgres` | External (default) or bundled CNPG sub-chart. |
 | `externalSecrets` | One of: vault / aws-sm / azure-kv / gcp-sm. |
 | `oidc` | OIDC SSO settings (Epic #26 P3). |
@@ -75,6 +76,123 @@ start when a *non-default* backend was selected and cannot be constructed. The
 unconfigured default keeps its documented behaviour: it degrades to plaintext
 with a one-time warning, because there nothing was ever provisioned to begin
 with.
+
+## App data persistence (`persistence.data`)
+
+The portal writes to `/home/nonroot/.aifactory`. By default that is an
+`emptyDir`, so an upgrade, a rollout or an eviction deletes it:
+
+- `settings.json`, `claude-profiles.json`, `api-profiles.json`,
+  `mcp-credentials.json`, `mcp-servers.json` and `.mcp-key`;
+- `.jwt_secret` and `.token`: every session is logged out and the API token
+  changes (the chart has no value for `APP_JWT_SECRET` or `APP_API_TOKEN`);
+- with `workspaces.enabled=false` (the default), `workspaces/` (cloned
+  repositories, task specs and worktrees) and `git-baselines/`.
+
+The database (the project registry is there), Secrets the chart references and
+the `workspaces.enabled` volume are kept either way. That volume does **not**
+hold the settings, profiles or secrets above. With `workspaces.enabled=false`,
+size the claim for the repositories.
+
+To keep the folder on a PVC (`<release fullname>-data`), you need a values
+file that holds every value the release has now. `helm upgrade -f` drops
+earlier `--set` values, such as the quick start's `postgres.bundled=true`,
+and the upgrade would then remove the database. Start from what the release
+has (the file can hold secrets; if it says only `null`, empty it):
+
+```bash
+(umask 077; helm get values <release> -o yaml > release-values.yaml)
+```
+
+Then add this to the file. Put it in the file, not in `--set`: a later `helm upgrade -f
+release-values.yaml` that does not carry it turns persistence off and **deletes the
+claim and its data**.
+
+```yaml
+persistence:
+  data:
+    enabled: true
+    # size: 10Gi, storageClass: "", or existingClaim: <your claim>
+```
+
+Enabling it replaces the pod, so copy the current contents out first and back
+in afterwards. Let builds finish first, and do not use the portal or start
+builds from the copy until the final restart has finished: changes made then are
+lost. The
+new pod starts on the empty volume, so it has no saved settings or clones and
+makes a new token and JWT secret. The copy back overwrites those files, but the
+running pod keeps the new ones in memory until the restart. The
+archive holds secrets: keep it private, and delete it once you have checked
+the data in the portal. Add `-n <namespace>` to the commands if the release is
+not in your current namespace.
+
+`<name>` is the Deployment (the release fullname, see `kubectl get deploy`).
+Run both blocks in one shell. They pick the server pod by label: with bundled
+Postgres, `kubectl exec deploy/<name>` can pick the database pod.
+
+The commands expect one server pod; delete finished (`Evicted`) ones first. If
+several are running, each has its own copy of the folder: set `old=pod/<pod>`
+by hand to the one to keep, and set `replicaCount: 1` and
+`autoscaling.enabled: false` in the values file until the data is back.
+
+```bash
+umask 077
+set -C  # never overwrite an archive you already have
+server=app.kubernetes.io/instance=<release>,app.kubernetes.io/component=server
+old=$(kubectl get pod -l "$server" -o name)
+kubectl exec "$old" -- sh -c 'cd /home/nonroot/.aifactory && find . -mindepth 1 -maxdepth 1 -exec tar -cf - {} +' > aifactory-data.tar
+tar -tf aifactory-data.tar > /dev/null
+```
+
+Stop if any command printed an error: the upgrade destroys the only other
+copy. Only when all succeeded:
+
+```bash
+test -n "$old" &&
+  helm upgrade <release> charts/aifactory -f release-values.yaml &&
+  kubectl rollout status deploy/<name> &&
+  kubectl wait --for=delete "$old" --timeout=120s &&
+  new=$(kubectl get pod -l "$server" -o name) &&
+  kubectl exec -i "$new" -- sh -c 'umask 0 && tar -C /home/nonroot/.aifactory -xf -' < aifactory-data.tar &&
+  kubectl rollout restart deploy/<name> &&
+  kubectl rollout status deploy/<name>
+```
+
+If the second block stops anywhere, do **not** run the first block again: the
+archive may be the only copy. Fix the cause, then run the remaining commands in
+the same shell, starting with the one that failed.
+
+If the copy back reports an error, keep `aifactory-data.tar`: it is the only
+copy. For `Permission denied` under a read-only folder, run
+`kubectl exec "$new" -- chmod u+w /home/nonroot/.aifactory/<folder>`,
+then the last block's copy back, restart and status check again.
+
+- The claim the chart creates is deleted by `helm uninstall`, by disabling
+  persistence (including an upgrade that omits the value), by rolling back to
+  a release without it, and by later setting `existingClaim`, even to the same
+  name. Back it up first.
+- More than one replica (or autoscaling) needs `accessMode: ReadWriteMany`. That
+  only lets the volume attach: several replicas writing one data folder is not
+  supported or tested.
+- `podSecurityContext.fsGroup` (65532) makes the volume writable for the pod;
+  the root filesystem stays read-only. Some storage ignores `fsGroup` (NFS, for
+  example): there the claim root must already be writable by uid or gid 65532.
+  With persistence on the chart also sets
+  `fsGroupChangePolicy: OnRootMismatch` (unless you set one), so a restart does
+  not make saved `0600` files group-readable; the app then refuses
+  `mcp-credentials.json` and `mcp-servers.json`. Where `fsGroup` applies, an
+  `existingClaim` whose root is not yet group 65532 and group-writable is
+  changed recursively once on first mount: afterwards run `chmod 600` on
+  `mcp-credentials.json`, `mcp-servers.json`, `.mcp-key`, `.jwt_secret` and
+  `.token`.
+- Build and gate Jobs (`kubejob`) mount the claim named by
+  `AIFACTORY_SANDBOX_REPO_PVC`, default `aifactory-data`. The chart does not
+  set it and has no value for it: the default matches the chart's claim only
+  when the release fullname is `aifactory`. Otherwise set the variable on the
+  Deployment yourself (`kubectl set env` or a post-renderer). With
+  `ReadWriteOnce` these Jobs can only mount the claim on the server's node.
+  If you made an `aifactory-data` claim yourself (not one this chart created),
+  set it as `existingClaim`.
 
 ## RBAC for the build lane (`rbac.jobSandbox`)
 
