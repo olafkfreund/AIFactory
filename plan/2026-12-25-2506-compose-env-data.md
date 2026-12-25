@@ -140,3 +140,4 @@ None yet.
 - agy-plan r1 F5 HOME, PATH, APP_DEFAULT_SHELL from .env can break the container => fixed (docker-compose.yml pins HOME; ContainerAPP.md and .env.example warn on PATH and zsh)
 - agy-plan r1 F6 wait loop as PID 1 ignores SIGTERM => fixed (docker-compose.yml: no loop; the script exits 1 or execs the server)
 - agy-plan r1 F7 step 2 check names only config.py => fixed (plan/2026-12-25-2506-compose-env-data.md step 2 lists all files)
+- agy-diff r1: 0 findings
