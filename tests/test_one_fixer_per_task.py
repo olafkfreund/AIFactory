@@ -211,6 +211,23 @@ async def test_a_hung_fixer_is_cancelled(
     correction._BACKGROUND_FIXERS.difference_update(hung)
 
 
+async def test_a_cancelled_release_still_ends_the_claim() -> None:
+    from server.services.fixer_claim import FixerClaim
+
+    ended = asyncio.Event()
+
+    async def slow_release() -> None:
+        await asyncio.sleep(0.02)
+        ended.set()
+
+    caller = asyncio.create_task(FixerClaim(slow_release).release())
+    await asyncio.sleep(0)
+    caller.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await caller
+    await asyncio.wait_for(ended.wait(), 1)
+
+
 async def test_the_watcher_does_not_merge_under_a_correction(
     monkeypatch, issue_spec, factory, fixers, tmp_path
 ):

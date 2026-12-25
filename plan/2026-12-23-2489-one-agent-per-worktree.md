@@ -184,26 +184,30 @@ code.
   from the code, and the change moves what `pr_endgame.py` imports.
 - `apps/web-server/tests/test_correction_job_backend.py` also gets
   `test_a_cancelled_waiter_ends_after_its_job`, for the answer to agy-plan r1 F2.
+- One `refuse_while_fixing` in `routes/task_service.py` serves all routes; there
+  is no second helper in `routes/execution.py`.
+- `release` is protected against a cancelled request, with one more test: the
+  new file has 19 tests.
 
 ## Evidence
 
-- 1 red: `pytest tests/test_one_fixer_per_task.py` with the code of dev → 18 failed
+- 1 red: `pytest tests/test_one_fixer_per_task.py` with the code of dev → 19 failed
 - 1: 0e6ac445
-- 1: `pytest tests/test_one_fixer_per_task.py` → 18 passed
-- 2 red: `pytest tests/test_one_fixer_per_task.py` with the code of dev → 18 failed
+- 1: `pytest tests/test_one_fixer_per_task.py` → 19 passed
+- 2 red: `pytest tests/test_one_fixer_per_task.py` with the code of dev → 19 failed
 - 2: 0e6ac445
 - 2: `pytest tests` in apps/web-server → 2855 passed, 1 skipped
 - 2: `pytest` on 101 related root test files with an unreachable database → 1603 passed
-- 3 red: `pytest tests/test_one_fixer_per_task.py` with the code of dev → 18 failed
+- 3 red: `pytest tests/test_one_fixer_per_task.py` with the code of dev → 19 failed
 - 3: 0e6ac445
 - 4: CHANGELOG.md
 - 4: guides/pr-endgame.md
 - 4: apps/web-server/openapi.yaml
-- O1: `pytest tests/test_one_fixer_per_task.py` → 18 passed
-- O2: `pytest tests/test_one_fixer_per_task.py` → 18 passed
-- O3: `pytest tests/test_one_fixer_per_task.py` → 18 passed
-- O4: `pytest tests/test_one_fixer_per_task.py` → 18 passed
-- O5: `pytest tests/test_one_fixer_per_task.py` → 18 passed
+- O1: `pytest tests/test_one_fixer_per_task.py` → 19 passed
+- O2: `pytest tests/test_one_fixer_per_task.py` → 19 passed
+- O3: `pytest tests/test_one_fixer_per_task.py` → 19 passed
+- O4: `pytest tests/test_one_fixer_per_task.py` → 19 passed
+- O5: `pytest tests/test_one_fixer_per_task.py` → 19 passed
 
 ## Review triage
 
@@ -211,3 +215,8 @@ code.
 - agy-plan r1 F1 the wording of the refusal must not match what callers swallow => fixed (a3ed22ba)
 - agy-plan r1 F2 the two hour cap leaves a Job runner working after the claim ends => fixed (a3ed22ba)
 - agy-plan r1 F3 where the claim is taken is not exact => fixed (a3ed22ba)
+- agy-diff r1: 4 findings
+- agy-diff r1 F1 a client that disconnects can leave the claim for two minutes => fixed (apps/web-server/server/services/fixer_claim.py)
+- agy-diff r1 F2 a cancelled watcher releases the claim while its thread still works => rejected: watchers are only cancelled when the server stops, and the thread ends with it
+- agy-diff r1 F3 the push after a rebase is not tested under the claim => rejected: it is inside the same try block as the rebase, which is tested
+- agy-diff r1 F4 the plan names a helper that does not exist => fixed (plan/2026-12-23-2489-one-agent-per-worktree.md)

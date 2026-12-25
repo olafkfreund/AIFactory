@@ -18,7 +18,7 @@ TTL_SECONDS = 120.0
 _RENEW_SECONDS = 30.0
 # A fixer task still running after this is hung: cancel it, so the claim ends.
 MAX_FIXER_SECONDS = 7200.0
-# Strong references to releases started from a done callback (#1484).
+# Strong references to running releases (#1484).
 _RELEASES: set[asyncio.Task[None]] = set()
 
 
@@ -45,8 +45,18 @@ class FixerClaim:
                 _log.warning("[fixer-claim] renew failed", exc_info=True)
 
     async def release(self) -> None:
+        """End the claim, also when the caller is cancelled meanwhile."""
         if self._beat is not None:
             self._beat.cancel()
+        await asyncio.shield(self._start_release())
+
+    def _start_release(self) -> asyncio.Task[None]:
+        release = asyncio.create_task(self._end())
+        _RELEASES.add(release)
+        release.add_done_callback(_RELEASES.discard)
+        return release
+
+    async def _end(self) -> None:
         try:
             await self._release()
         except Exception:  # noqa: BLE001 - the claim expires by itself
@@ -59,8 +69,8 @@ class FixerClaim:
 
         def ended(_task: asyncio.Task[Any]) -> None:
             hung.cancel()
-            release = asyncio.create_task(self.release())
-            _RELEASES.add(release)
-            release.add_done_callback(_RELEASES.discard)
+            if self._beat is not None:
+                self._beat.cancel()
+            self._start_release()
 
         task.add_done_callback(ended)
