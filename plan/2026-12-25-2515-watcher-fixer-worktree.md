@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 2515
 spec: spec/2026-12-25-2515-watcher-fixer-worktree.md
 tiers:
