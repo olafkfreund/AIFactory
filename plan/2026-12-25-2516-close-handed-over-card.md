@@ -121,21 +121,26 @@ routes (`tests/test_task_service_module.py`,
 
 Revert the commit. No stored data changes shape.
 
+## Deviations
+
+None yet.
+
 ## Evidence
 
 - 1 red: `pytest tests/test_handed_over_card_done_2516.py` in apps/web-server on dev → 4 failed, 16 passed
-- 1: `pytest tests/test_handed_over_card_done_2516.py tests/test_start_tfactory_outcome_2497.py tests/test_start_task_tfactory_route.py tests/test_task_status_writer.py` → 61 passed
+- 1: `pytest tests/test_handed_over_card_done_2516.py tests/test_start_tfactory_outcome_2497.py tests/test_start_task_tfactory_route.py tests/test_task_status_writer.py` → 62 passed
 - 1: `pytest` over the test files that name these routes, web-server and root → 116 passed, 88 passed
 - 1: `ratchet and format gates` → 0 regressed
 - 2: guides/PFACTORY_TAG_TAXONOMY.md
 - 2: CHANGELOG.md
-- O1: `pytest tests/test_handed_over_card_done_2516.py` → passed within the 61
-- O2: `pytest tests/test_handed_over_card_done_2516.py` → passed within the 61
+- O1: `pytest tests/test_handed_over_card_done_2516.py` → passed within the 62
+- O2: `pytest tests/test_handed_over_card_done_2516.py` → passed within the 62
 
 ## Review triage
-
-## Deviations
 
 - agy-plan r1: 2 findings
 - agy-plan r1 F1 [blocker] labels that cannot be read let an unfinished build be closed => fixed (plan/2026-12-25-2516-close-handed-over-card.md, Design and step 1)
 - agy-plan r1 F2 the guard does not ask for the Human Review status => fixed (plan/2026-12-25-2516-close-handed-over-card.md, Design and step 1)
+- agy-diff r1: 2 findings
+- agy-diff r1 F1 no test needs the Human Review check => fixed (apps/web-server/tests/test_handed_over_card_done_2516.py::test_only_a_card_in_human_review_counts_as_handed_over)
+- agy-diff r1 F2 the Why section still gives the counts of the first trial => rejected: it is the approved text; Evidence holds the final counts

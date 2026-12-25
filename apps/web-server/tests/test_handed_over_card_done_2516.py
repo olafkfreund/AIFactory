@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 from fastapi import HTTPException
+from server.routes import task_service
 from server.services import task_control
 from test_start_task_tfactory_route import SENT, no_contract_db, spec_dir
 from test_start_tfactory_outcome_2497 import TAKEN, _run
@@ -108,3 +109,11 @@ def test_the_plan_alone_cannot_mark_a_card_as_handed_over(
         asyncio.run(_move(spec_dir, route))
 
     assert "0/1 subtasks" in refused.value.detail
+
+
+def test_only_a_card_in_human_review_counts_as_handed_over(spec_dir: Path) -> None:
+    _run(spec_dir, SENT)
+    task_control.write_control(spec_dir, status="in_progress")
+
+    assert task_control.read_control(spec_dir)["reviewReason"] == "handed_to_tfactory"
+    assert not task_service._handed_to_tfactory(spec_dir)
