@@ -13,6 +13,9 @@ import type {
   Task
 } from '../shared/types';
 import { DEFAULT_FEATURE_MODELS, DEFAULT_FEATURE_THINKING } from '../shared/constants/models';
+import { toast } from '../hooks/use-toast';
+import i18n from '../shared/i18n';
+import { useProjectStore } from './project-store';
 
 interface ToolUsage {
   name: string;
@@ -354,15 +357,28 @@ export function sendMessage(projectId: string, message: string, modelConfig?: In
   };
 
   // Send to main process
-  window.API.sendInsightsMessage(projectId, message, configWithProvider as InsightsModelConfig);
+  void window.API.sendInsightsMessage(projectId, message, configWithProvider as InsightsModelConfig)
+    .then((result) => {
+      if (result.success) return;
+      // Refused: no stream will follow. The status is shared, so after a project
+      // or session change only clear "thinking" and toast the reason.
+      const now = useInsightsStore.getState();
+      if (useProjectStore.getState().selectedProjectId !== projectId || (session && now.session?.id !== session.id)) {
+        now.setStatus({ phase: 'idle', message: '' });
+        toast({ variant: 'destructive', title: i18n.t('common:errors.requestRefused'), description: result.error });
+        return;
+      }
+      now.setStatus({ phase: 'error', error: result.error });
+    });
 }
 
 export async function stopMessage(projectId: string): Promise<void> {
   const store = useInsightsStore.getState();
-  try {
-    await window.API.stopInsightsMessage(projectId);
-  } catch {
-    // Ignore errors — the task may have already finished
+  // A finished task answers success; a refusal means the reply is still running.
+  const result = await window.API.stopInsightsMessage(projectId);
+  if (!result.success) {
+    toast({ variant: 'destructive', title: i18n.t('common:errors.requestRefused'), description: result.error });
+    return;
   }
   // Finalize any partial streaming content
   store.setCurrentTool(null);

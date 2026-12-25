@@ -178,7 +178,8 @@ Revert the commit. No data or API change.
 
 ## Deviations
 
-None yet.
+- `components/settings/sections/SectionRouter.tsx`: its prop type gains the
+  `background` parameter (plan review F2). The file is not in `files:`.
 
 ## Evidence
 
