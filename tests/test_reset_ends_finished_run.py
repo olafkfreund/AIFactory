@@ -15,20 +15,16 @@ for _p in (_ROOT / "apps" / "web-server", _ROOT / "apps" / "backend", _ROOT / "t
     if str(_p) not in sys.path:
         sys.path.insert(0, str(_p))
 
+import test_status_edit_queued as _edit  # noqa: E402
+import test_stop_queued_task as _stop  # noqa: E402
 from server.services import job_state_store  # noqa: E402
 from server.services.task_control import write_control  # noqa: E402
-from test_status_edit_queued import (  # noqa: E402,F401 - shared fixtures
-    _patch,
-    _put,
-    _recover,
-    execution_registry,
-)
-from test_stop_queued_task import (  # noqa: E402,F401 - shared fixtures
-    TASK,
-    _service,
-    factory,
-    spec,
-)
+
+TASK, _service = _stop.TASK, _stop._service
+_patch, _put, _recover = _edit._patch, _edit._put, _edit._recover
+# Shared fixtures; pytest finds them by these names.
+execution_registry = _edit.execution_registry
+factory, spec = _stop.factory, _stop.spec
 
 
 async def _finished_row(service, lifecycle: str) -> None:
