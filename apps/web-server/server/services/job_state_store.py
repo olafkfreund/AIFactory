@@ -318,9 +318,7 @@ class JobStateStore:
 
         False when a build is queued or running, or another claim is live.
         """
-        from server.database.models import (
-            JobState,  # noqa: PLC0415 - lazy, as in the rest
-        )
+        from server.database.models import JobState  # noqa: PLC0415
 
         async with self._session_factory() as session, session.begin():
             await self._maybe_advisory_lock(session)
@@ -346,9 +344,7 @@ class JobStateStore:
 
     async def renew_fixer(self, job_id: str, token: str, ttl: float) -> bool:
         """Push the claim's expiry out. False when it is no longer ours."""
-        from server.database.models import (
-            JobState,  # noqa: PLC0415 - lazy, as in the rest
-        )
+        from server.database.models import JobState  # noqa: PLC0415
 
         async with self._session_factory() as session, session.begin():
             row = await session.get(JobState, _fixer_id(job_id), with_for_update=True)
@@ -359,9 +355,7 @@ class JobStateStore:
             return True
 
     async def release_fixer(self, job_id: str, token: str) -> None:
-        from server.database.models import (
-            JobState,  # noqa: PLC0415 - lazy, as in the rest
-        )
+        from server.database.models import JobState  # noqa: PLC0415
 
         async with self._session_factory() as session, session.begin():
             row = await session.get(JobState, _fixer_id(job_id), with_for_update=True)
@@ -369,9 +363,7 @@ class JobStateStore:
                 await session.delete(row)
 
     async def fixer_claimed(self, job_id: str) -> bool:
-        from server.database.models import (
-            JobState,  # noqa: PLC0415 - lazy, as in the rest
-        )
+        from server.database.models import JobState  # noqa: PLC0415
 
         async with self._session_factory() as session:
             return _claim_live(await session.get(JobState, _fixer_id(job_id)))

@@ -179,8 +179,9 @@ code.
 
 ## Deviations
 
-- `docs/docs/compliance/autonomy-matrix.md` also changes: it is generated from
-  the code, and the change moves what `pr_endgame.py` imports.
+- `docs/docs/compliance/autonomy-matrix.md` and
+  `docs/static/compliance/autonomy-matrix.json` also change: they are generated
+  from the code, and the change moves what `pr_endgame.py` imports.
 - `apps/web-server/tests/test_correction_job_backend.py` also gets
   `test_a_cancelled_waiter_ends_after_its_job`, for the answer to agy-plan r1 F2.
 
