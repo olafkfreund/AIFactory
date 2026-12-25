@@ -9,6 +9,7 @@ each credential resolves to.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import secrets
 import sys
 from pathlib import Path
@@ -128,6 +129,9 @@ def client(tmp_path, monkeypatch):
 
     monkeypatch.setattr(from_issue, "_fetch_issue_via_provider", _fetch)
     monkeypatch.setattr(from_issue, "_start_build", _no_build)
+    monkeypatch.setattr(
+        from_issue, "_one_delivery", lambda *_: contextlib.nullcontext()
+    )
 
     app = FastAPI()
 

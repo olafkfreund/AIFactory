@@ -71,7 +71,11 @@ export function AutoFixButton({ issue, projectId, config, queueItem }: AutoFixBu
     setIsStarting(true);
     setError(null);
     setCompleted(false);
-    window.API.github.startAutoFix(projectId, issue.number);
+    void window.API.github.startAutoFix(projectId, issue.number).then((result) => {
+      if (result.success) return;
+      setIsStarting(false);
+      setError(result.error ?? 'Auto-fix failed');
+    });
   }, [projectId, issue.number]);
 
   // Don't render if auto-fix is disabled or issue doesn't have the right label

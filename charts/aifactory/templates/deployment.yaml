@@ -43,8 +43,15 @@ spec:
       # the cluster — see values.yaml's ``sandbox.gvisor`` block.
       runtimeClassName: {{ .Values.sandbox.gvisor.runtimeClassName | quote }}
       {{- end }}
+      {{- /* Parenthesised: `helm upgrade --reuse-values` has no `persistence` key. */}}
+      {{- $data := ((.Values.persistence).data) | default dict }}
+      {{- $podSecurity := .Values.podSecurityContext }}
+      {{- if $data.enabled }}
+      {{- /* The default (Always) re-chmods every file group-writable on each mount; the app then refuses its 0600 credential files. */}}
+      {{- $podSecurity = merge (deepCopy ($podSecurity | default dict)) (dict "fsGroupChangePolicy" "OnRootMismatch") }}
+      {{- end }}
       securityContext:
-        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+        {{- toYaml $podSecurity | nindent 8 }}
       {{- if .Values.priorityClassName }}
       priorityClassName: {{ .Values.priorityClassName }}
       {{- end }}
@@ -854,7 +861,20 @@ spec:
         - name: tmp
           emptyDir: {}
         - name: aifactory-data
+          {{- if $data.enabled }}
+          {{- /* The HPA can start below the Deployment's own replicas, so count the larger. */}}
+          {{- $pods := ternary 1 .Values.replicaCount .Values.rmux.enabled }}
+          {{- if .Values.autoscaling.enabled }}
+          {{- $pods = max $pods .Values.autoscaling.maxReplicas }}
+          {{- end }}
+          {{- if and (gt (int $pods) 1) (ne ($data.accessMode | default "ReadWriteOnce") "ReadWriteMany") }}
+          {{- fail "persistence.data.enabled with more than one replica needs persistence.data.accessMode=ReadWriteMany: a ReadWriteOnce volume cannot attach across nodes." }}
+          {{- end }}
+          persistentVolumeClaim:
+            claimName: {{ $data.existingClaim | default (printf "%s-data" (include "aifactory.fullname" .)) }}
+          {{- else }}
           emptyDir: {}
+          {{- end }}
         {{- if .Values.rmux.enabled }}
         - name: aifactory-rmux
           emptyDir:
