@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 2502
 tiers:
   1: "standard — merge check and create-pr, tested with real local git"
