@@ -206,6 +206,16 @@ Revert the merge commit. Frontend only, no stored data.
 
 ## Evidence
 
+- 1 red: `npx vitest run refused-agent-tools.test.tsx` on dev → 3 failed, 1 passed
+- 1: `npx vitest run` → 536 passed, 6 skipped
+- 1: `npm run typecheck` → no errors
+- 2: `npx vitest run src/__tests__/refused-changelog.test.ts` → passed in the whole run
+- 2: `npm run lint` → 0 errors, 2032 warnings (limit 2039)
+- 2: `npm run build` → exit 0
+- 3: CHANGELOG.md
+- O1: `npx vitest run refused-agent-tools.test.tsx` → 4 passed in the whole run
+- O2: `npx vitest run refused-changelog.test.ts` → passed in the whole run
+
 ## Review triage
 
 - agy-plan r1: 4 findings
