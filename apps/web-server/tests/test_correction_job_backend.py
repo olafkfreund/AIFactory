@@ -391,6 +391,12 @@ def _req(confirm: bool = True) -> execution.ApplyCorrectionRequest:
     )
 
 
+def _no_build_running(monkeypatch) -> None:
+    """The running check (#2488) must not read a real job-state store."""
+    idle = SimpleNamespace(is_running_anywhere=AsyncMock(return_value=False))
+    monkeypatch.setattr(execution, "get_agent_service", lambda: idle)
+
+
 @pytest.fixture
 def route(monkeypatch, tmp_path):
     monkeypatch.setattr(
@@ -404,6 +410,7 @@ def route(monkeypatch, tmp_path):
 
     monkeypatch.setattr(execution, "apply_correction", fake_apply)
     monkeypatch.setattr(execution, "keeps_queued_place", AsyncMock(return_value=False))
+    _no_build_running(monkeypatch)
     return calls
 
 
@@ -487,6 +494,7 @@ async def test_route_dispatch_failure_propagates_without_fallback(
 
     monkeypatch.setattr(execution, "dispatch_correction_fixer", refuse)
     monkeypatch.setattr(execution, "keeps_queued_place", AsyncMock(return_value=False))
+    _no_build_running(monkeypatch)
     with pytest.raises(BuildBackendUnavailableError, match="DATABASE_URL"):
         await execution.apply_task_correction(
             "p:s",

@@ -42,6 +42,17 @@ from .trusted_contract import handoff_contract
 from .trusted_contract_store import lookup
 
 
+async def _task_has_build(task_id: str) -> bool:
+    """A build of the task runs or waits for a slot (#2488)."""
+    from .agent_service import get_agent_service  # noqa: PLC0415 - import cycle
+
+    service = get_agent_service()
+    # Queued first: a task only moves from queued to running.
+    return await service.is_queued_anywhere(
+        task_id
+    ) or await service.is_running_anywhere(task_id)
+
+
 def _build_wrote_nothing(
     spec_dir: Path, spec_id: str, backend_path: Path | None, logger: Any
 ) -> bool:
@@ -692,6 +703,7 @@ async def run_terminal_completion(
                                 review_fn=_review_fn,
                                 fix_fn=_fix_fn,
                                 conflict_fixer=_conflict_fixer,
+                                busy=lambda: _task_has_build(task_id),
                                 on_pr_opened=_on_pr_opened,
                                 re_test=_re_test_sync,
                                 project_id=_proj_id or None,

@@ -35,8 +35,10 @@ USER = {"id": "u-1", "org_id": "o-1"}
 
 @pytest.fixture(autouse=True)
 def _nothing_queued(monkeypatch):
-    """apply-correction reads the build queue (#2472): not a real queue store."""
+    """apply-correction reads the queue and the running builds: not a real store."""
     monkeypatch.setattr(execution, "keeps_queued_place", AsyncMock(return_value=False))
+    idle = SimpleNamespace(is_running_anywhere=AsyncMock(return_value=False))
+    monkeypatch.setattr(execution, "get_agent_service", lambda: idle)  # #2488
 
 
 @pytest.fixture
