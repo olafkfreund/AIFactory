@@ -16,6 +16,7 @@ files:
   - plan/2026-12-23-2494-stop-detached-process.md
   - apps/web-server/server/services/agent_service.py
   - apps/web-server/server/services/process_monitor.py
+  - apps/web-server/server/services/agent_credential.py
   - apps/web-server/server/routes/execution.py
   - apps/backend/runners/github/gh_client.py
   - apps/backend/runners/github/test_gh_client.py
@@ -40,6 +41,8 @@ root suite against a real, empty Postgres, so the new tests set their own store.
 | ------- | --------- | ---- |
 | O1 Stop is bounded, writes all state, queue moves | `tests/test_stop_detached_process.py` | pre-merge |
 | O2 no further step, no left-over task | same file, retry and pending-task checks | pre-merge |
+| O1, O2 a late old monitor leaves a queued restart alone | same file, `test_late_monitor_leaves_a_queued_restart_queued` | pre-merge |
+| O1 Stop signals only the run's group | same file, `test_a_retried_build_leads_its_own_group` | pre-merge |
 | O3 other sites bounded | rate-limit and recover tests, `test_gh_client.py` | pre-merge |
 | O4 cancelled start frees its row | `test_durable_cancelled_start_frees_the_row` | pre-merge |
 
@@ -57,6 +60,8 @@ root suite against a real, empty Postgres, so the new tests set their own store.
      `_STOP_GRACE_S` on `_ended`, and on success `_kill_group` and return;
      `kill_descendants` unless `SpecJobProcess`;
      `_signal_process_tree` SIGKILL plus `_kill_group`; wait again; then `proc._transport.close()` if present;
+     a `SpecJobProcess` has none, so Stop returns after both graces (about 10 s)
+     while its runner may still be deleting the Job (accepted, spec Risks);
    - add static `_kill_group(proc)`: `os.killpg(pid, SIGKILL)` for a positive
      int pid; use it in `_kill_process_group` too;
    - end `stop_task` with `await self._drain_queue()` (it never raises);
@@ -70,6 +75,15 @@ root suite against a real, empty Postgres, so the new tests set their own store.
    - in the rate-limit branch (about line 221) replace terminate and wait with
      `await service._stop_process(proc)` and `return_code = proc.returncode`,
      inside one `try` that sets `return_code = 1`.
+   In `agent_service.py` `_monitor_process`: right after `monitor_process`
+   returns, return if `getattr(proc, "stopped_by_user", False) is True`, before
+   `_free_durable_slot_on_exit` and `_drain_queue`. `stop_task` did both, and a
+   new start of the task may be queued by then; `mark_terminal` would write over
+   its row. Test with a real SQLite store, cap 1 and one waiting task: Stop then
+   Start, and Recover with `autoRestart`, the old monitor held in its final sync.
+   In `agent_credential.py`: add `start_new_session=True` to the two retry
+   spawns (`_retry_task_with_fallback_model`, `_retry_task_with_profile`). Without
+   it Stop signals the web server's own group, and Recover now calls Stop.
 2. Cancelled durable start. Add the parametrised
    `test_durable_cancelled_start_frees_the_row` (no owner, local process, k8s
    Job) and see `[None]` fail. In
@@ -108,3 +122,8 @@ Revert the commit. No data, schema or setting changes.
 ## Evidence
 
 ## Review triage
+
+- agy-plan r1: 3 findings
+- agy-plan r1 F1 [blocker] old monitor of a stopped run writes over a queued restart's job row => fixed (apps/web-server/server/services/agent_service.py, `_monitor_process` returns early for a stopped process; tests/test_stop_detached_process.py::test_late_monitor_leaves_a_queued_restart_queued)
+- agy-plan r1 F2 `_ended` uses at_eof on fakes and on unread bytes => rejected: no test double used with Stop has AsyncMock or non-StreamReader streams (the fakes have no stdout or stderr, and 168 targeted tests pass). Unread bytes need a dead reader, because readers drain every stopped process. Even then Stop ends within both graces (10 s) and closes the transport. Noted under spec Risks.
+- agy-plan r1 F3 retry spawns lack start_new_session, so Stop signals the web server's group => fixed (apps/web-server/server/services/agent_credential.py, both retry spawns; tests/test_stop_detached_process.py::test_a_retried_build_leads_its_own_group)

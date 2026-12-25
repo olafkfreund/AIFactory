@@ -26,6 +26,11 @@ Decided by the manager on the owner's pre-approval of 2026-12-23.
    process, not the task id, so a new run is not affected. `stop_task` ends
    with `_drain_queue()`, because the monitor may have drained while the slot
    was still taken.
+   `_monitor_process` also returns then, without freeing the durable row or
+   draining: `stop_task` did both, and a new start of the task may be queued, so
+   a late `mark_terminal` would write over its row. The retry spawns in
+   `agent_credential.py` get `start_new_session=True` like the first spawn, so
+   the group Stop signals is the run's own and never the web server's.
 4. The monitor's rate-limit restart uses `_stop_process`. The recover route
    calls `stop_task`, so the old monitor starts no fallback, failover or next
    stage. Seen by the user: a short `human_review` status before the reset
@@ -66,6 +71,18 @@ already bounded.
 
 - `proc._transport` is private. It exists on the stdlib `Process` under both
   loops and is read with `getattr`. The tests run on both loops.
+- `at_eof()` is false while bytes sit unread. Readers drain every stopped
+  process; if one had died, Stop takes both graces (10 s) and then closes.
+- Not solved: a Stop that lands while the monitor is already starting a retry
+  or failover process does not stop that new process. Read in the code, not run;
+  the same before this change.
+- If `stop_task` fails to write the row, the exit monitor no longer writes it a
+  second time; startup reconcile handles such a row.
+- A spec-creation k8s Job has no local pipe to close, so Stop returns after
+  about 10 s even if the Job's runner is still in a slow API call (up to 30 s
+  each). Before, Stop waited for the runner. The runner goes on and deletes the
+  Job; job names are unique per dispatch, so a new start is not hit. Read in the
+  code, not run.
 - Closing the pipes drops output a detached process writes after the Stop.
 - Not solved: a process in its own session survives a normal Stop. When the
   build ends on SIGTERM it is re-parented, and `kill_descendants` finds nothing
@@ -92,5 +109,8 @@ already bounded.
   queue drained after the slot is free.
 - O2, O3: the recover and rate-limit tests in the same file; the detached-child
   test in `test_gh_client.py`.
+- O1, O2: `test_late_monitor_leaves_a_queued_restart_queued` (real SQLite
+  store, full queue, Stop then Start, and Recover with `autoRestart`) and
+  `test_a_retried_build_leads_its_own_group`, both loops.
 - O4: `test_durable_cancelled_start_frees_the_row`: no owner, a local process,
   a k8s Job.
