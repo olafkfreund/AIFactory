@@ -206,6 +206,11 @@ def phase_to_review_reason(phase: TaskPhase) -> str | None:
     return mapping.get(phase)
 
 
+def is_qa_incomplete(plan: object) -> bool:
+    """Return True when the build's QA ran and did not approve it (#2499)."""
+    return isinstance(plan, dict) and plan.get("qa_incomplete") is True
+
+
 # Subtask statuses that count as "did not succeed" when deciding whether a
 # build that exited cleanly actually produced anything (Issue #287).
 _FAILED_SUBTASK_STATUSES = frozenset({"failed", "stuck", "error", "blocked"})

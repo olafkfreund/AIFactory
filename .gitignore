@@ -11,6 +11,8 @@ Desktop.ini
 # ===========================
 # Security - Environment & Secrets
 # ===========================
+# docker compose data folder (#2506)
+/data/
 .env
 .env.*
 !.env.example

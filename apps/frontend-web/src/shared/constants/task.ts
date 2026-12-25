@@ -46,6 +46,7 @@ export const REVIEW_REASON_BADGES: Record<
   pr_closed: { label: 'PR Closed', labelKey: 'reviewReason.prClosed', variant: 'warning' },
   no_work: { label: 'No Work Produced', labelKey: 'reviewReason.noWork', variant: 'destructive' },
   handback_refused: { label: 'TFactory refused', labelKey: 'reviewReason.handbackRefused', variant: 'destructive' },
+  handed_to_tfactory: { label: 'Sent to TFactory', labelKey: 'reviewReason.handedToTfactory', variant: 'default' },
   review_stalled: { label: 'Review stalled', labelKey: 'reviewReason.reviewStalled', variant: 'warning' },
 };
 
@@ -62,11 +63,13 @@ export function reviewReasonBadge(
 export function showsMergeReview(reason: ReviewReason | null | undefined): boolean {
   // handback_refused: TFactory did not accept the fix, so there is nothing to merge (#2341).
   // review_stalled: the peer review never ran, so there is no review to act on (#2343).
+  // handed_to_tfactory: AIFactory built nothing (#2497).
   return (
     reason !== 'plan_review' &&
     reason !== 'needs_input' &&
     reason !== 'approval_rejected' &&
     reason !== 'handback_refused' &&
+    reason !== 'handed_to_tfactory' &&
     reason !== 'review_stalled'
   );
 }
@@ -75,6 +78,7 @@ export function showsMergeReview(reason: ReviewReason | null | undefined): boole
 export const REVIEW_REASONS_WITH_DETAIL: ReadonlySet<ReviewReason> = new Set([
   'handback_refused',
   'review_stalled',
+  'handed_to_tfactory', // set when TFactory already had the spec (#2497)
   'errors', // a damaged task control file (#2376)
 ]);
 

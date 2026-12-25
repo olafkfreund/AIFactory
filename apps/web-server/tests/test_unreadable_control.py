@@ -560,7 +560,7 @@ def test_reaper_continues_past_a_damaged_task(
     monkeypatch.setattr(stale, "_all_tasks", lambda _ids: found)
     monkeypatch.setattr(stale, "find_stale", lambda *_a, **_kw: items)
     monkeypatch.setattr(stale, "summarise", lambda *_a, **_kw: {})
-    report = stale.sweep(hours=1, dry_run=False)
+    report = asyncio.run(stale.sweep(hours=1, dry_run=False))
     assert report["reaped"] == ["p:002-y"]
     assert len(report["failed_to_reap"]) == 1
 
