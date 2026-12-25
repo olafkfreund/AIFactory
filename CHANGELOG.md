@@ -8,12 +8,32 @@
 
 ### Added
 
+- GitLab co-mounted builds (#2173): a branch that only exists in the worktree is pushed with the project's GitLab token before the draft merge request is opened. Never forced; the token never meets the worktree's git configuration.
 - GitLab projects get the PR endgame (#2173): a clean build opens a draft merge request, records the verify evidence as a note, and marks it ready only when TFactory passed the exact head, the merge request is still open, and the head, source branch and target branch are unchanged. A paused task opens nothing and marks nothing ready. A GitLab merge request is never merged automatically, comment approvals are not read, and until TFactory can verify GitLab projects the issue ends at `factory:needs-human`.
 - A scope check, report only (#2277): before a pull request is opened, files and dependencies the build changed outside its plan are recorded under `scopeCheck` in `task_metadata.json` and listed in the PR body. It never withholds a pull request.
 
 ### Fixed
 
 - Request Changes in the task review works again (#2503). It called a route that did not exist and cleared the typed text. It now calls `POST /api/tasks/{id}/apply-correction` with `source: human_review` (no triage report needed), keeps the text and shows the error when the server refuses, and the QA fixer (in the pod or as a Job) works on the task's worktree, not the main checkout. Its fix is committed there after the assertion guard passes, and pushed when `origin` already has the task branch and the task is not paused. When the guard refuses, the changes stay uncommitted in the worktree and later notes are refused too, until a person restores or commits them. The pull request watcher's fixers and hand-backs behave as before. A task without a local worktree (for example one built by the kubejob build backend) is refused with a 409 and the text is kept.
+- A build that QA did not approve (rejected at the last iteration, recurring issues, repeated errors, or QA stopped) is no longer reported as completed. It goes to Human Review as "QA Issues" (`reviewReason: qa_rejected`), sends a `failed` completion event (and, for local builds, a failure notification), and gets no TFactory handoff, PR endgame or merger pull request at build end. The server no longer pushes such a branch or opens a "not verified" pull request for it (Factory#2586); a cluster Job with a packed workspace still pushes its branch to origin, and on the local path the commits stay in the task worktree until you create the pull request yourself. The label clears when the task is started again, not after a manual `run.py --qa`. A later run that ends differently from a rejection now sends its own completion event, and so does a rejection after an earlier run's event. The build process still exits 0, so nothing retries it; it exits 1 only if the verdict cannot be written to the plan (#2499).
+- Saving a file in the Files view works (#2504). It posted to a route that did not exist, so every save failed with
+  "Not Found". A tab saves to the project it was opened in, text typed during a save stays marked unsaved, and reading
+  and saving a file keeps its CRLF line endings and byte order mark. Each open file has its own editor, so undo and line
+  endings do not carry from one tab to another. Save asks before overwriting a file that changed on disk, and is refused
+  for a file that is not UTF-8.
+- `docker compose up` now passes `.env` to the app, and a data folder that uid 65532
+  cannot write (the first start on Linux) now stops the app with the one `chown`
+  command to run, instead of a traceback (#2506). No file is re-owned for you. Values in
+  `.env` that were ignored before now apply, except `HOME`, `APP_HOST`, `APP_PORT`,
+  `APP_DEBUG`, `APP_PROJECTS_DATA_DIR` and `APP_BACKEND_PATH`. Check `.env` before
+  upgrading: `APP_API_TOKEN` replaces the generated token, and `APP_DISABLE_AUTH=true`
+  makes the server refuse to start unless `APP_ALLOW_INSECURE_AUTH=true` is set. A
+  wildcard `APP_CORS_ORIGINS` or an incomplete KMS setting also stops the server, and
+  `DATABASE_URL` switches to that database. `./data` is no longer part of the image
+  build context. Needs Docker Compose 2.24.0 or newer, or podman-compose 1.2.0 or newer.
+- A refused save on the MCP servers page (toggles, agent servers, custom servers) no longer looks saved: an error is shown and the page shows the server's settings again (#2505).
+- A refused changelog generation now shows the error instead of spinning at 0% (#2505).
+- The stale-task sweep no longer lists or cancels a task that a build or a fixer still works on, on this replica, or on another when the job store records it (spec creation and the build it chains into on the subprocess backend are seen there only through their file writes), and it leaves a task alone when the job store cannot be read. Idle time is now counted from the last write to any file of the task, including its worktree copy, not from the task folder. `python -m server.services.stale_reaper` without `DATABASE_URL` now exits 1 and sweeps nothing (#2501).
 - Merge, discard, delete, conflict resolution and the start of spec creation are now refused with 409 while a build or a fixer works on the task; archive, abort-merge, the hand-over to TFactory and the Copilot dispatch are refused while a fixer works (#2491). A hung fixer of the pull request watcher is now cancelled after two hours, and a cancelled or timed-out Codex, Antigravity, Copilot or OpenCode session, or bash tool call of the local and OpenAI-compatible providers, kills its process and that process's children.
 - A task now has at most one agent in its worktree. While a correction fixer or the pull request watcher's fixer works, a second correction, Start, Recover and a plan approval that restarts the task answer 409 and the watcher waits. A correction fixer still running after two hours is cancelled. Before, a second correction or a build ran next to the fixer. A redelivered hand-back that arrives while its fix runs is now answered 409 (and retried) instead of `duplicate`.
 - A confirmed correction for a task that is running is now refused with 409 and changes nothing. Before, it started the QA fixer in the worktree next to the running build. The 409 says "The task is running or waits in the build queue", for both cases, so TFactory sends the hand-back again later. A preview (`confirm: false`) works as before. The PR verdict watcher now waits while a build of its task runs: it starts no fixer, rebase, push or merge (#2488).

@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import type {
+  ChangelogGenerationRequest,
   ChangelogTask,
   TaskSpecContent,
   ChangelogFormat,
@@ -15,6 +16,7 @@ import type {
   BranchDiffOptions
 } from '../shared/types';
 import { useTaskStore } from './task-store';
+import { useProjectStore } from './project-store';
 import { useSettingsStore } from './settings-store';
 import { saveSettings } from './settings-store';
 
@@ -491,6 +493,9 @@ export async function loadCommitsPreview(projectId: string): Promise<void> {
   }
 }
 
+// Number of the newest generate request.
+let generateSeq = 0;
+
 export function generateChangelog(projectId: string): void {
   const store = useChangelogStore.getState();
 
@@ -553,13 +558,27 @@ export function generateChangelog(projectId: string): void {
     customInstructions: store.customInstructions || undefined
   };
 
+  // Some refusals send no WebSocket event, so the answer has to clear the spinner too.
+  const seq = ++generateSeq;
+  const send = async (request: ChangelogGenerationRequest) => {
+    const result = await window.API.generateChangelog(request);
+    // A changelog:error event that already stopped the run has the specific reason: keep it.
+    // A late answer must not stop a newer run.
+    if (result.success || seq !== generateSeq || !useChangelogStore.getState().isGenerating) return;
+    store.setIsGenerating(false);
+    store.setGenerationProgress(null);
+    // The store is shared by all projects: do not show this reason on another one.
+    if (useProjectStore.getState().selectedProjectId !== projectId) return;
+    store.setError(result.error || 'Generation failed');
+  };
+
   if (store.sourceMode === 'tasks') {
-    window.API.generateChangelog({
+    void send({
       ...baseRequest,
       taskIds: store.selectedTaskIds
     });
   } else if (store.sourceMode === 'git-history') {
-    window.API.generateChangelog({
+    void send({
       ...baseRequest,
       gitHistory: {
         type: store.gitHistoryType,
@@ -574,7 +593,7 @@ export function generateChangelog(projectId: string): void {
       }
     });
   } else if (store.sourceMode === 'branch-diff') {
-    window.API.generateChangelog({
+    void send({
       ...baseRequest,
       branchDiff: {
         baseBranch: store.baseBranch,
