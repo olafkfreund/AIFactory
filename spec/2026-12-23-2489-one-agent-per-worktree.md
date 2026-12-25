@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 2489
 intent: intent/2026-12-23-2489-one-agent-per-worktree.md
 ---
