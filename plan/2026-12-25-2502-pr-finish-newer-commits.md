@@ -219,7 +219,9 @@ Revert the commit. Nothing stored changes.
 
 ## Deviations
 
-None yet.
+- `tests/test_worktree_actions_ask_fixer.py`: CI failed here once because asyncio gave
+  the killed process exit code 255 instead of -9. The test now accepts both; it still
+  proves that the process ended in time and wrote nothing later.
 
 ## Evidence
 
