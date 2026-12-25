@@ -167,6 +167,9 @@ Revert the commit. No data or schema changes.
 - `tests/test_qa_providers.py` is changed too: the fake process in the two
   timeout tests needs an awaitable `wait`, because a timeout now waits for the
   killed process.
+- `tests/test_handoff_push_lease.py` is changed too: it calls the hand-over
+  route, which now asks the job store; without one (the Postgres CI job) that
+  counts as a working fixer.
 
 ## Evidence
 
