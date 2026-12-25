@@ -178,7 +178,9 @@ async def test_a_failed_start_releases_the_claim(monkeypatch, issue_spec, factor
     with pytest.raises(OSError, match="no spawn"):
         await _write_spec(service, issue_spec)
     assert not await service.fixer_works(TASK)
-    assert await service.claim_fixer(TASK) is not None
+    claim = await service.claim_fixer(TASK)
+    assert claim is not None
+    await claim.release()
 
 
 async def test_a_task_being_spawned_reads_as_busy_on_the_writer(
@@ -353,7 +355,9 @@ async def test_a_start_that_fails_before_the_process_releases_the_claim(
     with pytest.raises(error):
         await _write_spec(service, issue_spec)
     assert procs == []
-    assert await service.claim_fixer(TASK) is not None
+    claim = await service.claim_fixer(TASK)
+    assert claim is not None
+    await claim.release()
 
 
 @pytest.mark.parametrize("error", [OSError, asyncio.CancelledError])
@@ -419,6 +423,7 @@ async def test_recover_releases_the_claim(monkeypatch, issue_spec, factory):
     monkeypatch.setattr(process_monitor, "monitor_process", never_ends)
     monkeypatch.setattr(execution, "get_agent_service", lambda: owner)
     await _write_spec(owner, issue_spec)
+    assert await other.fixer_works(TASK)
 
     await execution.recover_task(
         TASK, execution.RecoverTaskRequest(force=True), _access={"role": "member"}

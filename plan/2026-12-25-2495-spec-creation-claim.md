@@ -151,12 +151,12 @@ Revert the PR. A leftover claim row expires after two minutes.
 
 ## Evidence
 
-- 1 red: `pytest tests/test_spec_creation_claim.py` on dev → 14 failed, 8 passed (with the watchdog tests)
+- 1 red: `pytest tests/test_spec_creation_claim.py` on dev → 14 failed, 8 passed
 - 1: `pytest` on the six changed root files → 152 passed
 - 1: `pytest` on the related root tests → 730 passed
 - 1: `pytest --asyncio-mode=auto` on the related web-server tests → 654 passed
 - 1: `DATABASE_URL=<unreachable> pytest` on the affected files → 50 passed
-- 2 red: `pytest tests/test_reap_abandoned_tasks.py tests/test_spec_creation_claim.py` on dev → 14 failed, 8 passed
+- 2 red: `pytest tests/test_reap_abandoned_tasks.py tests/test_spec_creation_claim.py` on dev → 16 failed, 15 passed
 - 2: `pytest tests/test_reap_abandoned_tasks.py` → passed within the 152
 - 3: CHANGELOG.md
 - O1: `pytest tests/test_spec_creation_claim.py` → passed within the 152
@@ -172,3 +172,7 @@ Revert the PR. A leftover claim row expires after two minutes.
 - agy-plan r1 F3 monitor raising before it frees the slot leaks the claim, as does the stale-stop fallback => fixed (apps/web-server/server/services/agent_service.py: the monitor's finally waits for the process to end and then releases, unless a retry took the slot or the monitor was cancelled; test_a_monitor_that_gives_up_releases_the_claim_at_process_end; the fallback is unchanged)
 - agy-plan r1 F4 expiry, merge/discard and 409 text, and stale spec restart not verified => fixed (plan/2026-12-25-2495-spec-creation-claim.md Done when and Tests; asserts and test_a_stale_spec_restart_is_not_refused in tests/test_spec_creation_claim.py; expiry is covered by the existing tests/test_one_fixer_per_task.py)
 - agy-plan r1 F5 plan step 2 omits the durable-store guard on the watchdog => fixed (plan/2026-12-25-2495-spec-creation-claim.md step 2; the code already had the guard)
+- agy-diff r1: 3 findings
+- agy-diff r1 F1 the recover test never proves that the claim was held => fixed (tests/test_spec_creation_claim.py)
+- agy-diff r1 F2 two tests leave a claim renewing => fixed (tests/test_spec_creation_claim.py)
+- agy-diff r1 F3 the red lines count one file of two => fixed (plan/2026-12-25-2495-spec-creation-claim.md)
