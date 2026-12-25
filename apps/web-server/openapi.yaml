@@ -4213,7 +4213,10 @@ paths:
 
         it, the task moves to Human Review. When it was not sent, the answer is 409
 
-        with the reason in ``message`` and the task is left as it was.'
+        with the reason in ``message`` and the task is left as it was.
+
+
+        Answers 409 for 59 minutes after the task was sent to Copilot.'
       operationId: start_task_api_tasks__task_id__start_post
       parameters:
       - name: task_id
@@ -4537,6 +4540,13 @@ paths:
         the gh CLI call fails and ``fallback_to_local=true``, the task''s status
 
         is left unchanged so the caller can start the normal pipeline instead.
+
+
+        Answers 409 while a build of the task is queued or running, or a fixer
+
+        works on it; stop the task first. For 59 minutes after the hand-over, Start
+
+        on the task answers 409.
 
 
         On success the task status is set to ``copilot_running`` and the
