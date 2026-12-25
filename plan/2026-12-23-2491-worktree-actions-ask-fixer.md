@@ -164,7 +164,9 @@ Revert the commit. No data or schema changes.
 
 ## Deviations
 
-None yet.
+- `tests/test_qa_providers.py` is changed too: the fake process in the two
+  timeout tests needs an awaitable `wait`, because a timeout now waits for the
+  killed process.
 
 ## Evidence
 
