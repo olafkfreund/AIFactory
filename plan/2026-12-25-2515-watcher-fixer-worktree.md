@@ -190,18 +190,22 @@ Revert the commit. There is no data, setting or schema change.
 
 ## Deviations
 
+- The two helpers take the spec folder instead of the project and the id (lint limit).
+- New files of a conflict fixer are made known to git also after a reported fix, so an
+  aborted rebase drops them (diff review).
+
 ## Evidence
 
-- 1 red: `pytest tests/test_watcher_fixer_worktree.py` with dev's code → 22 failed, 1 passed
+- 1 red: `pytest tests/test_watcher_fixer_worktree.py` with dev's code → 23 failed, 1 passed
 - 1: `pytest` over the watcher, fixer, conflict and worktree tests → 4274 passed, 28 skipped
 - 1: `pytest apps/web-server/tests` → 2984 passed, 1 skipped
 - 1: the four lint and type gates against dev → 0 regressed
 - 2: 862debbe
-- O1: `pytest tests/test_watcher_fixer_worktree.py` → 23 passed
-- O2: `pytest tests/test_watcher_fixer_worktree.py` → 23 passed
-- O3: `pytest tests/test_watcher_fixer_worktree.py` → 23 passed
-- O4: `pytest tests/test_watcher_fixer_worktree.py` → 23 passed
-- O5: `pytest tests/test_watcher_fixer_worktree.py` → 23 passed
+- O1: `pytest tests/test_watcher_fixer_worktree.py` → 24 passed
+- O2: `pytest tests/test_watcher_fixer_worktree.py` → 24 passed
+- O3: `pytest tests/test_watcher_fixer_worktree.py` → 24 passed
+- O4: `pytest tests/test_watcher_fixer_worktree.py` → 24 passed
+- O5: `pytest tests/test_watcher_fixer_worktree.py` → 24 passed
 
 ## Review triage
 
@@ -212,3 +216,7 @@ Revert the commit. There is no data, setting or schema change.
 - agy-plan r1 F4 plan lists no tests, points to absent files, two tests pass on the old code => fixed (plan Tests table; the patch reference is gone; only the harmless assertion-guard control passes on the old code)
 - agy-plan r1 F5 dependencies: [] contradicts Before you start => fixed (plan/2026-12-25-2515-watcher-fixer-worktree.md frontmatter)
 - agy-plan r1 F6 a symlink at the task worktree path can lead to the main checkout => fixed (completion_orchestration.py: _own_worktree refuses a symlink; test_no_fixer_without_the_task_worktree[linked_main])
+- agy-diff r1: 3 findings
+- agy-diff r1 F1 [blocker] a new file of a refused conflict fix stays and is pushed later => fixed (tests/test_watcher_fixer_worktree.py::test_a_fix_with_markers_left_leaves_no_new_file)
+- agy-diff r1 F2 a failed commit after a reported fix is not set aside => rejected: setting it aside starts with the same commit and would fail the same way; the change is the fix the agent reported, it stays on the task's branch and nothing is pushed in that round
+- agy-diff r1 F3 the plan's files do not name the intent and the spec => rejected: a task's own documents are left out of that list by the rule

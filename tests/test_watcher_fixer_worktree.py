@@ -286,6 +286,24 @@ def test_a_failed_conflict_fixer_does_not_resolve(project: Path) -> None:
     assert git(tree, "status", "--porcelain") == ""
 
 
+def test_a_fix_with_markers_left_leaves_no_new_file(project: Path) -> None:
+    tree = task_tree(project)
+    move_main(project)
+
+    # The fixer reports a fix, but a.txt still has its conflict markers.
+    def half(_cwd: Path) -> None:
+        (tree / "helper.txt").write_text("x\n")
+
+    result = run_with(
+        fake_agent(half),
+        lambda: pr_endgame.resolve_pr_conflicts(
+            str(tree), "main", fixer=fixers(project, tree)["conflict_fixer"]
+        ),
+    )
+    assert not result.resolved
+    assert git(tree, "status", "--porcelain") == ""
+
+
 @pytest.mark.parametrize("case", ["switches_branch", "commit_fails"])
 def test_nothing_is_pushed_after(project: Path, case: str) -> None:
     tree = task_tree(project)

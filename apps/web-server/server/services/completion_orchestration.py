@@ -188,10 +188,12 @@ async def _run_watcher_fixer(
     except BaseException:
         if not rebasing:
             _set_aside(spec_dir, tree, spec_id, branch, before)
-        elif added := sorted(untracked() - had):
-            # Staged, so the rebase abort drops them like the other edits.
-            _git_run(tree, "--literal-pathspecs", "add", "--", *added)
         raise
+    finally:
+        # Known to git, so an abort of the rebase drops new files like the other
+        # edits, also when the caller refuses a reported fix.
+        if rebasing and (added := sorted(untracked() - had)):
+            _git_run(tree, "--literal-pathspecs", "add", "-N", "--", *added)
 
 
 async def _claim_fixer(task_id: str) -> Any:
