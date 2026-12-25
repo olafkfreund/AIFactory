@@ -4,7 +4,7 @@ Epic #35 #40 half-B PR-2. Wires the chart-level surface for the
 WorkspaceStore module from PR-1 (#173).
 
 When ``workspaces.storage.enabled=false`` (default):
-  • No WORKSPACE_S3_URI_BASE / FSSPEC_S3_* / AWS_* env on the container
+  • No APP_WORKSPACE_S3_URI_BASE / FSSPEC_S3_* / AWS_* env on the container
   • Chart renders identically to PR-1's dev branch — no behavior change
 
 When ``workspaces.storage.enabled=true``:
@@ -12,7 +12,7 @@ When ``workspaces.storage.enabled=true``:
   • For ``s3://`` URIs, operator MUST set EITHER ``aws.useInstanceRole=true``
     (for IRSA / instance-role) OR ``aws.credentialsSecretName`` (for
     static creds in a Secret)
-  • ``WORKSPACE_S3_URI_BASE`` env always injected from ``uriBase``
+  • ``APP_WORKSPACE_S3_URI_BASE`` env always injected from ``uriBase``
   • IRSA path: no AWS_* env vars (boto3 picks up the role automatically)
   • Secret path: AWS_ACCESS_KEY_ID + AWS_SECRET_ACCESS_KEY via valueFrom.secretKeyRef
   • MinIO path: ``endpointUrl`` + ``addressingStyle`` add the corresponding
@@ -67,8 +67,8 @@ class TestWorkspaceStorageOff:
         env = dep["spec"]["template"]["spec"]["containers"][0].get("env", [])
         names = [e["name"] for e in env]
         # All four envs that the storage block injects must be absent.
-        assert "WORKSPACE_S3_URI_BASE" not in names, (
-            "WORKSPACE_S3_URI_BASE leaked when storage.enabled=false"
+        assert "APP_WORKSPACE_S3_URI_BASE" not in names, (
+            "APP_WORKSPACE_S3_URI_BASE leaked when storage.enabled=false"
         )
         assert "AIFACTORY_S3_ENDPOINT_URL" not in names
         assert "AIFACTORY_S3_ADDRESSING_STYLE" not in names
@@ -99,7 +99,7 @@ class TestWorkspaceStorageOnWithIRSA:
     def test_uri_base_env_injected(self, helm_available, chart_dir) -> None:
         dep = _find_deployment(self._docs(chart_dir))
         env = dep["spec"]["template"]["spec"]["containers"][0]["env"]
-        matching = [e for e in env if e["name"] == "WORKSPACE_S3_URI_BASE"]
+        matching = [e for e in env if e["name"] == "APP_WORKSPACE_S3_URI_BASE"]
         assert len(matching) == 1
         assert matching[0]["value"] == "s3://my-bucket/workspaces"
         # Inline value, no valueFrom (IRSA path is creds-less).
@@ -246,7 +246,7 @@ class TestWorkspaceStorageValidation:
         helm_available,
         chart_dir,
     ) -> None:
-        """``gs://`` or ``azure://`` URIs use their own auth chains via
+        """``gs://`` or ``az://`` URIs use their own auth chains via
         gcsfs / adlfs — the AWS-creds validator must not block them."""
         # Should NOT raise.
         docs = _render(
@@ -261,7 +261,7 @@ class TestWorkspaceStorageValidation:
         env = dep["spec"]["template"]["spec"]["containers"][0]["env"]
         names = [e["name"] for e in env]
         # uriBase env IS set; AWS_* envs are NOT.
-        assert "WORKSPACE_S3_URI_BASE" in names
+        assert "APP_WORKSPACE_S3_URI_BASE" in names
         assert "AWS_ACCESS_KEY_ID" not in names
 
 
@@ -286,6 +286,6 @@ class TestWorkspaceStorageCoexistsWithRedis:
         dep = _find_deployment(docs)
         env = dep["spec"]["template"]["spec"]["containers"][0]["env"]
         names = [e["name"] for e in env]
-        assert "WORKSPACE_S3_URI_BASE" in names
+        assert "APP_WORKSPACE_S3_URI_BASE" in names
         assert "REDIS_URL" in names
         assert "REDIS_CHANNEL" in names

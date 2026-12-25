@@ -14,6 +14,8 @@
 
 ### Fixed
 
+- The Helm chart now has the `extraEnv` value its documentation describes. Entries are added to the app container as written, so secrets can come from `valueFrom`. Before, the value was ignored. If your values already hold `extraEnv`, it takes effect now: it must be a list and must not repeat a variable the chart sets. The guides now use `az://` for Azure storage and say that Azure MCP does not start with managed identity (#2507).
+- Chart-configured workspace storage now works. The chart set `WORKSPACE_S3_URI_BASE`, which the app does not read; it now sets `APP_WORKSPACE_S3_URI_BASE`. An install with `workspaces.storage.enabled: true` starts uploading workspace snapshots to `uriBase` after the upgrade. Before the upgrade, check the bucket cost, and restrict who can read it: a snapshot holds every project file, including `.env` files and `.git`. The default NetworkPolicy allows only public addresses on port 443, so an in-cluster or private endpoint (MinIO on 9000), or an identity served by a metadata address (GKE Workload Identity, EC2 instance role), needs a `networkPolicy.egress.extraRules` entry first; an endpoint the app cannot reach stalls the server during uploads. If you added `APP_WORKSPACE_S3_URI_BASE` to the pod by other means, remove it (#2507).
 - A merged pull request no longer marks a task done when the task branch has newer
   commits that are not in it. Approve says so, and creating a pull request opens a
   new one (#2502).

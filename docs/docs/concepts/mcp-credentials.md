@@ -42,23 +42,11 @@ The role's trust policy must allow your EKS OIDC provider to assume it:
 
 Attach `ReadOnlyAccess` (AWS-managed) or a tighter custom policy with only the `Describe*` / `List*` / `Get*` actions you want the agent to use.
 
-### Azure — AKS Pod Identity / Managed Identity
+### Azure — managed identity is not supported yet
 
-On AKS with workload identity enabled, annotate the ServiceAccount + set the env var that tells the Azure SDK to look for the projected token.
+The Azure MCP server does not start with managed identity or AKS workload identity: AIFactory cannot pass that credential to the sandboxed agent, so it skips the server. Setting `AZURE_USE_MSI=true` through `extraEnv` does not change this.
 
-```yaml
-# values.yaml
-serviceAccount:
-  annotations:
-    azure.workload.identity/client-id: "00000000-0000-0000-0000-000000000000"
-
-# Tell the Azure MCP server to use Managed Identity
-extraEnv:
-  - name: AZURE_USE_MSI
-    value: "true"
-```
-
-Assign the **Reader** role on the subscription / resource group the agent should see. **Leave `mcpCredentials.providers.azure = false`**.
+Use a service principal instead: `mcpCredentials.providers.azure: true` with the mounted Secret (Path 2). Assign it the **Reader** role on the subscription / resource group the agent should see.
 
 ### GCP — Workload Identity Federation
 
