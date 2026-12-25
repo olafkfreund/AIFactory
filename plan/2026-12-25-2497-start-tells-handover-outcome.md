@@ -12,6 +12,7 @@ files:
   - plan/2026-12-25-2497-start-tells-handover-outcome.md
   - apps/web-server/server/routes/execution.py
   - apps/web-server/server/services/question_answers.py
+  - apps/web-server/server/mcp_stdio/router.py
   - apps/web-server/openapi.yaml
   - apps/backend/pfactory/tfactory_client.py
   - tests/test_pfactory_routing.py
@@ -70,6 +71,10 @@ Decided by the manager on the owner's pre-approval of 2026-12-23:
   moved to Backlog by the route, which adds `status` to the answer. The page no
   longer writes In progress back over such a card and takes the announced
   status.
+  Known limit: a page Start writes In progress before it calls the route, so a
+  refused one also announces Backlog when the card was in another column. The
+  clicking page restores that column without an announcement, so other open
+  boards show Backlog until reloaded.
 - Sent: the route writes `human_review` with review reason `handed_to_tfactory`,
   emits the status, and adds `status` and `reviewReason` to the answer. Human
   Review is where a finished build that was auto-handed to TFactory already
@@ -88,19 +93,32 @@ Decided by the manager on the owner's pre-approval of 2026-12-23:
   stays false, so answers that were not carried stay undelivered (#2479).
   Limit: the id is (project, spec id), so it does not prove TFactory has this
   version of the spec, or even this project's (#1972). Not solved here.
+- The page: `updateTaskStatus` sets the execution phase to `idle` for
+  `handed_to_tfactory`. Without it the `planning` phase of the optimistic start
+  stays and the card says "Planning". This covers the status event too.
+- A 409 body does not reach the page (`apiRequest` keeps only the sentence), so
+  the announced status is how the page learns of Backlog. When none has arrived
+  for a card that was already In progress, the page reloads the project's tasks.
+- `reviewDetail` comes in the HTTP answer, so `startTask` sets or clears it.
+  The status event carries no detail for any reason; other open tabs see it
+  after a reload. Not changed here.
 - Shared code: `_record_handoff` (record file plus audit row when sent) is used
   by Start and by "Send to TFactory". "Send to TFactory" changes no status, as
   today.
-- Callers: page, MCP `task_start` (the 409 passes through the stdio proxy) and
-  the answer resume (`_start` reads a refusal as `{}`, so it stays retryable).
-  From-issue, from-spec, delegation, queue drain and recover do not call the
-  route; they refuse TFactory specs already (#2474). No change there.
+- Callers of `start_task` in process: the MCP stdio proxy `proxy_start_task`
+  (which the remote tool `aifactory.start_task` and the agent tool `task_start`
+  reach over HTTP) and the answer resume. The proxy returns a 409 as it is and
+  writes no row; the reason reaches both tools in the body. The answer resume
+  (`_start`) reads a refusal as `{}`, so it stays retryable. From-issue,
+  from-spec, delegation, queue drain and recover do not call the route; they
+  refuse TFactory specs already (#2474).
+- One `task.handoff` row per sent hand-over: the proxy writes it beside
+  `mcp.task.start`, and the background answer retry, which has no access
+  object, audits the answerer named in the request it builds (no `org_id`).
 - Response fields `success`, `task_id`, `routed_to`, `transport`, `message` stay.
 
-Audit gaps, accepted: MCP Start writes `mcp.task.start`, not `task.handoff`
-(one row per action); a hand-over made by the background answer retry has no
-principal, so no row; after a lost answer the retry writes none. So not every
-sent hand-over is in the audit log.
+Audit gap, accepted: after a lost answer the retry gets "spec already exists"
+and writes no row, because a row there would also repeat an audited send.
 
 A handed-over card with unfinished subtasks cannot be dragged to Done
 (`validate_done_status`), as before this change, and AIFactory gets no verdict.
@@ -119,7 +137,7 @@ Risk: a caller that treated `success: true` with `sent: false` as fine now gets
 |---|---|---|
 | O1 refused with reason, card back | `test_start_tfactory_outcome_2497.py`, `task-store.tfactory.test.ts` | pre-merge |
 | O2 Human Review, not running | the same files, `test_a_handed_over_answer_leaves_no_running_build` | pre-merge |
-| O3 one audit row | `test_a_sent_hand_over_waits_in_human_review_and_is_audited_once` | pre-merge |
+| O3 one audit row | `test_a_sent_hand_over_waits_in_human_review_and_is_audited_once`, `test_mcp_start_audits_what_happened`, `test_a_hand_over_by_the_answer_retry_is_audited_as_the_answerer` | pre-merge |
 | O4 repeat is safe | `test_a_spec_tfactory_already_has_*`, `test_only_a_connect_error_is_marked_unreached` | pre-merge |
 
 ## Steps
@@ -133,11 +151,17 @@ Risk: a caller that treated `success: true` with `sent: false` as fine now gets
      `_move_card` above `start_task`; import `honest_status`; stack
      `@honest_status` above `@audit_task_route`; add the docstring paragraph;
      build the answer in the TFactory block as in Design; use
-     `_record_handoff` in both routes.
+     `_record_handoff` in both routes; pass the request's user as actor when
+     `_access` is None.
+   - `mcp_stdio/router.py`, `proxy_start_task`: return a `JSONResponse` before
+     any audit; write `task.handoff` when the TFactory answer says sent.
    - `services/question_answers.py`: add `_routes_to_tfactory`, use it in
      `_handed_over_since` and in `_finish_delivery`; add `_announce_hand_over`,
      called from `advance_delivery`.
-   - Tests: new `test_start_tfactory_outcome_2497.py`; one new case in
+   - Tests: new `test_start_tfactory_outcome_2497.py` (also holds
+     `test_only_a_connect_error_is_marked_unreached`, the proxy and the retry
+     audit cases); `_start` in `test_start_task_tfactory_route.py` takes a
+     request and `_access`; one new case in
      `test_questions_api.py`; the failed-send case in
      `test_start_task_tfactory_route.py` now expects 409; the source check in
      `tests/audit/test_task_action_audit.py` points at `_record_handoff`; the
@@ -148,7 +172,8 @@ Risk: a caller that treated `success: true` with `sent: false` as fine now gets
      when `routed_to` is `tfactory`; `isIncompleteHumanReview` returns false for
      `handed_to_tfactory` (no "Resume"); it applies `reviewDetail`, and for a
      card already In progress it writes nothing back and takes the announced
-     status.
+     status, reloading the tasks when none was announced; `updateTaskStatus`
+     sets the phase to `idle` for `handed_to_tfactory`.
    - `shared/types/task.ts`, `shared/constants/task.ts`: the reason, its badge
      "Sent to TFactory", its entry in `REVIEW_REASONS_WITH_DETAIL`, and `showsMergeReview` false (nothing to merge).
    - `reviewReason.handedToTfactory` in en, fr and pt-BR.
@@ -165,7 +190,7 @@ In `apps/web-server`, with `-o asyncio_mode=auto`:
 `pytest tests/test_start_tfactory_outcome_2497.py tests/test_start_task_tfactory_route.py tests/test_handoff_tfactory_route.py tests/test_tfactory_never_coder.py tests/test_questions_api.py tests/test_route_refusals_are_not_http_200.py`
 and from the root `pytest tests/audit/test_task_action_audit.py
 tests/test_pfactory_routing.py tests/test_pfactory_tfactory_client.py
-tests/test_mcp_remote.py -o asyncio_mode=auto`.
+tests/test_mcp_remote.py tests/test_mcp_stdio_task_access.py -o asyncio_mode=auto`.
 
 In `apps/frontend-web`: `npx vitest run src/stores src/components` and
 `npx tsc --noEmit -p .`; `ruff check` and `ruff format --check` on the changed
@@ -188,3 +213,10 @@ None yet.
 ## Evidence
 
 ## Review triage
+
+- agy-plan r1: 5 findings
+- agy-plan r1 F1 [blocker] card stays "Planning" after the hand-over, also via the status event => fixed (apps/frontend-web/src/stores/task-store.ts: updateTaskStatus sets phase idle for handed_to_tfactory; tests in task-store.tfactory.test.ts)
+- agy-plan r1 F2 [blocker] MCP task_start audits a refused hand-over as started => fixed (apps/web-server/server/mcp_stdio/router.py: a 409 returns before any audit row; added to the plan's files:)
+- agy-plan r1 F3 a 409 body loses `status`, so a stranded card can stay In progress => fixed (apps/frontend-web/src/stores/task-store.ts: reloads the tasks when no status event arrived; api-client.ts unchanged)
+- agy-plan r1 F4 reviewDetail missing from the status event and stale after a later hand-over => fixed (apps/frontend-web/src/stores/task-store.ts: startTask sets or clears it; the event carries no detail for any reason, so other tabs still need a reload, as the plan's Design now says)
+- agy-plan r1 F5 plan does not say which file holds the unreached test => fixed (plan/2026-12-25-2497-start-tells-handover-outcome.md: Step 1 names test_start_tfactory_outcome_2497.py)
