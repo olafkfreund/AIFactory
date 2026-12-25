@@ -52,6 +52,7 @@
     "prClosed": "PR Closed",
     "noWork": "No Work Produced",
     "handbackRefused": "TFactory refused",
+    "handedToTfactory": "Sent to TFactory",
     "reviewStalled": "Review stalled"
   },
   "needsInput": {

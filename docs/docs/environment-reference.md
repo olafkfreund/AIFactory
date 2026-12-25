@@ -372,6 +372,14 @@ the reason in its log. A redelivered issue returns the existing task unchanged.
 When the request carries `agent`, the response does too: the one the task was
 created with, or null. Compare it with what you sent.
 
+A redelivery also starts the build when the first start failed and left no
+record of it (no job row past admission, log, plan or card status). It uses the
+stored agent, tier and base branch. It answers 503 while another request is
+starting the same build, and 409 when an earlier start ended without a record.
+A build that ran, runs, waits, was stopped or waits for plan approval is never
+started again; use Start. When a kubejob Job create gets no clear answer, the
+card waits in human review: check the cluster for the Job, then press Start.
+
 `GET /api/health` reports the poller as `intake`: `enabled`, `watched` (repos in
 the list) and `missing_projects` (watched repos whose project no longer exists).
 Issues in those repos are not picked up. The server log names them once, when it

@@ -45,6 +45,7 @@
     "prClosed": "PR Fechado",
     "noWork": "Nenhum Trabalho Produzido",
     "handbackRefused": "Recusado pelo TFactory",
+    "handedToTfactory": "Enviado ao TFactory",
     "reviewStalled": "Revisão parada"
   },
   "needsInput": {

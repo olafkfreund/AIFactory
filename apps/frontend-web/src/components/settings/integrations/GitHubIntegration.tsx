@@ -9,7 +9,7 @@ import { Button } from '../../ui/button';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../../ui/select';
 import { GitHubOAuthFlow } from '../../project-settings/GitHubOAuthFlow';
 import { PasswordInput } from '../../project-settings/PasswordInput';
-import { updateProjectSettings } from '../../../stores/project-store';
+import { updateProjectSettings, useProjectStore } from '../../../stores/project-store';
 import type { ProjectEnvConfig, GitHubSyncStatus, ProjectSettings } from '../../../shared/types';
 
 // Debug logging
@@ -26,7 +26,7 @@ function debugLog(message: string, data?: unknown) {
 
 interface GitHubIntegrationProps {
   envConfig: ProjectEnvConfig | null;
-  updateEnvConfig: (updates: Partial<ProjectEnvConfig>) => void;
+  updateEnvConfig: (updates: Partial<ProjectEnvConfig>, background?: boolean) => void;
   showGitHubToken: boolean;
   setShowGitHubToken: React.Dispatch<React.SetStateAction<boolean>>;
   gitHubConnectionStatus: GitHubSyncStatus | null;
@@ -57,7 +57,17 @@ export function GitHubIntegration({
   const { t } = useTranslation('settings');
   const gitProvider = settings?.gitProvider || 'github';
 
-  const handleSettingsChange = (updates: Partial<ProjectSettings>) => {
+  // A refused save: show what the server still has, not what was chosen.
+  const restoreSaved = (fields: (keyof ProjectSettings)[]) => {
+    const saved = useProjectStore.getState().projects.find((p) => p.id === projectId)?.settings;
+    if (saved) {
+      setSettings?.((prev) => ({ ...prev, ...Object.fromEntries(fields.map((f) => [f, saved[f]])) }));
+    }
+  };
+
+  // mirrorEnv false: the GitHub inputs write the env themselves, and a late
+  // mirror would put an older value over what is being typed.
+  const handleSettingsChange = (updates: Partial<ProjectSettings>, mirrorEnv = true) => {
     if (setSettings) {
       setSettings(prev => {
         const next = { ...prev, ...updates };
@@ -65,6 +75,11 @@ export function GitHubIntegration({
         return next;
       });
     }
+
+    // Still being typed: saving it would replace the stored token (the server
+    // refuses one this short in .env too).
+    const typed = updates.gitToken?.trim();
+    if (typed && typed.length < 10) return;
 
     // Auto-persist git provider fields to projects.json + .env so they survive
     // dialog close without an explicit Save click. Backend PATCH /settings maps
@@ -78,13 +93,7 @@ export function GitHubIntegration({
         (gitUpdates as Record<string, unknown>)[f] = updates[f];
       }
     }
-    if (projectId && Object.keys(gitUpdates).length > 0) {
-      void updateProjectSettings(projectId, gitUpdates).then(ok => {
-        if (!ok) debugLog('updateProjectSettings failed for git fields:', gitUpdates);
-      });
-    }
-
-    // Mirror to envConfig for backward compatibility
+    // Mirror to envConfig for backward compatibility, once the settings are saved
     const envUpdates: Partial<ProjectEnvConfig> = {};
     if ('gitToken' in updates) {
       envUpdates.githubToken = updates.gitToken;
@@ -92,8 +101,19 @@ export function GitHubIntegration({
     if ('gitRepo' in updates) {
       envUpdates.githubRepo = updates.gitRepo;
     }
-    if (Object.keys(envUpdates).length > 0) {
-      updateEnvConfig(envUpdates);
+    const mirror = () => {
+      if (mirrorEnv && Object.keys(envUpdates).length > 0) {
+        updateEnvConfig(envUpdates);
+      }
+    };
+
+    if (projectId && Object.keys(gitUpdates).length > 0) {
+      void updateProjectSettings(projectId, gitUpdates).then(ok => {
+        if (ok) mirror();
+        else restoreSaved(Object.keys(gitUpdates) as (keyof ProjectSettings)[]);
+      });
+    } else {
+      mirror();
     }
   };
 
@@ -125,7 +145,7 @@ export function GitHubIntegration({
 
         if (result.success && result.data?.authenticated && result.data.tokenPersisted) {
           // gh CLI is authenticated — token persisted server-side
-          updateEnvConfig({ githubAuthMethod: 'oauth' });
+          updateEnvConfig({ githubAuthMethod: 'oauth' }, true);
           setOauthUsername(result.data.username || null);
           setAuthMode('oauth-success');
 
@@ -134,7 +154,7 @@ export function GitHubIntegration({
             const repoResult = await window.API.detectGitHubRepo(projectPath);
             if (!cancelled && repoResult.success && repoResult.data) {
               debugLog('Auto-detected repo:', repoResult.data);
-              updateEnvConfig({ githubRepo: repoResult.data });
+              updateEnvConfig({ githubRepo: repoResult.data }, true);
             }
           }
         }
@@ -167,7 +187,7 @@ export function GitHubIntegration({
    * Handler for branch selection changes.
    * Updates BOTH project.settings.mainBranch (for Electron app) and envConfig.defaultBranch (for CLI backward compatibility).
    */
-  const handleBranchChange = (branch: string) => {
+  const handleBranchChange = async (branch: string, background = false) => {
     debugLog('handleBranchChange: Updating branch to:', branch);
 
     // Update local state
@@ -177,13 +197,13 @@ export function GitHubIntegration({
     }
 
     // Persist to backend immediately so it survives page reload
-    if (projectId) {
-      updateProjectSettings(projectId, { mainBranch: branch });
-      debugLog('handleBranchChange: Persisted mainBranch to backend');
+    if (projectId && !(await updateProjectSettings(projectId, { mainBranch: branch }, background))) {
+      restoreSaved(['mainBranch']);
+      return;
     }
 
     // Also update envConfig for CLI backward compatibility
-    updateEnvConfig({ defaultBranch: branch });
+    updateEnvConfig({ defaultBranch: branch }, background);
     debugLog('handleBranchChange: Updated envConfig.defaultBranch');
   };
 
@@ -215,7 +235,7 @@ export function GitHubIntegration({
           debugLog('fetchBranches: detectMainBranch result:', detectResult);
           if (detectResult.success && detectResult.data) {
             debugLog('fetchBranches: Auto-detected default branch:', detectResult.data);
-            handleBranchChange(detectResult.data);
+            void handleBranchChange(detectResult.data, true);
           }
         }
       } else {
@@ -413,7 +433,7 @@ export function GitHubIntegration({
                       value={envConfig.githubToken || ''}
                       onChange={(value) => {
                         updateEnvConfig({ githubToken: value });
-                        handleSettingsChange({ gitToken: value });
+                        handleSettingsChange({ gitToken: value }, false);
                       }}
                       placeholder="ghp_xxxxxxxx or github_pat_xxxxxxxx"
                     />
@@ -423,7 +443,7 @@ export function GitHubIntegration({
                     value={envConfig.githubRepo || ''}
                     onChange={(value) => {
                       updateEnvConfig({ githubRepo: value });
-                      handleSettingsChange({ gitRepo: value });
+                      handleSettingsChange({ gitRepo: value }, false);
                     }}
                   />
                 </>
@@ -569,7 +589,7 @@ export function GitHubIntegration({
               selectedBranch={settings?.mainBranch || envConfig.defaultBranch || ''}
               isLoading={isLoadingBranches}
               error={branchesError}
-              onSelect={handleBranchChange}
+              onSelect={(branch) => { void handleBranchChange(branch); }}
               onRefresh={fetchBranches}
             />
           )}
