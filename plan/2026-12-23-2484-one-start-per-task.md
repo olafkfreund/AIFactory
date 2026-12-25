@@ -110,13 +110,18 @@ None yet.
 
 ## Evidence
 
-On the trial copy from planning (not on the branch):
-
-- New file: 12 passed. On the old code: 12 failed.
-- `apps/web-server/tests` with `-n 4`: 2835 passed, 1 skipped.
-- With an unreachable `DATABASE_URL`, the new and related tests fail 17 cases;
-  the same 17 fail on the old code.
-- `ruff check`, `ruff format --check`: clean. mypy error count unchanged.
+- 1 red: `pytest tests/test_double_start_2484.py` in apps/web-server with the code of dev → 14 failed
+- 1: a2aa2c01
+- 1: `pytest tests/test_double_start_2484.py` → 14 passed
+- 2 red: `pytest tests/test_double_start_2484.py` in apps/web-server with the code of dev → 14 failed
+- 2: a2aa2c01
+- 2: `pytest tests` in apps/web-server → 2837 passed, 1 skipped
+- 2: `pytest` on the 106 root test files that name the service, with an unreachable database → 1727 passed, 26 skipped
+- 3: CHANGELOG.md
+- 3: docs/docs/task-lifecycle.md
+- O1: `pytest tests/test_double_start_2484.py` → 14 passed
+- O2: `pytest tests/test_double_start_2484.py` → 14 passed
+- O3: `pytest tests/test_double_start_2484.py` → 14 passed
 
 ## Review triage
 
