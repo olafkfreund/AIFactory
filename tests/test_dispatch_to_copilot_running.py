@@ -16,19 +16,18 @@ for _p in (_ROOT / "apps" / "web-server", _ROOT / "apps" / "backend", _ROOT / "t
     if str(_p) not in sys.path:
         sys.path.insert(0, str(_p))
 
+import test_status_edit_queued as _edit  # noqa: E402
+import test_stop_queued_task as _stop  # noqa: E402
 from server.database.models import JobState  # noqa: E402
 from server.routes import execution  # noqa: E402
 from server.services import copilot_dispatch_service  # noqa: E402
 from server.services.agent_service import AgentService  # noqa: E402
 from server.services.tfactory_route import SpecRoutingError  # noqa: E402
-from test_status_edit_queued import _copilot, _dispatch  # noqa: E402
-from test_stop_queued_task import (  # noqa: E402,F401 - shared fixtures
-    TASK,
-    _Proc,
-    _service,
-    factory,
-    spec,
-)
+
+_copilot, _dispatch = _edit._copilot, _edit._dispatch
+TASK, _Proc, _service = _stop.TASK, _stop._Proc, _stop._service
+# Shared fixtures; pytest finds them by these names.
+factory, spec = _stop.factory, _stop.spec
 
 
 @pytest.fixture(autouse=True)
@@ -234,6 +233,24 @@ async def test_a_build_past_the_first_check_is_refused_once_admitted(
 
     assert spawned == []
     assert not await service.is_running_anywhere(TASK)
+
+
+async def test_a_start_that_lost_the_folder_to_a_hand_over_is_a_409(
+    monkeypatch, spec
+) -> None:
+    """The dispatch held the folder at admission and has let go of it since."""
+    service, spawned = _service(monkeypatch)
+    (spec / "requirements.json").write_text("{}")
+    (spec / "implementation_plan.json").write_text('{"phases": []}')
+    (spec / "spec.md").write_text("# s\n")
+
+    async def lost(*_a: object, **_k: object) -> None:
+        _sent(spec, 0)
+        raise ValueError("Task has a fixer working")
+
+    monkeypatch.setattr(service, "start_task_execution", lost)
+    assert "Copilot" in (await _refused(_start)).detail
+    assert spawned == []
 
 
 @pytest.mark.parametrize("complexity", ["simple", None])

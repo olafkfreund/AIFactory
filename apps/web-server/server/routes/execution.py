@@ -1141,6 +1141,7 @@ async def start_task(  # noqa: PLR0911 - refusals precede the writes they guard
                     detail="Task is already running",
                 ) from e
             await refuse_while_fixing(task_id, agent_service, late=True)
+            refuse_while_copilot_works(spec_dir)  # it held the folder just now
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=client_error(logger, "Failed to start task", e),
