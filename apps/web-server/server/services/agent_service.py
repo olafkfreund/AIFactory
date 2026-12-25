@@ -172,7 +172,7 @@ async def _ended(proc: "asyncio.subprocess.Process | SpecJobProcess") -> None:
     await proc.wait()
     pipes = (getattr(proc, "stdout", None), getattr(proc, "stderr", None))
     streams = [s for s in pipes if s is not None]
-    while not all(s.at_eof() for s in streams):
+    while not all(s.at_eof() for s in streams):  # noqa: ASYNC110 - no EOF event to await
         await asyncio.sleep(0.05)
 
 
@@ -1647,7 +1647,7 @@ class AgentService(
 
         proc = self.running_tasks[task_id]
         # The monitor must take no further step for this run (#2494).
-        proc.stopped_by_user = True
+        proc.stopped_by_user = True  # type: ignore[attr-defined]  # ad-hoc flag on Process
         await self._stop_process(proc)
 
         # Get actual phase and spec info BEFORE cleanup
