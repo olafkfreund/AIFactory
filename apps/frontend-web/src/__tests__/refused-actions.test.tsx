@@ -214,7 +214,7 @@ describe('a refused action a person started', () => {
       );
     }
     render(<Host />);
-    fireEvent.change(screen.getByPlaceholderText(/token|PAT/i), { target: { value: 'new' } });
+    fireEvent.change(screen.getByPlaceholderText(/token|PAT/i), { target: { value: 'new-token-1' } });
     await settle();
     expect(settings.gitToken).toBe('old');
     shown();
