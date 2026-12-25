@@ -26,6 +26,7 @@ destructive form has to be asked for explicitly.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 from collections.abc import Collection
 from datetime import UTC, datetime, timedelta
@@ -40,6 +41,7 @@ from server.error_ref import client_error
 from server.project_registry import load_projects, resolve_project_path
 from server.routes.project_authz import accessible_project_ids, guarded_by
 from server.routes.task_service import get_spec_dirs, spec_to_task
+from server.services.agent_service import get_agent_service
 
 # load_projects/resolve_project_path live in projects.py; only the spec helpers
 # are in task_service.py. Importing either from the wrong module breaks app
@@ -103,6 +105,33 @@ def _mark_cancelled(spec_dir: Path, reason: str) -> None:
         raise OSError(error)
 
 
+def _last_activity(project_path: Path, spec_dir: Path) -> str:
+    """Newest write to any file of the task, as aware UTC ISO (#2501).
+
+    The folder mtime alone does not move when a file is rewritten in place, and
+    a build in a worktree writes to the worktree's copy of the spec folder.
+    """
+    worktree = project_path / ".aifactory" / "worktrees" / "tasks" / spec_dir.name
+    newest = 0.0
+    for root in (spec_dir, worktree / ".aifactory" / "specs" / spec_dir.name):
+        for path in (root, *root.rglob("*")):
+            with contextlib.suppress(OSError):  # absent, or replaced mid-scan
+                newest = max(newest, path.stat().st_mtime)
+    # No readable time is unknown, not old: find_stale skips an empty value.
+    return datetime.fromtimestamp(newest, UTC).isoformat() if newest else ""
+
+
+async def _is_alive(task_id: str) -> bool:
+    """A build or a fixer has the task.
+
+    Both job store reads answer True when the store cannot be read.
+    """
+    service = get_agent_service()
+    return await service.is_running_anywhere(task_id) or await service.fixer_works(
+        task_id
+    )
+
+
 def _all_tasks(project_ids: Collection[str] | None = None) -> list[dict[str, Any]]:
     tasks: list[dict[str, Any]] = []
     projects = load_projects()
@@ -124,14 +153,14 @@ def _all_tasks(project_ids: Collection[str] | None = None) -> list[dict[str, Any
                     "id": task.id,
                     "status": task.status,
                     "phase": task.phase,
-                    "updated_at": task.updated_at,
+                    "updated_at": _last_activity(Path(project_path), spec_dir),
                     "_spec_dir": str(spec_dir),
                 }
             )
     return tasks
 
 
-def sweep(
+async def sweep(
     *,
     hours: float,
     dry_run: bool,
@@ -144,8 +173,13 @@ def sweep(
     failure mode for anything that exists on both a manual and an automatic
     path.
     """
-    tasks = _all_tasks(project_ids)
-    stale = find_stale(tasks, now=_now(), stale_after=timedelta(hours=hours))
+    tasks = await asyncio.to_thread(_all_tasks, project_ids)
+    idle = find_stale(tasks, now=_now(), stale_after=timedelta(hours=hours))
+    # Quiet is not dead: never list or cancel a task something is working on.
+    stale = [item for item in idle if not await _is_alive(item.task_id)]
+    if len(stale) < len(idle):
+        left = sorted({i.task_id for i in idle} - {s.task_id for s in stale})
+        logger.info("stale scan: quiet but alive, left alone: %s", ", ".join(left))
     report = summarise(stale, dry_run=dry_run)
 
     if dry_run or not stale:
@@ -154,16 +188,21 @@ def sweep(
     by_id = {t["id"]: t for t in tasks}
     reaped: list[str] = []
     failures: list[str] = []
+    started: set[str] = set()
     for item in stale:
         source = by_id.get(item.task_id)
         if not source:
+            continue
+        # Ask again: it may have started since the first read.
+        if await _is_alive(item.task_id):
+            started.add(item.task_id)
             continue
         spec_dir = Path(str(source["_spec_dir"]))
         # Loud on purpose: a reap is a state change nobody asked for
         # interactively, so it must be legible afterwards in the logs.
         logger.warning("reaping orphaned task %s: %s", item.task_id, item.reason())
         try:
-            _mark_cancelled(spec_dir, item.reason())
+            await asyncio.to_thread(_mark_cancelled, spec_dir, item.reason())
         except (OSError, ControlUnreadableError) as exc:
             # Report the failure rather than counting it as reaped. A reaper
             # that says it acted and did not is the exact defect it exists to
@@ -175,6 +214,9 @@ def sweep(
             continue
         reaped.append(item.task_id)
 
+    if started:
+        kept = [s for s in stale if s.task_id not in started]
+        report = summarise(kept, dry_run=dry_run)
     report["reaped"] = reaped
     if failures:
         report["failed_to_reap"] = failures
@@ -200,7 +242,7 @@ async def report_stale(
         if request is not None and isinstance(db, AsyncSession)
         else set()
     )
-    return sweep(hours=hours, dry_run=True, project_ids=project_ids)
+    return await sweep(hours=hours, dry_run=True, project_ids=project_ids)
 
 
 @router.post("/api/maintenance/stale-tasks/reap")
@@ -224,6 +266,4 @@ async def reap_stale(
     if request is None or not isinstance(db, AsyncSession):
         raise HTTPException(status_code=401, detail="Authentication required")
     project_ids = await accessible_project_ids(request, db, min_role)
-    return await asyncio.to_thread(
-        sweep, hours=hours, dry_run=dry_run, project_ids=project_ids
-    )
+    return await sweep(hours=hours, dry_run=dry_run, project_ids=project_ids)
