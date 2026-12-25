@@ -14,6 +14,8 @@
 
 ### Fixed
 
+- A `gh` call that runs out of time now ends in time, also when something it started
+  still holds its output (Factory#4068).
 - GitLab lists apply the label and branch filter on the server and read every page up to the limit, so labelled issues behind the first page are found. Azure DevOps work items count as closed in every process, custom states included (the hub's fix, Factory#4062).
 - A task that hands over to TFactory, or opens a new GitHub pull request, now pushes its build branch before the completion event, and the event names the `branch` and `source_sha` in `correlation` (and `source_sha` at top level) when that push landed, and `correlation.pr_number` for an adopted pull request (#2518). A failed or refused push still sends the event, without `branch` and `source_sha`. The event can arrive later by the time the push takes, and a web-server restart during the push can lose the event of a local build.
 - A task moved back to Backlog (Recover, a board move or a status edit) now stays there. With the durable job store on, the next list read the finished run's record and put the task back in Human Review, with errors or as completed. That record is now removed by the move; if it cannot be, the request answers 503; try again. A task already stuck this way needs one more Recover or move after the upgrade. The finished run's Kubernetes Job log is no longer shown after the move (#2500).
