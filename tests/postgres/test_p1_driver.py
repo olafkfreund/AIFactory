@@ -6,6 +6,9 @@ from pathlib import Path
 
 import pytest
 
+# _reimport_engine evicts server.database; put it back after each test (#2517).
+from tests.secrets.helpers import restore_reimported_modules  # noqa: F401
+
 # Make the web-server source importable for engine inspection.
 _WEB_SERVER = Path(__file__).resolve().parents[2] / "apps" / "web-server"
 if str(_WEB_SERVER) not in sys.path:
