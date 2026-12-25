@@ -213,3 +213,7 @@ Second round (fresh and suites reviewers):
   held back, test).
 - Late Insights refusal on another project's page => fixed (test).
 - Plan out of date on #2505 => fixed; merge `dev` before step 1.
+
+- agy-plan r1: 2 findings
+- agy-plan r1 F1 a refused theme change keeps the new theme on the page => rejected: the reason is shown and the theme is only how this page looks; the plan limits undoing to values that would mislead
+- agy-plan r1 F2 the updateEnvConfig prop type lacks the background parameter => fixed (apps/frontend-web/src/components/settings/sections/SectionRouter.tsx)
