@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 2500
 intent: intent/2026-12-25-2500-reset-ends-finished-run.md
 ---
