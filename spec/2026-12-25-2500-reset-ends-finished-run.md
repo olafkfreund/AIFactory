@@ -16,6 +16,9 @@ task's `done` or `failed` job row. With no row, the list shows what is on disk.
 - It takes the admission advisory lock first. `admit` reads a finished row
   without a row lock and then updates it; a delete in between would make the
   Start fail with `StaleDataError`.
+- `mark_terminal` and `set_worker_ref` read the row without that lock, so they
+  now read it `FOR UPDATE`. A delete then waits for them, or they find no row
+  and do nothing, as they do for a missing row today.
 - It runs after every refusal of the route and before the route writes the task
   files. If it fails, the request answers 503 "Could not update the build
   record; try again". A queued task may already have left the queue by then.
@@ -83,7 +86,8 @@ All in `tests/test_reset_ends_finished_run.py` unless named.
   `test_a_refused_move_keeps_the_finished_row`,
   `apps/web-server/tests/test_overlay_durable_status.py`
 - O3: `test_store_off_still_resets`
-- O4: `test_a_running_row_is_never_removed`,
+- O4: `test_a_live_row_is_never_removed` (running and queued), the later
+  `admit` in `test_reset_to_backlog_survives_a_refresh`,
   `test_reset_elsewhere_keeps_the_finished_row`,
-  `test_the_delete_takes_the_admission_lock`
+  `test_the_delete_takes_the_admission_lock`, `test_a_late_writer_locks_the_row`
 - O5: `test_store_failure_changes_nothing`

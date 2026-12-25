@@ -44,6 +44,9 @@ task's `done` or `failed` job row. With no row, the list shows what is on disk.
 - It takes the admission advisory lock first. `admit` reads a finished row
   without a row lock and then updates it; a delete in between would make the
   Start fail with `StaleDataError`.
+- `mark_terminal` and `set_worker_ref` read the row without that lock, so they
+  now read it `FOR UPDATE`. A delete then waits for them, or they find no row
+  and do nothing, as they do for a missing row today.
 - It runs after every refusal of the route and before the route writes the task
   files. If it fails, the request answers 503 "Could not update the build
   record; try again". A queued task may already have left the queue by then.
@@ -94,7 +97,7 @@ Known limits:
 | O1 a move to Backlog stays, on every replica | `test_reset_to_backlog_survives_a_refresh` | pre-merge |
 | O2 an unmoved or refused task keeps its errors | `test_a_failure_nobody_reset_still_shows_errors`, `test_a_refused_move_keeps_the_finished_row` | pre-merge |
 | O3 store off behaves as before | `test_store_off_still_resets` | pre-merge |
-| O4 a live row is safe and a Start is not broken | `test_a_running_row_is_never_removed`, `test_reset_elsewhere_keeps_the_finished_row`, `test_the_delete_takes_the_admission_lock` | pre-merge |
+| O4 a live row is safe and a Start is not broken | `test_a_live_row_is_never_removed` (running and queued), the later `admit` in `test_reset_to_backlog_survives_a_refresh`, `test_reset_elsewhere_keeps_the_finished_row`, `test_the_delete_takes_the_admission_lock`, `test_a_late_writer_locks_the_row` | pre-merge |
 | O5 a store failure answers 503 | `test_store_failure_changes_nothing` | pre-merge |
 
 ## Steps
@@ -106,7 +109,11 @@ Known limits:
      `remove_finished(job_id) -> bool`, a `delete(JobState)` where `job_id`
      matches and `lifecycle_state in ("done", "failed")`, `returning` the id,
      in one transaction. Same shape as `remove_queued`, but first
-     `await self._maybe_advisory_lock(session)`.
+     `await self._maybe_advisory_lock(session)`. Its local model import carries
+     `# noqa: PLC0415, TID252`, so `scripts/cq_ratchet.py` does not regress.
+   - Same file, `mark_terminal` and `set_worker_ref`: the
+     `session.get(JobState, job_id)` gets `with_for_update=True`, as
+     `mark_running` has.
    - `services/agent_queue.py`, beside `remove_queued`:
      `remove_finished_run(task_id)`, which calls it only when
      `self._store_enabled`. A store failure raises.
@@ -120,10 +127,10 @@ Known limits:
    - `routes/tasks.py`, `update_task`: call it in an `else:` of
      `if await keeps_queued_place(...)`.
    - `routes/execution.py`, `recover_task`: call
-     `drop_finished_run(task_id, target, agent_service)` right after
-     `refuse_while_fixing`, with `map_backend_status_to_frontend(target)`:
-     `targetStatus` is free text, and `planning` or `cancelled` show as
-     Backlog too.
+     `drop_finished_run(task_id, map_backend_status_to_frontend(target),
+     agent_service)` right after `refuse_while_fixing`. The second argument is
+     the mapped status, not the raw `target`: `targetStatus` is free text, and
+     `planning` or `cancelled` show as Backlog too.
    - Five test fakes need the new method: the `idle` `MagicMock` in
      `test_scan_pause_delegation.py` (`remove_finished_run=AsyncMock()`),
      `_dispatch_service` in `test_unreadable_control.py` and the service in
@@ -160,13 +167,15 @@ None.
 
 ## Tests
 
-- `pytest tests/test_reset_ends_finished_run.py` → 21 passed (on the old code:
-  13 failed, 8 passed).
+- `pytest tests/test_reset_ends_finished_run.py` → 24 passed (on the old code:
+  16 failed, 8 passed).
 - `pytest` over the test files that use recover, the status routes, the overlay
   or `JobStateStore` → all pass.
 - `pytest apps/web-server/tests -q -o asyncio_mode=auto` (as CI runs it) → no
   failures.
 - `ruff check` and `ruff format --check` on the changed Python files.
+- `scripts/cq_ratchet.py` (ruff and mypy), as `cq-ratchet.yml` runs it, against
+  `origin/dev` → no regressed file.
 
 ## Rollback
 
@@ -178,3 +187,7 @@ the next Start.
 ## Evidence
 
 ## Review triage
+
+- agy-plan r1: 2 findings
+- agy-plan r1 F1 no test for a kept queued row or a later admit => fixed (tests/test_reset_ends_finished_run.py: test_a_live_row_is_never_removed[running|queued], and the later admit at the end of test_reset_to_backlog_survives_a_refresh; plan Done when O4 and spec Verification O4 name them)
+- agy-plan r1 F2 step 1 wording could pass the raw target => fixed (plan/2026-12-25-2500-reset-ends-finished-run.md step 1 writes drop_finished_run(task_id, map_backend_status_to_frontend(target), agent_service); the code already did this)
