@@ -11,14 +11,20 @@ intent: intent/2026-12-25-2495-spec-creation-claim.md
 - `start_spec_creation` (`services/agent_spec_creation.py`) takes the claim of
   `claim_fixer` before the spawn and keeps it in `_spec_claims[task_id]`. The
   old body becomes `_spawn_spec_creation`. All callers go through this method.
+- The exit monitor is spawned in the same step that fills `running_tasks` (the
+  first progress event moves after it). A start that fails or is cancelled
+  before that releases the claim; after that the monitor does.
 - Start already holds the claim (`hold_worktree`). It passes it on with
   `claim=`. `claim.followed` then tells `hold_worktree` not to release it.
 - Release, through one `end_spec_claim(task_id)`:
-  - `_monitor_process`, after the process ended and no retry took the slot, in a
-    `finally`, so a monitor that raises releases too. It releases only the claim
-    that was live when the monitor started.
-  - `monitor_process`, just before it starts the build after the spec, because
-    `admit` refuses a claimed task.
+  - `_monitor_process`, in a `finally`, unless a retry took the slot. It
+    releases only the claim that was live when the monitor started. It waits for
+    the process to end first, because `monitor_process` can give up (#1771) on a
+    live process. A cancelled monitor (shutdown) releases nothing; the claim
+    expires.
+  - `monitor_process`, as soon as the spec process's tracking is cleared,
+    because `admit` refuses a claimed task and both the build and the planner
+    run of a delegation start from there.
   - `stop_task` and Recover, so a build right after them is not refused.
 - The claim is renewed every 30 s and expires 120 s after its server dies. The
   two-hour fixer limit does not apply: spec_runner may chain into a long build,
@@ -43,8 +49,8 @@ intent: intent/2026-12-25-2495-spec-creation-claim.md
 
 ## Risks
 
-- A missed release keeps the task busy until the server restarts. All exits go
-  through `_monitor_process`, `stop_task` or Recover.
+- A missed release keeps the task busy until the server restarts. Every
+  spawned process has a monitor, which releases when it ends.
 - A restart while a spec is written leaves the claim in the store: also with one
   replica, Start, Recover, merge, discard and delete answer 409 for up to 120 s.
 - A store that cannot be read now refuses spec creation (create-and-run answers
@@ -61,8 +67,10 @@ intent: intent/2026-12-25-2495-spec-creation-claim.md
 ## Verification
 
 - O1, O2: `tests/test_spec_creation_claim.py`, two services on one SQLite store,
-  including the real Start route, the spawn window, a monitor that raises,
-  Recover, and the build after the spec through the real `monitor_process`.
+  including the real Start route, the spawn window, failed and cancelled
+  starts, a monitor that raises or gives up, a cancelled monitor, an old monitor, Recover, the stale spec restart, and the build
+  and the delegation after the spec through the real `monitor_process`. Expiry
+  after a dead server: `tests/test_one_fixer_per_task.py`.
 - O3: same file, `test_the_writing_replica_behaves_as_before`, and the existing
   suite.
 - O4: `test_leaves_a_task_another_replica_holds`.
