@@ -10,13 +10,13 @@ from server.services import question_guards, task_control
 from test_scan_hold_board import (
     FOUND,
     PENDING,
-    URL,
     _approve,
     _exit,
     _held,
     _plan,
     _still_held,
 )
+from test_unreadable_control import URL
 
 
 def _send_back(spec_dir: Path) -> None:
@@ -90,6 +90,7 @@ def test_an_approval_that_named_no_warning_is_not_kept(
 ) -> None:
     # review_state.json is approved automatically, so approve-plan records unseen.
     spec_dir, client = _held(tmp_path, monkeypatch, "plan_review")
+    _verdict(spec_dir, FOUND, content="a1")  # not a crash, so only the name counts
     ReviewState.load(spec_dir).approve(spec_dir, approved_by="auto")
     assert _approve(client).status_code == 200
     _send_back(spec_dir)

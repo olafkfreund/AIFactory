@@ -179,3 +179,5 @@ Three draft reviewers, all checked against the code:
 
 - agy-plan r1: 1 finding
 - agy-plan r1 F1 no test that a reject also removes planScanNamed => fixed (plan/2026-12-25-2536-plan-review-keeps-scan.md, step 1)
+- agy-diff r1: 1 finding
+- agy-diff r1 F1 the test of an approval that named nothing passes without the check it is for => fixed (apps/web-server/tests/test_scan_approval_kept.py)
