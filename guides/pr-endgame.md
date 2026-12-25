@@ -51,16 +51,44 @@ human-stop. (The AIFactory reviewer's verdict vocabulary is `MergeVerdict`:
 `ready_to_merge` ⇒ approve; `merge_with_changes`/`needs_revision`/`blocked` ⇒
 changes; a non-empty `blockers` list also forces changes.)
 
+### When the merge does not go through
+
+Only a pull request that GitHub reports as conflicting or behind its base is
+rebased and pushed. Any other failed merge, such as a rate limit, is tried again
+on the next poll. The branch is not touched, and a merge that keeps failing ends
+the watch with `merge_failed`.
+
+### A pull request that is already merged
+
+A merged pull request counts for the task only when its head contains every
+commit on the task branch, locally and on origin. If newer commits exist, Approve
+says they are not merged, and the merger leaves the task's status unchanged.
+Create pull request opens a new one for them. Without a worktree, push the branch
+if needed and open it on GitHub. It can also fail to push when origin has
+commits that the local branch lacks; update the local branch first. A deleted
+remote branch or a squash merge does not change this.
+
+If the pull request branch was rewritten elsewhere before the merge (Update
+branch with rebase, or a force-push), the old local commits count as newer
+although nothing is new. Do not create a new pull request then. Move the local
+task branch to the pull request's head (`refs/pull/<number>/head`), in the
+project checkout and in the task's clone, then Approve again.
+
 One agent works in a task's worktree at a time. The endgame's fixer and conflict
 fixer wait while a build or a correction fixer works; while they work, a
 correction, Start, Recover and a plan approval that restarts the task answer
 409. A claim whose control-plane replica died expires after two minutes.
 
 While a build is queued or running or a fixer works, merge, discard, delete,
-conflict resolution and the start of spec creation answer 409 too. While a fixer
-works, abort-merge, the hand-over to TFactory and the Copilot dispatch answer
-409, and archive skips the task with a reason. A merge or discard also answers
-409 when the job store cannot be read.
+conflict resolution, the start of spec creation and the Copilot dispatch answer
+409 too. Stop a queued task before you send it to Copilot. While a fixer works,
+abort-merge and the hand-over to TFactory answer 409, and archive skips the task
+with a reason. A merge, discard or Copilot dispatch also answers 409 when the job
+store cannot be read. A spec-creation run on another replica is not seen.
+
+For 59 minutes after a Copilot hand-over, no local build of the task starts:
+Start and Recover with auto-restart answer 409 and change nothing, and plan
+approval and auto-fix start nothing.
 
 A fixer still running after two hours is cancelled. A watcher fixer that is
 cancelled ends the watch with `fix_failed`. A fixer blocked in synchronous code
@@ -173,7 +201,8 @@ else. For each task it:
 | PR state | Task becomes |
 |---|---|
 | open (new or existing) | `human_review` / `awaiting_merge` ("PR Open") |
-| merged | `done` |
+| merged, and it contains the branch head | `done` |
+| merged, newer commits on the branch or not confirmed | unchanged |
 | closed without merging | `human_review` / `pr_closed` ("PR Closed") |
 | no work to land | `human_review` / `no_work` ("No Work Produced") |
 | could not measure | unchanged |

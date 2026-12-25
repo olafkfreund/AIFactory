@@ -384,13 +384,14 @@ def _prepare_correction_workspace(spec_dir: Path, job_id: str) -> str:
     packed = False
     try:
         clone.parent.mkdir(parents=True, exist_ok=True)
-        build_backend._git(
-            ["clone", "--local", "--no-hardlinks", str(project), str(clone)]
-        )
-        _restore_origin(project, clone)
         with contextlib.suppress(OSError, ValueError):
             receipt = json.loads((spec_dir / "handback_received.json").read_text())
             handback = bool(receipt.get("tfactory_task_id"))
+        source = project if handback else _correction_tree(spec_dir)
+        build_backend._git(
+            ["clone", "--local", "--no-hardlinks", str(source), str(clone)]
+        )
+        _restore_origin(project, clone)
         if handback:
             from trusted_plan import _safe_branch  # noqa: PLC0415
 
@@ -438,6 +439,23 @@ def _prepare_correction_workspace(spec_dir: Path, job_id: str) -> str:
             shutil.rmtree(clone)
 
 
+def _correction_tree(spec_dir: Path) -> Path:
+    """Where the fix lands: the task worktree for a person's note (#2503)."""
+    from qa.correction import (  # noqa: PLC0415 - backend path
+        has_task_worktree,
+        is_human_note,
+    )
+
+    project = spec_dir.parent.parent.parent
+    if not is_human_note(spec_dir):
+        return project
+    if not has_task_worktree(spec_dir):
+        raise build_backend.BuildBackendUnavailableError(
+            "The task's local worktree is gone"
+        )
+    return project / ".aifactory/worktrees/tasks" / spec_dir.name
+
+
 def _correction_env(
     oauth_token: str | None, project: Path, ids: list[str]
 ) -> dict[str, str]:
@@ -463,8 +481,42 @@ def _correction_env(
     return env
 
 
+async def _apply_in_tree(
+    spec: Path,
+    tree: Path,
+    fetch_id: str,
+    cancel: threading.Event,
+    applied_paths: list[str],
+) -> bool:
+    """Apply the Job's files to ``tree``; a person's note is then landed (#2503)."""
+    project = spec.parent.parent.parent
+    from core.workspace_fetch import fetch_correction  # noqa: PLC0415
+    from qa.correction import (  # noqa: PLC0415 - backend path
+        check_note_assertions,
+        has_task_worktree,
+        land_correction,
+    )
+
+    # It may be gone since dispatch; a fetch would recreate a plain folder.
+    if tree != project and not has_task_worktree(spec):
+        return False
+    ok = bool(
+        await asyncio.to_thread(fetch_correction, tree, fetch_id, cancel, applied_paths)
+    )
+    if not ok or tree == project or not applied_paths:
+        return ok
+    # The guard runs before anything is committed or pushed.
+    passed = await asyncio.to_thread(check_note_assertions, spec, tree)
+    return passed and bool(
+        await asyncio.to_thread(land_correction, spec, tree, applied_paths)
+    )
+
+
 async def _await_correction(
-    proc: SpecJobProcess, spec_dir: Path, clone: Path | None = None
+    proc: SpecJobProcess,
+    spec_dir: Path,
+    clone: Path | None = None,
+    tree: Path | None = None,
 ) -> None:
     """Record the Job's outcome, then run the assertion guard on the applied tree."""
     from datetime import UTC, datetime  # noqa: PLC0415
@@ -505,7 +557,7 @@ async def _await_correction(
         sanitize_log(proc.job_name),
         result["status"],
     )
-    await asyncio.to_thread(check_fix_cycle_assertions, spec_dir, clone)
+    await asyncio.to_thread(check_fix_cycle_assertions, spec_dir, clone or tree)
     if clone is not None and clone.exists():
         shutil.rmtree(clone)
 
@@ -538,10 +590,18 @@ async def dispatch_correction_fixer(spec_dir: Path | str) -> dict[str, Any]:
         )
         env[CORRECTION_FETCH_ID_ENV] = fetch_id
         uri = await asyncio.to_thread(_prepare_correction_workspace, spec, job_id)
-        if clone.exists():
-            from qa.correction import snapshot_correction_workspace  # noqa: PLC0415
+        from qa.correction import (  # noqa: PLC0415 - backend path
+            snapshot_correction_workspace,
+        )
 
-            await asyncio.to_thread(snapshot_correction_workspace, spec, clone)
+        # The assertion baseline comes from the tree the result is checked in.
+        tree = _correction_tree(spec)
+        if clone.exists() or tree != project:  # else the receipt's one is right
+            await asyncio.to_thread(
+                snapshot_correction_workspace,
+                spec,
+                clone if clone.exists() else tree,
+            )
     except build_backend.BuildBackendUnavailableError:
         raise
     except (OSError, subprocess.SubprocessError, ValueError) as exc:
@@ -587,7 +647,7 @@ async def dispatch_correction_fixer(spec_dir: Path | str) -> dict[str, Any]:
                     spec, clone, branch, applied_paths
                 )
         else:
-            ok = await asyncio.to_thread(fetch_correction, project, fetch_id, cancel)
+            ok = await _apply_in_tree(spec, tree, fetch_id, cancel, applied_paths)
         return 0 if ok else 1
 
     async def existing_batch() -> object:
@@ -603,7 +663,7 @@ async def dispatch_correction_fixer(spec_dir: Path | str) -> dict[str, Any]:
     )
     # A strong reference: the loop keeps only a weak one (#1484).
     task = asyncio.create_task(
-        _await_correction(proc, spec, clone if clone.exists() else None)
+        _await_correction(proc, spec, clone if clone.exists() else None, tree)
     )
     _CORRECTION_WAITERS.add(task)
     task.add_done_callback(_CORRECTION_WAITERS.discard)
