@@ -670,7 +670,7 @@ export interface API {
   // File explorer operations
   listDirectory: (dirPath: string) => Promise<IPCResult<FileNode[] | DirectoryListing>>;
   readFile: (filePath: string) => Promise<IPCResult<FileReadResult>>;
-  writeFile: (filePath: string, content: string) => Promise<IPCResult<{ success: boolean }>>;
+  writeFile: (projectId: string, filePath: string, content: string) => Promise<IPCResult<{ success: boolean }>>;
 
   // Project discovery
   discoverProjects: (basePath: string, maxDepth?: number) => Promise<IPCResult<DiscoveredProject[]>>;

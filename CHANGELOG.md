@@ -13,6 +13,11 @@
 
 ### Fixed
 
+- Saving a file in the Files view works (#2504). It posted to a route that did not exist, so every save failed with
+  "Not Found". A tab saves to the project it was opened in, text typed during a save stays marked unsaved, and reading
+  and saving a file keeps its CRLF line endings and byte order mark. Each open file has its own editor, so undo and line
+  endings do not carry from one tab to another. Save asks before overwriting a file that changed on disk, and is refused
+  for a file that is not UTF-8.
 - `docker compose up` now passes `.env` to the app, and a data folder that uid 65532
   cannot write (the first start on Linux) now stops the app with the one `chown`
   command to run, instead of a traceback (#2506). No file is re-owned for you. Values in

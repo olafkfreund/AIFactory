@@ -763,7 +763,7 @@ function AuthenticatedApp() {
           )}
           {selectedProject && (
             <>
-              {activeView === 'editor' && <EditorPage projectPath={selectedProject.path} />}
+              {activeView === 'editor' && <EditorPage projectId={selectedProject.id} projectPath={selectedProject.path} />}
               {activeView === 'worktrees' && <Worktrees projectId={selectedProject.id} />}
               {activeView === 'context' && <Context projectId={selectedProject.id} />}
               {activeView === 'github-issues' && (
