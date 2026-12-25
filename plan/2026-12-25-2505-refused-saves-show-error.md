@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 2505
 tiers:
   1: "standard - error handling of five save handlers, with regression tests"
