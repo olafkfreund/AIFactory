@@ -4206,7 +4206,14 @@ paths:
 
         The task must already exist (have a spec directory).
 
-        This will run the planner, coder, and QA agents.'
+        This will run the planner, coder, and QA agents.
+
+
+        A spec that belongs to TFactory is handed over instead. When TFactory has
+
+        it, the task moves to Human Review. When it was not sent, the answer is 409
+
+        with the reason in ``message`` and the task is left as it was.'
       operationId: start_task_api_tasks__task_id__start_post
       parameters:
       - name: task_id
