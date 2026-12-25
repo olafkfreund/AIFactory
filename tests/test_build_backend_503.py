@@ -39,6 +39,9 @@ class _RefusingAgentService:
     async def fixer_works(self, _task_id: str) -> bool:
         return False
 
+    async def prior_build(self, _task_id: str) -> str | None:
+        return None
+
     async def is_running_anywhere(self, _task_id: str) -> bool:
         return False
 
