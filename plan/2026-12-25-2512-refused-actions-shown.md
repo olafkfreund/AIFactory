@@ -168,7 +168,7 @@ In `apps/frontend-web`, with a temporary `HOME`:
 - `npx eslint . --max-warnings 2039` → pass (trial: 2035 warnings; `dev` alone
   has 2039, so no new warning fits).
 
-Trial on unfixed code: `refused-actions.test.tsx` → 21 failed, 3 passed. On
+Trial on unfixed code: `refused-actions.test.tsx` → 22 failed, 3 passed. On
 fixed code → 24 passed. The GitHub repo typing test fails with `owe/eoioy` if
 the GitHub handlers mirror again.
 
@@ -183,16 +183,16 @@ Revert the commit. No data or API change.
 
 ## Evidence
 
-- 1 red: `vitest run src/__tests__/refused-actions.test.tsx` on dev → 21 failed, 3 passed
-- 1: `vitest run` → 548 passed, 6 skipped
-- 2: `vitest run` → 548 passed, 6 skipped
-- 3: `vitest run` → 548 passed, 6 skipped
+- 1 red: `vitest run src/__tests__/refused-actions.test.tsx` on dev → 22 failed, 3 passed
+- 1: `vitest run` → 549 passed, 6 skipped
+- 2: `vitest run` → 549 passed, 6 skipped
+- 3: `vitest run` → 549 passed, 6 skipped
 - 3: `tsc`, `eslint` and `vite build` → no errors, 2025 warnings of 2039 allowed
 - 4: CHANGELOG.md
-- O1: `vitest run src/__tests__/refused-actions.test.tsx` → passed within the 548
-- O2: `vitest run src/__tests__/refused-actions.test.tsx` → passed within the 548
-- O3: `vitest run src/__tests__/refused-actions.test.tsx` → passed within the 548
-- O4: `vitest run src/__tests__/refused-actions.test.tsx` → passed within the 548
+- O1: `vitest run src/__tests__/refused-actions.test.tsx` → passed within the 549
+- O2: `vitest run src/__tests__/refused-actions.test.tsx` → passed within the 549
+- O3: `vitest run src/__tests__/refused-actions.test.tsx` → passed within the 549
+- O4: `vitest run src/__tests__/refused-actions.test.tsx` → passed within the 549
 
 ## Review triage
 
@@ -229,3 +229,9 @@ Second round (fresh and suites reviewers):
 - agy-plan r1: 2 findings
 - agy-plan r1 F1 a refused theme change keeps the new theme on the page => rejected: the reason is shown and the theme is only how this page looks; the plan limits undoing to values that would mislead
 - agy-plan r1 F2 the updateEnvConfig prop type lacks the background parameter => fixed (apps/frontend-web/src/components/settings/sections/SectionRouter.tsx)
+- agy-diff r1: 5 findings
+- agy-diff r1 F1 the background test does not check that the refusal is logged => fixed (apps/frontend-web/src/__tests__/refused-actions.test.tsx)
+- agy-diff r1 F2 the first typed characters replace the stored token => fixed (apps/frontend-web/src/components/settings/integrations/GitHubIntegration.tsx)
+- agy-diff r1 F3 a refused message can mark another chat as failed => fixed (apps/frontend-web/src/stores/insights-store.ts)
+- agy-diff r1 F4 SectionRouter.tsx is not in the file list => rejected: recorded under Deviations
+- agy-diff r1 F5 three tests pass without the change => rejected: they guard the normal case, as the plan says
