@@ -39,6 +39,7 @@ from .agent_skill_context import SkillContextMixin
 from .agent_spec_creation import SpecCreationMixin
 from .agent_worktree_sync import WorktreeSyncMixin
 from .build_backend import GatedTaskRefusedError, subprocess_gate_refusal
+from .copilot_dispatch_service import refuse_while_copilot_works
 from .question_guards import APPROVAL_PENDING, approval_blocked
 from .spec_job_backend import SpecJobProcess
 from .tfactory_route import refuse_tfactory_spec
@@ -915,6 +916,8 @@ class AgentService(
         spec_dir = spec_dir_for(project_path, spec_id)
         if approval_blocked(spec_dir):
             raise GatedTaskRefusedError(APPROVAL_PENDING)
+        # #2533: Recover, approval, auto-fix and the rest, not only Start.
+        refuse_while_copilot_works(spec_dir)
         if problem := subprocess_gate_refusal(spec_dir, mode):
             raise GatedTaskRefusedError(problem)
 
