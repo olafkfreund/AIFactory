@@ -924,6 +924,24 @@ def test_an_answer_tfactory_cannot_take_is_reported(
     assert question_answers.review_reason(app.spec) is None
 
 
+def test_a_handed_over_answer_leaves_no_running_build(
+    app: QuestionApp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    qid = app.ask()
+    _tfactory(app, monkeypatch, (201, "{}"))
+    emit = AsyncMock()
+    monkeypatch.setattr("server.websockets.events.emit_task_status", emit)
+
+    app.answer(qid, {"answer": "UTC"})
+
+    control = task_control.read_control(app.spec)
+    assert (control["status"], control["reviewReason"]) == (
+        "human_review",
+        "handed_to_tfactory",
+    )
+    emit.assert_awaited_once_with(TASK_ID, "human_review", "handed_to_tfactory")
+
+
 @pytest.mark.parametrize(
     "failure",
     [
