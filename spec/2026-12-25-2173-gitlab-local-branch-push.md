@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 2173
 intent: intent/2026-12-25-2173-gitlab-local-branch-push.md
 ---
