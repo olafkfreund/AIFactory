@@ -25,6 +25,7 @@ from typing import TYPE_CHECKING
 from factory_common.logsafe import sanitize_log
 
 from server.background import spawn
+from server.services.task_phase import is_qa_incomplete
 from server.specpath import spec_dir_for
 
 from . import question_pause, task_control
@@ -746,11 +747,16 @@ async def monitor_process(
         # "completed". Builds with at least one completed subtask keep the
         # genuine success / partial-review path untouched.
         build_succeeded = return_code == 0
+        qa_incomplete = False  # #2499: QA did not approve, and the CLI exits 0
         if build_succeeded and spec_id and project_path:
             plan_file = spec_dir_for(project_path, spec_id) / "implementation_plan.json"
             if plan_file.exists():
                 try:
-                    if is_failed_build(json.loads(plan_file.read_text())):
+                    plan = json.loads(plan_file.read_text())
+                    qa_incomplete = is_qa_incomplete(plan)
+                    if qa_incomplete:
+                        build_succeeded = False
+                    if is_failed_build(plan):
                         build_succeeded = False
                         logger.warning(
                             f"[AgentService] Build {sanitize_log(spec_id)} exited cleanly but no "
@@ -972,7 +978,13 @@ async def monitor_process(
                         "Failed to send task completion notification", exc_info=True
                     )
         else:
-            if return_code == 0:
+            if qa_incomplete:
+                fail_message = "QA did not approve the build — needs attention"
+                logger.warning(
+                    "[AgentService] Task %s ended without QA approval (#2499)",
+                    sanitize_log(task_id),
+                )
+            elif return_code == 0:
                 fail_message = (
                     "Build finished but no subtask completed — needs attention"
                 )
@@ -993,6 +1005,7 @@ async def monitor_process(
                         task_id=task_id,
                         phase=TaskPhase.FAILED,
                         message=fail_message,
+                        data={"review_reason": "qa_rejected"} if qa_incomplete else {},
                     ),
                     previous_phase=actual_phase,  # Enable status event emission
                 )

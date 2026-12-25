@@ -129,6 +129,7 @@ from .task_phase import (  # noqa: E402,F401
     _append_parallel_flags,
     _append_quick_mode_flag,
     is_failed_build,
+    is_qa_incomplete,
     phase_to_review_reason,
     phase_to_status,
     scale_progress,
@@ -666,6 +667,8 @@ class AgentService(
             if phase_enum:
                 new_status = phase_to_status(phase_enum)
                 new_review_reason = phase_to_review_reason(phase_enum)
+                if phase_enum == TaskPhase.FAILED and is_qa_incomplete(plan):
+                    new_review_reason = "qa_rejected"  # #2499
             else:
                 new_status = status
 
