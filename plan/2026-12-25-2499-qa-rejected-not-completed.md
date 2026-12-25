@@ -216,6 +216,9 @@ approval again. New completion markers still suppress a re-send.
 
 ## Deviations
 
+- Step 2: `process_monitor.py` imports `is_qa_incomplete` from `task_phase`, where
+  it is defined, instead of through `agent_service`, which mypy refuses.
+
 ## Evidence
 
 - 1 red: `pytest tests/test_qa_rejected_not_completed.py` on dev → 19 failed, 2 passed
@@ -234,3 +237,5 @@ approval again. New completion markers still suppress a re-send.
 - agy-plan r1 F1 no test for the success notification or for branch_push_failed winning over qa_rejected => fixed (tests/test_qa_rejected_not_completed.py: the monitor test sets a notify user and expects only task_failed; test_branch_push_failure_wins_over_the_qa_rejection)
 - agy-plan r1 F2 sync_plan_to_source failure ignored, so a rejected worktree build could exit 0 with a stale source plan => fixed (apps/backend/cli/build_commands.py: exits 1 when the source spec differs and the copy returned False; test_verdict_that_cannot_reach_the_source_plan_does_not_exit_0)
 - agy-plan r1 F3 no-merger-landing only inferred from the side-effects marker => fixed (tests/test_qa_rejected_not_completed.py: the monitor, Job and branch-push tests assert merger.process_one is not called)
+- agy-diff r1: 1 finding
+- agy-diff r1 F1 the import differs from step 2 and is not recorded => fixed (plan/2026-12-25-2499-qa-rejected-not-completed.md)
