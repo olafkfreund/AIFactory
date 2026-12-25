@@ -3,6 +3,8 @@
 import asyncio
 import importlib
 import json
+from pathlib import Path
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
@@ -23,7 +25,9 @@ router = importlib.import_module("server.mcp_stdio.router")
 TAKEN = {"sent": False, "reason": "http_error", "status": 409, "spec_taken": True}
 
 
-def _run(spec_dir, transport, emitted=None):
+def _run(
+    spec_dir: Path, transport: dict[str, Any], emitted: list[Any] | None = None
+) -> tuple[int, Any, AsyncMock]:
     """Run Start. Returns (status code, body, audit mock)."""
     with patch.object(execution, "audit_task_action", new=AsyncMock()) as audit:
         result, svc = _start(spec_dir, AsyncMock(return_value=transport))
@@ -31,7 +35,7 @@ def _run(spec_dir, transport, emitted=None):
     if emitted is not None:
         emitted.extend(c.args for c in svc.emit_task_status.await_args_list)
     if isinstance(result, JSONResponse):
-        return result.status_code, json.loads(result.body), audit
+        return result.status_code, json.loads(bytes(result.body)), audit
     return 200, result, audit
 
 
@@ -73,7 +77,7 @@ def test_a_hand_over_that_was_not_sent_is_refused_with_the_reason(
 def test_a_card_stranded_in_progress_is_given_back(spec_dir):
     task_control.write_control(spec_dir, status="in_progress")
     failed = {"sent": False, "reason": "error", "error": "x" * 600}
-    emitted: list = []
+    emitted: list[Any] = []
 
     code, body, _ = _run(spec_dir, failed, emitted)
 
@@ -87,7 +91,7 @@ def test_a_card_stranded_in_progress_is_given_back(spec_dir):
 def test_a_sent_hand_over_waits_in_human_review_and_is_audited_once(spec_dir):
     task_control.write_control(spec_dir, status="in_progress")  # what the page did
 
-    emitted: list = []
+    emitted: list[Any] = []
 
     code, body, audit = _run(spec_dir, SENT, emitted)
 
@@ -103,6 +107,7 @@ def test_a_sent_hand_over_waits_in_human_review_and_is_audited_once(spec_dir):
         "handed_to_tfactory",
     )
     audit.assert_awaited_once()
+    assert audit.await_args is not None
     assert audit.await_args.args[1:] == (execution.ACTION_TASK_HANDOFF, "p:001-x")
 
 
@@ -176,5 +181,6 @@ def test_a_hand_over_by_the_answer_retry_is_audited_as_the_answerer(spec_dir):
         _start(spec_dir, AsyncMock(return_value=SENT), raw_request=raw, _access=None)
 
     log.assert_awaited_once()
+    assert log.await_args is not None
     assert log.await_args.kwargs["action"] == execution.ACTION_TASK_HANDOFF
     assert log.await_args.kwargs["user_id"] == "u1"

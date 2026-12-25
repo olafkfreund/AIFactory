@@ -45,6 +45,7 @@ from server.services.build_backend import (
 )
 from server.services.github_app import project_github_token
 from server.services.handback_receipt_store import record as record_handback_receipt
+from server.services.http_verdict import honest_status
 from server.services.originator import principal_attribution
 from server.services.question_answers import answered_ids
 from server.services.question_guards import (
@@ -71,7 +72,6 @@ from server.tenancy import spec_tenant
 
 from ..services import task_control
 from ..services.agent_service import get_agent_service
-from ..services.http_verdict import honest_status
 from ..tenancy import resolve_tenant, stamp_spec_tenant
 from ..websockets.events import emit_task_status
 from .from_issue import (
@@ -481,7 +481,7 @@ def _not_sent_message(transport: dict[str, Any]) -> str:
     return f"Not sent to TFactory: {why}"
 
 
-async def _move_card(
+async def _move_card(  # noqa: PLR0913 - the fields of write_control, plus its guard
     spec_dir: Path,
     task_id: str,
     status: str,

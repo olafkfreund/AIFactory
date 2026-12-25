@@ -63,28 +63,26 @@ from server.routes.task_service import get_spec_dirs
 from server.routes.tasks_views import get_qa_report, stream_agent_console
 from server.services import question_answers, task_control
 from server.services.audit_service import (
+    ACTION_MCP_PROJECT_CREATE,
     ACTION_MCP_TASK_ANSWER_QUESTION,
     ACTION_MCP_TASK_APPLY_CORRECTION,
+    ACTION_MCP_TASK_APPROVE_PLAN,
     ACTION_MCP_TASK_ARCHIVE,
+    ACTION_MCP_TASK_CREATE_AND_RUN,
+    ACTION_MCP_TASK_CREATE_PR,
+    ACTION_MCP_TASK_MERGE,
+    ACTION_MCP_TASK_RECOVER,
     ACTION_MCP_TASK_REJECT_PLAN,
+    ACTION_MCP_TASK_START,
+    ACTION_MCP_TASK_STOP,
+    ACTION_TASK_HANDOFF,
+    log_audit_event_bg,
 )
 from server.services.bus_notify import portal_base_url
 from server.specpath import safe_spec_component
 from server.tenancy import multi_tenant_enabled
 
 from ..mcp_remote.auth import AuthenticatedKey
-from ..services.audit_service import (
-    ACTION_MCP_PROJECT_CREATE,
-    ACTION_MCP_TASK_APPROVE_PLAN,
-    ACTION_MCP_TASK_CREATE_AND_RUN,
-    ACTION_MCP_TASK_CREATE_PR,
-    ACTION_MCP_TASK_MERGE,
-    ACTION_MCP_TASK_RECOVER,
-    ACTION_MCP_TASK_START,
-    ACTION_MCP_TASK_STOP,
-    ACTION_TASK_HANDOFF,
-    log_audit_event_bg,
-)
 from .auth import (
     MCP_READ_SCOPE,
     PROJECT_WRITE_SCOPE,
