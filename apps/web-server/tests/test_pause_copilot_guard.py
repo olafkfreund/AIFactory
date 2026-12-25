@@ -260,6 +260,7 @@ def test_an_answer_resumes_a_delegated_task(app, tmp_path, monkeypatch, asks_aga
         _store_enabled=False,
         running_tasks={},
         is_running_anywhere=AsyncMock(return_value=False),
+        fixer_works=AsyncMock(return_value=False),
         is_queued_anywhere=AsyncMock(return_value=False),
         stop_stale_spec_creation=AsyncMock(),
         start_task_execution=plan,

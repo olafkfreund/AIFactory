@@ -14,6 +14,7 @@ import logging
 from collections import deque
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
+from uuid import uuid4
 
 from factory_common.logsafe import sanitize_log
 
@@ -22,6 +23,7 @@ from server.specpath import spec_dir_for
 
 from ..websockets.events import emit_task_status
 from . import task_control
+from .fixer_claim import TTL_SECONDS, FixerClaim
 from .tfactory_route import coder_allowed
 
 if TYPE_CHECKING:
@@ -113,10 +115,56 @@ def _unmark_task_queued(task_id: str) -> None:
 class QueueMixin:
     """Task queue draining + durable admission methods for AgentService."""
 
+    async def claim_fixer(self, task_id: str) -> FixerClaim | None:
+        """Claim the task for a fixer; None when a build or a fixer has it (#2489).
+
+        A store failure is None too: refuse rather than start a second agent.
+        """
+        if not self._store_enabled:
+            async with self._admission_lock:
+                if (
+                    task_id in self._fixers
+                    or task_id in self.running_tasks
+                    or any(q.task_id == task_id for q in self._task_queue)
+                ):
+                    return None
+                self._fixers.add(task_id)
+
+            async def drop() -> None:
+                self._fixers.discard(task_id)
+
+            return FixerClaim(drop)
+
+        if task_id in self.running_tasks:
+            return None
+        token = uuid4().hex
+        try:
+            held = await self._store().claim_fixer(task_id, token, TTL_SECONDS)
+        except Exception:  # noqa: BLE001
+            _log.warning("[AgentService] fixer claim failed", exc_info=True)
+            return None
+        if not held:
+            return None
+        return FixerClaim(
+            lambda: self._store().release_fixer(task_id, token),
+            lambda: self._store().renew_fixer(task_id, token, TTL_SECONDS),
+        )
+
+    async def fixer_works(self, task_id: str) -> bool:
+        """True while a fixer holds the task. A failed store read reads as True."""
+        if not self._store_enabled:
+            return task_id in self._fixers
+        try:
+            return bool(await self._store().fixer_claimed(task_id))
+        except Exception:  # noqa: BLE001
+            _log.warning("[AgentService] fixer claim read failed", exc_info=True)
+            return True
+
     if TYPE_CHECKING:
         # Attributes/methods provided by the concrete host (AgentService) and
         # sibling mixins; declared so mypy resolves the self.* refs (#703 pattern).
         _admission_lock: Any
+        _fixers: set[str]
         running_tasks: dict[str, Any]
         _store_enabled: bool
         _task_queue: Any

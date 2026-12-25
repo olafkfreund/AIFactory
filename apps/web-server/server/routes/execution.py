@@ -87,7 +87,7 @@ from .project_authz import (
     require_project_access,
     require_task_access,
 )
-from .task_service import keeps_queued_place
+from .task_service import keeps_queued_place, refuse_while_fixing
 from .tasks import (
     _resolve_task,
     get_next_spec_id,
@@ -107,6 +107,7 @@ from core.commit_trailers import (  # noqa: E402 — needs sys.path above (#2109
 from qa.correction import (  # noqa: E402 — needs sys.path above
     _default_fixer,
     apply_correction,
+    on_fixer_task,
 )
 from review.state import ReviewState  # noqa: E402 — needs sys.path above (#1922)
 from trusted_plan import (  # noqa: E402 — needs sys.path above (#390)
@@ -485,6 +486,8 @@ async def start_task(  # noqa: PLR0911 - refusals precede the writes they guard
     # A queued task keeps its place; nothing below may write over it (#2442).
     if await keeps_queued_place(task_id, "in_progress", get_agent_service()):
         return _queued_response(task_id)
+    # #2489: before any write, hand-off or spec creation.
+    await refuse_while_fixing(task_id, get_agent_service())
 
     # PFactory taxonomy routing (epic #327 / #331): a governed child labelled
     # `handoff:tfactory` (or `type:testing`) is test-generation work — route it
@@ -1008,6 +1011,7 @@ async def start_task(  # noqa: PLR0911 - refusals precede the writes they guard
                     status_code=status.HTTP_409_CONFLICT,
                     detail="Task is already running",
                 ) from e
+            await refuse_while_fixing(task_id, agent_service, late=True)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=client_error(logger, "Failed to start task", e),
@@ -1296,6 +1300,7 @@ async def recover_task(  # noqa: PLR0912 - refusals precede the writes they guar
         }
 
     await _refuse_recovery_while_running(task_id, agent_service, force=request.force)
+    await refuse_while_fixing(task_id, agent_service)
     if task_id in agent_service.running_tasks:
         try:
             proc = agent_service.running_tasks[task_id]
@@ -2005,6 +2010,15 @@ async def create_from_trusted_plan(  # noqa: PLR0912, PLR0913 - ordered trust ga
     }
 
 
+def _correction_busy() -> HTTPException:
+    # TFactory retries a 409 only when it says "waits in the build queue".
+    return HTTPException(
+        status_code=status.HTTP_409_CONFLICT,
+        detail="The task is running or waits in the build queue; nothing was "
+        "changed. Stop it, or send the correction after its build.",
+    )
+
+
 @router.post("/{task_id}/apply-correction")
 async def apply_task_correction(
     task_id: str,
@@ -2017,8 +2031,8 @@ async def apply_task_correction(
     Confirm-first: ``confirm=false`` previews; ``confirm=true`` writes + runs.
     Part of the bidirectional AIFactory ↔ TFactory loop (#317).
     With APP_REQUIRE_CORRECTION_TRIAGE on, a request without ``triage`` is a 422.
-    A confirmed correction for a task that is running or waits in the build
-    queue is a 409.
+    A confirmed correction is a 409 while the task runs, waits in the build
+    queue or has a fixer working.
     """
     *_, spec_dir = _resolve_task(task_id)
     if request.confirm:
@@ -2040,12 +2054,7 @@ async def apply_task_correction(
         if await keeps_queued_place(
             task_id, "in_progress", service
         ) or await service.is_running_anywhere(task_id):
-            # TFactory retries a 409 only when it says "waits in the build queue".
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail="The task is running or waits in the build queue; nothing was "
-                "changed. Stop it, or send the correction after its build.",
-            )
+            raise _correction_busy()
         # An invalid flag or a failed dispatch raises BuildBackendUnavailableError,
         # which the app maps to 503; it never falls back to the in-pod fixer.
         use_job = correction_kubejob_enabled()
@@ -2066,18 +2075,33 @@ async def apply_task_correction(
 
         fixer = retry_after_rejection
 
-    result = await apply_correction(
-        spec_dir,
-        request.fix_request_md,
-        confirm=request.confirm,
-        fixer_fn=fixer,
-        triage=request.triage,
-        manifest_hash=request.manifest_hash,
-        correlation_key=request.correlation_key,
-        tfactory_task_id=request.tfactory_task_id,
-        tested_sha=request.tested_sha,
-        retry=retry,
-    )
+    claim = None
+    if request.confirm:
+        # #2489: one fixer per task, held until it ends; a build is refused too.
+        claim = await get_agent_service().claim_fixer(task_id)
+        if claim is None:
+            raise _correction_busy()
+
+    token = on_fixer_task.set(claim.follow) if claim is not None else None
+    try:
+        result = await apply_correction(
+            spec_dir,
+            request.fix_request_md,
+            confirm=request.confirm,
+            fixer_fn=fixer,
+            triage=request.triage,
+            manifest_hash=request.manifest_hash,
+            correlation_key=request.correlation_key,
+            tfactory_task_id=request.tfactory_task_id,
+            tested_sha=request.tested_sha,
+            retry=retry,
+        )
+    finally:
+        if claim is not None:
+            on_fixer_task.reset(token)
+            # Refused, duplicate or failed: no fixer task took the claim over.
+            if not claim.followed:
+                await claim.release()
     # A confirm=False preview and a rejected triage write nothing: not an action.
     if result.get("success") and result.get("confirm") and result.get("started"):
         # The QA Fixer can delete the spec-dir receipt; this copy holds the merge.

@@ -48,9 +48,18 @@ async def _task_has_build(task_id: str) -> bool:
 
     service = get_agent_service()
     # Queued first: a task only moves from queued to running.
-    return await service.is_queued_anywhere(
-        task_id
-    ) or await service.is_running_anywhere(task_id)
+    return (
+        await service.is_queued_anywhere(task_id)
+        or await service.is_running_anywhere(task_id)
+        or await service.fixer_works(task_id)  # #2489: a correction's fixer
+    )
+
+
+async def _claim_fixer(task_id: str) -> Any:
+    """The watcher's claim on the worktree for its own fixer (#2489)."""
+    from .agent_service import get_agent_service  # noqa: PLC0415 - import cycle
+
+    return await get_agent_service().claim_fixer(task_id)
 
 
 def _build_wrote_nothing(
@@ -704,6 +713,7 @@ async def run_terminal_completion(
                                 fix_fn=_fix_fn,
                                 conflict_fixer=_conflict_fixer,
                                 busy=lambda: _task_has_build(task_id),
+                                claim=lambda: _claim_fixer(task_id),
                                 on_pr_opened=_on_pr_opened,
                                 re_test=_re_test_sync,
                                 project_id=_proj_id or None,

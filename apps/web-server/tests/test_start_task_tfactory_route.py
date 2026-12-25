@@ -48,6 +48,7 @@ def _start(
     svc = MagicMock()
     svc.stop_stale_spec_creation = AsyncMock()
     svc.is_running_anywhere = AsyncMock(return_value=False)
+    svc.fixer_works = AsyncMock(return_value=False)
     svc.is_queued_anywhere = AsyncMock(return_value=False)  # no real queue store
     svc.start_task_execution = admission or AsyncMock(
         return_value=SimpleNamespace(pid=1)

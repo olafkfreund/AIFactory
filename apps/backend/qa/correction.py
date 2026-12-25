@@ -29,8 +29,10 @@ import os
 import re
 import subprocess
 from collections.abc import Awaitable, Callable
+from contextvars import ContextVar
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 from core.child_env import child_env
 from core.git_credentials import authed_push_url
@@ -438,6 +440,16 @@ async def _run_fixer_bg(spec_dir: Path) -> bool:  # noqa: PLR0912, PLR0915
 
 
 _BACKGROUND_FIXERS: set[asyncio.Task[bool]] = set()
+# #2489: a caller holding a claim on the task is told which asyncio task is the
+# fixer, so the claim ends when it does.
+on_fixer_task: ContextVar[Callable[[asyncio.Task[Any]], None] | None] = ContextVar(
+    "on_fixer_task", default=None
+)
+
+
+def follow_fixer(task: asyncio.Task[Any]) -> None:
+    if hook := on_fixer_task.get():
+        hook(task)
 
 
 async def _default_fixer(spec_dir: Path) -> dict:
@@ -453,6 +465,7 @@ async def _default_fixer(spec_dir: Path) -> dict:
     task = asyncio.create_task(_run_fixer_bg(spec_dir))
     _BACKGROUND_FIXERS.add(task)
     task.add_done_callback(_BACKGROUND_FIXERS.discard)
+    follow_fixer(task)
     return {"status": "qa_fixing", "scheduled": True}
 
 

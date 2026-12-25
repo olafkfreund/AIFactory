@@ -54,6 +54,7 @@ def _post(  # noqa: PLR0913
         stop_stale_spec_creation=AsyncMock(),
         remove_queued=AsyncMock(return_value=False),
         is_running_anywhere=AsyncMock(return_value=running),
+        fixer_works=AsyncMock(return_value=False),
         is_queued_anywhere=AsyncMock(return_value=False),
         k8s_job_owns=AsyncMock(return_value=False),
     )

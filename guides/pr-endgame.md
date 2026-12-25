@@ -51,6 +51,12 @@ human-stop. (The AIFactory reviewer's verdict vocabulary is `MergeVerdict`:
 `ready_to_merge` ⇒ approve; `merge_with_changes`/`needs_revision`/`blocked` ⇒
 changes; a non-empty `blockers` list also forces changes.)
 
+One agent works in a task's worktree at a time. The endgame's fixer and conflict
+fixer wait while a build or a correction fixer works; while they work, a
+correction, Start, Recover and a plan approval that restarts the task answer
+409. A correction fixer still running after two hours is cancelled. A claim whose control-plane replica
+died expires after two minutes.
+
 ### Copilot's review is a hard gate (it is not bypassed)
 
 Auto-merge requires GitHub Copilot to have **actually reviewed and APPROVED** the

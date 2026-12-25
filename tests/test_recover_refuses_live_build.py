@@ -41,6 +41,9 @@ class _Agent:
     def is_running(self, _task_id: str) -> bool:
         return self._running
 
+    async def fixer_works(self, _task_id: str) -> bool:
+        return False
+
     async def is_running_anywhere(self, _task_id: str) -> bool:
         return self._running
 

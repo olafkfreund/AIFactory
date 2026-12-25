@@ -36,6 +36,7 @@ from factory_common.logsafe import sanitize_log
 
 from server.services import github_app, project_settings_store, scope_check
 from server.services.build_backend import task_repo_dir
+from server.services.fixer_claim import FixerClaim
 from server.services.task_branch import resolve_task_branch
 from server.utils.subprocess_env import (
     child_env,
@@ -1842,6 +1843,7 @@ async def watch_and_finish(  # noqa: PLR0911, PLR0915 - merge-gate human-stop (#
     on_approved_merged: Callable[[], None] | None = None,
     conflict_fixer: ConflictFixer | None = None,
     busy: Callable[[], Awaitable[bool]] | None = None,
+    claim: Callable[[], Awaitable[FixerClaim | None]] | None = None,
     worktree: str | None = None,
     base_branch: str = "main",
     max_conflict_cycles: int = 1,
@@ -1922,6 +1924,10 @@ async def watch_and_finish(  # noqa: PLR0911, PLR0915 - merge-gate human-stop (#
             # QA-fixer, push the fix, and re-review — bounded. Only when a fix_fn
             # is wired (aifactory reviewer); otherwise human-stop.
             if fix_fn is not None and fix_cycles < max_fix_cycles:
+                mine = await claim() if claim is not None else None
+                if claim is not None and mine is None:
+                    paused = True  # #2489: another agent has the worktree
+                    continue
                 fix_cycles += 1
                 logger.info(
                     "[pr-endgame] pr=%d changes requested by %s — auto-fix cycle %d/%d",
@@ -1937,6 +1943,9 @@ async def watch_and_finish(  # noqa: PLR0911, PLR0915 - merge-gate human-stop (#
                     held = rs
                     paused = True
                     continue
+                finally:
+                    if mine is not None:
+                        await mine.release()
                 held = None
                 if not ok:
                     return {
@@ -2032,52 +2041,60 @@ async def watch_and_finish(  # noqa: PLR0911, PLR0915 - merge-gate human-stop (#
                 and worktree
                 and conflict_cycles < max_conflict_cycles
             ):
-                conflict_cycles += 1
-                logger.info(
-                    "[pr-endgame] pr=%d approved but not mergeable — conflict "
-                    "resolution cycle %d/%d",
-                    pr,
-                    conflict_cycles,
-                    max_conflict_cycles,
-                )
-                cr = await asyncio.to_thread(
-                    resolve_pr_conflicts,
-                    worktree,
-                    base_branch,
-                    fixer=conflict_fixer,
-                    runner=runner,
-                )
-                if cr.resolved:
-                    try:
-                        push = await asyncio.to_thread(
-                            push_with_lfs,
-                            ["git", "push", "--force-with-lease", "origin", "HEAD"],
-                            "HEAD",
-                            worktree,
-                            publish,
-                        )
-                    except HTTPException:
-                        paused = True
-                        continue
-                    if push.ok:
-                        continue  # re-review the rebased+resolved branch next poll
-                    logger.warning(
-                        "[pr-endgame] pr=%d post-resolve push failed: %s",
+                mine = await claim() if claim is not None else None
+                if claim is not None and mine is None:
+                    paused = True  # #2489: another agent has the worktree
+                    continue
+                try:
+                    conflict_cycles += 1
+                    logger.info(
+                        "[pr-endgame] pr=%d approved but not mergeable — conflict "
+                        "resolution cycle %d/%d",
                         pr,
-                        push.err[:200],
+                        conflict_cycles,
+                        max_conflict_cycles,
                     )
-                logger.info(
-                    "[pr-endgame] pr=%d conflict not auto-resolved (%s) — human-stop",
-                    pr,
-                    cr.reason,
-                )
-                return {
-                    "pr": pr,
-                    "verdict": "approved",
-                    "merged": False,
-                    "reason": "merge_conflict_unresolved",
-                    "conflict_cycles": conflict_cycles,
-                }
+                    cr = await asyncio.to_thread(
+                        resolve_pr_conflicts,
+                        worktree,
+                        base_branch,
+                        fixer=conflict_fixer,
+                        runner=runner,
+                    )
+                    if cr.resolved:
+                        try:
+                            push = await asyncio.to_thread(
+                                push_with_lfs,
+                                ["git", "push", "--force-with-lease", "origin", "HEAD"],
+                                "HEAD",
+                                worktree,
+                                publish,
+                            )
+                        except HTTPException:
+                            paused = True
+                            continue
+                        if push.ok:
+                            continue  # re-review the rebased+resolved branch next poll
+                        logger.warning(
+                            "[pr-endgame] pr=%d post-resolve push failed: %s",
+                            pr,
+                            push.err[:200],
+                        )
+                    logger.info(
+                        "[pr-endgame] pr=%d conflict not auto-resolved (%s) — human-stop",
+                        pr,
+                        cr.reason,
+                    )
+                    return {
+                        "pr": pr,
+                        "verdict": "approved",
+                        "merged": False,
+                        "reason": "merge_conflict_unresolved",
+                        "conflict_cycles": conflict_cycles,
+                    }
+                finally:
+                    if mine is not None:
+                        await mine.release()
             if merged and on_approved_merged is not None:
                 try:
                     on_approved_merged()
@@ -2989,6 +3006,7 @@ async def run_pr_endgame(  # noqa: PLR0911, PLR0912, PLR0915 - existing state ma
     fix_fn: Callable[[list], bool] | None = None,
     conflict_fixer: ConflictFixer | None = None,
     busy: Callable[[], Awaitable[bool]] | None = None,
+    claim: Callable[[], Awaitable[FixerClaim | None]] | None = None,
     on_pr_opened: Callable[[int], None] | None = None,
     re_test: Callable[[], None] | None = None,
     project_id: str | None = None,
@@ -3281,6 +3299,7 @@ async def run_pr_endgame(  # noqa: PLR0911, PLR0912, PLR0915 - existing state ma
         fix_fn=fix_fn,
         conflict_fixer=conflict_fixer,
         busy=busy,
+        claim=claim,
         worktree=str(worktree),
         base_branch=base,
         on_approved_merged=lambda: _after_merge(

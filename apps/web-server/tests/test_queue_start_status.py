@@ -70,6 +70,7 @@ def _service(error: Exception | None = None, store: _Store | None = None) -> Any
     service = AgentService.__new__(AgentService)
     service.running_tasks = {}
     service._task_queue = deque()
+    service._fixers = set()
     service._store_enabled = store is not None
     service._store = lambda: store
     service._concurrency_cap = lambda: 1
@@ -362,6 +363,7 @@ async def test_recover_does_not_say_queued_for_a_drained_build(
     service = SimpleNamespace(
         is_queued_anywhere=no,
         is_running_anywhere=no,
+        fixer_works=no,
         remove_queued=no,
         running_tasks={},
         start_task_execution=park,

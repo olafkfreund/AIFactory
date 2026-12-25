@@ -284,6 +284,7 @@ async def test_start_route_answers_the_second_start(
     svc.stop_stale_spec_creation = AsyncMock()
     queued = winner == "queued"
     svc.is_running_anywhere = AsyncMock(side_effect=[False, not queued])
+    svc.fixer_works = AsyncMock(return_value=False)
     svc.is_queued_anywhere = AsyncMock(side_effect=[False, queued])
     svc.start_task_execution = AsyncMock(
         side_effect=ValueError(f"Task p:001-x is already {winner}")

@@ -483,6 +483,11 @@ async def _await_correction(
 
     try:
         code = await proc.wait()
+    except asyncio.CancelledError:
+        # #2489: cancelled as hung. The Job's runner is shielded, so stop it and
+        # wait: the claim on the worktree must not end before it does.
+        proc.terminate()
+        code = await proc.wait()
     except Exception:  # noqa: BLE001 - recorded as a failure below
         _log.exception("[agent_job_backend] correction Job wait failed")
         code = -1
@@ -602,4 +607,7 @@ async def dispatch_correction_fixer(spec_dir: Path | str) -> dict[str, Any]:
     )
     _CORRECTION_WAITERS.add(task)
     task.add_done_callback(_CORRECTION_WAITERS.discard)
+    from qa.correction import follow_fixer  # noqa: PLC0415
+
+    follow_fixer(task)  # #2489: the claim lasts until the Job's result is applied
     return {"status": "qa_fixing", "scheduled": True, "job": job_name}
