@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 2538
 spec: spec/2026-12-25-2538-auto-fix-start-limit.md
 author: olafkfreund
