@@ -519,6 +519,23 @@ def answered_ids(spec_dir: Path) -> set[str]:
         return set()
 
 
+def _taken_with_answers(
+    spec_dir: Path, batch: list[dict[str, Any]], result: dict[str, Any]
+) -> bool:
+    """TFactory takes a spec once (#2479). Answers our last successful hand-over
+    carried are there; mark the ones that are not. Those are retried as before."""
+    if not result.get("transport", {}).get("spec_taken"):
+        return False
+    carried = handed_over_answers(spec_dir)
+    lost = [record for record in batch if record["answer_id"] not in carried]
+    if lost:
+        with _lock(spec_dir) as directory:
+            for record in batch:
+                record["not_passed_on"] = record in lost
+                _save(directory, record)
+    return not lost
+
+
 async def _admit_delivery(
     spec_dir: Path,
     task_id: str,
@@ -584,19 +601,9 @@ async def _admit_delivery(
     except Exception:  # noqa: BLE001 - durable answers survive every start failure
         logger.warning("Question resume failed for %s", sanitize_log(task_id))
         result = {}
-    # TFactory takes a spec once (#2479). Answers our last successful hand-over
-    # carried are there; say which are not. Those are retried as before.
-    taken = result.get("transport", {}).get("spec_taken")
-    carried = handed_over_answers(spec_dir) if taken else []
-    lost = [r for r in batch if r["answer_id"] not in carried] if taken else []
-    if lost:
-        with _lock(spec_dir) as directory:
-            for record in batch:
-                record["not_passed_on"] = record in lost
-                _save(directory, record)
     # The start can fail after the hand-over was sent (#2474).
     if (
-        (taken and not lost)
+        _taken_with_answers(spec_dir, batch, result)
         or _handed_over_since(spec_dir, claim)
         or (
             result.get("success")

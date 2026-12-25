@@ -32,6 +32,7 @@ import time
 import uuid
 from collections.abc import Awaitable, Callable, Iterable
 from datetime import UTC, datetime
+from http import HTTPStatus
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote, urlparse
@@ -1307,7 +1308,7 @@ def _handoff_preflight_block(payload: dict[str, Any]) -> dict[str, Any] | None:
 
 def _spec_taken(result: dict[str, Any]) -> bool:
     """True for TFactory's "spec already exists" 409, not for its other ones."""
-    if result.get("status") != 409:
+    if result.get("status") != HTTPStatus.CONFLICT:
         return False
     try:
         detail = json.loads(result["body"])["detail"]
@@ -1709,14 +1710,14 @@ def _recorded_tfactory_project(spec_dir: Path) -> str | None:
     return None
 
 
-def handed_over_answers(spec_dir: Path) -> list[Any]:
+def handed_over_answers(spec_dir: Path) -> list[str]:
     """Answer ids the last successful hand-over carried (#2479)."""
     try:
         record = json.loads((spec_dir / "tfactory_handoff.json").read_text())
         ids = record["answer_ids"]
     except (OSError, ValueError, KeyError, TypeError, RecursionError):
         return []
-    return ids if isinstance(ids, list) else []
+    return [i for i in ids if isinstance(i, str)] if isinstance(ids, list) else []
 
 
 def write_handoff_record(

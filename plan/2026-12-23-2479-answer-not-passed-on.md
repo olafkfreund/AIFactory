@@ -265,3 +265,6 @@ old values.
 - agy-diff r1: 2 findings
 - agy-diff r1 F1 [blocker] a hand-over that carried no answer leaves no list and can end the claim => fixed (apps/backend/pfactory/tfactory_client.py)
 - agy-diff r1 F2 a record without an answer id raises => fixed (apps/web-server/server/services/question_answers.py)
+- agy-diff r2: 2 findings
+- agy-diff r2 F1 a damaged list with mixed types raises on a failed send => fixed (apps/backend/pfactory/tfactory_client.py)
+- agy-diff r2 F2 a damaged list that is no list counts as an older record => rejected: our own code never writes one, and it then behaves as before this change
