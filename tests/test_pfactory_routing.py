@@ -173,7 +173,10 @@ async def test_start_task_routes_tfactory_child_away_from_coder(tmp_path, monkey
     )
     monkeypatch.setattr(exec_mod, "lookup", _no_record)
 
-    result = await exec_mod.start_task("p:001-tests", StartTaskRequest(), None)
+    response = await exec_mod.start_task("p:001-tests", StartTaskRequest(), None)
+    # Nothing was sent, so Start is refused (#2497).
+    assert response.status_code == 409
+    result = json.loads(response.body)
     assert result["routed_to"] == "tfactory"
     # Handoff marker written; the coder was never dispatched.
     assert (
