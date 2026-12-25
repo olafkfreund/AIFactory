@@ -223,6 +223,17 @@ None yet.
 
 ## Evidence
 
+- 1 red: `pytest --asyncio-mode=auto tests/test_pr_finish_2502.py` in apps/web-server on dev → 21 failed, 6 passed
+- 1: `pytest --asyncio-mode=auto tests/test_pr_finish_2502.py` in apps/web-server → 27 passed
+- 1: `pytest --asyncio-mode=auto -n 4 tests` in apps/web-server → 2882 passed, 1 skipped
+- 2: `pytest tests/test_one_fixer_per_task.py tests/test_pr_endgame_conflict_loop.py tests/test_running_task_correction.py` → 36 passed
+- 2: `cq_ratchet.py --base origin/dev` for ruff and mypy → 0 regressed
+- 3: CHANGELOG.md
+- O1: `pytest tests/test_pr_finish_2502.py` → 27 passed
+- O2: `pytest tests/test_pr_finish_2502.py` → 27 passed
+- O3: `pytest tests/test_pr_finish_2502.py` → 27 passed
+- O4: `pytest tests/test_pr_finish_2502.py` → 27 passed
+
 ## Review triage
 
 Three internal reviews of the draft, checked in code:
