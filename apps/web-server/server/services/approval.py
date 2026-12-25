@@ -168,6 +168,26 @@ def _git(root: Path, *args: str) -> tuple[int, str]:
     return done.returncode, done.stdout.strip()
 
 
+def _branch_heads(
+    project_path: Path, spec_id: str, ref: str
+) -> list[tuple[Path, str]] | None:
+    """Where *ref* stands locally and on origin; None if that cannot be read."""
+    heads = []
+    for root in dict.fromkeys((project_path, task_repo_dir(project_path, spec_id))):
+        if root is not None:
+            code, sha = _git(root, "rev-parse", "--verify", "--quiet", ref)
+            if code not in (0, 1):  # 1 is "no such branch"
+                return None
+            if sha:
+                heads.append((root, sha))
+    code, listed = _git(project_path, "ls-remote", "origin", ref)
+    if code != 0:
+        return None
+    if listed:
+        heads.append((project_path, listed.split()[0]))
+    return heads
+
+
 def merged_pr_gap(
     project_path: Path, spec_id: str, branch: str, number: int, pr_head: str | None
 ) -> tuple[bool, str] | None:
@@ -184,19 +204,9 @@ def merged_pr_gap(
         f"{branch}; try again",
     )
     ref = f"refs/heads/{branch}"
-    heads = []
-    for root in dict.fromkeys((project_path, task_repo_dir(project_path, spec_id))):
-        if root is not None:
-            code, sha = _git(root, "rev-parse", "--verify", "--quiet", ref)
-            if code not in (0, 1):  # 1 is "no such branch"
-                return unknown
-            if sha:
-                heads.append((root, sha))
-    code, listed = _git(project_path, "ls-remote", "origin", ref)
-    if code != 0:
+    heads = _branch_heads(project_path, spec_id, ref)
+    if heads is None:
         return unknown
-    if listed:
-        heads.append((project_path, listed.split()[0]))
     for root, sha in heads:
         if sha == pr_head:
             continue
@@ -217,6 +227,16 @@ def merged_pr_gap(
         if code != 0:
             return unknown
     return None
+
+
+def _settled_pr(
+    project_path: Path, spec_id: str, branch: str, number: int, head: str | None
+) -> tuple[bool, str]:
+    """The answer for a pull request that is already merged."""
+    gap = merged_pr_gap(project_path, spec_id, branch, number, head)
+    if gap:
+        return False, gap[1]
+    return True, f"pull request #{number} was already merged"
 
 
 def merge_pull_request(
@@ -249,10 +269,7 @@ def merge_pull_request(
     require_unpaused(spec_dir)
 
     if state == "MERGED":
-        gap = merged_pr_gap(project_path, spec_dir.name, branch, number, head)
-        if gap:
-            return False, gap[1]
-        return True, f"pull request #{number} was already merged"
+        return _settled_pr(project_path, spec_dir.name, branch, number, head)
     if state == "CLOSED":
         return False, f"pull request #{number} is closed; reopen it to merge"
 

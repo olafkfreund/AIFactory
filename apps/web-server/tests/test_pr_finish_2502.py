@@ -23,8 +23,8 @@ BRANCH = "aifactory/001-task"
 
 
 def _git(cwd: Path, *args: str) -> str:
-    return subprocess.run(
-        ["git", "-c", "user.email=t@t", "-c", "user.name=t", *args],
+    return subprocess.run(  # noqa: S603 - fixed git argv on a temp repo
+        ["git", "-c", "user.email=t@t", "-c", "user.name=t", *args],  # noqa: S607 - git from PATH, as the code under test
         cwd=cwd,
         check=True,
         capture_output=True,
@@ -93,7 +93,10 @@ def _merge(repos: Repos) -> tuple[bool, str]:
     spec_dir = repos.project / ".aifactory" / "specs" / SPEC_ID
     spec_dir.mkdir(parents=True, exist_ok=True)
     with patch.object(approval, "run_gh_command", Gh(repos.pr_head)):
-        return approval.merge_pull_request(repos.project, BRANCH, spec_dir)
+        result: tuple[bool, str] = approval.merge_pull_request(
+            repos.project, BRANCH, spec_dir
+        )
+        return result
 
 
 def test_merged_pr_covering_the_branch_counts(tmp_path: Path) -> None:
@@ -268,7 +271,7 @@ class Runner:
         self.view = view
         self.calls: list[str] = []
 
-    def __call__(self, argv: list[str], cwd: str | None = None) -> CmdResult:
+    def __call__(self, argv: list[str], cwd: str | None = None) -> CmdResult:  # noqa: ARG002 - Runner signature
         joined = " ".join(argv)
         self.calls.append(joined)
         if joined.startswith("gh pr merge"):
@@ -299,20 +302,21 @@ def _state(mergeable: str, status: str) -> CmdResult:
     )
 
 
-async def _watch(runner: Runner, **kwargs: Any) -> dict:
-    return await watch_and_finish(
+async def _watch(runner: Runner, **kwargs: Any) -> dict[str, Any]:
+    out: dict[str, Any] = await watch_and_finish(
         owner="o",
         repo="r",
         pr=7,
         auto_merge=True,
         review_fn=lambda: ReviewState(verdict="approved", copilot_approved=True),
-        conflict_fixer=lambda files, wt: True,
+        conflict_fixer=lambda _files, _wt: True,
         worktree="/wt",
         runner=runner,
         poll_interval=0,
         max_minutes=1,
         **kwargs,
     )
+    return out
 
 
 @pytest.mark.parametrize(
@@ -330,7 +334,7 @@ def test_temporary_error_is_retried_without_rewriting(
     runner = Runner([failure, _OK], view)
     if gated:
         with patch("server.services.pr_endgame._pr_head", return_value="approved-head"):
-            out = asyncio.run(_watch(runner, merge_gate=lambda head: True))
+            out = asyncio.run(_watch(runner, merge_gate=lambda _head: True))
     else:
         out = asyncio.run(_watch(runner))
     assert out["merged"] is True

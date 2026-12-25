@@ -354,6 +354,35 @@ def resolve_task_head(worktree: Path, branch: str, runner: Runner) -> str | None
     return _ref_sha(worktree, branch, runner)
 
 
+def _existing_pr_outcome(
+    project_path: Path,
+    spec_dir: Path,
+    target: tuple[str, str, str],
+    found: tuple[int, str | None, str | None],
+    runner: Runner,
+) -> dict[str, Any]:
+    """The outcome for a branch that already has a pull request."""
+    existing, state, pr_head = found
+    owner, name, branch = target
+    spec_id = spec_dir.name
+    # A merged or closed PR is a decision already made by a human: never
+    # open a second PR for the same branch (#2586).
+    action = {"MERGED": "merged", "CLOSED": "closed"}.get(state or "", "already_open")
+    if action == "merged":
+        # Newer commits are not merged: leave the task as it is (#2502).
+        gap = merged_pr_gap(project_path, spec_id, branch, existing, pr_head)
+        if gap:
+            raise _SkipTask(
+                "merged_pr_lacks_newer_commits" if gap[0] else "merged_pr_unconfirmed"
+            )
+    if action == "already_open":
+        head = pr_head or pe._pr_head(owner, name, existing, runner)
+        gate_reason = gate.check(spec_dir, head)
+        if gate_reason is not None:
+            raise _SkipTask(gate_reason)
+    return {"action": action, "pr": existing}
+
+
 def _decide(  # noqa: PLR0912 - each branch returns a distinct sweep outcome
     project_path: Path,
     spec_dir: Path,
@@ -393,26 +422,13 @@ def _decide(  # noqa: PLR0912 - each branch returns a distinct sweep outcome
     if not pr_list_measured:
         raise _SkipTask("open_pr_check_unmeasurable (gh pr list failed)")
     if existing is not None:
-        # A merged or closed PR is a decision already made by a human: never
-        # open a second PR for the same branch (#2586).
-        action = {"MERGED": "merged", "CLOSED": "closed"}.get(
-            state or "", "already_open"
+        return _existing_pr_outcome(
+            project_path,
+            spec_dir,
+            (owner, name, branch),
+            (existing, state, pr_head),
+            runner,
         )
-        if action == "merged":
-            # Newer commits are not merged: leave the task as it is (#2502).
-            gap = merged_pr_gap(project_path, spec_id, branch, existing, pr_head)
-            if gap:
-                raise _SkipTask(
-                    "merged_pr_lacks_newer_commits"
-                    if gap[0]
-                    else "merged_pr_unconfirmed"
-                )
-        if action == "already_open":
-            head = pr_head or pe._pr_head(owner, name, existing, runner)
-            gate_reason = gate.check(spec_dir, head)
-            if gate_reason is not None:
-                raise _SkipTask(gate_reason)
-        return {"action": action, "pr": existing}
 
     ahead_by, changed_files, unpushed = _branch_ahead_and_changed(
         ctx["worktree"], base, branch, runner

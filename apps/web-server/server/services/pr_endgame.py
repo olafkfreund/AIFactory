@@ -1588,8 +1588,8 @@ def merge_pr(  # noqa: PLR0913 - match_head binds the merge to the approved comm
 
     On a non-clean merge (branch behind base — the common sequential case where
     an earlier auto-merge advanced main), update the PR branch from base once and
-    retry, but only when GitHub says it conflicts or is behind (#2502). A TRUE line-level conflict (update-branch fails) is left for a human —
-    we never force it.
+    retry, but only when GitHub says it conflicts or is behind (#2502). A TRUE
+    line-level conflict (update-branch fails) is left for a human — we never force it.
     """
     flag = {"squash": "--squash", "rebase": "--rebase", "merge": "--merge"}.get(
         method, "--squash"
@@ -1626,11 +1626,11 @@ def merge_pr(  # noqa: PLR0913 - match_head binds the merge to the approved comm
             logger.warning(
                 "[pr-endgame] merge retry failed pr=%d: %s", pr, res2.err[:300]
             )
-            return False
-        logger.info(
-            "[pr-endgame] pr=%d has a true conflict update-branch can't resolve — human-stop",
-            pr,
-        )
+        else:
+            logger.info(
+                "[pr-endgame] pr=%d has a true conflict update-branch can't resolve — human-stop",
+                pr,
+            )
         return False
     logger.warning("[pr-endgame] merge failed pr=%d: %s", pr, res.err[:300])
     return False
