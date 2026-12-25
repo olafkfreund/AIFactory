@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 2495
 intent: intent/2026-12-25-2495-spec-creation-claim.md
 ---
