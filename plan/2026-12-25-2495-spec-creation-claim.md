@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 2495
 spec: spec/2026-12-25-2495-spec-creation-claim.md
 tiers:
