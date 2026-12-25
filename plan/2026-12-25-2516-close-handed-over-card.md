@@ -123,6 +123,15 @@ Revert the commit. No stored data changes shape.
 
 ## Evidence
 
+- 1 red: `pytest tests/test_handed_over_card_done_2516.py` in apps/web-server on dev → 4 failed, 16 passed
+- 1: `pytest tests/test_handed_over_card_done_2516.py tests/test_start_tfactory_outcome_2497.py tests/test_start_task_tfactory_route.py tests/test_task_status_writer.py` → 61 passed
+- 1: `pytest` over the test files that name these routes, web-server and root → 116 passed, 88 passed
+- 1: `ratchet and format gates` → 0 regressed
+- 2: guides/PFACTORY_TAG_TAXONOMY.md
+- 2: CHANGELOG.md
+- O1: `pytest tests/test_handed_over_card_done_2516.py` → passed within the 61
+- O2: `pytest tests/test_handed_over_card_done_2516.py` → passed within the 61
+
 ## Review triage
 
 ## Deviations
