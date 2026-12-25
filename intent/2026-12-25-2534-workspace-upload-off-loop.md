@@ -24,8 +24,10 @@ whose plan is found missing or invalid. The guide and chart comment promise more
 
 - **O1.** Other requests are answered while an upload runs.
 - **O2.** Two uploads of one project never mix, and the manifest is written last.
-- **O3.** A failed upload is logged and does not lose the build's completion.
-- **O4.** The guide and chart comment say what is true about triggers and restore.
+- **O3.** A failed or hung upload does not lose or hold up the build's
+  completion; a failure is logged.
+- **O4.** The guide, chart comment, `.env.example` and README lines say what is
+  true about triggers and restore.
 
 ## Affected
 
@@ -37,16 +39,15 @@ No new dependency or setting. Tests use a stand-in store only.
 
 ## Open questions
 
-- Should the trigger be fixed? Not here. It would start real, billable uploads
+- Should the trigger be fixed, and restore wired? Not here: issue #2540. It would start real, billable uploads
   of the whole project (`.env` and `.git` included) for the first time, and
-  opens the overlap in the spec's risks. It needs its own issue and an owner
-  decision.
+  is an owner decision.
 
 ## Settled questions
 
 - Is `download_project` needed? Nothing calls it, so no snapshot is restored
   automatically, although the guide said it was. Keep the function (tested; the
-  base for restore), correct the guide, and leave wiring restore to its own issue.
+  base for restore), correct the guide, and leave wiring restore to #2540.
 - Should the snapshot leave out secrets files? Not here. It copies the whole
   project folder (`.env` and `.git` included) to the operator's own bucket, as
   designed. The workspace pack in `core/artifact_store.py` filters no secrets
