@@ -997,6 +997,15 @@ async def start_task(  # noqa: PLR0911 - refusals precede the writes they guard
     except (BuildBackendUnavailableError, HTTPException):
         raise
     except Exception as e:
+        # A Start that lost the race to another one (#2484).
+        if isinstance(e, ValueError):
+            if await keeps_queued_place(task_id, "in_progress", agent_service):
+                return _queued_response(task_id)
+            if await agent_service.is_running_anywhere(task_id):
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail="Task is already running",
+                ) from e
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=client_error(logger, "Failed to start task", e),

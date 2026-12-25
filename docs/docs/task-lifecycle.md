@@ -33,7 +33,9 @@ create task ─▶ SPEC (3–8 phases) ─▶ PLAN (implementation_plan.json)
   from the board, press Stop: the card already is in Backlog, so dragging it
   there does nothing. The card, the task dialog and Mission Control show "Queued" and offer Stop
   (the task's `queued` field); after Stop the card stays in Backlog and offers
-  Start again.
+  Start again. A task takes one place only: a second Start that arrives at the
+  same moment answers "queued" or is refused, and a build whose start fails part
+  way is stopped before its slot is freed.
 
 ---
 
