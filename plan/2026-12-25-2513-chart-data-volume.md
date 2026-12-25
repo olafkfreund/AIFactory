@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 2513
 spec: spec/2026-12-25-2513-chart-data-volume.md
 tiers:
