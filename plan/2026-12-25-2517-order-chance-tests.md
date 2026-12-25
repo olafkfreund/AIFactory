@@ -47,13 +47,18 @@ All four cases still fail on `dev` (e94ed5de). The product is right in each.
 Test code only. Each cause is fixed where it lives. No assertion is removed or
 loosened.
 
-- `ClaudeAgentOptions` is set to the real class, taken from the SDK module at
-  test time, not to a stand-in.
+- `ClaudeAgentOptions` is set to the class of the SDK module in `sys.modules` at
+  test time. In the test run that is conftest's stand-in (`MagicMock`): each call
+  records its own keyword arguments, unlike `test_qa_loop`'s one shared
+  instance.
 - The blank-token test stubs `admin_scopes`. Scope behaviour has its own tests
   in `tests/test_agent_token_guard.py`.
-- `tests/secrets` and `test_p1_driver.py` restore what they evict, so every later
-  test is covered, not only the two that failed. One autouse fixture in
-  `tests/secrets/helpers.py` serves both.
+- `tests/secrets` and `test_p1_driver.py` restore the modules they evict, so any
+  later user of those modules is covered, not only the two tests that failed. One autouse fixture in
+  `tests/secrets/helpers.py` serves both. It imports the evicted modules before
+  it saves them, so a module first imported inside a test does not stay with that
+  test's settings. Removing such a module instead would leave the cached
+  `server.database.models` on the old `EncryptedString`.
 - The same fixture restores `os.environ`. `reimport_crypto` writes `KMS_*`
   there and nothing removed it. No failure was seen from this; it is the same
   leak in the same function.
@@ -69,7 +74,7 @@ loosened.
 | O2 blank token first | `pytest tests/test_child_process_env.py -k warns_once` | pre-merge |
 | O3 coverage after secrets | `pytest tests/audit/test_p5_audit.py tests/secrets tests/audit/test_security_event_coverage.py` | pre-merge |
 | O3 coverage after the driver test | `pytest tests/audit/test_p5_audit.py tests/postgres/test_p1_driver.py tests/audit/test_security_event_coverage.py` | pre-merge |
-| O3 modules and env restored | `test_reimport_is_undone` | pre-merge |
+| O3 modules and env restored | `test_reimport_is_undone`, `test_first_import_is_undone` | pre-merge |
 | O4 reference with the port | `test_a_reference_id_that_spells_the_port_is_not_a_leak` | pre-merge |
 
 ## Steps
@@ -87,8 +92,8 @@ loosened.
      `monkeypatch.setattr(subprocess_env, "admin_scopes", lambda _token: frozenset())`,
      with a comment.
    - `tests/secrets/helpers.py`: add a context manager
-     `restored_modules_and_env`. It saves the `_MODULES_TO_EVICT` entries that
-     are in `sys.modules` and wraps the block in `mock.patch.dict(os.environ)`.
+     `restored_modules_and_env`. It imports and saves every `_MODULES_TO_EVICT`
+     module and wraps the block in `mock.patch.dict(os.environ)`.
      After the block it puts each module back, parents first, into
      `sys.modules` and as the attribute on its parent package. `from server
      import database` and `import server.database.engine as x` read that
@@ -97,7 +102,10 @@ loosened.
      that fixture (`# noqa: F401`), which makes it autouse in both.
    - `tests/secrets/test_p2_encrypted_string.py`: add `test_reimport_is_undone`.
      It reimports inside the context manager and asserts that
-     `server.database` and `os.environ` are as before.
+     `server.database` and `os.environ` are as before. Add
+     `test_first_import_is_undone`: with the database modules not yet imported,
+     the block imports the engine on a temporary URL; the next import does not
+     have that URL.
    - `apps/web-server/tests/test_error_ref.py`:
      - `_assert_no_leak` searches `REF.sub("", text)`; the failure message
        still shows `text`.
@@ -135,23 +143,17 @@ Revert the merge commit. Test code only.
 
 ## Evidence
 
-Trial on a copy of e94ed5de, temporary HOME, no Postgres.
-
-- Old: ask_human order 4 failed; warns_once 1 failed; secrets order 2 failed;
-  driver order 2 failed.
-- Fixed: all four orders pass, as do the reverse orders of ask_human and
-  child_process_env. `tests/secrets tests/audit tests/oidc` with the driver
-  file: 149 passed, 16 skipped.
-- `test_reimport_is_undone` fails without the `setattr`, without
-  `patch.dict`, and with no restore at all.
-- error_ref: 8 passed. Without `REF.sub` the new test fails. With the forced
-  reference only `test_two_failures_get_different_ids` fails.
-
-- Full `tests/` run, serial, `-m "not slow"`, keyring not reachable: 9602
-  passed, 60 skipped, 0 failed.
-
 ## Known, not changed
 
+- Only the five modules in `_MODULES_TO_EVICT` are restored. A submodule first
+  imported inside such a block (for example `server.crypto.rotation`) stays in
+  `sys.modules`, may hold the block's objects, and is not an attribute of the
+  restored parent. The old helpers did the same, and no failing order is known.
+
+- `tests/test_worktree_commit_logging.py` was reported to fail (7 cases) in a
+  large run inside a git worktree. It did not fail in a full serial run inside a
+  worktree, nor after the test files that edit `sys.modules`. No cause is known,
+  so it is not changed.
 - `tests/test_worktree_cleanup.py::test_failed_removal_is_returned_and_logged`
   fails when an earlier test leaves a GitHub token in the process environment
   (the file alone passes). It is outside the four cases; follow-up reported to
@@ -162,8 +164,6 @@ Trial on a copy of e94ed5de, temporary HOME, no Postgres.
 
 ## Review triage
 
-| Finding | Outcome |
-|---|---|
-| `test_p1_driver.py` also evicts and never restores | Holds, reproduced. Fixed. |
-| `KMS_*` values stay in the environment after `tests/secrets` | Holds. Fixed in the same fixture. |
-| No check notices a missing `setattr`; the stated reason was wrong | Holds. Reason corrected, `test_reimport_is_undone` added. |
+- agy-plan r1: 2 findings
+- agy-plan r1 F1 modules first imported inside the block are never put back => fixed (tests/secrets/helpers.py imports every evicted module before saving it, so it is always restored; test_first_import_is_undone in tests/secrets/test_p2_encrypted_string.py fails without that import; plan Design and Steps). The review suggested popping such modules instead. Not done: the cached server.database.models imports EncryptedString from server.crypto and would be left on the old copy.
+- agy-plan r1 F2 ClaudeAgentOptions is conftest's stand-in, not the real class => fixed (plan/2026-12-25-2517-order-chance-tests.md, Design). The code was right and is unchanged.
