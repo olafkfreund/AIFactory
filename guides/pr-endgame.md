@@ -123,6 +123,18 @@ same rule for every merge, not only the endgame's.
 With `AIFACTORY_AUTO_PR` on, a GitLab task gets a shorter endgame. It uses the
 project's GitLab connection, never `gh`:
 
+- A branch that exists only in the worktree (a co-mounted build) is first pushed
+  with the project's GitLab token. Only the task's own `aifactory/<spec>` branch
+  is pushed, only to the project's configured `gitRepo`, and never forced. It is
+  skipped, and the log says why, when no token or `gitRepo` is configured, the
+  checkout's `origin` is not an https URL of the same project, the branch uses
+  LFS or has nothing new, the checkout's git configuration changed during the
+  build, or its `shallow` file is not a plain list of commit ids. A failed push
+  logs only git's exit code, not its message. A handed-over merge request's branch is never pushed.
+- A skipped or failed push is not retried, and tasks already stopped at
+  `create_pr_error` stay there. Push the branch and open the merge request by
+  hand. The token needs the `api` scope (it also opens the merge request) and
+  at least the Developer role.
 - A draft merge request is opened (or the handed-over one is used).
 - The verify evidence is posted as a merge request note. The pipeline result is
   recorded there and does not decide.
@@ -131,9 +143,9 @@ project's GitLab connection, never `gh`:
   changes while it is marked ready, it goes back to draft.
 - It is never merged automatically, whatever `AIFACTORY_AUTO_MERGE` says, and
   approvals by comment are not read. A person merges it.
-- A paused task opens no merge request and marks none ready.
+- A paused task pushes nothing, opens no merge request and marks none ready.
 
-Limits: the branch must already be on the remote, and TFactory cannot verify a
+Limits: LFS and SSH remotes are not pushed, and TFactory cannot verify a
 GitLab project yet, so the issue currently ends at `factory:needs-human`.
 
 ## Flow
