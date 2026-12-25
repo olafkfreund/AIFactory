@@ -202,3 +202,4 @@ the next Start.
 - agy-plan r1: 2 findings
 - agy-plan r1 F1 no test for a kept queued row or a later admit => fixed (tests/test_reset_ends_finished_run.py: test_a_live_row_is_never_removed[running|queued], and the later admit at the end of test_reset_to_backlog_survives_a_refresh; plan Done when O4 and spec Verification O4 name them)
 - agy-plan r1 F2 step 1 wording could pass the raw target => fixed (plan/2026-12-25-2500-reset-ends-finished-run.md step 1 writes drop_finished_run(task_id, map_backend_status_to_frontend(target), agent_service); the code already did this)
+- agy-diff r1: 0 findings
