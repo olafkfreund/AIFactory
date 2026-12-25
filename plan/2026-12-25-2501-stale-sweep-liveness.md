@@ -63,14 +63,15 @@ the spec folder's mtime and never asks about liveness.
 
 1. Code and tests. The tried diff is the reference.
    - `routes/stale.py`: add `_last_activity(project_path, spec_dir)` (newest
-     mtime of `spec_dir`, its contents and
+     mtime of `spec_dir`, all files and folders below it, and the same for
      `.aifactory/worktrees/tasks/<spec>/.aifactory/specs/<spec>`, skipping
-     `OSError`, as aware UTC ISO) and use it as `updated_at` in `_all_tasks`.
+     `OSError`, as aware UTC ISO; `""` when no time can be read, which
+     `find_stale` skips) and use it as `updated_at` in `_all_tasks`.
      Add `_is_alive(task_id)`. Make `sweep` async: run `_all_tasks` and
      `_mark_cancelled` in `asyncio.to_thread`, and drop live tasks from
      `find_stale`'s result before `summarise`. Log the
      ids left alone. Call `_is_alive` again before each `_mark_cancelled` and
-     take a task found alive out of the report. Both routes await `sweep`.
+     take a task found alive out of the report (`tasks` and `stale_count`). Both routes await `sweep`.
    - `services/stale_reaper.py`: `sweep_once` async; `reaper_loop` awaits it;
      `main` returns 1 with an error when `store_enabled()` is false, else
      `asyncio.run(sweep_once())`. The module docstring says the command needs
@@ -112,3 +113,7 @@ None yet.
 ## Evidence
 
 ## Review triage
+
+- agy-plan r1: 2 findings
+- agy-plan r1 F1 nested folders and the case where no time can be read are not specified => fixed (apps/web-server/server/routes/stale.py)
+- agy-plan r1 F2 the second check must correct the count too, and the tests must not leave a changed service behind => fixed (apps/web-server/tests/test_stale_liveness.py)
