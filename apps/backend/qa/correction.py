@@ -441,12 +441,12 @@ async def _run_fixer_bg(spec_dir: Path) -> bool:  # noqa: PLR0912, PLR0915
 _BACKGROUND_FIXERS: set[asyncio.Task[bool]] = set()
 # #2489: a caller holding a claim on the task is told which asyncio task is the
 # fixer, so the claim ends when it does.
-on_fixer_task: ContextVar[Callable[[asyncio.Task], None] | None] = ContextVar(
+on_fixer_task: ContextVar[Callable[[asyncio.Task[Any]], None] | None] = ContextVar(
     "on_fixer_task", default=None
 )
 
 
-def follow_fixer(task: asyncio.Task) -> None:
+def follow_fixer(task: asyncio.Task[Any]) -> None:
     if hook := on_fixer_task.get():
         hook(task)
 

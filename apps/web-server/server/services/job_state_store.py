@@ -81,7 +81,7 @@ def _claim_live(row: Any) -> bool:
     if row is None:
         return False
     until = (row.admission or {}).get("expires_at", "")
-    return until > (_iso(_now()) or "")
+    return bool(until > (_iso(_now()) or ""))
 
 
 def _now() -> datetime:
@@ -318,59 +318,52 @@ class JobStateStore:
 
         False when a build is queued or running, or another claim is live.
         """
-        from ..database.models import JobState
+        from server.database.models import JobState  # noqa: PLC0415 - lazy, as in the rest
 
-        async with self._session_factory() as session:
-            async with session.begin():
-                await self._maybe_advisory_lock(session)
-                await self._lock_active_rows(session)
-                build = await session.get(JobState, job_id)
-                if build is not None and build.lifecycle_state in ACTIVE_STATES:
-                    return False
-                row = await session.get(JobState, _fixer_id(job_id))
-                if _claim_live(row):
-                    return False
-                if row is None:
-                    row = JobState(
-                        job_id=_fixer_id(job_id),
-                        service=_FIXER_SERVICE,
-                        kind="fixer",
-                        lifecycle_state="running",
-                        attempt=1,
-                    )
-                    session.add(row)
-                expires = _iso(_now() + timedelta(seconds=ttl))
-                row.admission = {"token": token, "expires_at": expires}
-                return True
+        async with self._session_factory() as session, session.begin():
+            await self._maybe_advisory_lock(session)
+            await self._lock_active_rows(session)
+            build = await session.get(JobState, job_id)
+            if build is not None and build.lifecycle_state in ACTIVE_STATES:
+                return False
+            row = await session.get(JobState, _fixer_id(job_id))
+            if _claim_live(row):
+                return False
+            if row is None:
+                row = JobState(
+                    job_id=_fixer_id(job_id),
+                    service=_FIXER_SERVICE,
+                    kind="fixer",
+                    lifecycle_state="running",
+                    attempt=1,
+                )
+                session.add(row)
+            expires = _iso(_now() + timedelta(seconds=ttl))
+            row.admission = {"token": token, "expires_at": expires}
+            return True
 
     async def renew_fixer(self, job_id: str, token: str, ttl: float) -> bool:
         """Push the claim's expiry out. False when it is no longer ours."""
-        from ..database.models import JobState
+        from server.database.models import JobState  # noqa: PLC0415 - lazy, as in the rest
 
-        async with self._session_factory() as session:
-            async with session.begin():
-                row = await session.get(
-                    JobState, _fixer_id(job_id), with_for_update=True
-                )
-                if row is None or (row.admission or {}).get("token") != token:
-                    return False
-                expires = _iso(_now() + timedelta(seconds=ttl))
-                row.admission = {"token": token, "expires_at": expires}
-                return True
+        async with self._session_factory() as session, session.begin():
+            row = await session.get(JobState, _fixer_id(job_id), with_for_update=True)
+            if row is None or (row.admission or {}).get("token") != token:
+                return False
+            expires = _iso(_now() + timedelta(seconds=ttl))
+            row.admission = {"token": token, "expires_at": expires}
+            return True
 
     async def release_fixer(self, job_id: str, token: str) -> None:
-        from ..database.models import JobState
+        from server.database.models import JobState  # noqa: PLC0415 - lazy, as in the rest
 
-        async with self._session_factory() as session:
-            async with session.begin():
-                row = await session.get(
-                    JobState, _fixer_id(job_id), with_for_update=True
-                )
-                if row is not None and (row.admission or {}).get("token") == token:
-                    await session.delete(row)
+        async with self._session_factory() as session, session.begin():
+            row = await session.get(JobState, _fixer_id(job_id), with_for_update=True)
+            if row is not None and (row.admission or {}).get("token") == token:
+                await session.delete(row)
 
     async def fixer_claimed(self, job_id: str) -> bool:
-        from ..database.models import JobState
+        from server.database.models import JobState  # noqa: PLC0415 - lazy, as in the rest
 
         async with self._session_factory() as session:
             return _claim_live(await session.get(JobState, _fixer_id(job_id)))

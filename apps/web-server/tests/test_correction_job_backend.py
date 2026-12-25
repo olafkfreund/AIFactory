@@ -361,9 +361,9 @@ async def test_dispatch_creates_job_applies_result_and_runs_guard(
         lambda d, workspace=None: guarded.append(Path(d)),
     )
     monkeypatch.setenv("AIFACTORY_FORBID_INPOD_AGENTS", "1")  # the Job stays allowed
-    from qa.correction import on_fixer_task
+    from qa.correction import on_fixer_task  # noqa: PLC0415
 
-    followed: list[asyncio.Task] = []
+    followed: list[asyncio.Task[None]] = []
     token = on_fixer_task.set(followed.append)  # #2489: the claim's hook
     res = await ajb.dispatch_correction_fixer(spec)
     on_fixer_task.reset(token)

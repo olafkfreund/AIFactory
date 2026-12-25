@@ -155,7 +155,7 @@ class QueueMixin:
         if not self._store_enabled:
             return task_id in self._fixers
         try:
-            return await self._store().fixer_claimed(task_id)
+            return bool(await self._store().fixer_claimed(task_id))
         except Exception:  # noqa: BLE001
             _log.warning("[AgentService] fixer claim read failed", exc_info=True)
             return True
