@@ -108,6 +108,8 @@ Revert the merge commit. No data or schema change.
 
 None yet.
 
+- The test file has 14 cases, not 12: the plan review added two.
+
 ## Evidence
 
 - 1 red: `pytest tests/test_double_start_2484.py` in apps/web-server with the code of dev → 14 failed
@@ -137,3 +139,5 @@ None yet.
 - agy-plan r1 F2 the 409 could be read as valid for every error => fixed (62c355c1)
 - agy-plan r1 F3 the group kill does not guard the process id => fixed (62c355c1)
 - agy-plan r1 F4 a cancelled Start can leave the planning phase active => fixed (62c355c1)
+- agy-diff r1: 1 finding
+- agy-diff r1 F1 the Tests section says 12 cases, the file has 14 => fixed (plan/2026-12-23-2484-one-start-per-task.md)
