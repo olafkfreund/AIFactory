@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 2536
 intent: intent/2026-12-25-2536-plan-review-keeps-scan.md
 ---
