@@ -199,12 +199,12 @@ spec:
             {{- end }}
             {{- if .Values.workspaces.storage.enabled }}
             # S3-compatible durable workspace storage (Epic #35 #40
-            # half-B PR-2). ``WORKSPACE_S3_URI_BASE`` switches the
+            # half-B PR-2). ``APP_WORKSPACE_S3_URI_BASE`` switches the
             # WorkspaceStore from local-only no-op into fsspec-driven
             # snapshot+restore mode. The required-validator below
             # blocks helm template when uriBase is empty AND for s3://
             # URIs when neither IRSA nor a credentials Secret is set.
-            - name: WORKSPACE_S3_URI_BASE
+            - name: APP_WORKSPACE_S3_URI_BASE
               value: {{ required "workspaces.storage.enabled=true requires workspaces.storage.uriBase (e.g. s3://my-bucket/workspaces)." .Values.workspaces.storage.uriBase | quote }}
             {{- if .Values.workspaces.storage.aws.endpointUrl }}
             # MinIO / S3-compatible endpoint. AIFactory's own env
@@ -741,6 +741,10 @@ spec:
                 secretKeyRef:
                   name: {{ .Values.agentGithubToken.secretName | quote }}
                   key: {{ .Values.agentGithubToken.secretKey }}
+            {{- end }}
+            {{- with .Values.extraEnv }}
+            # Operator-supplied variables (values.extraEnv, #2507).
+            {{- toYaml . | nindent 12 }}
             {{- end }}
           livenessProbe:
             httpGet:
