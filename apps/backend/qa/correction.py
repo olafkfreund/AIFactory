@@ -263,7 +263,9 @@ def land_correction(spec_dir: Path, tree: Path, paths: list[str] | None = None) 
         git("add", "-A", *spec)
         if paths is None:
             git("reset", "--quiet", "HEAD", "--", *_BOOKKEEPING_PATHS)
-        if git("diff", "--no-ext-diff", "--cached", "--name-only", *spec):
+        if git(
+            "diff", "--no-ext-diff", "--no-textconv", "--cached", "--name-only", *spec
+        ):
             git(
                 "-c",
                 "user.name=AIFactory",

@@ -244,7 +244,12 @@ note as a `handback` verdict.
 
 ## Deviations
 
-None yet.
+- Step 2: the `git diff` call in `apps/backend/qa/correction.py` also passes
+  `--no-textconv`, which `tests/test_diff_no_ext_textconv.py` requires of every
+  such call.
+- Step 2: `docs/docs/compliance/autonomy-matrix.md` and
+  `docs/static/compliance/autonomy-matrix.json` were regenerated, because the
+  generator records the changed modules.
 
 ## Evidence
 
