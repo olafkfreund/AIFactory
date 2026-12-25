@@ -34,7 +34,7 @@ const views = {
 
 async function requestChanges(view: keyof typeof views, status: number, body: unknown) {
   const fetchMock = vi.fn(async (url: string, _init?: RequestInit) => {
-    const hit = String(url).endsWith('/apply-correction');
+    const hit = url.endsWith('/apply-correction');
     return new Response(JSON.stringify(hit ? body : {}), { status: hit ? status : 404 });
   });
   vi.stubGlobal('fetch', fetchMock);
@@ -43,7 +43,7 @@ async function requestChanges(view: keyof typeof views, status: number, body: un
   fireEvent.change(box, { target: { value: 'fix the label' } });
   fireEvent.click(screen.getByRole('button', { name: 'Request Changes' }));
   await waitFor(() => expect(toast).toHaveBeenCalled());
-  const call = fetchMock.mock.calls.find(([url]) => String(url).endsWith('/apply-correction'));
+  const call = fetchMock.mock.calls.find(([url]) => url.endsWith('/apply-correction'));
   return { box, call };
 }
 
@@ -57,7 +57,7 @@ describe.each(['modal', 'missionControl'] as const)('Request Changes in %s', (vi
   it('sends the note to apply-correction and then clears it', async () => {
     const { box, call } = await requestChanges(view, 200, { success: true, started: true });
     expect(call?.[0]).toContain('/tasks/p1:001-x/apply-correction');
-    expect(JSON.parse(String(call?.[1]?.body))).toEqual({
+    expect(JSON.parse(call?.[1]?.body as string)).toEqual({
       fix_request_md: 'fix the label',
       source: 'human_review',
       confirm: true,
