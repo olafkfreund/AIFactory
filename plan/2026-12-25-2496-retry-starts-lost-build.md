@@ -19,6 +19,9 @@ files:
   - tests/test_from_issue_retry.py
   - tests/test_from_issue_route.py
   - tests/test_build_backend_503.py
+  - tests/test_from_issue_repo_binding.py
+  - tests/test_from_issue_project_access.py
+  - tests/test_originator_intake.py
   - apps/web-server/tests/test_unreadable_control.py
   - CHANGELOG.md
   - docs/docs/environment-reference.md
@@ -44,14 +47,26 @@ because it counts the spec folder as a build.
   admission`, is a 409 on retry: no second build, no false success.
 - The first start of a new spec ignores old rows and worktrees (ids can be
   reused after `specs/` is wiped).
-- `_start_build` holds the claim `claim_fixer(f"{task_id}#start")` around
-  check and start. Not granted is 503.
+- `create_from_issue` holds `claim_fixer(f"{project_id}#issue-{number}")`
+  from the duplicate lookup to the end of the start. Not granted is 503. The
+  repo is not in the key, because a request may omit it.
+- `_start_build` checks the records, the control `status` among them, on the
+  first start and on a retry.
 - The dedup branch calls `_start_build(retry=True)` for an `rfc0011-intake`
   spec with no file or status record, using the stored agent, `skipPlanning`
   and `base_branch`.
 - A Job create that raises anything but a 4xx other than 409 writes
-  `human_review` on the card.
-- `_build_exists` looks up this repo's spec and answers False for a lost start.
+  `human_review` on the card. So does a rollback delete that fails with anything
+  but 404. A failed card write is logged and does not mask the dispatch error.
+- `_find_existing_spec` compares the repo ignoring case. Of several matching
+  specs, one that is not a lost start wins over the first by name.
+- With no spec for this repo, `_build_exists` answers True if any spec has the
+  issue number, as before: a renamed repo's spec carries the old name.
+- A start refused for good is retried on every poll, without label or comment.
+  Accepted and documented; no card is parked for it.
+- `_build_exists` looks up this repo's spec with `_declared_ref(cfg)` and
+  answers False for a lost start. On any error it logs and answers True. It does
+  not ask the job store (limit under Risks in the spec).
 - No response shape, docstring or OpenAPI change. `from-plan` has no dedup and
   needs no change.
 
@@ -59,11 +74,14 @@ because it counts the spec folder as a build.
 
 | Outcome | Proven by | When |
 |---|---|---|
-| O1 A retry starts a never-started build once | test_retry_starts_the_lost_build_once, test_retry_after_a_refused_kubejob_dispatch, test_a_failed_job_create, test_a_new_spec_ignores_an_old_row | pre-merge |
-| O2 No second build for one that ran, runs, waits or was stopped | test_retry_leaves_a_started_build_alone, test_retry_leaves_a_stopped_job_alone, test_another_paths_spec_is_not_started, test_a_failed_job_create, test_a_record_written_before_the_claim_wins | pre-merge |
-| O3 Two retries start one build | test_two_retries_start_one_build, test_no_claim_means_503 | pre-merge |
+| O1 A retry starts a never-started build once | test_retry_starts_the_lost_build_once (stored tier and base branch), test_retry_checks_the_stored_agent (422), test_retry_after_a_refused_kubejob_dispatch, test_a_failed_job_create, test_a_failed_rollback, test_a_new_spec_ignores_an_old_row | pre-merge |
+| O2 No second build for one that ran, runs, waits or was stopped | test_retry_leaves_a_started_build_alone, test_retry_leaves_a_stopped_job_alone, test_another_paths_spec_is_not_started, test_a_respelled_or_renamed_repo_keeps_its_build, test_a_started_duplicate_spec_wins, test_a_failed_job_create, test_a_failed_rollback, test_a_record_written_before_the_claim_wins | pre-merge |
+| O3 Two deliveries start one build | test_two_retries_start_one_build, test_two_first_deliveries_start_one_build, test_no_claim_means_503 | pre-merge |
 | O4 An unreadable store starts nothing | test_an_unreadable_store_starts_nothing, test_retry_with_unreadable_control_starts_nothing | pre-merge |
-| O5 The poller sees a lost start as no build | test_retry_starts_the_lost_build_once, test_build_exists_asks_for_this_repo | pre-merge |
+| O5 The poller sees a lost start as no build | test_retry_starts_the_lost_build_once, test_build_exists_asks_for_this_repo, test_build_exists_spells_the_repo_as_the_route | pre-merge |
+
+Several O2 cases pass on the old code too, because it never starts anything on a
+retry. They guard the new retry path.
 
 ## Steps
 
@@ -75,22 +93,35 @@ because it counts the spec folder as a build.
      `spawn failed during admission`; else `"ended"`. A read error propagates.
    - `routes/from_issue.py`: import `task_control`. Add
      `_has_build_records(spec_dir, worktree=True)` and
-     `_start_was_lost(project_path, spec_id)`. `_start_build(retry=False)`
-     takes the claim (503 when None), returns when `"live"` or records exist
-     (worktree copy only on a retry), raises 409 on a retry of an `"ended"`
-     row, releases in `finally`. In the dedup branch, when `_start_was_lost`,
+     `_start_was_lost(project_path, spec_id)`, and the context manager
+     `_one_delivery(project_id, issue_number)` (503 when the claim is None,
+     released in `finally`, no claim without an integer number). Move the rest
+     of `create_from_issue`, from the duplicate lookup on, into `_ingest_issue`
+     and call it under that claim. `_start_build(retry=False)` returns when
+     `"live"` or records exist (worktree copy only on a retry) and raises 409 on
+     a retry of an `"ended"` row. In the dedup branch, when `_start_was_lost`,
      call `_require_agent_available(stored)` and `_start_build(retry=True)`
      with the stored profile and branch.
    - `services/build_backend.py`, `KubeJobBuildBackend.dispatch`: around
-     `create_namespaced_job`, on an error that is not a 4xx other than 409,
-     `task_control.write_control(status="human_review",
-     review_reason="errors")`, then re-raise.
+     `create_namespaced_job`, on an error that is not a 4xx other than 409, call
+     a new `_park_unsure_job` (`task_control.write_control`,
+     `status="human_review"`, `review_reason="errors"`; a failed write is
+     logged), then re-raise. Call it too when the rollback
+     `delete_namespaced_job` fails with anything but 404.
+   - `routes/from_issue.py`, `_find_existing_spec`: compare `provenance.repo`
+     with `.lower()`; collect the matches and, when there are several, return
+     the first that is not `_start_was_lost`, else the first.
    - `services/intake_poller.py`, `_build_exists`: pass
-     `_check_declared_repo(...)` to `_find_existing_spec`; False when the spec
-     is missing or `_start_was_lost`.
+     `_check_declared_repo(..., _declared_ref(cfg))` to `_find_existing_spec`;
+     when that finds nothing, True if `_find_existing_spec` without a repo finds
+     one, else False; False when `_start_was_lost`; True, with a warning, on
+     any exception.
    - New `tests/test_from_issue_retry.py`.
    - `tests/test_from_issue_route.py`: the fake start writes
      `task_logs.json`, as a real start does.
+   - `tests/test_from_issue_route.py`, `test_from_issue_repo_binding.py`,
+     `test_from_issue_project_access.py`, `test_originator_intake.py`: where the
+     start is faked, `_one_delivery` is faked too (no job store there).
    - `tests/test_build_backend_503.py`: the fake agent service gets
      `prior_build`.
    - `apps/web-server/tests/test_unreadable_control.py`:
@@ -150,3 +181,11 @@ None yet.
 ## Evidence
 
 ## Review triage
+
+- agy-plan r1: 6 findings
+- agy-plan r1 F1 [blocker] failed rollback delete can allow a second Job => fixed (apps/web-server/server/services/build_backend.py `_park_unsure_job` on a delete that fails with anything but 404; tests/test_from_issue_retry.py test_a_failed_rollback)
+- agy-plan r1 F2 [blocker] _build_exists passes the raw repo and can raise a 400 into the poll loop => fixed (apps/web-server/server/services/intake_poller.py uses _declared_ref(cfg), and on any error logs and answers True; test_build_exists_spells_the_repo_as_the_route. The repo filter this relies on now ignores case and keeps a renamed repo's spec: test_a_respelled_or_renamed_repo_keeps_its_build)
+- agy-plan r1 F3 two first deliveries of a new issue start two builds => fixed (apps/web-server/server/routes/from_issue.py `_one_delivery` claim before the duplicate lookup replaces the per-task `#start` claim; test_two_first_deliveries_start_one_build. Duplicate specs left from before now prefer the started one: test_a_started_duplicate_spec_wins)
+- agy-plan r1 F4 _start_build does not check the control status => rejected: `_has_build_records` in from_issue.py already ends with `task_control.read_control(spec_dir).get("status")` for retry=False and retry=True, and an unreadable record raises (test_retry_leaves_a_started_build_alone stopped/queued/failed, test_retry_with_unreadable_control_starts_nothing). The plan and spec say so
+- agy-plan r1 F5 _build_exists ignores prior_build for a kubejob with no log or plan => fixed (spec/2026-12-25-2496-retry-starts-lost-build.md Risks documents it: a live build only gets label churn, a stopped one gets 409 and a failed label, and neither starts a second build)
+- agy-plan r1 F6 O1/O2 verification is loose => fixed (tests/test_from_issue_retry.py test_retry_checks_the_stored_agent asserts the stored agent and 422; the plan's Done when names it and says several O2 cases also pass on the old code)

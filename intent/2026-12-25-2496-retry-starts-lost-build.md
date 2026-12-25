@@ -23,7 +23,8 @@ Confirmed by test on `origin/dev` (d0d1580c): the new tests fail on that code.
   the stored agent, tier and base branch.
 - **O2.** A retry never starts a second build for one that ran, runs, waits in
   the queue, was stopped, or waits for plan approval.
-- **O3.** Two retries at the same time, on one or two replicas, start one build.
+- **O3.** Two deliveries of one issue at the same time (first or retried), on one
+  or two replicas, start one build.
 - **O4.** When the job store or the card's control record cannot be read,
   nothing starts and the caller gets an error.
 - **O5.** The poller does not treat a spec whose build never started as a build.
