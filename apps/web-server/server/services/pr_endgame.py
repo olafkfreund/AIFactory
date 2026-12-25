@@ -2756,6 +2756,9 @@ def _same_https_repo(a: str, b: str) -> bool:
     return key(a) is not None and key(a) == key(b)
 
 
+_SHALLOW_MAX = 64 * 1024
+
+
 def _shallow_list(path: Path) -> bytes | None:
     """A checkout's shallow file, ``b""`` when none, ``None`` when unsafe to copy.
 
@@ -2768,12 +2771,12 @@ def _shallow_list(path: Path) -> bytes | None:
     with os.fdopen(fd, "rb") as f:
         if not stat.S_ISREG(os.fstat(fd).st_mode):
             return None
-        data = f.read(65537)
+        data = f.read(_SHALLOW_MAX + 1)
     ids = all(re.fullmatch(rb"[0-9a-f]{40}", line) for line in data.splitlines())
-    return data if ids and len(data) <= 65536 else None
+    return data if ids and len(data) <= _SHALLOW_MAX else None
 
 
-def _push_gitlab_branch(  # noqa: PLR0913 - one linear flow, called once
+def _push_gitlab_branch(  # noqa: PLR0911, PLR0913 - linear refusals, called once
     spec_dir: Path,
     spec_id: str,
     project_id: str,

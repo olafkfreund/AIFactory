@@ -586,13 +586,17 @@ async def test_a_pipeline_of_another_commit_is_not_green(world):
 # --- a co-mounted build: the branch only exists in the worktree (real git) ---
 
 HOST = "https://gitlab.test"
-TOKEN = "glpat-test-only"
+TOKEN = "glpat-test-only"  # noqa: S105 - fake token for the fake GitLab
 
 
 def _git(cwd: Path, *args: str) -> str:
     who = ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "init.defaultBranch=main"]
-    done = subprocess.run(
-        ["git", *who, *args], cwd=cwd, check=True, capture_output=True, text=True
+    done = subprocess.run(  # noqa: S603 - fixed git argv built by these tests
+        ["git", *who, *args],  # noqa: S607 - the test host's git from PATH
+        cwd=cwd,
+        check=True,
+        capture_output=True,
+        text=True,
     )
     return done.stdout.strip()
 
@@ -692,6 +696,40 @@ async def test_push_never_overwrites_the_remote_branch(comounted):
     assert res["ready"] is True  # the fake MR still reports w.head
 
 
+def _spoil_checkout(w: SimpleNamespace, case: str) -> None:
+    """Change the checkout itself so that ``case`` must not be pushed."""
+    if case in ("lfs", "lfs_nested"):
+        attrs = w.wt / ("sub" if case == "lfs_nested" else ".") / ".gitattributes"
+        attrs.parent.mkdir(exist_ok=True)
+        attrs.write_text("*.bin filter=lfs\n")
+        _git(w.wt, "add", "-A")
+        _git(w.wt, "commit", "-q", "-m", "lfs")
+    elif case == "lfs_replaced":  # a replace ref must not hide the attribute
+        (w.wt / ".gitattributes").write_text("*.bin filter=lfs\n")
+        _git(w.wt, "add", "-A")
+        _git(w.wt, "commit", "-q", "-m", "lfs")
+        _git(w.wt, "replace", "HEAD", w.head)
+    elif case == "no_commits":
+        _git(w.wt, "update-ref", "refs/remotes/origin/main", w.head)
+    elif case == "config_drift":
+        pe.merge_driver_pins(w.wt)  # the baseline the build would have recorded
+        _git(w.wt, "config", "remote.evil.uploadpack", "false")
+    elif case == "shallow_link":  # never read through an agent's link
+        other = w.wt.parent / "elsewhere"
+        other.write_text(_git(w.wt, "rev-parse", "main") + "\n")
+        (w.wt / ".git" / "shallow").symlink_to(other)
+    elif case == "shallow_long_line":  # git reads 40 chars; we copy no more
+        main = _git(w.wt, "rev-parse", "main")
+        (w.wt / ".git" / "shallow").write_text(main + "a" * 24 + "\n")
+    elif case == "shallow_too_big":  # the first 64 KiB + 1 end on a whole line
+        tip = _git(w.wt, "rev-parse", "main").encode()
+        data = (tip + b"\n") * 1579 + (tip + b"\r\n") * 19
+        assert len(data) == 65537
+        (w.wt / ".git" / "shallow").write_bytes(data + tip + b"\n")
+    else:
+        raise AssertionError(case)
+
+
 @pytest.mark.parametrize(
     "case",
     [
@@ -722,12 +760,15 @@ async def test_push_never_overwrites_the_remote_branch(comounted):
 async def test_push_is_skipped(comounted, case):
     w = comounted
     over: dict[str, Any] = {}
-    if case == "other_origin":
-        _git(w.wt, "remote", "set-url", "origin", f"{HOST}/group/other.git")
-    elif case == "ssh_origin":
-        _git(w.wt, "remote", "set-url", "origin", f"git@gitlab.test:{REPO}.git")
-    elif case == "bad_origin":
-        _git(w.wt, "remote", "set-url", "origin", "https://[x/y.git")
+    origins = {
+        "other_origin": f"{HOST}/group/other.git",
+        "ssh_origin": f"git@gitlab.test:{REPO}.git",
+        "bad_origin": "https://[x/y.git",
+        "origin_query": f"{w.url}?x",
+        "origin_fragment": f"{w.url}#x",
+    }
+    if case in origins:
+        _git(w.wt, "remote", "set-url", "origin", origins[case])
     elif case == "other_project":  # task files and origin agree, settings do not
         w.settings["gitRepo"] = "group/mine"
     elif case == "no_configured_repo":
@@ -738,25 +779,9 @@ async def test_push_is_skipped(comounted, case):
         over |= {"branch": "main", "base": "dev"}
     elif case == "branch_is_base":
         over["base"] = BRANCH
-    elif case in ("lfs", "lfs_nested"):
-        attrs = w.wt / ("sub" if case == "lfs_nested" else ".") / ".gitattributes"
-        attrs.parent.mkdir(exist_ok=True)
-        attrs.write_text("*.bin filter=lfs\n")
-        _git(w.wt, "add", "-A")
-        _git(w.wt, "commit", "-q", "-m", "lfs")
-    elif case == "lfs_replaced":  # a replace ref must not hide the attribute
-        (w.wt / ".gitattributes").write_text("*.bin filter=lfs\n")
-        _git(w.wt, "add", "-A")
-        _git(w.wt, "commit", "-q", "-m", "lfs")
-        _git(w.wt, "replace", "HEAD", w.head)
     elif case == "already_pushed":  # the build job's branch, only fetched here
         _git(w.wt, "update-ref", f"refs/remotes/origin/{BRANCH}", w.head)
         over["expected_head"] = w.head
-    elif case == "no_commits":
-        _git(w.wt, "update-ref", "refs/remotes/origin/main", w.head)
-    elif case == "config_drift":
-        pe.merge_driver_pins(w.wt)  # the baseline the build would have recorded
-        _git(w.wt, "config", "remote.evil.uploadpack", "false")
     elif case == "no_token":
         w.client._token = None
     elif case == "http_host":
@@ -764,23 +789,10 @@ async def test_push_is_skipped(comounted, case):
         _git(w.wt, "remote", "set-url", "origin", f"http://gitlab.test/{REPO}.git")
     elif case == "head_not_a_sha":  # revision syntax must not reach git
         over["expected_head"] = "HEAD"
-    elif case in ("origin_query", "origin_fragment"):
-        mark = "?" if case == "origin_query" else "#"
-        _git(w.wt, "remote", "set-url", "origin", f"{w.url}{mark}x")
-    elif case == "shallow_link":  # never read through an agent's link
-        other = w.wt.parent / "elsewhere"
-        other.write_text(_git(w.wt, "rev-parse", "main") + "\n")
-        (w.wt / ".git" / "shallow").symlink_to(other)
-    elif case == "shallow_long_line":  # git reads 40 chars; we copy no more
-        main = _git(w.wt, "rev-parse", "main")
-        (w.wt / ".git" / "shallow").write_text(main + "a" * 24 + "\n")
-    elif case == "shallow_too_big":  # the first 64 KiB + 1 end on a whole line
-        main = _git(w.wt, "rev-parse", "main").encode()
-        data = (main + b"\n") * 1579 + (main + b"\r\n") * 19
-        assert len(data) == 65537
-        (w.wt / ".git" / "shallow").write_bytes(data + main + b"\n")
-    else:
+    elif case == "adopted":
         over["adopted_pr"] = 7
+    else:
+        _spoil_checkout(w, case)
     await _run(w, worktree=w.wt, **over)
     assert w.pushes == []
     assert not _remote_tip(w)
