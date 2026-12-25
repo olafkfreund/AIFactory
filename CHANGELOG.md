@@ -13,6 +13,16 @@
 
 ### Fixed
 
+- `docker compose up` now passes `.env` to the app, and a data folder that uid 65532
+  cannot write (the first start on Linux) now stops the app with the one `chown`
+  command to run, instead of a traceback (#2506). No file is re-owned for you. Values in
+  `.env` that were ignored before now apply, except `HOME`, `APP_HOST`, `APP_PORT`,
+  `APP_DEBUG`, `APP_PROJECTS_DATA_DIR` and `APP_BACKEND_PATH`. Check `.env` before
+  upgrading: `APP_API_TOKEN` replaces the generated token, and `APP_DISABLE_AUTH=true`
+  makes the server refuse to start unless `APP_ALLOW_INSECURE_AUTH=true` is set. A
+  wildcard `APP_CORS_ORIGINS` or an incomplete KMS setting also stops the server, and
+  `DATABASE_URL` switches to that database. `./data` is no longer part of the image
+  build context. Needs Docker Compose 2.24.0 or newer, or podman-compose 1.2.0 or newer.
 - A refused save on the MCP servers page (toggles, agent servers, custom servers) no longer looks saved: an error is shown and the page shows the server's settings again (#2505).
 - A refused changelog generation now shows the error instead of spinning at 0% (#2505).
 - The stale-task sweep no longer lists or cancels a task that a build or a fixer still works on, on this replica, or on another when the job store records it (spec creation and the build it chains into on the subprocess backend are seen there only through their file writes), and it leaves a task alone when the job store cannot be read. Idle time is now counted from the last write to any file of the task, including its worktree copy, not from the task folder. `python -m server.services.stale_reaper` without `DATABASE_URL` now exits 1 and sweeps nothing (#2501).
