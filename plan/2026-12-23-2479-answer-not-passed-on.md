@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 2479
 tiers:
   1: "standard - local flag and one new finish condition with a regression check; sends nothing new"
@@ -227,3 +227,14 @@ None yet.
 ## Evidence
 
 ## Review triage
+
+- agy-plan r1: 5 findings
+- agy-plan r1 F1 [blocker] marking at Start breaks the recovery after a crash => fixed (d80eaa82)
+- agy-plan r1 F2 a hand-over by hand can mark a coder's answer as delivered => fixed (d80eaa82)
+- agy-plan r1 F3 the second answer hides the notice of the first => fixed (d80eaa82)
+- agy-plan r1 F4 the time on the page is not always true, and a rejected approval is not retried => fixed (d80eaa82)
+- agy-plan r1 F5 the cap and the claim save need care in the code => fixed (d80eaa82)
+- agy-plan r2: 3 findings
+- agy-plan r2 F1 [blocker] a hand-over without the answer can end the claim => fixed (1b607636)
+- agy-plan r2 F2 answers past the tenth end as delivered after a first send => rejected: the spec says how many were left out and they can never be passed on, so holding the task would block it; the plan now says this
+- agy-plan r2 F3 which id is stored, and stray files => fixed (1b607636)
