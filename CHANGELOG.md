@@ -14,6 +14,7 @@
 
 ### Fixed
 
+- A build that QA did not approve (rejected at the last iteration, recurring issues, repeated errors, or QA stopped) is no longer reported as completed. It goes to Human Review as "QA Issues" (`reviewReason: qa_rejected`), sends a `failed` completion event (and, for local builds, a failure notification), and gets no TFactory handoff, PR endgame or merger pull request at build end. The server no longer pushes such a branch or opens a "not verified" pull request for it (Factory#2586); a cluster Job with a packed workspace still pushes its branch to origin, and on the local path the commits stay in the task worktree until you create the pull request yourself. The label clears when the task is started again, not after a manual `run.py --qa`. A later run that ends differently from a rejection now sends its own completion event, and so does a rejection after an earlier run's event. The build process still exits 0, so nothing retries it; it exits 1 only if the verdict cannot be written to the plan (#2499).
 - Saving a file in the Files view works (#2504). It posted to a route that did not exist, so every save failed with
   "Not Found". A tab saves to the project it was opened in, text typed during a save stays marked unsaved, and reading
   and saving a file keeps its CRLF line endings and byte order mark. Each open file has its own editor, so undo and line

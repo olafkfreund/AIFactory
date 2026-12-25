@@ -322,7 +322,9 @@ class EmitMixin:
             # If phase changed, also emit status change for kanban column movement
             if previous_phase is not None and progress.phase != previous_phase:
                 new_status = phase_to_status(progress.phase)
-                review_reason = phase_to_review_reason(progress.phase)
+                review_reason = progress.data.get(
+                    "review_reason"
+                ) or phase_to_review_reason(progress.phase)
                 await self._safe_emit_task_status(
                     progress.task_id, new_status, review_reason
                 )
@@ -381,6 +383,8 @@ class EmitMixin:
         # Map 'progress' to 'percentage' for consistency
         if "progress" in event:
             event["percentage"] = event.pop("progress")
+        # #2499: only the server names a review reason, never a marker.
+        event.pop("review_reason", None)
         return event
 
     async def _process_output(

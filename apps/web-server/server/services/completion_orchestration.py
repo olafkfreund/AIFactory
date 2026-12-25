@@ -39,6 +39,7 @@ from server.services.review_redrive_service import (
 from . import project_settings_store
 from .fixer_claim import MAX_FIXER_SECONDS
 from .task_control import ControlUnreadableError, write_control
+from .task_phase import is_qa_incomplete
 from .trusted_contract import handoff_contract
 from .trusted_contract_store import lookup
 
@@ -111,6 +112,15 @@ def _build_wrote_nothing(
     except Exception:  # noqa: BLE001 — unmeasurable is not empty
         logger.debug("build-evidence check unavailable", exc_info=True)
         return False
+
+
+def _qa_did_not_approve(spec_dir: Path) -> bool:
+    """True when the plan records a QA run without approval; else False."""
+    try:
+        plan = json.loads((spec_dir / "implementation_plan.json").read_text())
+    except (OSError, ValueError):
+        return False
+    return is_qa_incomplete(plan)
 
 
 async def run_terminal_completion(
@@ -210,9 +220,36 @@ async def run_terminal_completion(
         except Exception:  # noqa: BLE001 — never break the completion path
             logger.debug("evidence-gate control write failed", exc_info=True)
 
+    # QA gate (#2499): the CLI exits 0 when QA does not approve. Same downgrade
+    # as above, so the Job path cannot announce or ship a rejected build.
+    if is_completed and _qa_did_not_approve(spec_dir):
+        is_completed = False
+        terminal_status = "failed"
+        try:
+            write_control(
+                spec_dir,
+                status="human_review",
+                review_reason="qa_rejected",
+                updated_by="qa_gate",
+            )
+        except Exception:  # noqa: BLE001 — never break the completion path
+            logger.debug("qa-gate control write failed", exc_info=True)
+
     if is_terminal:
         _completion_marker = spec_dir / ".terminal_completion_emitted"
-        if not _completion_marker.exists():
+        # #2499: fire once, except around a QA rejection: the marker tags that
+        # event, so a different end before or after it still reaches CFactory.
+        _rejected = _qa_did_not_approve(spec_dir)
+        try:
+            _sent = _completion_marker.read_text().split()[:1]
+        except OSError:
+            _sent = None
+        _after_rejection = "".join(_sent or []).endswith(":qa")
+        # The tag stays until "completed" has gone out: an errored run in between
+        # must not stop that later approval from being announced.
+        _tag = _rejected or (_after_rejection and terminal_status != "completed")
+        _mark = f"{terminal_status}:qa" if _tag else terminal_status
+        if _sent is None or (_sent != [_mark] and (_rejected or _after_rejection)):
             # The marker is written AFTER a confirmed delivery, never before
             # (#1407). Writing it first made it a tombstone: the first failure
             # -- transient or not -- permanently suppressed every later attempt,
@@ -235,7 +272,9 @@ async def run_terminal_completion(
                 )
                 if _event.get("_delivered", True):
                     try:
-                        _completion_marker.write_text(datetime.now(UTC).isoformat())
+                        _completion_marker.write_text(
+                            f"{_mark} {datetime.now(UTC).isoformat()}"
+                        )
                     except OSError as e:
                         logger.warning(
                             "terminal-completion marker write failed for %s; the "
@@ -744,7 +783,8 @@ async def run_terminal_completion(
                 logger.debug("PR endgame failed (best-effort)", exc_info=True)
 
         # Factory#2586: land the work even when the endgame did not run
-        # (QA refused, no clean-build context). The merger is idempotent,
+        # (no clean-build context). A build QA did not approve is not completed
+        # and so does not get here (#2499). The merger is idempotent,
         # so after an endgame PR it only sees `already_open` and records
         # `awaiting_merge`; otherwise it pushes the branch and opens the
         # PR. Runs after the endgame on purpose, never instead of it.
