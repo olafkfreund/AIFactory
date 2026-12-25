@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 2517
 tiers:
   1: "standard — seven test files, about 80 changed lines, checked by running each bad order"
