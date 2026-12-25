@@ -45,6 +45,7 @@ from server.services.build_backend import (
 from server.services.github_app import project_github_token
 from server.services.handback_receipt_store import record as record_handback_receipt
 from server.services.originator import principal_attribution
+from server.services.question_answers import answered_ids
 from server.services.question_guards import (
     approval_rejected,
     close_approval_rejection,
@@ -541,6 +542,7 @@ async def start_task(  # noqa: PLR0911 - refusals precede the writes they guard
                 "TFactory profile withheld",
                 sanitize_log(task_id),
             )
+        _carried = answered_ids(spec_dir)
         _payload = build_handoff_payload(
             spec_id,
             _req,
@@ -556,7 +558,7 @@ async def start_task(  # noqa: PLR0911 - refusals precede the writes they guard
 
         # The spec has been sent: a failed write must not fail the start.
         try:
-            write_handoff_record(spec_dir, transport)
+            write_handoff_record(spec_dir, transport, _carried)
         except OSError as e:
             logger.warning(
                 "[StartTask] Failed to persist tfactory_handoff.json for %s: %s",
@@ -1101,6 +1103,7 @@ async def handoff_to_tfactory(
         write_handoff_record,
     )
 
+    carried = answered_ids(spec_dir)
     # Off the event loop: it pushes the build branch (LFS upload up to 600 s).
     try:
         payload = await asyncio.to_thread(
@@ -1120,7 +1123,7 @@ async def handoff_to_tfactory(
         ) from None
     result = await send_handoff(payload)
     try:
-        write_handoff_record(spec_dir, result)
+        write_handoff_record(spec_dir, result, carried)
     except OSError as e:
         logger.warning(
             "[SendToTFactory] Failed to persist tfactory_handoff.json for %s: %s",

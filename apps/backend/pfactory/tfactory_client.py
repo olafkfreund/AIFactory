@@ -32,6 +32,7 @@ import time
 import uuid
 from collections.abc import Awaitable, Callable, Iterable
 from datetime import UTC, datetime
+from http import HTTPStatus
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote, urlparse
@@ -1305,6 +1306,17 @@ def _handoff_preflight_block(payload: dict[str, Any]) -> dict[str, Any] | None:
     return blocked
 
 
+def _spec_taken(result: dict[str, Any]) -> bool:
+    """True for TFactory's "spec already exists" 409, not for its other ones."""
+    if result.get("status") != HTTPStatus.CONFLICT:
+        return False
+    try:
+        detail = json.loads(result["body"])["detail"]
+        return isinstance(detail, str) and detail.startswith("spec already exists")
+    except (KeyError, TypeError, ValueError, RecursionError):
+        return False
+
+
 async def send_handoff(
     payload: dict,
     *,
@@ -1348,6 +1360,8 @@ async def send_handoff(
         "status": result.get("status"),
         "url": url,
     }
+    if _spec_taken(result):
+        handoff["spec_taken"] = True
     v = result.get("workspace_project_id")
     if ok and isinstance(v, str) and _PROJECT_ID.fullmatch(v):
         handoff["tfactory_project_id"] = v
@@ -1696,15 +1710,34 @@ def _recorded_tfactory_project(spec_dir: Path) -> str | None:
     return None
 
 
-def write_handoff_record(spec_dir: Path, result: dict[str, Any]) -> None:
+def handed_over_answers(spec_dir: Path) -> list[str]:
+    """Answer ids the last successful hand-over carried (#2479)."""
+    try:
+        record = json.loads((spec_dir / "tfactory_handoff.json").read_text())
+        ids = record["answer_ids"]
+    except (OSError, ValueError, KeyError, TypeError, RecursionError):
+        return []
+    return [i for i in ids if isinstance(i, str)] if isinstance(ids, list) else []
+
+
+def write_handoff_record(
+    spec_dir: Path, result: dict[str, Any], answer_ids: Iterable[str] | None = None
+) -> None:
     """Record a hand-over's outcome. A failed one keeps the project of the last
     one that worked (#2467). ``record_id`` tells one write from the next (#2474).
+    ``answer_ids``: what it carried; None when the caller does not know (#2479).
     Raises ``OSError``."""
     if not spec_dir.is_dir():  # the write would recreate a deleted task
         raise FileNotFoundError(spec_dir)
     kept = None if result.get("sent") else _recorded_tfactory_project(spec_dir)
     if kept:
         result = {**result, "last_sent_project_id": kept}
+    # A failed send carried nothing: the last successful one still counts (#2479).
+    if not result.get("sent"):
+        answer_ids = handed_over_answers(spec_dir) or None
+    # A sent hand-over writes an empty list too: it says that none was carried.
+    if answer_ids is not None:
+        result = {**result, "answer_ids": sorted(answer_ids)}
     result = {**result, "record_id": uuid.uuid4().hex}
     write_json_atomic(spec_dir / "tfactory_handoff.json", result, ensure_ascii=True)
 

@@ -14,6 +14,7 @@
 ### Fixed
 
 - A confirmed correction for a task that is running is now refused with 409 and changes nothing. Before, it started the QA fixer in the worktree next to the running build. The 409 says "The task is running or waits in the build queue", for both cases, so TFactory sends the hand-back again later. A preview (`confirm: false`) works as before. The PR verdict watcher now waits while a build of its task runs: it starts no fixer, rebase, push or merge (#2488).
+- An answer given after TFactory already took a spec is no longer silently dropped from view: the task page says it is saved, was not passed on, and what to do (#2479).
 - A build whose start fails after its process was launched is now stopped, so it no longer runs unwatched while its slot is given to another build (#2484).
 - Two Start requests arriving together when all build slots are taken now queue the task once; before, it could be queued twice and run again after it finished (#2484).
 - A queued build that cannot be started when its slot frees now shows as failed in Human Review, with a reason, instead of staying in Backlog without a word. A delegated planning build goes back to Backlog and is delegated as before, and a spec that belongs to TFactory still goes to Backlog. A build that starts is stored as in progress, so a reload no longer shows it in Backlog, and a card no longer stays on "Queued" when the build started while Start was still answering. Recover with auto-restart no longer says Queued for a build that left the queue while it answered (#2476).
