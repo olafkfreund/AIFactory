@@ -170,6 +170,20 @@ Revert the commit. No data or schema changes.
 
 ## Evidence
 
+- 1 red: `pytest tests/test_worktree_actions_ask_fixer.py tests/test_build_backend_503.py` on origin/dev → 39 failed, 8 passed (test_a_detached_child_does_not_hang_a_command_timeout only because the module is new)
+- 1: 324ced53
+- 1: `pytest --asyncio-mode=auto -n 4 tests` in apps/web-server → 2855 passed, 1 skipped
+- 2 red: `pytest tests/test_worktree_actions_ask_fixer.py` on origin/dev → fails for archive, abort-merge, hand-over and Copilot dispatch, part of the 39
+- 2: `pytest` on the 96 related root test files with an unreachable Postgres URL → 2772 passed, 3 skipped, 2 failed (the fake processes in test_qa_providers.py, then fixed: 124 passed)
+- 2: `pytest` on the archive and worktree-action tests after moving the busy check into a helper → 109 passed
+- 3 red: `pytest tests/test_worktree_actions_ask_fixer.py` on origin/dev → fails for the hung watcher fixer and the cancelled CLI and bash calls, part of the 39
+- 3: `pytest tests/test_worktree_actions_ask_fixer.py tests/test_build_backend_503.py tests/test_codex_stderr_drain.py` → 64 passed
+- 4: guides/pr-endgame.md
+- O1: `pytest tests/test_worktree_actions_ask_fixer.py tests/test_build_backend_503.py` → passed, part of the 64
+- O2: `pytest tests/test_worktree_actions_ask_fixer.py` → passed, part of the 64
+- O3: `pytest tests/test_worktree_actions_ask_fixer.py` → passed, part of the 64 (fake work and shell processes, no real agent)
+- O4: `pytest` on the 96 related root test files and the web-server suite → no failure in the queue, stop and watcher tests
+
 ## Review triage
 
 - agy-plan r1: 5 findings
