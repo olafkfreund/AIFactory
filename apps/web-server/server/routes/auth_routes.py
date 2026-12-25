@@ -19,7 +19,11 @@ from pydantic import BaseModel, EmailStr, Field, SecretStr
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ..auth import _audit_auth_failure, _try_decode_jwt  # noqa: TID252
+from ..auth import (  # noqa: TID252
+    _audit_auth_failure,
+    _try_decode_jwt,
+    predates_sso_bind,
+)
 from ..config import get_settings
 from ..database import Organization, OrgMember, User
 from ..database.engine import get_db
@@ -108,6 +112,8 @@ def create_access_token(user: User) -> str:
         "email": user.email,
         "role": user.role,
         "type": "access",
+        # Issued while the account was bound to SSO (see predates_sso_bind).
+        "sso": user.oidc_sub is not None,
         "exp": expires,
         "iat": datetime.now(UTC),
     }
@@ -157,7 +163,7 @@ async def get_current_user(
             token = request.cookies.get("access_token")
         if token:
             payload = _try_decode_jwt(token)
-            if payload is not None:
+            if payload is not None and not await predates_sso_bind(payload):
                 user_data = {
                     "id": payload.get("sub"),
                     "email": payload.get("email"),

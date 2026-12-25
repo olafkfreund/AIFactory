@@ -308,6 +308,7 @@ export interface Task {
   title: string;
   description: string;
   status: TaskStatus;
+  queued?: boolean;  // The build waits in the build queue for a free slot (#2448)
   reviewReason?: ReviewReason;  // Why task needs human review (only set when status is 'human_review')
   reviewDetail?: string;  // One sentence explaining reviewReason, when the server sends one (#2341); display only
   contractHold?: string;  // Why the task contract was held (#1709); display only
@@ -428,6 +429,10 @@ export interface GitConflictInfo {
   // Whether there's an active git merge in progress with conflict markers
   // (MERGE_HEAD exists and files have <<<<<<< markers)
   mergeInProgress?: boolean;
+  // The same, in the task's own worktree
+  worktreeMergeInProgress?: boolean;
+  // Abort would be refused: a rebase, cherry-pick or revert is open
+  abortMergeBlocked?: boolean;
 }
 
 // Summary statistics from merge preview/execution
@@ -545,6 +550,7 @@ export interface TaskRecoveryResult {
   taskId: string;
   recovered: boolean;
   newStatus: TaskStatus;
+  reviewReason?: ReviewReason | null;
   message: string;
   autoRestarted?: boolean;
   autoRestartError?: string;

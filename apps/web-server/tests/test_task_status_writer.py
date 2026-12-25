@@ -98,7 +98,7 @@ def test_a_refused_pull_request_merge_is_not_recorded_as_approved() -> None:
     """
     route = (_WEB_SERVER / "server" / "routes" / "worktree_merge.py").read_text()
     branch = route[route.index("    if pr_detail:") :]
-    body = branch[: branch.index("\n    # No PR")]
+    body = branch[: branch.index("# No PR")]
     assert '"success": False' in body, "the refused-PR branch must report failure"
     assert "approved(" not in body, "a refused PR merge is being recorded as approved"
 

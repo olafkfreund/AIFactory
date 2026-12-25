@@ -66,6 +66,8 @@
     "forbidden": "Vous n'avez pas accès à cette question",
     "notFound": "Cette question est introuvable",
     "invalidAnswer": "Cette réponse n'est pas valide",
+    "notPassedOn": "Enregistré, mais non transmis : TFactory a déjà cette spécification et ne la prend qu'une fois. Pour donner la réponse à TFactory, demandez à la personne qui gère TFactory de supprimer sa tâche pour cette spécification. La page de TFactory n'a pas de bouton pour cela, et les résultats de test de la tâche sont aussi supprimés. AIFactory renvoie alors la réponse automatiquement ; il réessaie environ toutes les 15 minutes, ou plus souvent.",
+    "savedAnswer": "Réponse enregistrée : {{answer}}",
     "suggested": "Suggestion : {{suggestion}}",
     "rejectedTitle": "Approbation refusée",
     "rejectedNotice": "L'approbation a été refusée. La construction ne reprendra pas. Archivez la tâche ou réessayez avec de nouvelles instructions.",

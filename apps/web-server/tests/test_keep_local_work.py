@@ -6,17 +6,29 @@ import subprocess
 from importlib import import_module
 from pathlib import Path
 from typing import Any
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from fastapi import FastAPI
 from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
 from server.routes import worktree_merge
+from server.services import agent_service
 from server.services.task_control import write_control
 
 SPEC = "041-feat"
 URL = f"/api/tasks/p:{SPEC}/worktree"
 MERGES = ["merge", "resolve-conflicts"]
+
+
+@pytest.fixture(autouse=True)
+def _empty_build_queue(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A merge leaves the queue (#2442): not the real service, which keeps state."""
+    service = MagicMock(
+        remove_queued=AsyncMock(return_value=False),
+        claim_fixer=AsyncMock(return_value=MagicMock(release=AsyncMock())),
+    )
+    monkeypatch.setattr(agent_service, "get_agent_service", lambda: service)
 
 
 def _git(cwd: Path, *args: str, check: bool = True) -> str:
@@ -315,9 +327,8 @@ def test_a_file_changed_during_the_ai_step_is_kept(
         "server.services.conflict_service.get_conflict_service", lambda _p: Service()
     )
     url = f"{URL}/{route}"
-    if route == "resolve-git-merge":  # takes a bare id, and a merge under way
+    if route == "resolve-git-merge":  # needs a merge under way
         _git(repo, "merge", f"aifactory/{SPEC}", check=False)
-        url = f"/api/tasks/{SPEC}/worktree/{route}"
 
     body = client.post(url).json()
 

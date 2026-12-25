@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -249,6 +250,8 @@ def test_poster_project_id_only_on_json_success(
         (True, 2, False),
         (True, "bad/id", False),
         (True, "x" * 129, False),
+        (True, ".", False),
+        (True, "..", False),
         (True, None, False),
         (False, "2b2e", False),
     ],
@@ -281,11 +284,11 @@ def test_handoff_marker_is_atomically_replaced(
         return {"sent": True, "tfactory_project_id": "2b2e"}
 
     monkeypatch.setattr(tc, "send_handoff", handoff)
-    mkstemp = tc.tempfile.mkstemp
+    mkstemp = tempfile.mkstemp
     replace = tc.os.replace
     operations: list[tuple[str, Path, Path | None]] = []
 
-    def tracked_mkstemp(**kwargs: object) -> tuple[int, str]:
+    def tracked_mkstemp(**kwargs: Any) -> tuple[int, str]:
         fd, path = mkstemp(**kwargs)
         operations.append(("mkstemp", Path(path), None))
         return fd, path
@@ -294,19 +297,22 @@ def test_handoff_marker_is_atomically_replaced(
         operations.append(("replace", Path(src), dst))
         replace(src, dst)
 
-    monkeypatch.setattr(tc.tempfile, "mkstemp", tracked_mkstemp)
+    monkeypatch.setattr(tempfile, "mkstemp", tracked_mkstemp)
     monkeypatch.setattr(tc.os, "replace", tracked_replace)
     result = asyncio.run(
         tc.maybe_auto_handoff_tfactory(tmp_path, "048-feat", contract=None)
     )
     marker = tmp_path / "tfactory_handoff.json"
-    assert json.loads(marker.read_text()) == result
+    written = json.loads(marker.read_text())
+    record_id = written.pop("record_id")  # new on every write (#2474)
+    assert record_id
+    assert written == result
     assert operations == [
         ("mkstemp", operations[0][1], None),
         ("replace", operations[0][1], marker),
     ]
     assert operations[0][1].parent == tmp_path
-    assert not list(tmp_path.glob("*.tmp"))
+    assert not list(tmp_path.glob("*.tmp*"))
 
 
 @pytest.mark.parametrize("verdict,expected", [("flag", "pass"), ("reject", "fail")])
@@ -455,3 +461,25 @@ def test_all_not_run_holds_and_still_reports_the_count() -> None:
     )
     assert out is None
     assert vote["not_run_excluded"] == 2
+
+
+def _raising(_url: str, _headers: dict[str, str]) -> tuple[int, object]:
+    raise RuntimeError("boom")
+
+
+@pytest.mark.parametrize(
+    ("getter", "expected"),
+    [
+        (lambda *_: _task(sha="a" * 40), "a" * 40),
+        (lambda *_: _task(sha="abc"), None),
+        (lambda *_: _task(sha=None), None),
+        (lambda *_: _task(status="running", sha="a" * 40), None),
+        (lambda *_: _task(project="other", sha="a" * 40), None),
+        (_raising, None),
+    ],
+)
+def test_verified_sha_only_for_a_triaged_full_sha(
+    getter: Any, expected: str | None
+) -> None:
+    """#2171: fail closed on anything but a confirmed, triaged, 40-hex commit."""
+    assert tc.tfactory_verified_sha(Path("spec"), "048-feat", getter=getter) == expected

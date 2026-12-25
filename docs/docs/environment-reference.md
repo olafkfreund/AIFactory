@@ -241,7 +241,7 @@ Read across `apps/backend/` (`routing_policy.py`, `core/model_config.py`,
 | `QUICK_MODE` | off | no | Shorter prompts / quick path (`prompts_pkg/prompts.py`, `spec/pipeline/agent_runner.py`). |
 | `BMAD_SESSION_SEGMENTATION` | off | no | Per-story session segmentation for large tasks. |
 | `USE_CLAUDE_MD` | off | no | Inject the repo `CLAUDE.md` into the agent context (`core/client.py`). |
-| `AIFACTORY_ORG_CONTEXT` | off | no | Inject the repository's org context pack (CONTRIBUTING, CODEOWNERS, AGENTS.md, CLAUDE.md, PR and issue templates, ADRs) into the agent context as reference material (`core/client.py`). While on it replaces the `USE_CLAUDE_MD` injection: `CLAUDE.md` is included even when `USE_CLAUDE_MD` is unset, is cut at 16,000 bytes, is redacted and tag-escaped, and appears under `# Project Context` instead of `# Project Instructions`. |
+| `AIFACTORY_ORG_CONTEXT` | off | no | Inject the repository's org context pack (CONTRIBUTING, CODEOWNERS, AGENTS.md, CLAUDE.md, PR and issue templates, ADRs) into the agent context as reference material. Claude sessions get it in the system prompt (`core/client.py`); every other provider gets it in front of the prompt (`providers/__init__.py`), Ollama and OpenAI-compatible endpoints (hosted ones too) with 16,000 bytes of file text instead of 64,000 (header and ADR titles come on top; OpenCode pointed at a local model still gets the full 64,000), and Copilot and OpenCode, which take the prompt on the command line, not at all when the two together are over 128,000 bytes (a warning is logged). While on it replaces the `USE_CLAUDE_MD` injection: `CLAUDE.md` is included even when `USE_CLAUDE_MD` is unset, is cut at 16,000 bytes, is redacted and tag-escaped, and appears under `# Project Context` instead of `# Project Instructions`. Build, spec, correction and PR review Jobs get the setting too. |
 | `DELEGATE_BY_DEFAULT` | off | no | Delegate the coder phase by default (per-project `.aifactory/.env`). |
 | `AIFACTORY_AGENT_STALL_TIMEOUT` | `600` | no | Seconds before an agent with no output is considered stalled. |
 | `AIFACTORY_FIRST_TOKEN_TIMEOUT` | `120` | no | Seconds to wait for the agent's first token (`agents/session.py`). |
@@ -356,6 +356,22 @@ Read in `apps/web-server/server/services/intake_poller.py`,
 | `PFACTORY_TOKEN` | (none) | no | PFactory token for ingest (falls back to `APP_API_TOKEN`). |
 | `PFACTORY_INGEST_URL` | `""` | no | PFactory ingest endpoint the poller posts to. |
 
+`POST /api/tasks/from-issue` takes an optional `agent`: `claude`, `codex` or
+`antigravity` (any other value is a 422). It runs that build's planning, coding
+and QA-fix phases on the agent; the tier still sets planning, review and
+autonomy, and QA stays on the Claude model. `codex` and `antigravity` must be in
+`AIFACTORY_RUNTIMES` and logged in, or the request is refused with 422
+`agent_unavailable`; no other provider is substituted. A build that runs as a
+Kubernetes Job needs `OPENAI_API_KEY` or the seeded `codex-auth.json` for
+`codex` (`CODEX_API_KEY` is not forwarded), and `GEMINI_API_KEY`,
+`GOOGLE_API_KEY` or the seeded `gemini-oauth_creds.json` for `antigravity`.
+`claude` uses the tier's Claude model (`sonnet` when the tier's model is not a
+Claude one). A subtask `model` in the plan that belongs to another agent is
+ignored, and a task with a requested agent gets no fallback model: it fails with
+the reason in its log. A redelivered issue returns the existing task unchanged.
+When the request carries `agent`, the response does too: the one the task was
+created with, or null. Compare it with what you sent.
+
 `GET /api/health` reports the poller as `intake`: `enabled`, `watched` (repos in
 the list) and `missing_projects` (watched repos whose project no longer exists).
 Issues in those repos are not picked up. The server log names them once, when it
@@ -467,6 +483,7 @@ Read in `apps/web-server/server/oidc/*`, `saml/*`, `scim/*`,
 | `APP_OIDC_POST_LOGOUT_REDIRECT` | `/` | no | Post-logout redirect path. |
 | `APP_OIDC_DEFAULT_ROLE` | `member` | no | Role assigned to new OIDC users. |
 | `APP_OIDC_GROUP_TO_ROLE` | `""` | no | JSON map of IdP groups to roles. |
+| `APP_OIDC_REALM_OMITS_EMAIL_VERIFIED` | off | no | Create new users when the IdP sends no `email_verified` claim (Microsoft Entra ID). |
 | `APP_OIDC_DEFAULT_ORG_SLUG` | `default` | no | Default org slug for provisioned users. |
 | `APP_OIDC_DEFAULT_ORG_NAME` | `Default Organization` | no | Default org display name. |
 | `APP_OIDC_USERINFO_CACHE_TTL_S` | (built-in) | no | TTL for cached OIDC userinfo. |
@@ -582,8 +599,8 @@ are under [Intake poller](#intake-poller).)
 |----------|---------|----------|---------|
 | `TFACTORY_BASE_URL` | `""` | conditional | TFactory base URL; unset disables the handoff (a local marker is still written). |
 | `TFACTORY_TOKEN` | (none) | no | Bearer token for TFactory (falls back to `APP_API_TOKEN`). |
-| `TFACTORY_HANDOFF_PATH` | `/api/handoff` | no | TFactory handoff endpoint path. |
-| `TFACTORY_PROJECT_ID` | (derived) | no | TFactory project ID for the handoff (`tfactory_client.py`). |
+| `TFACTORY_HANDOFF_PATH` | `/api/specs/ingest` | no | TFactory handoff endpoint path. |
+| `TFACTORY_PROJECT_ID` | (derived) | no | TFactory project ID for the handoff (`tfactory_client.py`). The pull-request back-fill and task calls use the project recorded in the task's `tfactory_handoff.json` first. A repeat hand-over whose send fails leaves `sent: false` in that file and keeps the last successful project as `last_sent_project_id`. |
 
 ## Workspace object storage (fsspec `WorkspaceStore`)
 

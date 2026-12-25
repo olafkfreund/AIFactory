@@ -39,6 +39,8 @@ from factory_common.logsafe import sanitize_log
 from server.error_ref import InputRejectedError
 from server.services import task_control
 from server.services.git_base_url import safe_git_base_url  # #1360
+from server.services.question_guards import require_unpaused
+from server.services.tfactory_route import SpecRoutingError
 from server.specpath import spec_dir_for
 
 logger = logging.getLogger(__name__)
@@ -144,9 +146,33 @@ def _upsert_queue_item(project_id: str, item: dict[str, Any]) -> None:
     _set_queue(project_id, queue)
 
 
+def mark_delegated(project_id: str, spec_id: str, delegated_at: str) -> None:
+    """Set the task's queue item, if it has one, to ``delegated`` (#2400)."""
+    for item in get_queue(project_id):
+        if item.get("specId") == spec_id:
+            _upsert_queue_item(
+                project_id,
+                {
+                    **item,
+                    "status": "delegated",
+                    "delegatedAt": delegated_at,
+                    "updatedAt": delegated_at,
+                },
+            )
+
+
+def delegation_closed(project_id: str, spec_id: str) -> bool:
+    """True when the queue says Copilot refused or already answered this task."""
+    return any(
+        item.get("specId") == spec_id
+        and item.get("status") in ("declined", "in_review")
+        for item in get_queue(project_id)
+    )
+
+
 @contextlib.contextmanager
 def _queued(project_id: str, item: dict[str, Any]) -> Iterator[None]:
-    """Record ``item``; take that back if the pause state refuses admission."""
+    """Record ``item``; take that back if the pause state or routing refuses."""
     key = (item["issueNumber"], item.get("repo", ""))
 
     def same(q: dict[str, Any]) -> bool:
@@ -156,7 +182,7 @@ def _queued(project_id: str, item: dict[str, Any]) -> Iterator[None]:
     _upsert_queue_item(project_id, item)
     try:
         yield
-    except task_control.ControlUnreadableError:
+    except (task_control.ControlUnreadableError, SpecRoutingError):
         if next((q for q in get_queue(project_id) if same(q)), None) != item:
             raise  # another writer has moved it on since
         if previous is None:
@@ -538,7 +564,10 @@ async def start_auto_fix(project_id: str, issue_number: int) -> dict[str, Any]:
     )
     initial_status = "planning" if delegate else "building"
     # Refuse (409) before the queue records an admission that cannot happen.
-    task_control.read_control(spec_dir)
+    if delegate:
+        require_unpaused(spec_dir)
+    else:
+        task_control.read_control(spec_dir)
 
     queue_item = {
         "issueNumber": issue_number,
@@ -551,6 +580,12 @@ async def start_auto_fix(project_id: str, issue_number: int) -> dict[str, Any]:
     task_id = f"{project_id}:{spec_id}"
     agent_service = get_agent_service()
 
+    from server.routes.task_service import keeps_queued_place  # noqa: PLC0415
+
+    # #2472: a queued task keeps its place, as on Start; no second worker.
+    if not created and await keeps_queued_place(task_id, "in_progress", agent_service):
+        return {"specId": spec_id, "taskId": task_id, "status": "queued"}
+
     with _queued(project_id, queue_item):
         if delegate:
             # Delegation flow (#94, #144): hand off to the shared runner so
@@ -561,7 +596,7 @@ async def start_auto_fix(project_id: str, issue_number: int) -> dict[str, Any]:
             from .delegation_runner import run_delegation
 
             provider = _provider_for(project_id)
-            result = await run_delegation(
+            outcome = await run_delegation(
                 project_id=project_id,
                 project_path=project_path,
                 spec_id=spec_id,
@@ -569,21 +604,10 @@ async def start_auto_fix(project_id: str, issue_number: int) -> dict[str, Any]:
                 provider=provider,
             )
 
-            # Mirror the delegation outcome onto the queue so the tracker has
-            # a delegatedAt timestamp to start its 24h decline clock.
-            _upsert_queue_item(
-                project_id,
-                {
-                    **queue_item,
-                    "status": "delegated",
-                    "delegatedAt": result["delegatedAt"],
-                    "updatedAt": result["delegatedAt"],
-                },
-            )
             return {
                 "specId": spec_id,
                 "taskId": task_id,
-                "status": "delegated",
+                "status": outcome["status"],
             }
 
         # ----------------------------------------------------------------------

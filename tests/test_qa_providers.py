@@ -802,6 +802,7 @@ class TestCodexCLIProviderReceiveResponse:
             mock_proc = MagicMock()
             mock_proc.communicate = AsyncMock(side_effect=TimeoutError())
             mock_proc.kill = MagicMock()
+            mock_proc.wait = AsyncMock()
 
             with patch("shutil.which", return_value="/usr/bin/codex"):
                 with patch(
@@ -1026,6 +1027,7 @@ class TestGeminiCLIProviderReceiveResponse:
             mock_proc = MagicMock()
             mock_proc.communicate = AsyncMock(side_effect=TimeoutError())
             mock_proc.kill = MagicMock()
+            mock_proc.wait = AsyncMock()
 
             with patch("shutil.which", return_value="/usr/bin/gemini"):
                 with patch(

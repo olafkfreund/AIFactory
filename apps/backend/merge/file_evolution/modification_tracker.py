@@ -284,7 +284,8 @@ class ModificationTracker:
                         new_content = ""
                 else:
                     current_file = worktree_path / file_path
-                    if current_file.exists():
+                    # A directory or a submodule exists too, but has no text (#2416).
+                    if current_file.is_file():
                         try:
                             new_content = current_file.read_text(encoding="utf-8")
                         except UnicodeDecodeError:
@@ -292,7 +293,7 @@ class ModificationTracker:
                                 encoding="utf-8", errors="replace"
                             )
                     else:
-                        # File was deleted
+                        # No file there any more
                         new_content = ""
 
                 # Record the modification

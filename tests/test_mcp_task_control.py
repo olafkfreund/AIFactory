@@ -80,6 +80,15 @@ def _content_text(result: dict[str, Any]) -> str:
 # ── Catalog presence ────────────────────────────────────────────────
 
 
+def test_answer_question_passes_on_a_persons_answer() -> None:
+    text = next(
+        t.description
+        for t in create_task_control_tools()
+        if t.name == "answer_question"
+    )
+    assert "Pass on what a person said; do not answer it yourself." in text
+
+
 def test_all_eight_tools_registered():
     tools = create_task_control_tools()
     names = {t.name for t in tools}

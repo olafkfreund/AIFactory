@@ -5,6 +5,15 @@
     "openExternal": "Ouvrir dans le terminal externe"
   },
   "merge": {
-    "commitResolved": "Vos modifications et celles de la tâche sont fusionnées dans ces fichiers, mais pas validées : {{files}}. Validez-les (commit), puis relancez la fusion."
+    "commitResolved": "Vos modifications et celles de la tâche sont fusionnées dans ces fichiers, mais pas validées : {{files}}. Validez-les (commit), puis relancez la fusion.",
+    "abort": {
+      "notice": "Une fusion est en cours dans la copie de travail du projet ou dans le worktree de cette tâche.",
+      "button": "Abandonner la fusion",
+      "aborting": "Abandon en cours...",
+      "title": "Abandonner la fusion en cours ?",
+      "description": "Ceci abandonne toute fusion en cours dans la copie de travail du projet et dans le worktree de cette tâche. Leurs résolutions de conflits et les résultats de fusion non validés sont perdus. La fusion dans la copie du projet peut venir d'une autre tâche ou de vous. Dans une copie de travail avec une fusion en cours, tout ce qui est indexé et pas encore validé (avec git add ou « Stage only ») est aussi perdu, et les fichiers nouvellement ajoutés sont supprimés. La fusion est peut-être encore en cours (autre onglet, session ou tâche) : l'abandon détruit son travail. Les commits sont conservés.",
+      "cancel": "Annuler",
+      "confirm": "Abandonner et perdre"
+    }
   }
 }

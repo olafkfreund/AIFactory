@@ -1047,15 +1047,21 @@ async def remove_project(
     from server.services.agent_service import get_agent_service  # noqa: PLC0415
     from server.services.intake_poller import is_watched  # noqa: PLC0415
 
-    running = [
-        t
-        for t in get_agent_service().get_running_task_ids()
-        if t.startswith(f"{project_id}:")
-    ]
-    if running:
+    service = get_agent_service()
+    try:
+        # Queued first: a task only moves from queued to running (#2434).
+        active = await service.admitted_task_ids()
+    except Exception as e:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Could not check the build queue; the project was not removed",
+        ) from e
+    active = active.union(service.get_running_task_ids())
+    count = sum(t.startswith(f"{project_id}:") for t in active)
+    if count:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail=f"Project has {len(running)} running task(s); stop them first",
+            detail=f"Project has {count} running or queued task(s); stop them first",
         )
     try:
         await aarchive_project(project_id, scope=_project_scope(_access))
@@ -1697,9 +1703,8 @@ async def list_project_tasks(
     tasks = [tasks_module.spec_to_task(project_id, spec_dir) for spec_dir in spec_dirs]
 
     # W5 (Factory #218): stamp the target repo on every task for cross-portal tracking.
-    repo = tasks_module.project_repo(projects[project_id])
-    for task in tasks:
-        task.repo = repo
+    for task, spec_dir in zip(tasks, spec_dirs, strict=True):
+        task.repo = tasks_module.task_repo(spec_dir, projects[project_id])
 
     # W2 (Factory #218): correct any task left at the stale ``backlog`` default
     # with the authoritative durable lifecycle so the portal mirrors CFactory.
@@ -1920,6 +1925,15 @@ class UnarchiveTasksRequest(BaseModel):
     taskIds: list[str] = Field(..., description="List of task IDs to unarchive")
 
 
+async def _busy(service: Any, project_id: str, spec_id: str) -> str | None:
+    """Why this task must not be archived now, None when nothing works on it."""
+    if await service.is_running_anywhere(f"{project_id}:{spec_id}"):
+        return f"Task {spec_id} is running; stop it first"
+    if await service.fixer_works(f"{project_id}:{spec_id}"):  # #2491
+        return f"Task {spec_id} has a fixer working; try again later"
+    return None
+
+
 @router.post("/{project_id}/tasks/archive")
 async def archive_tasks(
     project_id: str,
@@ -1943,8 +1957,12 @@ async def archive_tasks(
     project_path = Path(projects[project_id]["path"])
     specs_dir = project_path / ".aifactory" / "specs"
 
+    from server.services.agent_service import get_agent_service  # noqa: PLC0415
+    from server.services.delegation_runner import drop_delegation  # noqa: PLC0415
+
     archived_count = 0
     errors = []
+    unreadable = False
 
     for task_id in request.taskIds:
         # Task ID format is "project_id:spec_id"
@@ -1966,6 +1984,20 @@ async def archive_tasks(
             errors.append(f"Task {spec_id} not found")
             continue
 
+        # An archived task must not start from the queue later (#2434).
+        service = get_agent_service()
+        try:
+            await service.remove_queued(f"{project_id}:{spec_id}")
+        except Exception:  # noqa: BLE001
+            logger.warning("Could not dequeue a task before archiving", exc_info=True)
+            errors.append(f"Task {spec_id}: could not check the build queue")
+            unreadable = True
+            continue
+        # Checked after the dequeue: a drain may have started it in between.
+        if busy := await _busy(service, project_id, spec_id):
+            errors.append(busy)
+            continue
+
         # Update implementation_plan.json with archive metadata
         plan_file = spec_dir / "implementation_plan.json"
         plan = {}
@@ -1976,6 +2008,7 @@ async def archive_tasks(
                 plan = {}
 
         # Add archive metadata
+        drop_delegation(f"{project_id}:{spec_id}")  # archived: nothing is posted
         plan["archivedAt"] = datetime.now(UTC).isoformat()
         if request.version:
             plan["archivedInVersion"] = request.version
@@ -1985,7 +2018,9 @@ async def archive_tasks(
 
     if errors and archived_count == 0:
         raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE
+            if unreadable
+            else status.HTTP_400_BAD_REQUEST,
             detail="; ".join(errors),
         )
 

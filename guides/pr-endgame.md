@@ -51,6 +51,21 @@ human-stop. (The AIFactory reviewer's verdict vocabulary is `MergeVerdict`:
 `ready_to_merge` ⇒ approve; `merge_with_changes`/`needs_revision`/`blocked` ⇒
 changes; a non-empty `blockers` list also forces changes.)
 
+One agent works in a task's worktree at a time. The endgame's fixer and conflict
+fixer wait while a build or a correction fixer works; while they work, a
+correction, Start, Recover and a plan approval that restarts the task answer
+409. A claim whose control-plane replica died expires after two minutes.
+
+While a build is queued or running or a fixer works, merge, discard, delete,
+conflict resolution and the start of spec creation answer 409 too. While a fixer
+works, abort-merge, the hand-over to TFactory and the Copilot dispatch answer
+409, and archive skips the task with a reason. A merge or discard also answers
+409 when the job store cannot be read.
+
+A fixer still running after two hours is cancelled. A watcher fixer that is
+cancelled ends the watch with `fix_failed`. A fixer blocked in synchronous code
+cannot be cancelled and keeps its claim until the server restarts.
+
 ### Copilot's review is a hard gate (it is not bypassed)
 
 Auto-merge requires GitHub Copilot to have **actually reviewed and APPROVED** the
@@ -79,6 +94,24 @@ For a non-legacy task, the merge-time gate also requires:
 Recommended: list the CI checks (and TFactory's check, where it posts one) as
 required status checks in branch protection or a ruleset, so GitHub enforces the
 same rule for every merge, not only the endgame's.
+
+## GitLab projects
+
+With `AIFACTORY_AUTO_PR` on, a GitLab task gets a shorter endgame. It uses the
+project's GitLab connection, never `gh`:
+
+- A draft merge request is opened (or the handed-over one is used).
+- The verify evidence is posted as a merge request note. The pipeline result is
+  recorded there and does not decide.
+- The merge request is marked ready only when TFactory passed its exact head, it
+  is still open, and the head, source branch and target branch are the same. If any of them
+  changes while it is marked ready, it goes back to draft.
+- It is never merged automatically, whatever `AIFACTORY_AUTO_MERGE` says, and
+  approvals by comment are not read. A person merges it.
+- A paused task opens no merge request and marks none ready.
+
+Limits: the branch must already be on the remote, and TFactory cannot verify a
+GitLab project yet, so the issue currently ends at `factory:needs-human`.
 
 ## Flow
 

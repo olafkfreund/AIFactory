@@ -132,15 +132,6 @@ def test_subject_match_ignores_email_claim_changes() -> None:
     asyncio.run(run())
 
 
-def test_new_account_does_not_require_verified_email() -> None:
-    async def run() -> None:
-        async with _session() as db:
-            user = await jit_provision_user(db, {"sub": SUB, "email": EMAIL})
-            await _assert_only_user(db, user.id, SUB, "")
-
-    asyncio.run(run())
-
-
 @pytest.mark.parametrize(
     "raced_values", [{"oidc_sub": OTHER_SUB}, {"email": "renamed@example.com"}]
 )

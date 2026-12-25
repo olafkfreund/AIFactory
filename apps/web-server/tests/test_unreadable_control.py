@@ -375,6 +375,9 @@ def _dispatch_service(start: AsyncMock) -> MagicMock:
     return MagicMock(
         start_task_execution=start,
         is_running_anywhere=AsyncMock(return_value=False),
+        fixer_works=AsyncMock(return_value=False),
+        is_queued_anywhere=AsyncMock(return_value=False),
+        remove_queued=AsyncMock(return_value=False),
         stop_stale_spec_creation=AsyncMock(),
         running_tasks={},
     )
@@ -446,10 +449,12 @@ def test_late_damage_at_the_queued_write_unparks(
     _spec(tmp_path)
     service = _service(cap=1)
     service.running_tasks["p:other"] = cast(Any, object())
-    store = MagicMock(
-        admit=AsyncMock(return_value="queued"),
-        remove_queued=AsyncMock(return_value=True),
-    )
+
+    async def admit(*_a: Any, on_park: Callable[[], None], **_kw: Any) -> str:
+        on_park()  # raising here rolls the admission back
+        return "queued"
+
+    store = MagicMock(admit=admit)
     service._store_enabled = durable
     monkeypatch.setattr(service, "_store", lambda: store)
     emit = _quiet(monkeypatch)
@@ -467,8 +472,6 @@ def test_late_damage_at_the_queued_write_unparks(
         )
     emit.assert_not_awaited()
     assert not service._task_queue
-    if durable:
-        store.remove_queued.assert_awaited_once_with(TASK)
 
 
 # -- step 3: callers that list, sweep or announce ------------------------------
@@ -701,7 +704,7 @@ def test_pause_set_during_credential_setup_stops_the_merge(
         lambda: approval.merge_pull_request(tmp_path, "aifactory/001-x", spec_dir),
         "task is paused: needs_input",
     )
-    assert [argv[1:3] for argv in ran] == [["pr", "list"]]
+    assert [argv[1:3] for argv in ran if argv[0] != "git"] == [["pr", "list"]]
 
 
 # -- step 5: the recovery guide ------------------------------------------------
@@ -987,6 +990,8 @@ def test_board_move_with_a_non_object_plan(
     worktree.mkdir(parents=True)
     (worktree / "implementation_plan.json").write_text(tree)
     _quiet(monkeypatch)
+    service = MagicMock(remove_queued=AsyncMock(return_value=False))
+    monkeypatch.setattr(agent_service, "get_agent_service", lambda: service)
     client = _client(tmp_path, monkeypatch, tasks)
 
     response = client.patch(f"{URL}/status", json={"status": "done"})

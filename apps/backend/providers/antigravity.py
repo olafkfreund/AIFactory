@@ -47,7 +47,6 @@ multi-kilobyte prompt strings.
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import logging
 import shutil
 import warnings
@@ -57,6 +56,7 @@ from typing import Any
 
 from core.agent_home import AgentHome
 from core.child_env import child_env
+from core.proc_tree import kill_tree
 from providers import BaseLLMProvider
 from providers._antigravity_cli import get_antigravity_binary
 from providers.types import AssistantMessage, TextBlock
@@ -293,12 +293,13 @@ class AntigravityCLIProvider(BaseLLMProvider):
                 timeout=float(self._timeout),
             )
 
+        except asyncio.CancelledError:
+            if proc is not None:
+                await kill_tree(proc)
+            raise
         except TimeoutError:
             if proc is not None:
-                # ponytail: process may have exited between the timeout and
-                # this kill() call; that race is not an error.
-                with contextlib.suppress(ProcessLookupError):
-                    proc.kill()
+                await kill_tree(proc)
             raise TimeoutError(
                 f"Antigravity CLI subprocess timed out after {self._timeout}s. "
                 "Increase timeout= or reduce prompt size."

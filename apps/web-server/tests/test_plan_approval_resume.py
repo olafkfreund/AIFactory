@@ -15,6 +15,7 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from fastapi import HTTPException
 
 _BACKEND = str(Path(__file__).resolve().parents[2] / "backend")
 if _BACKEND not in sys.path:
@@ -106,11 +107,35 @@ def test_reject_plan_clears_plan_approved(tmp_path: Path) -> None:
 
 
 # -- step 7: StartTask force decision -----------------------------------------
+def test_approve_plan_is_refused_while_a_fixer_works(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.services import agent_service  # noqa: PLC0415
+
+    spec_dir = _spec(tmp_path)
+    service = SimpleNamespace(
+        is_queued_anywhere=AsyncMock(return_value=False),
+        stop_stale_spec_creation=AsyncMock(),
+        is_running_anywhere=AsyncMock(return_value=False),
+        fixer_works=AsyncMock(return_value=True),
+    )
+    monkeypatch.setattr(agent_service, "get_agent_service", lambda: service)
+    before = {p: p.read_bytes() for p in spec_dir.rglob("*") if p.is_file()}
+    req = plan_approval.ApprovePlanRequest(auto_restart=True)
+    with pytest.raises(HTTPException) as refused:
+        _route(plan_approval.approve_plan, tmp_path, req)
+    assert refused.value.status_code == 409
+    assert "fixer" in refused.value.detail
+    assert {p: p.read_bytes() for p in spec_dir.rglob("*") if p.is_file()} == before
+
+
 def _start(tmp_path: Path) -> tuple[Any, AsyncMock]:
     """Run start_task; return (response-or-None, start_task_execution mock)."""
     svc = MagicMock()
     svc.stop_stale_spec_creation = AsyncMock()
     svc.is_running_anywhere = AsyncMock(return_value=False)
+    svc.fixer_works = AsyncMock(return_value=False)
+    svc.is_queued_anywhere = AsyncMock(return_value=False)
     svc.start_task_execution = AsyncMock(return_value=SimpleNamespace(pid=1))
     projects = {"p": {"path": str(tmp_path / "repo")}}
     with (

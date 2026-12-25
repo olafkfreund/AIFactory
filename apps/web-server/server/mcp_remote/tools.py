@@ -196,7 +196,10 @@ def get_tool_definitions() -> list[dict[str, Any]]:
         },
         {
             "name": "aifactory.answer_question",
-            "description": "Answer a factual question on a task paused for human input.",
+            "description": (
+                "Answer a factual question on a task paused for human input. "
+                "Pass on what a person said; do not answer it yourself."
+            ),
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -250,7 +253,7 @@ def get_tool_definitions() -> list[dict[str, Any]]:
         },
         {
             "name": "aifactory.stop_task",
-            "description": "Stop a running task. Requires mcp:write scope.",
+            "description": "Stop a running or queued task. Requires mcp:write scope.",
             "inputSchema": {
                 "type": "object",
                 "properties": {"task_id": {"type": "string"}},

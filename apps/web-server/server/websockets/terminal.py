@@ -12,6 +12,7 @@ import logging
 from typing import Any
 
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
+from starlette.websockets import WebSocketState
 
 from server.auth import (
     WebSocketAuthError,
@@ -133,7 +134,11 @@ async def terminal_websocket(websocket: WebSocket, terminal_id: str):
             try:
                 message = await websocket.receive()
 
-                if message["type"] == "websocket.disconnect":
+                # DISCONNECTED: closed from outside (#2297); take no more input.
+                if (
+                    message["type"] == "websocket.disconnect"
+                    or websocket.application_state == WebSocketState.DISCONNECTED
+                ):
                     break
 
                 if "text" in message:

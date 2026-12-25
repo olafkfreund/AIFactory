@@ -215,6 +215,9 @@ tenant:
 
 ### Auditor handover workflow
 
+After a KMS root rotation, write the Vault copy again from the database before
+you retire the old root (deployment runbook, "Rotating the KMS root key").
+
 ```bash
 # 1. Export tenant's rows + anchors:
 aifactory audit export --org-id <uuid> --format ndjson --include-anchors > tenant-export.ndjson

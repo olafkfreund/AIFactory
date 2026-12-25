@@ -13,6 +13,8 @@ import sys
 from pathlib import Path
 from types import SimpleNamespace
 
+from unittest.mock import AsyncMock, MagicMock
+
 import pytest
 from fastapi import HTTPException
 
@@ -87,6 +89,44 @@ async def test_failed_job_releases_unpublished_handback_reservation(
     )
     await ajb._await_correction(FailedProcess(), spec)
     assert not (receipts / "key").exists()
+
+
+@pytest.mark.asyncio
+async def test_a_cancelled_waiter_ends_after_its_job(tmp_path, monkeypatch) -> None:
+    """The waiter's end releases the claim on the worktree (#2489)."""
+    stop, may_end, ended = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+    async def job() -> None:
+        await stop.wait()
+        await may_end.wait()
+        ended.set()
+
+    runner = asyncio.create_task(job())
+
+    class HungProcess:
+        job_name = "hung-fixer"
+
+        async def wait(self) -> int:
+            await asyncio.shield(runner)
+            return -15
+
+        def terminate(self) -> None:
+            stop.set()
+
+    monkeypatch.setattr(
+        "qa.correction.check_fix_cycle_assertions", lambda *_a: {"ok": True}
+    )
+    waiter = asyncio.create_task(ajb._await_correction(HungProcess(), tmp_path))
+    await asyncio.sleep(0)
+    waiter.cancel()
+    await asyncio.sleep(0.05)
+    assert stop.is_set()
+    assert not waiter.done()
+    may_end.set()
+    await waiter
+    assert ended.is_set()
+    result = json.loads((tmp_path / ajb._CORRECTION_RESULT_FILE).read_text())
+    assert result["status"] == "failed"
 
 
 def _scoped(monkeypatch, *, works: bool) -> None:
@@ -321,9 +361,15 @@ async def test_dispatch_creates_job_applies_result_and_runs_guard(
         lambda d, workspace=None: guarded.append(Path(d)),
     )
     monkeypatch.setenv("AIFACTORY_FORBID_INPOD_AGENTS", "1")  # the Job stays allowed
+    from qa.correction import on_fixer_task  # noqa: PLC0415
+
+    followed: list[asyncio.Task[None]] = []
+    token = on_fixer_task.set(followed.append)  # #2489: the claim's hook
     res = await ajb.dispatch_correction_fixer(spec)
+    on_fixer_task.reset(token)
     assert res["status"] == "qa_fixing" and res["scheduled"] is True
-    await asyncio.gather(*ajb._CORRECTION_WAITERS)
+    assert followed == list(ajb._CORRECTION_WAITERS) and not followed[0].done()
+    await asyncio.gather(*followed)
     pod = batch.created[0][1]["spec"]["template"]["spec"]
     assert pod["automountServiceAccountToken"] is False
     assert batch.created[0][1]["spec"]["activeDeadlineSeconds"] == 1800
@@ -389,6 +435,17 @@ def _req(confirm: bool = True) -> execution.ApplyCorrectionRequest:
     )
 
 
+def _no_build_running(monkeypatch) -> None:
+    """The running check (#2488) must not read a real job-state store."""
+    idle = SimpleNamespace(
+        is_running_anywhere=AsyncMock(return_value=False),
+        claim_fixer=AsyncMock(
+            return_value=MagicMock(followed=False, release=AsyncMock())
+        ),
+    )
+    monkeypatch.setattr(execution, "get_agent_service", lambda: idle)
+
+
 @pytest.fixture
 def route(monkeypatch, tmp_path):
     monkeypatch.setattr(
@@ -401,6 +458,8 @@ def route(monkeypatch, tmp_path):
         return {"success": False}  # no receipt or audit side effects
 
     monkeypatch.setattr(execution, "apply_correction", fake_apply)
+    monkeypatch.setattr(execution, "keeps_queued_place", AsyncMock(return_value=False))
+    _no_build_running(monkeypatch)
     return calls
 
 
@@ -483,6 +542,8 @@ async def test_route_dispatch_failure_propagates_without_fallback(
         raise BuildBackendUnavailableError("requires DATABASE_URL")
 
     monkeypatch.setattr(execution, "dispatch_correction_fixer", refuse)
+    monkeypatch.setattr(execution, "keeps_queued_place", AsyncMock(return_value=False))
+    _no_build_running(monkeypatch)
     with pytest.raises(BuildBackendUnavailableError, match="DATABASE_URL"):
         await execution.apply_task_correction(
             "p:s",

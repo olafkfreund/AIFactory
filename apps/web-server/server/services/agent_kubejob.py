@@ -15,6 +15,7 @@ import contextlib
 import json
 import logging
 import os
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -38,12 +39,14 @@ from .build_backend import (
     kubejob_enabled,
 )
 from .build_log_stream import PlanSync
+from .delegation_runner import continue_delegation, drop_delegation, planner_overdue
 from .task_log_writer import TaskLogWriter
 from .task_phase import TaskPhase
+from .tfactory_route import SpecRoutingError, refuse_tfactory_spec
 from .worktree_cleanup import cleanup_orphaned_worktrees
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Iterator
 
 _log = logging.getLogger(__name__)
 
@@ -79,9 +82,6 @@ async def _report_orphaned_worktrees(
         return []
 
 
-_REVIEW_PAUSE_REASONS = ("plan_review", "injection_scan", "needs_input")
-
-
 def _pause_confirmed(
     spec_dir: Path, project_path: Path, spec_id: str, reason: str
 ) -> bool:
@@ -110,7 +110,14 @@ def _pause_confirmed(
         if reason == "injection_scan":
             wt = project_path / ".aifactory" / "worktrees" / "builds" / spec_id
             tree = wt if wt.is_dir() else project_path
-            return run_scan_gate(spec_dir, tree).blocks and not approved
+            verdict = spec_dir / "injection_scan.json"
+            old = verdict.read_bytes() if verdict.is_file() else None
+            blocks = run_scan_gate(spec_dir, tree).blocks
+            # This tree may differ from the Job's: never clear a warning, nor a
+            # verdict nobody can read (#2435).
+            if not blocks and old is not None:
+                verdict.write_bytes(old)
+            return blocks and not approved
     except Exception:  # noqa: BLE001
         return False
     return False
@@ -144,7 +151,7 @@ async def _kubejob_review_reason(job_id: str) -> tuple[Path, str] | None:
         if (
             isinstance(plan, dict)
             and plan.get("status") == "human_review"
-            and plan.get("reviewReason") in _REVIEW_PAUSE_REASONS
+            and plan.get("reviewReason") in question_guards.REVIEW_PAUSE_REASONS
         ):
             reason: str = plan["reviewReason"]
             if await asyncio.to_thread(
@@ -165,6 +172,56 @@ async def _kubejob_review_reason(job_id: str) -> tuple[Path, str] | None:
             exc_info=True,
         )
     return None
+
+
+def _planning_only_spec_dir(job_id: str) -> Path | None:
+    """The spec dir when this Job only planned (#2408), else None."""
+    project_id, _, spec_id = job_id.partition(":")
+    if not spec_id:
+        return None
+    try:
+        spec_dir = spec_dir_for(resolve_project_path(project_id), spec_id)
+        if task_control.read_control(spec_dir).get("planningOnly"):
+            return spec_dir
+    except Exception:  # noqa: BLE001 - unknown: take today's path
+        # shortcut: fails open, a planning Job is then completed; fail closed
+        # here if an unreadable control file is ever seen in practice.
+        _log.warning(
+            "[AgentService] planning-only check failed for %s",
+            sanitize_log(job_id),
+            exc_info=True,
+        )
+    return None
+
+
+def _park_planning_only(spec_dir: Path) -> bool:
+    """Cover what the shared park leaves alone after a planning Job (#2408).
+
+    A Job start writes no status and a queued one keeps ``queued``. The shared
+    park cannot take those: delegation also calls it while the Job is still
+    queued or running. ``in_progress`` stays with the shared park. False when the
+    task waits for a person: then nothing is written or announced.
+    """
+    control = task_control.read_control(spec_dir)
+    if control.get("reviewReason"):
+        return False
+    # ``planning`` is a status taken over from an old plan file.
+    if control.get("status") in (None, "queued", "planning"):
+        task_control.write_control(spec_dir, status="backlog")
+    return True
+
+
+@contextlib.contextmanager
+def _best_effort(step: str, job_id: str) -> Iterator[None]:
+    """Log a failed bookkeeping step and go on to the next one."""
+    try:
+        yield
+    except Exception:  # noqa: BLE001
+        _log.exception(
+            "[AgentService] planning-only %s failed for %s",
+            step,
+            sanitize_log(job_id),
+        )
 
 
 class KubejobMixin:
@@ -270,6 +327,7 @@ class KubejobMixin:
         await self._drain_queue()
         # Last: the usage fetch is an object-store GET that can stall for minutes,
         # and must not delay the queue drain (#1633).
+        await continue_delegation(job_id, await self._active_job_ids())
         await self._report_kubejob_usage(job_id, "failed")
 
     async def _record_kubejob_terminal(self, job_id: str, status: str) -> None:
@@ -294,12 +352,15 @@ class KubejobMixin:
         _log.info("[AgentService] recording terminal status %s for %s", status, job_id)
         await self._update_plan_status(project_path, spec_id, status, job_id)
 
-    async def _report_kubejob_usage(self, job_id: str, status: str) -> None:
+    async def _report_kubejob_usage(
+        self, job_id: str, status: str, *, always: bool = False
+    ) -> None:
         """Report the spend of a build that ends without a normal completion (#1633).
 
         Sends a usage snapshot only when fetching the Job's pushed usage wrote NEW,
         higher spend locally; otherwise the terminal event already carried it (or
         there is nothing to report), and CFactory dedupes by event id, not status.
+        ``always`` is for a run with no terminal event at all (#2408).
         Best-effort: never raises.
         """
         try:
@@ -314,7 +375,7 @@ class KubejobMixin:
             fetched = await asyncio.to_thread(
                 workspace_fetch.maybe_fetch_usage, spec_dir, spec_id
             )
-            if fetched:
+            if fetched or always:
                 completion.emit_usage_snapshot(
                     spec_dir,
                     task_id=job_id,
@@ -343,11 +404,17 @@ class KubejobMixin:
         undone by a bookkeeping failure here.
         """
         self._release_task_credential(job_id)
+        # #2408: read before any await. The row is already ``done``, so a new
+        # start can be admitted and rewrite the record while we wait.
+        planned = _planning_only_spec_dir(job_id)
         # #1633: a Job that stopped for review exits 0 but built nothing. Record
         # the pause and report its spend; it is not a completion (no handoff,
         # endgame or #1407 marker).
         pause = await _kubejob_review_reason(job_id)
         if pause is not None:
+            # Any pause: nothing is posted, Start retries. Before the pause is
+            # recorded, so an answer's new mark is never the one dropped (#2422).
+            drop_delegation(job_id)
             announce = True
             try:
                 task_control.write_control(
@@ -373,6 +440,9 @@ class KubejobMixin:
             await self._drain_queue()
             await self._report_kubejob_usage(job_id, "human_review")
             return
+        if planned is not None:
+            await self._finish_planning_only_job(job_id, planned)
+            return
         # The status the COMPLETION decided, not the one we asked for: its
         # evidence gate downgrades "completed" to "failed" when the build wrote
         # nothing, and recording the optimistic value would put "completed" in
@@ -394,6 +464,40 @@ class KubejobMixin:
             )
         await _report_orphaned_worktrees(job_id, await self._active_job_ids())
         await self._drain_queue()
+        await continue_delegation(job_id, await self._active_job_ids())
+
+    async def _finish_planning_only_job(self, job_id: str, spec_dir: Path) -> None:
+        """A planning-only Job is not a build (#2408): no completion, no handoff.
+
+        Same outcome as the in-pod planner run in ``process_monitor`` (#2399):
+        neither completed nor failed, parked, usage reported.
+        """
+        from core import workspace_fetch  # noqa: PLC0415
+
+        from .delegation_runner import park_and_announce  # noqa: PLC0415
+
+        project_id, _, spec_id = job_id.partition(":")
+        # A new start may have been admitted meanwhile; the task is its own.
+        if job_id not in (await self._active_job_ids() or ()):
+            with _best_effort("parking", job_id):
+                if _park_planning_only(spec_dir):
+                    await park_and_announce(job_id, spec_dir)
+            with _best_effort("phase status", job_id):
+                # The Job's own task log is not fetched over the one opened at dispatch.
+                TaskLogWriter(spec_dir, project_id).set_phase_status(
+                    spec_id, TaskPhase.PLANNING, "completed"
+                )
+        with _best_effort("memory fetch", job_id):
+            # No completion runs, so fetch the planner's memory here, before a
+            # later build's push replaces it. The review-pause check already
+            # fetched the plan.
+            await asyncio.to_thread(
+                workspace_fetch.maybe_fetch_memory, spec_dir, spec_id
+            )
+        await _report_orphaned_worktrees(job_id, await self._active_job_ids())
+        await self._drain_queue()
+        await continue_delegation(job_id, await self._active_job_ids())
+        await self._report_kubejob_usage(job_id, "backlog", always=True)
 
     async def _active_job_ids(self) -> set[str] | None:
         """Job ids running or queued (#2134), or None when state is unreadable."""
@@ -596,11 +700,25 @@ class KubejobMixin:
         An unrunnable backend config refuses the launch (#1932) instead of
         falling back to the in-pod subprocess.
         """
-        if question_guards.approval_blocked(spec_dir_for(project_path, spec_id)):
+        spec_dir = spec_dir_for(project_path, spec_id)
+        if question_guards.approval_blocked(spec_dir):
             raise GatedTaskRefusedError(question_guards.APPROVAL_PENDING)
+        try:  # the drains come here without passing start_task_execution (#2474)
+            refuse_tfactory_spec(spec_dir)
+        except SpecRoutingError:
+            # A drain drops the build: the card must not keep reading "queued".
+            with _best_effort("unqueue", task_id):
+                if task_control.read_control(spec_dir).get("status") == "queued":
+                    task_control.write_control(spec_dir, status="backlog")
+                    await self._safe_emit_task_status(task_id, "backlog")
+            raise
         if problem := backend_config_error(self._store_enabled):
             raise BuildBackendUnavailableError(f"Builds refused: {problem}")
         if self._kubejob_backend_enabled():
+            # #2408: read again when the Job ends.
+            task_control.record_planning_only(
+                spec_dir_for(project_path, spec_id), stop_after_planning
+            )
             await self._dispatch_build_job(
                 task_id=task_id,
                 project_path=project_path,
@@ -613,9 +731,18 @@ class KubejobMixin:
                 base_branch=base_branch,
                 mode=mode,
             )
+            if stop_after_planning:  # dispatched: the planner's time limit starts
+                with _best_effort("planner clock", task_id):
+                    task_control.start_planner_clock(
+                        spec_dir_for(project_path, spec_id)
+                    )
             return None
         if problem := inpod_agent_refusal():
             raise BuildBackendUnavailableError(f"Builds refused: {problem}")
+        # The task list reads it for this backend's finished row too.
+        task_control.record_planning_only(
+            spec_dir_for(project_path, spec_id), stop_after_planning
+        )
         # #1705: claim before spawn so a crash between them leaves this pod's row;
         # a claim error is a spawn failure and callers free the slot.
         if getattr(self, "_store_enabled", False):
@@ -1012,10 +1139,12 @@ class KubejobMixin:
         """
         if not self._kubejob_backend_enabled():
             return []
+        clean = False
         try:
             reaped = await self._build_backend().reap_vanished_jobs(
                 deadline_seconds=deadline_seconds
             )
+            clean = True
         except Exception:  # noqa: BLE001 - reaper must never crash the loop
             _log.exception("[AgentService] kubejob reaper failed")
             reaped = []
@@ -1024,6 +1153,8 @@ class KubejobMixin:
             for job_id in reaped:
                 self._release_task_credential(job_id)
             await self._drain_queue()
+        if clean:  # else a finished Job may still read as running
+            await self._expire_delegated_planners()
         for task_id in list(self._held_credentials):
             try:
                 if await self._build_backend().job_gone(task_id):
@@ -1039,6 +1170,39 @@ class KubejobMixin:
         except Exception:  # noqa: BLE001 - sweep must never crash the loop
             _log.exception("[AgentService] kubejob orphan sweep failed")
         return reaped
+
+    async def _expire_delegated_planners(self) -> None:
+        """End a delegated planning Job at the local planner's time limit (#2422)."""
+        try:
+            rows = await self._store().get_active_kubejobs()
+        except Exception:  # noqa: BLE001 - reaper must never crash the loop
+            _log.exception("[AgentService] planner time limit: store read failed")
+            return
+        for row in rows:
+            job_id = row["job_id"]
+            try:
+                # A pending row (no Job name) is still being dispatched: expiring
+                # it would let the later worker ref set it running again.
+                if not row["job_name"] or not planner_overdue(job_id):
+                    continue
+                if not await self._build_backend().delete_running_job(
+                    job_id,
+                    row["job_name"],
+                    row["namespace"],
+                    partial(planner_overdue, job_id),
+                ):
+                    continue  # ended, replaced or unreadable: the reaper decides
+                await self._store().mark_terminal(
+                    job_id, "failed", error="planner timed out"
+                )
+                self._cancel_kubejob_log_stream(job_id)
+                await self._reap_kubejob_console(job_id)
+                await self._on_kubejob_build_failed(job_id, "planner timed out")
+            except Exception:  # noqa: BLE001 - retry on the next tick
+                _log.exception(
+                    "[AgentService] planner time limit failed for %s",
+                    sanitize_log(job_id),
+                )
 
     # Frontend statuses that claim a live build. A task at one of these with no
     # live build behind it is stranded and lists as "running" forever (#1001).

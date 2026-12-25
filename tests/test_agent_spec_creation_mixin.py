@@ -50,7 +50,7 @@ def test_spec_creation_uses_the_chain_helper_not_a_literal():
     from server.services import agent_spec_creation
 
     src = inspect.getsource(agent_spec_creation.SpecCreationMixin)
-    assert "build_chain_args(self._kubejob_backend_enabled())" in src
+    assert "build_chain_args(self._kubejob_backend_enabled() or delegated)" in src
     # And the result must reach the argv.
     assert "cmd.extend(chain_args)" in src
 

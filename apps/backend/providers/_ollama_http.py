@@ -14,6 +14,8 @@ import urllib.error
 import urllib.request
 from typing import Any
 
+from providers.types import SMALL_CONTEXT_PACK_BYTES
+
 _PATH_TAGS: str = "/api/tags"
 
 DEFAULT_OLLAMA_BASE_URL: str = "http://localhost:11434"
@@ -105,6 +107,8 @@ class OllamaHTTPMixin:
     _base_url: str
     _timeout: int
     _api_key: str | None = None
+    # The default context here is small (num_ctx 32768).
+    _org_context_max_bytes = SMALL_CONTEXT_PACK_BYTES
 
     def _auth_headers(self) -> dict[str, str]:
         """``Authorization`` for a hosted endpoint; empty for a local one.

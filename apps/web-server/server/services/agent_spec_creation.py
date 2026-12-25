@@ -222,12 +222,23 @@ class SpecCreationMixin:
         # complete", gates a tree holding none of the work, and pushes that
         # tree's HEAD, so the task branch lands at main with the real commits
         # stranded on the PVC (#1538). Spec here, build in the Job.
-        chain_args = build_chain_args(self._kubejob_backend_enabled())
+        # A delegated task stops after the spec in every mode (#2399): the exit
+        # monitor delegates it, and it must not also be built here.
+        delegated = False
+        if spec_dir is not None:
+            from server.project_registry import load_projects  # noqa: PLC0415
+
+            from .delegation_runner import delegation_issue  # noqa: PLC0415
+
+            project_id = task_id.split(":", 1)[0]
+            project = load_projects().get(project_id, {})
+            delegated = delegation_issue(project_id, project, spec_dir) is not None
+        chain_args = build_chain_args(self._kubejob_backend_enabled() or delegated)
         cmd.extend(chain_args)
         if chain_args:
             logger.info(
-                "[AgentService] kubejob backend on — spec creation stops after the "
-                "spec; the build runs in the Job (#1538)"
+                "[AgentService] Spec creation stops after the spec (kubejob Job "
+                "build #1538, or delegation #2399)"
             )
 
         # Pass spec phase model if configured (multi-model support)

@@ -1,9 +1,6 @@
 """Validation for request-supplied path components (#1056).
 
-Deliberately import-side-effect free, unlike ``server.paths``, which runs
-``migrate_legacy_data()`` at module load. A validator that copies files when
-you import it cannot be used from a route module, which is exactly where it
-is needed most.
+Deliberately import-side-effect free: it is used from route modules.
 
 Lives at server level rather than under ``routes/`` or ``services/`` because
 both layers need it: routes must reject a bad component before building a

@@ -33,6 +33,7 @@ from typing import Any
 
 from core.agent_home import AgentHome
 from core.child_env import child_env
+from core.proc_tree import kill_tree
 from providers.types import ToolResultBlock
 from security.filesystem_validators import protected_write_refusal
 from security.tool_input_validator import validate_tool_input
@@ -314,6 +315,7 @@ class ToolExecutor:
                 content=f"Security validation error: {exc}", is_error=True
             )
 
+        proc = None
         try:
             home = AgentHome("bash")
             proc = await asyncio.create_subprocess_shell(
@@ -326,7 +328,14 @@ class ToolExecutor:
             stdout, stderr = await asyncio.wait_for(
                 proc.communicate(), timeout=float(timeout)
             )
+        except asyncio.CancelledError:
+            # The caller may release the worktree next; nothing may still write.
+            if proc is not None:
+                await kill_tree(proc)
+            raise
         except TimeoutError:
+            if proc is not None:
+                await kill_tree(proc)
             return ToolResultBlock(
                 content=f"Command timed out after {timeout}s: {command}",
                 is_error=True,

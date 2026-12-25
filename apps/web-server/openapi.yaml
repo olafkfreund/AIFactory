@@ -2,7 +2,7 @@ openapi: 3.1.0
 info:
   title: AIFactory Web API
   description: Web API for AIFactory — self-hosted AI task management + agent orchestration
-  version: 3.25.2
+  version: 3.26.0
 paths:
   /api/auth/register:
     post:
@@ -4260,7 +4260,16 @@ paths:
 
         Returns the send result plus the TFactory spec/project id + the pushed branch
 
-        so the caller can poll TFactory for the verdict.'
+        so the caller can poll TFactory for the verdict.
+
+
+        Answers 409, and hands nothing over, when the branch on origin holds commits
+
+        this task does not have, or an adopted pull request''s branch was changed or
+
+        deleted. The push uses an explicit ``--force-with-lease``. Answers 502, and
+
+        hands nothing over, when the push fails or origin cannot be read.'
       operationId: handoff_to_tfactory_api_tasks__task_id__handoff_tfactory_post
       parameters:
       - name: task_id
@@ -4289,7 +4298,7 @@ paths:
       tags:
       - Task Execution
       summary: Stop Task
-      description: Stop a running task.
+      description: Stop a running task, or take a queued one out of the queue.
       operationId: stop_task_api_tasks__task_id__stop_post
       parameters:
       - name: task_id
@@ -4466,7 +4475,11 @@ paths:
 
         Part of the bidirectional AIFactory ↔ TFactory loop (#317).
 
-        With APP_REQUIRE_CORRECTION_TRIAGE on, a request without ``triage`` is a 422.'
+        With APP_REQUIRE_CORRECTION_TRIAGE on, a request without ``triage`` is a 422.
+
+        A confirmed correction is a 409 while the task runs, waits in the build
+
+        queue or has a fixer working.'
       operationId: apply_task_correction_api_tasks__task_id__apply_correction_post
       parameters:
       - name: task_id
@@ -4882,32 +4895,14 @@ paths:
       tags:
       - Tasks
       summary: Resolve Git Merge Conflicts
-      description: 'Resolve files with git merge conflict markers using AI.
+      description: 'Finish a conflicted merge of this task''s branch in the project checkout.
 
 
-        This endpoint handles the case where a git merge is in progress and files
+        Acts only when a merge is open there, MERGE_HEAD is the current tip of the
 
-        contain conflict markers (<<<<<<< HEAD, =======, >>>>>>> branch).
+        task''s branch and files are still unmerged. It resolves them with AI and
 
-
-        Unlike resolve_uncommitted_conflicts (which merges uncommitted work), this
-
-        works directly with files that already have conflict markers from an
-
-        in-progress merge.
-
-
-        Process:
-
-        1. Check if merge is in progress (.git/MERGE_HEAD exists)
-
-        2. Get list of unresolved conflicted files
-
-        3. For each file, use AI to resolve the conflict markers
-
-        4. Write resolved content and stage the file
-
-        5. Return success (user can then commit the merge)'
+        commits. Anything else answers 409 and changes no file, index or commit.'
       operationId: resolve_git_merge_conflicts_api_tasks__task_id__worktree_resolve_git_merge_post
       parameters:
       - name: task_id
@@ -4940,7 +4935,9 @@ paths:
 
         unmerged/conflicted state. It runs `git merge --abort` in both the
 
-        worktree and the main project to ensure a clean state.'
+        worktree and the main project to ensure a clean state. It refuses (409)
+
+        while the task runs, or when a rebase, cherry-pick or revert is open.'
       operationId: abort_worktree_merge_api_tasks__task_id__worktree_abort_merge_post
       parameters:
       - name: task_id
@@ -11336,6 +11333,13 @@ components:
           title: Auto Restart
           description: Auto-restart task after approval
           default: true
+        scan_digest:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Scan Digest
+          description: '``scanHold.digest`` of the content-scan warning the person read. Required while
+            the scan holds the task. Approval is refused if the warning has changed since.'
       type: object
       title: ApprovePlanRequest
       description: Request to approve a plan.
@@ -12597,6 +12601,18 @@ components:
           - type: 'null'
           title: Base Branch
           description: Base branch for the worktree
+        agent:
+          anyOf:
+          - type: string
+            enum:
+            - claude
+            - codex
+            - antigravity
+          - type: 'null'
+          title: Agent
+          description: 'Coding agent for this build''s planning, coding and QA-fix phases. Omitted: the
+            tier''s model, as before. codex and antigravity need AIFACTORY_RUNTIMES and a login, else
+            422 agent_unavailable.'
       type: object
       required:
       - project_id
@@ -14769,6 +14785,11 @@ components:
           - type: 'null'
           title: Review Reason
           description: Reason for human review (e.g., 'plan_review')
+        queued:
+          type: boolean
+          title: Queued
+          description: The build waits in the build queue for a free slot
+          default: false
         review_detail:
           anyOf:
           - type: string
