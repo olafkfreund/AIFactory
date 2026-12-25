@@ -186,7 +186,7 @@ export function useAutoFix(projectId: string | undefined) {
           // Start individual auto-fix for each new issue (not batching)
           for (const issue of newIssues) {
             console.log(`[AutoFix] Starting auto-fix for issue #${issue.number}`);
-            window.API.github.startAutoFix(projectId, issue.number);
+            void window.API.github.startAutoFix(projectId, issue.number);
           }
         }
       } catch (error) {
@@ -213,7 +213,7 @@ export function useAutoFix(projectId: string | undefined) {
         // Start individual auto-fix for each new issue
         for (const issue of newIssues) {
           console.log(`[AutoFix] Starting auto-fix for issue #${issue.number}`);
-          window.API.github.startAutoFix(projectId, issue.number);
+          void window.API.github.startAutoFix(projectId, issue.number);
         }
       }
     } catch (error) {

@@ -1,0 +1,27 @@
+{{- /*
+App data directory PVC (/home/nonroot/.aifactory, #2513).
+
+Created only when ``persistence.data.enabled: true`` and no
+``persistence.data.existingClaim`` is provided.  Disabling persistence or
+``helm uninstall`` deletes this claim.
+*/}}
+{{- $data := ((.Values.persistence).data) | default dict }}
+{{- if and $data.enabled (not $data.existingClaim) }}
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ include "aifactory.fullname" . }}-data
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "aifactory.labels" . | nindent 4 }}
+    app.kubernetes.io/component: data
+spec:
+  accessModes:
+    - {{ $data.accessMode | default "ReadWriteOnce" }}
+  resources:
+    requests:
+      storage: {{ $data.size | default "10Gi" | quote }}
+  {{- if $data.storageClass }}
+  storageClassName: {{ $data.storageClass | quote }}
+  {{- end }}
+{{- end }}

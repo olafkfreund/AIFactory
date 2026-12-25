@@ -4,6 +4,9 @@ import type {
   PRReviewResult,
   NewCommitsCheck
 } from '../../shared/types/github-api';
+import type { IPCResult } from '../../shared/types';
+import { toast } from '../../hooks/use-toast';
+import i18n from '../../shared/i18n';
 
 /**
  * PR review state for a single PR
@@ -253,13 +256,29 @@ export function initializePRReviewListeners(): void {
   prReviewListenersInitialized = true;
 }
 
+// The page shows "reviewing" before the server answers; a refusal puts it back.
+function undoIfRefused(key: string, before: PRReviewState | undefined, request: Promise<IPCResult>): void {
+  void request.then((result) => {
+    if (result.success) return;
+    toast({ variant: 'destructive', title: i18n.t('common:errors.requestRefused'), description: result.error });
+    usePRReviewStore.setState(({ prReviews }) => {
+      // Progress has arrived: a review is running (409 "already running"), leave it.
+      if (key in prReviews && prReviews[key].progress) return {};
+      const { [key]: _, ...rest } = prReviews;
+      return { prReviews: before ? { ...rest, [key]: before } : rest };
+    });
+  });
+}
+
 /**
  * Start a PR review and track it in the store
  */
 export function startPRReview(projectId: string, prNumber: number): void {
   const store = usePRReviewStore.getState();
+  const key = `${projectId}:${String(prNumber)}`;
+  const before = store.prReviews[key];
   store.startPRReview(projectId, prNumber);
-  window.API.github.runPRReview(projectId, prNumber);
+  undoIfRefused(key, before, window.API.github.runPRReview(projectId, prNumber));
 }
 
 /**
@@ -268,6 +287,8 @@ export function startPRReview(projectId: string, prNumber: number): void {
  */
 export function startFollowupReview(projectId: string, prNumber: number): void {
   const store = usePRReviewStore.getState();
+  const key = `${projectId}:${String(prNumber)}`;
+  const before = store.prReviews[key];
   store.startFollowupReview(projectId, prNumber);
-  window.API.github.runFollowupReview(projectId, prNumber);
+  undoIfRefused(key, before, window.API.github.runFollowupReview(projectId, prNumber));
 }

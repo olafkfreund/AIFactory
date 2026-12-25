@@ -1591,8 +1591,8 @@ def merge_pr(  # noqa: PLR0913 - match_head binds the merge to the approved comm
 
     On a non-clean merge (branch behind base — the common sequential case where
     an earlier auto-merge advanced main), update the PR branch from base once and
-    retry. A TRUE line-level conflict (update-branch fails) is left for a human —
-    we never force it.
+    retry, but only when GitHub says it conflicts or is behind (#2502). A TRUE
+    line-level conflict (update-branch fails) is left for a human — we never force it.
     """
     flag = {"squash": "--squash", "rebase": "--rebase", "merge": "--merge"}.get(
         method, "--squash"
@@ -1613,6 +1613,9 @@ def merge_pr(  # noqa: PLR0913 - match_head binds the merge to the approved comm
             # A branch update creates a head nobody approved.
             logger.info("[pr-endgame] pr=%d not mergeable at the approved head", pr)
             return False
+        # #2502: the error text also covers branch protection; ask GitHub.
+        if not _needs_rebase(owner, repo, pr, runner):
+            return False
         logger.info(
             "[pr-endgame] pr=%d not cleanly mergeable — updating branch from base", pr
         )
@@ -1626,14 +1629,41 @@ def merge_pr(  # noqa: PLR0913 - match_head binds the merge to the approved comm
             logger.warning(
                 "[pr-endgame] merge retry failed pr=%d: %s", pr, res2.err[:300]
             )
-            return False
-        logger.info(
-            "[pr-endgame] pr=%d has a true conflict update-branch can't resolve — human-stop",
-            pr,
-        )
+        else:
+            logger.info(
+                "[pr-endgame] pr=%d has a true conflict update-branch can't resolve — human-stop",
+                pr,
+            )
         return False
     logger.warning("[pr-endgame] merge failed pr=%d: %s", pr, res.err[:300])
     return False
+
+
+def _needs_rebase(owner: str, repo: str, pr: int, runner: Runner) -> bool:
+    """True only when GitHub says the PR conflicts or is behind its base (#2502).
+
+    Anything else, a failed read included, is not a reason to rewrite the branch.
+    """
+    try:
+        res = runner(
+            [
+                "gh",
+                "pr",
+                "view",
+                str(pr),
+                "--repo",
+                f"{owner}/{repo}",
+                "--json",
+                "mergeable,mergeStateStatus",
+            ],
+            None,
+        )
+        view = json.loads(res.out) if res.ok else {}
+        return view.get("mergeable") == "CONFLICTING" or view.get(
+            "mergeStateStatus"
+        ) in {"DIRTY", "BEHIND"}
+    except (OSError, subprocess.SubprocessError, ValueError, AttributeError):
+        return False
 
 
 # ---------------------------------------------------------------------------
@@ -1889,6 +1919,7 @@ async def watch_and_finish(  # noqa: PLR0911, PLR0915 - merge-gate human-stop (#
     fix_cycles = 0
     conflict_cycles = 0
     gate_held = False
+    merge_failed = False  # refused or errored, with nothing to rebase (#2502)
     paused = False
     held: ReviewState | None = None  # its fix is committed but not pushed yet
     publish = runner if spec_dir is None else pause_checked(spec_dir, runner)
@@ -1921,6 +1952,7 @@ async def watch_and_finish(  # noqa: PLR0911, PLR0915 - merge-gate human-stop (#
                 read_review_verdict, owner, repo, pr, runner=runner
             )
 
+        merge_failed = False  # only a failure on the latest verdict is reported
         if rs.verdict == "changes_requested":
             who = "copilot" if rs.copilot_changes_requested else "reviewer"
             # Auto-feedback loop (#71 Phase B): route the findings back to the
@@ -2033,6 +2065,16 @@ async def watch_and_finish(  # noqa: PLR0911, PLR0915 - merge-gate human-stop (#
             except HTTPException:
                 paused = True
                 continue
+            except (OSError, subprocess.SubprocessError) as exc:
+                logger.warning("[pr-endgame] merge errored pr=%d: %s", pr, exc)
+                merged = False
+            # #2502: only a conflict or an out-of-date branch is worth a rewrite;
+            # anything else is tried again on the next poll.
+            if not merged and not await asyncio.to_thread(
+                _needs_rebase, owner, repo, pr, runner
+            ):
+                merge_failed = True
+                continue
             # #543: an approved PR that won't merge is usually behind a true
             # line-level conflict. When a conflict_fixer is wired, rebase onto
             # base + resolve the conflicts, push, and RE-REVIEW (loop continues →
@@ -2135,12 +2177,14 @@ async def watch_and_finish(  # noqa: PLR0911, PLR0915 - merge-gate human-stop (#
         )
     return {
         "pr": pr,
-        "verdict": "pending",
+        "verdict": "approved" if merge_failed else "pending",
         "merged": False,
         "reason": "paused_timeout"
         if paused
         else "verification_stale"
         if stale
+        else "merge_failed"
+        if merge_failed
         else "merge_gate_timeout"
         if gate_held
         else "review_timeout (no Copilot approval)"

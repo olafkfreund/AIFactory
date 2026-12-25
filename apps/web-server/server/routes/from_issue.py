@@ -28,6 +28,7 @@ import json
 import logging
 import os
 import sys
+from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -43,10 +44,12 @@ from server.database.engine import get_db
 from server.error_ref import client_error
 from server.routes.git import run_git_command
 from server.routes.project_authz import authorize_project_for_user, guarded_by
+from server.services import task_control
 from server.services.audit_service import ACTION_TASK_CREATE, audit_task_action
 from server.services.build_backend import BuildBackendUnavailableError
 from server.services.completion import correlation_key, read_issue_repo
 from server.services.originator import issue_originator, principal_attribution
+from server.specpath import safe_spec_component
 
 from ..tenancy import resolve_tenant, stamp_spec_tenant
 
@@ -453,11 +456,13 @@ def _find_existing_spec(
     Keys on ``requirements.provenance.issue_number``, which ``_write_spec``
     stamps on first write — so a redelivered issue adopts the existing spec
     instead of minting a duplicate build. When both the stored and the requested
-    repo are known and differ, it is another repo's issue and does not match (#1775).
+    repo are known and differ (ignoring case), it is another repo's issue and does
+    not match (#1775). Of several matches, one that was started wins (#2496).
     """
     specs_dir = project_path / ".aifactory" / "specs"
     if not specs_dir.is_dir():
         return None
+    matches: list[str] = []
     for spec_dir in sorted(specs_dir.iterdir()):
         req_file = spec_dir / "requirements.json"
         if not req_file.is_file():
@@ -472,10 +477,44 @@ def _find_existing_spec(
             and provenance.get("issue_number") == issue_number
         ):
             stored = provenance.get("repo")
-            if repo_ref and stored and stored != repo_ref:
+            if repo_ref and stored and str(stored).lower() != repo_ref.lower():
                 continue
-            return spec_dir.name
-    return None
+            matches.append(spec_dir.name)
+    if len(matches) > 1:
+        for spec_id in matches:
+            if not _start_was_lost(project_path, spec_id):
+                return spec_id
+    return matches[0] if matches else None
+
+
+def _has_build_records(spec_dir: Path, *, worktree: bool = True) -> bool:
+    """A build was spawned, planned, queued or stopped for this spec (#2496).
+
+    The bare task worktree proves nothing: a kubejob dispatch makes it before
+    the Job create. ``worktree=False`` for a new spec, whose id may be reused.
+    """
+    dirs = [spec_dir]
+    if worktree:
+        tree = spec_dir.parents[1] / "worktrees" / "tasks" / spec_dir.name
+        dirs.append(tree / ".aifactory" / "specs" / spec_dir.name)
+    return any(
+        (d / name).exists()
+        for d in dirs
+        for name in ("task_logs.json", "implementation_plan.json")
+        # Unreadable control raises: refuse rather than guess.
+    ) or bool(task_control.read_control(spec_dir).get("status"))
+
+
+def _start_was_lost(project_path: Path, spec_id: str) -> bool:
+    """True for a spec from-issue wrote whose build left no record (#2496)."""
+    spec_dir = project_path / ".aifactory" / "specs" / safe_spec_component(spec_id)
+    try:
+        requirements = json.loads((spec_dir / "requirements.json").read_text())
+    except (OSError, json.JSONDecodeError):
+        return False
+    return requirements.get("source") == "rfc0011-intake" and not _has_build_records(
+        spec_dir
+    )
 
 
 def _intake_auto_handoff_enabled() -> bool:
@@ -498,6 +537,32 @@ def _set_task_metadata_flag(spec_dir: Path, key: str, value: object) -> None:
             tm_file.write_text(json.dumps(tm, indent=2))
 
 
+@contextlib.asynccontextmanager
+async def _one_delivery(project_id: str, issue_number: object) -> AsyncIterator[None]:
+    """One from-issue delivery of an issue at a time, also across replicas (#2496).
+
+    The repo is not in the key: it is optional in a request, so two deliveries of
+    one issue could miss each other.
+    """
+    if not isinstance(issue_number, int):  # no dedup either: every call is new
+        yield
+        return
+    # Lazy, like _start_build: tests patch it on the agent_service module.
+    from server.services.agent_service import get_agent_service  # noqa: PLC0415 - above
+
+    claim = await get_agent_service().claim_fixer(f"{project_id}#issue-{issue_number}")
+    if claim is None:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Another request is taking in this issue, or the build store "
+            "cannot be read; retry.",
+        )
+    try:
+        yield
+    finally:
+        await claim.release()
+
+
 @router.post("/from-issue")
 @guarded_by(authorize_project_for_user)
 async def create_from_issue(
@@ -506,8 +571,6 @@ async def create_from_issue(
     db: Annotated[AsyncSession | None, Depends(get_db)] = None,
 ):
     """Ingest a labelled issue and start a tier-driven governed build."""
-    from .tasks import get_next_spec_id
-
     # #1898: project_id is in the body, so require_project_access (path/query)
     # cannot see it; apply its shared rule here. Service token and auth-disabled
     # pass; raw_request is None only for in-process callers (#1466).
@@ -554,6 +617,23 @@ async def create_from_issue(
             detail="Provide either payload or issue_number",
         )
 
+    async with _one_delivery(request.project_id, issue.get("number")):
+        return await _ingest_issue(
+            request, raw_request, projects_path, repo_ref, issue, originator
+        )
+
+
+async def _ingest_issue(  # noqa: PLR0913 - what create_from_issue already resolved
+    request: FromIssueRequest,
+    raw_request: Request | None,
+    projects_path: Path,
+    repo_ref: str,
+    issue: dict[str, Any],
+    originator: str | None,
+) -> dict[str, Any]:
+    """Answer for the existing spec, or write one and start its build."""
+    from .tasks import get_next_spec_id
+
     # Idempotency by issue number (#878): a redelivered issue (e.g. reclaim
     # after a crash between task creation and claim confirmation) must not
     # mint a duplicate spec/build — no-op onto the existing one.
@@ -566,8 +646,21 @@ async def create_from_issue(
             from phase_config import load_task_metadata  # noqa: PLC0415
 
             existing_dir = projects_path / ".aifactory" / "specs" / existing_spec_id
+            metadata = load_task_metadata(existing_dir) or {}
             # The existing task's agent, not this request's; only when asked.
-            stored = (load_task_metadata(existing_dir) or {}).get("requestedAgent")
+            stored = metadata.get("requestedAgent")
+            # #2496: the first start failed, so this retry is the start.
+            if _start_was_lost(projects_path, existing_spec_id):
+                _require_agent_available(stored)
+                await _start_build(
+                    task_id=f"{request.project_id}:{existing_spec_id}",
+                    project_path=projects_path,
+                    spec_id=existing_spec_id,
+                    execution={"skip_planning": metadata.get("skipPlanning")},
+                    auto_continue=request.auto_continue,
+                    base_branch=metadata.get("base_branch"),
+                    retry=True,
+                )
             return {
                 **({"agent": stored} if request.agent else {}),
                 "success": True,
@@ -684,8 +777,12 @@ async def _start_build(
     execution: dict,
     auto_continue: bool,
     base_branch: str | None,
+    retry: bool = False,
 ) -> None:
-    """Start the build via the agent service (lazy import; heavy SDK deps)."""
+    """Start the build via the agent service, unless it already started (#2496).
+
+    The caller holds the issue's ``_one_delivery`` claim.
+    """
     from ..services.agent_service import get_agent_service
     from ..websockets.events import emit_task_status
 
@@ -693,6 +790,17 @@ async def _start_build(
     # skip_planning fast path => force past the plan-review gate; hard keeps it.
     skip_planning = bool(execution.get("skip_planning"))
     try:
+        spec_dir = project_path / ".aifactory" / "specs" / safe_spec_component(spec_id)
+        prior = await agent_service.prior_build(task_id)
+        if prior == "live" or _has_build_records(spec_dir, worktree=retry):
+            return
+        # An old job row only counts on a retry: a new spec may reuse an id.
+        if retry and prior == "ended":
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="An earlier start of this build ended and left no record; "
+                "nothing is running. Check it and press Start.",
+            )
         await agent_service.start_task_execution(
             task_id=task_id,
             project_path=project_path,
