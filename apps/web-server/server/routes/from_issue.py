@@ -49,8 +49,8 @@ from server.services.audit_service import ACTION_TASK_CREATE, audit_task_action
 from server.services.build_backend import BuildBackendUnavailableError
 from server.services.completion import correlation_key, read_issue_repo
 from server.services.originator import issue_originator, principal_attribution
+from server.specpath import safe_spec_component
 
-from ..specpath import safe_spec_component
 from ..tenancy import resolve_tenant, stamp_spec_tenant
 
 # Add the backend dir to sys.path so backend seams resolve (mirrors execution.py).
