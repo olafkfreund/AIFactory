@@ -814,14 +814,20 @@ agentGithubToken:
 # ``send_to_org`` only reach clients on the originating replica.
 #
 # Behaviour when Redis is later unreachable at runtime: app keeps
-# accepting requests, in-process delivery still works, ERROR log on
+# accepting requests, in-process delivery still works, WARNING log on
 # every reconnect attempt with exponential backoff (1s → 30s). See
 # docs/docs/concepts/multi-replica.md for the operator playbook.
 #
+# The pod gets ``APP_REDIS_URL`` and ``APP_REDIS_CHANNEL`` (the names the
+# app reads). The Secret key stays ``REDIS_URL``.
+#
+# networkPolicy.enabled (the default) allows egress on 443 only: add a rule
+# for your Redis port to ``networkPolicy.egress.extraRules``.
+#
 # Auth: ``REDIS_URL`` may include the password inline
 # (``redis://:password@host:6379/0``) or use Redis 6 ACL via the
-# username field. For Sentinel / Cluster mode the URL form follows
-# redis-py's conventions; see https://redis-py.readthedocs.io/.
+# username field. Only redis://, rediss:// and
+# unix:// URLs work; Sentinel and Cluster clients are not supported.
 #
 # Terminal WebSocket streams (/ws/terminal/*) are intentionally NOT
 # fan-out'd — they hold an rmux subprocess on one specific replica.
@@ -830,7 +836,7 @@ agentGithubToken:
 # the replica that owns its terminal.
 redis:
   # Master toggle. When false (default), no Redis wiring is added —
-  # the app starts in in-process-only mode (REDIS_URL env unset).
+  # the app starts in in-process-only mode (APP_REDIS_URL env unset).
   enabled: false
   # Inline URL — use ONLY in dev / test. Leaks the password into the
   # rendered manifest and into ``kubectl describe pod``. Production
