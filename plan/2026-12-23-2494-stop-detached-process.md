@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 2494
 spec: spec/2026-12-23-2494-stop-detached-process.md
 tiers:
