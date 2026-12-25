@@ -61,6 +61,7 @@ _PLAN_APPROVAL_KEYS = (
     "planApprovedAt",
     "planApprovedSpec",
     "planApprovedScan",
+    "planScanNamed",
 )
 
 
@@ -182,7 +183,8 @@ def write_control(  # noqa: PLR0913 - keyword-only fields of one control record
             ``reviewDetail``. A write that sets or clears the reason replaces
             the old detail with this one (or drops it when ``None``).
         (Writing ``review_reason="plan_review"`` also removes the plan approval,
-        so every return-to-planning path clears it in one place, #1922.)
+        so every return-to-planning path clears it in one place, #1922. The
+        hashes of the spec and scan verdict a person approved stay, #2536.)
         updated_by: Audit tag for who/what made the change.
 
     Returns the full control-state dict that was written.
@@ -216,7 +218,9 @@ def write_control(  # noqa: PLR0913 - keyword-only fields of one control record
             current["reviewDetail"] = review_detail
 
     if review_reason == "plan_review":
-        for key in _PLAN_APPROVAL_KEYS:
+        # Not planApprovedSpec/Scan: without them scan_held falls back to the
+        # review approval, which does not see the scan verdict (#2536).
+        for key in ("planApproved", "planApprovedBy", "planApprovedAt"):
             current.pop(key, None)
 
     if updated_by == "web_user":
@@ -243,16 +247,18 @@ def approval_digest(path: Path) -> str | None:
 
 
 def record_plan_approval(
-    spec_dir: Path, approved_by: str, scan: str | None = ""
+    spec_dir: Path, approved_by: str, scan: str | None = "", *, named: bool = False
 ) -> dict[str, Any]:
     """Record a human plan approval (#1922). Only the web-server calls this.
 
     Out of reach of kubejob build agents. NOT of in-pod agents (subprocess
     builds, spec creation): they share the server's uid and can write this file
     (#1932). The approval survives plan edits during coding (subtask status
-    updates) and is cleared by reject-plan or any ``plan_review`` write.
+    updates) and is cleared by reject-plan or any ``plan_review`` write, which
+    keeps ``planApprovedSpec`` and ``planApprovedScan`` (#2536).
 
     ``scan`` is the verdict digest the caller checked; ``""`` reads it now.
+    ``named``: a person named that warning; a later approval keeps the note.
     """
     current = read_control(spec_dir)
     current.pop("_migratedFromPlan", None)
@@ -268,6 +274,8 @@ def record_plan_approval(
         updatedAt=now,
         updatedBy=approved_by,
     )
+    if named:
+        current["planScanNamed"] = current["planApprovedScan"]
     _atomic_write_json(control_file_path(spec_dir), current)
     return current
 
