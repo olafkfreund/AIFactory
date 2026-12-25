@@ -122,6 +122,14 @@ None yet.
 
 ## Evidence
 
+- 1 red: `pytest tests/test_compose_file.py` on dev → 8 failed
+- 1: `pytest` on the new file and every root test that names compose, .env.example, .dockerignore or .gitignore → 1650 passed, 1 failed (test_network_check_accepts_chart_and_rejects_broad_policies, a `helm template` call that also fails on dev here)
+- 1: `docker compose config --quiet` → exit 0
+- 2: ContainerAPP.md
+- O1: `pytest tests/test_compose_file.py` → 8 passed
+- O2: `pytest tests/test_compose_file.py` → 8 passed
+- O3: `pytest tests/test_compose_file.py` → 8 passed
+
 ## Review triage
 
 - agy-plan r1: 7 findings
