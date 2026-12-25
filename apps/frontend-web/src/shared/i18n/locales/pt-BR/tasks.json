@@ -22,6 +22,7 @@
     "view": "Ver Detalhes"
   },
   "labels": {
+    "changesRequested": "Alterações solicitadas. O corretor de QA está trabalhando nelas.",
     "running": "Executando",
     "aiReview": "Revisão IA",
     "needsReview": "Precisa Revisão",

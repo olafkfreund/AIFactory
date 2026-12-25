@@ -685,38 +685,17 @@ export async function stopTask(taskId: string): Promise<void> {
 }
 
 /**
- * Submit review for a task
+ * Request changes on a task under review: the server runs the QA fixer on it.
  */
 export async function submitReview(
   taskId: string,
-  approved: boolean,
-  feedback?: string
-): Promise<boolean> {
-  const store = useTaskStore.getState();
-
+  feedback: string
+): Promise<{ success: boolean; error?: string }> {
   try {
-    const result = await window.API.submitReview(taskId, approved, feedback);
-    if (result.success) {
-      if (approved) {
-        store.updateTaskStatus(taskId, 'done');
-      } else {
-        // On rejection: reset to in_progress and clear reviewReason
-        // Also reset execution progress to start fresh
-        store.updateTask(taskId, {
-          status: 'in_progress',
-          reviewReason: undefined,
-          executionProgress: {
-            phase: 'planning',
-            phaseProgress: 0,
-            overallProgress: 0
-          }
-        });
-      }
-      return true;
-    }
-    return false;
-  } catch {
-    return false;
+    const result = await window.API.submitReview(taskId, feedback);
+    return { success: result.success, error: result.error };
+  } catch (error) {
+    return { success: false, error: error instanceof Error ? error.message : 'Unknown error' };
   }
 }
 
