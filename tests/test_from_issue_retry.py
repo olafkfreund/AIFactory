@@ -19,6 +19,7 @@ for _p in (_ROOT / "apps" / "web-server", _ROOT / "apps" / "backend", _ROOT / "t
     if str(_p) not in sys.path:
         sys.path.insert(0, str(_p))
 
+import test_stop_queued_task as stop_queued  # noqa: E402
 from server.routes import from_issue  # noqa: E402
 from server.services import (  # noqa: E402
     agent_kubejob,
@@ -30,7 +31,9 @@ from server.services import (  # noqa: E402
     task_control,
 )
 from server.services.build_backend import BuildBackendUnavailableError  # noqa: E402
-from test_stop_queued_task import _service, factory  # noqa: E402,F401 - fixtures
+
+_service = stop_queued._service
+factory = stop_queued.factory  # a fixture
 
 BACKENDS = pytest.mark.parametrize("durable", [False, True])
 
