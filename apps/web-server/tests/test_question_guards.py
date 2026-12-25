@@ -1,6 +1,7 @@
 """Question pauses protect the existing task mutation routes."""
 
 import json
+import subprocess
 from collections.abc import AsyncIterator
 from contextlib import nullcontext
 from dataclasses import asdict
@@ -456,3 +457,124 @@ async def test_paused_task_cannot_move_columns(
     response = await client.request(method, URL + suffix, json={"status": column})
     assert response.status_code == 409
     assert response.json() == {"detail": f"task is paused: {reason}"}
+
+
+# #2503: the portal's Request Changes goes through apply-correction without triage.
+NOTE = {"fix_request_md": "Rename the export button.", "confirm": True}
+
+
+@pytest.fixture
+def note_fixer(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
+    run = AsyncMock(return_value={"scheduled": True})
+    monkeypatch.setattr("qa.correction._default_fixer", run)
+    monkeypatch.setattr(execution, "record_handback_receipt", AsyncMock())
+    monkeypatch.setattr(
+        execution,
+        "get_settings",
+        lambda: SimpleNamespace(REQUIRE_CORRECTION_TRIAGE=True),
+    )
+    return run
+
+
+def _task_repo(spec_dir: Path) -> None:
+    tree = spec_dir.parents[2] / ".aifactory/worktrees/tasks" / spec_dir.name
+    cmd = ["git", "init", "-q", "-b", "factory/t", str(tree)]
+    subprocess.run(cmd, check=True)  # noqa: S603 - fixed argv on a tmp path
+
+
+@pytest.mark.usefixtures("build_start")
+async def test_human_review_note_needs_no_triage(
+    client: AsyncClient,
+    spec_dir: Path,
+    note_fixer: AsyncMock,
+) -> None:
+    _task_repo(spec_dir)
+    res = await client.post(
+        f"{URL}/apply-correction", json={**NOTE, "source": "human_review"}
+    )
+    assert res.status_code == 200 and res.json()["started"]
+    assert (spec_dir / "QA_FIX_REQUEST.md").read_text() == NOTE["fix_request_md"]
+    note_fixer.assert_awaited_once()
+    # #2503: the record is what lets the fix be committed and pushed.
+    assert json.loads((spec_dir / "handback_received.json").read_text())["human_note"]
+
+
+@pytest.mark.usefixtures("build_start")
+@pytest.mark.parametrize("use_job", [False, True])
+async def test_human_note_without_a_worktree_is_refused(
+    client: AsyncClient,
+    spec_dir: Path,
+    note_fixer: AsyncMock,
+    monkeypatch: pytest.MonkeyPatch,
+    use_job: bool,
+) -> None:
+    monkeypatch.setattr(execution, "correction_kubejob_enabled", lambda: use_job)
+    # A leftover plain directory is not a worktree: git there means the main checkout.
+    (spec_dir.parents[2] / ".aifactory/worktrees/tasks" / spec_dir.name).mkdir(
+        parents=True
+    )
+    res = await client.post(
+        f"{URL}/apply-correction", json={**NOTE, "source": "human_review"}
+    )
+    assert res.status_code == 409 and "no local worktree" in res.json()["detail"]
+    assert not (spec_dir / "QA_FIX_REQUEST.md").exists()
+    assert not (spec_dir / "handback_received.json").exists()
+    note_fixer.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [{}, {"source": "triage"}, {"source": "human_review", "tfactory_task_id": "t1"}],
+)
+@pytest.mark.usefixtures("build_start")
+async def test_machine_handback_still_needs_triage(
+    client: AsyncClient,
+    note_fixer: AsyncMock,
+    extra: dict[str, str],
+) -> None:
+    res = await client.post(f"{URL}/apply-correction", json={**NOTE, **extra})
+    assert res.status_code == 422
+    note_fixer.assert_not_awaited()
+
+
+@pytest.mark.usefixtures("build_start")
+@pytest.mark.parametrize("state", ["plan_review", "needs_input", "injection_scan"])
+async def test_human_note_on_a_paused_task_is_refused(
+    client: AsyncClient,
+    spec_dir: Path,
+    note_fixer: AsyncMock,
+    state: str,
+) -> None:
+    """#2503: refused before anything is written, so the person keeps the text."""
+    _task_repo(spec_dir)  # without it the missing worktree refuses anyway
+    if state == "injection_scan":
+        verdict = {"verdict": "flagged", "mode": "on"}
+        (spec_dir / "injection_scan.json").write_text(json.dumps(verdict))
+    else:
+        task_control.write_control(spec_dir, review_reason=state)
+    res = await client.post(
+        f"{URL}/apply-correction", json={**NOTE, "source": "human_review"}
+    )
+    assert res.status_code == 409
+    assert res.json()["detail"] == f"task is paused: {state}"
+    assert not (spec_dir / "QA_FIX_REQUEST.md").exists()
+    assert not (spec_dir / "handback_received.json").exists()
+    note_fixer.assert_not_awaited()
+
+
+@pytest.mark.usefixtures("build_start")
+async def test_human_note_retries_a_rejected_approval(
+    client: AsyncClient,
+    spec_dir: Path,
+    note_fixer: AsyncMock,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#2503: a rejected approval is not a pause that keeps the note out."""
+    monkeypatch.setattr(execution, "_default_fixer", note_fixer)  # the retry path
+    _task_repo(spec_dir)
+    task_control.write_control(spec_dir, review_reason="approval_rejected")
+    res = await client.post(
+        f"{URL}/apply-correction", json={**NOTE, "source": "human_review"}
+    )
+    assert res.status_code == 200, res.text
+    note_fixer.assert_awaited_once()
