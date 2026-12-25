@@ -192,6 +192,17 @@ Revert the commit. There is no data, setting or schema change.
 
 ## Evidence
 
+- 1 red: `pytest tests/test_watcher_fixer_worktree.py` with dev's code → 22 failed, 1 passed
+- 1: `pytest` over the watcher, fixer, conflict and worktree tests → 4274 passed, 28 skipped
+- 1: `pytest apps/web-server/tests` → 2984 passed, 1 skipped
+- 1: the four lint and type gates against dev → 0 regressed
+- 2: 862debbe
+- O1: `pytest tests/test_watcher_fixer_worktree.py` → 23 passed
+- O2: `pytest tests/test_watcher_fixer_worktree.py` → 23 passed
+- O3: `pytest tests/test_watcher_fixer_worktree.py` → 23 passed
+- O4: `pytest tests/test_watcher_fixer_worktree.py` → 23 passed
+- O5: `pytest tests/test_watcher_fixer_worktree.py` → 23 passed
+
 ## Review triage
 
 - agy-plan r1: 6 findings
