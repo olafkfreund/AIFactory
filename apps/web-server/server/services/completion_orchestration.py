@@ -37,6 +37,7 @@ from server.services.review_redrive_service import (
 )
 
 from . import project_settings_store
+from .fixer_claim import MAX_FIXER_SECONDS
 from .task_control import ControlUnreadableError, write_control
 from .trusted_contract import handoff_contract
 from .trusted_contract_store import lookup
@@ -53,6 +54,16 @@ async def _task_has_build(task_id: str) -> bool:
         or await service.is_running_anywhere(task_id)
         or await service.fixer_works(task_id)  # #2489: a correction's fixer
     )
+
+
+async def _run_fixer_limited(spec_dir: Path) -> None:
+    """Run the watcher's QA fixer, cancelled when it hangs (#2491).
+
+    Its caller's thread and claim end only after the cancelled agent has closed.
+    """
+    from qa.correction import _run_fixer_bg  # noqa: PLC0415
+
+    await asyncio.wait_for(_run_fixer_bg(spec_dir), MAX_FIXER_SECONDS)
 
 
 async def _claim_fixer(task_id: str) -> Any:
@@ -527,7 +538,6 @@ async def run_terminal_completion(
                                         import asyncio as _aio
 
                                         from qa.correction import (
-                                            _run_fixer_bg,
                                             apply_correction,
                                         )
 
@@ -546,7 +556,7 @@ async def run_terminal_completion(
                                         # re-review — otherwise we'd re-review the
                                         # un-fixed code and waste the cycle budget.
                                         async def _fixer_to_completion(_spec):
-                                            await _run_fixer_bg(_spec)
+                                            await _run_fixer_limited(_spec)
                                             return {
                                                 "status": "qa_fixed",
                                                 "completed": True,
@@ -634,7 +644,6 @@ async def run_terminal_completion(
                                         import asyncio as _aio
 
                                         from qa.correction import (
-                                            _run_fixer_bg,
                                             apply_correction,
                                         )
 
@@ -651,7 +660,7 @@ async def run_terminal_completion(
                                         )
 
                                         async def _fixer_to_completion(_spec):
-                                            await _run_fixer_bg(_spec)
+                                            await _run_fixer_limited(_spec)
                                             return {
                                                 "status": "qa_fixed",
                                                 "completed": True,

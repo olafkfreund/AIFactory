@@ -1988,6 +1988,9 @@ async def archive_tasks(
         if await service.is_running_anywhere(f"{project_id}:{spec_id}"):
             errors.append(f"Task {spec_id} is running; stop it first")
             continue
+        if await service.fixer_works(f"{project_id}:{spec_id}"):
+            errors.append(f"Task {spec_id} has a fixer working; try again later")
+            continue
 
         # Update implementation_plan.json with archive metadata
         plan_file = spec_dir / "implementation_plan.json"

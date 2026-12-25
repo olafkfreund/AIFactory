@@ -87,7 +87,11 @@ from .project_authz import (
     require_project_access,
     require_task_access,
 )
-from .task_service import keeps_queued_place, refuse_while_fixing
+from .task_service import (
+    hold_worktree,
+    keeps_queued_place,
+    refuse_while_fixing,
+)
 from .tasks import (
     _resolve_task,
     get_next_spec_id,
@@ -673,6 +677,7 @@ async def start_task(  # noqa: PLR0911 - refusals precede the writes they guard
 
         # === FAST PATH: Simple tasks skip spec creation entirely ===
         if complexity == "simple":
+            await refuse_while_fixing(task_id, get_agent_service(), late=True)
             logger.info(
                 "[StartTask] Simple task fast path: generating spec + plan programmatically for %s",
                 sanitize_log(task_id),
@@ -746,14 +751,15 @@ async def start_task(  # noqa: PLR0911 - refusals precede the writes they guard
             agent_service = get_agent_service()
 
             try:
-                await agent_service.start_spec_creation(
-                    task_id=task_id,
-                    project_path=project_path,
-                    title=title,
-                    description=description,
-                    complexity=complexity,
-                    auto_continue=request.auto_continue,
-                )
+                async with hold_worktree(task_id, agent_service, late=True):
+                    await agent_service.start_spec_creation(
+                        task_id=task_id,
+                        project_path=project_path,
+                        title=title,
+                        description=description,
+                        complexity=complexity,
+                        auto_continue=request.auto_continue,
+                    )
 
                 # Persist status to implementation_plan.json for page refresh survival
                 # Create minimal plan file if it doesn't exist
@@ -782,7 +788,7 @@ async def start_task(  # noqa: PLR0911 - refusals precede the writes they guard
                     "task_id": task_id,
                     "message": "Spec creation started (no implementation plan found)",
                 }
-            except BuildBackendUnavailableError:
+            except (BuildBackendUnavailableError, HTTPException):
                 raise
             except Exception as e:
                 raise HTTPException(
@@ -1098,6 +1104,7 @@ async def handoff_to_tfactory(
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail="Task/spec not found"
         )
+    await refuse_while_fixing(task_id, get_agent_service())
 
     from pfactory.tfactory_client import (
         PushFailed,
@@ -2174,6 +2181,7 @@ async def dispatch_task_to_copilot(
     from server.services.delegation_runner import drop_delegation  # noqa: PLC0415
 
     # Copilot takes over: a queued local build must not start later (#2442).
+    await refuse_while_fixing(task_id, get_agent_service())
     await keeps_queued_place(task_id, "copilot_running", get_agent_service())
     drop_delegation(task_id)  # handed over by hand: nothing else is posted (#2422)
     service = CopilotDispatchService()

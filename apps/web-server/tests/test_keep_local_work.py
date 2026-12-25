@@ -24,7 +24,10 @@ MERGES = ["merge", "resolve-conflicts"]
 @pytest.fixture(autouse=True)
 def _empty_build_queue(monkeypatch: pytest.MonkeyPatch) -> None:
     """A merge leaves the queue (#2442): not the real service, which keeps state."""
-    service = MagicMock(remove_queued=AsyncMock(return_value=False))
+    service = MagicMock(
+        remove_queued=AsyncMock(return_value=False),
+        claim_fixer=AsyncMock(return_value=MagicMock(release=AsyncMock())),
+    )
     monkeypatch.setattr(agent_service, "get_agent_service", lambda: service)
 
 

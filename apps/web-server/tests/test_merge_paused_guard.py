@@ -33,6 +33,8 @@ def _empty_build_queue(monkeypatch: pytest.MonkeyPatch) -> None:
     service = MagicMock(
         remove_queued=AsyncMock(return_value=False),
         is_running_anywhere=AsyncMock(return_value=False),
+        claim_fixer=AsyncMock(return_value=MagicMock(release=AsyncMock())),
+        fixer_works=AsyncMock(return_value=False),
     )
     monkeypatch.setattr(agent_service, "get_agent_service", lambda: service)
 

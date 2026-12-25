@@ -155,7 +155,10 @@ def test_rest_delete_writes_one_task_row(rows, monkeypatch, tmp_path):
     spec.mkdir(parents=True)
     monkeypatch.setattr(tasks, "load_projects", lambda: {"p": {"path": str(tmp_path)}})
     no = AsyncMock(return_value=False)
-    service = SimpleNamespace(remove_queued=no, is_running_anywhere=no)
+    claim = AsyncMock(return_value=SimpleNamespace(release=AsyncMock()))
+    service = SimpleNamespace(
+        remove_queued=no, is_running_anywhere=no, claim_fixer=claim
+    )
     monkeypatch.setattr(
         "server.services.agent_service.get_agent_service", lambda: service
     )
@@ -274,6 +277,8 @@ def test_handoff_audits_only_a_sent_handoff(
         return {"sent": sent, "reason": None if sent else "not_configured"}
 
     monkeypatch.setattr(tc, "send_handoff", _send)
+    idle = SimpleNamespace(fixer_works=AsyncMock(return_value=False))
+    monkeypatch.setattr(execution, "get_agent_service", lambda: idle)
     _run(execution.handoff_to_tfactory("p:001", _access=USER))
     assert [r["action"] for r in rows] == ["task.handoff"] * expected
 

@@ -114,6 +114,7 @@ from .task_service import (  # noqa: F401
     get_plan_with_worktree_sync,
     get_spec_dirs,
     get_worktree_spec_dir,
+    hold_worktree,
     keeps_queued_place,
     load_spec_metadata,
     map_backend_status_to_frontend,
@@ -763,8 +764,8 @@ async def delete_task(
         )
 
     # Remove directory (recursively)
-
-    shutil.rmtree(spec_dir)
+    async with hold_worktree(f"{project_id}:{spec_id}", service):
+        shutil.rmtree(spec_dir)
     await audit_task_action(_access, ACTION_TASK_DELETE, task_id)
 
 

@@ -12,10 +12,12 @@ from __future__ import annotations
 
 import ast
 import contextlib
+import functools
 import json
 import logging
 import os
 import re
+from collections.abc import AsyncIterator, Awaitable, Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -1522,6 +1524,44 @@ async def refuse_while_fixing(
             detail=f"A fixer is working on this task{unchanged}. "
             "Try again after it ends.",
         )
+
+
+@contextlib.asynccontextmanager
+async def hold_worktree(
+    task_id: str, agent_service: Any = None, *, late: bool = False
+) -> AsyncIterator[None]:
+    """Hold the fixer claim while a route changes or removes the task (#2491).
+
+    409 while a build is queued or running, a fixer works, or the claim cannot
+    be made (store failure).
+    """
+    from server.services.agent_service import get_agent_service  # noqa: PLC0415
+
+    claim = await (agent_service or get_agent_service()).claim_fixer(task_id)
+    if claim is None:
+        unchanged = "" if late else "; nothing was changed"
+        raise HTTPException(
+            status_code=409,
+            detail=f"A build or a fixer is working on this task{unchanged}. "
+            "Try again after it ends.",
+        )
+    try:
+        yield
+    finally:
+        await claim.release()
+
+
+def holds_worktree(
+    route: Callable[..., Awaitable[Any]],
+) -> Callable[..., Awaitable[Any]]:
+    """``hold_worktree`` for a whole route whose first parameter is ``task_id``."""
+
+    @functools.wraps(route)
+    async def held(task_id: str, *args: Any, **kwargs: Any) -> Any:
+        async with hold_worktree(task_id):
+            return await route(task_id, *args, **kwargs)
+
+    return held
 
 
 async def keeps_queued_place(
