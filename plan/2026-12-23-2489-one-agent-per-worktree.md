@@ -101,16 +101,21 @@ the worktree with `git apply` and holds everything below except `openapi.yaml`.
      `start_task_execution`'s `_admission_lock` block.
    -> verify: the dead-replica and renewal tests.
    Deps: none
-   Traps: `service` is `String(16)`. Every build query filters on `SERVICE`;
+   Traps: the refusal says "has a fixer working". It must not contain "already
+   running" or "already queued": Auto-Fix and the delegation planner swallow
+   those. `follow(task)` releases when the task has ended, never at the cancel.
+   `service` is `String(16)`. Every build query filters on `SERVICE`;
    keep the claim out of it.
    Skills: none
 2. Fixers and routes.
    - `apps/backend/qa/correction.py`: `on_fixer_task` (ContextVar) and
      `follow_fixer(task)`; `_default_fixer` calls it. Signatures do not change.
    - `services/agent_job_backend.py`, `dispatch_correction_fixer`: call
-     `follow_fixer` on the waiter task.
+     `follow_fixer` on the waiter task. `_await_correction` answers a cancel by
+     stopping the Job and waiting for it to end, so the claim outlives the Job.
    - `routes/execution.py`: `_correction_busy()` and `_refuse_while_fixing()`.
-     `apply_task_correction` claims when `confirm`, sets the hook around
+     `apply_task_correction` claims when `confirm`, after every other refusal
+     and directly before the `try`, sets the hook around
      `apply_correction`, and releases in `finally` unless a task followed.
      `routes/task_service.py`: `refuse_while_fixing(task_id,
      service, late=False)`. `start_task` asks it right after the queued check,
