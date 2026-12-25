@@ -259,3 +259,4 @@ A later check, verified in code and with local git:
 - agy-plan r1 F3 newer local commits can still count as merged (rev-parse errors ignored; builds/ clone not read) => fixed (apps/web-server/server/services/approval.py: exit other than 0 or 1 is "could not confirm"; test_broken_task_worktree_is_not_reported_as_merged). The builds/ half is rejected: build_backend.py cuts that clone fresh on the base branch (rmtree, then clone --branch base, never a task branch) and the Job pushes to origin, which ls-remote reads
 - agy-plan r1 F4 test_endgame_conflict_push_is_refused passes vacuously and is missing from files: => fixed (apps/web-server/tests/test_pause_publish_guard.py: the fake view answers DIRTY and the test asserts the resolver ran; added to files:)
 - agy-plan r1 F5 Done when omits the unreadable-origin test and does not cover BLOCKED "not mergeable" => fixed (plan/2026-12-25-2502-pr-finish-newer-commits.md, ## Done when)
+- agy-diff r1: 0 findings
