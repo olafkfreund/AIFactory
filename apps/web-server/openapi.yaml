@@ -4482,7 +4482,11 @@ paths:
 
         Part of the bidirectional AIFactory ↔ TFactory loop (#317).
 
-        With APP_REQUIRE_CORRECTION_TRIAGE on, a request without ``triage`` is a 422.
+        With APP_REQUIRE_CORRECTION_TRIAGE on, a request without ``triage`` is a 422,
+
+        except the portal''s Request Changes (``source="human_review"``, no
+
+        ``tfactory_task_id``).
 
         A confirmed correction is a 409 while the task runs, waits in the build
 

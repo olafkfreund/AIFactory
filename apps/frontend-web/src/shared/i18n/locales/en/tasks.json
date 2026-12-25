@@ -26,6 +26,7 @@
     "view": "View Details"
   },
   "labels": {
+    "changesRequested": "Changes requested. The QA fixer is working on them.",
     "error": "Task action failed",
     "running": "Running",
     "aiReview": "AI Review",
