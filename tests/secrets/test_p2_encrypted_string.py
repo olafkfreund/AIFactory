@@ -1,9 +1,14 @@
 """P2.1 — EncryptedString TypeDecorator (AES-256-GCM via Fernet backend)."""
 
+import importlib
+import os
+import sys
+from pathlib import Path
+
 import pytest
 from cryptography.exceptions import InvalidTag
 
-from tests.secrets.helpers import reimport_crypto
+from tests.secrets.helpers import reimport_crypto, restored_modules_and_env
 
 
 def _make_table_with_encrypted_column():
@@ -112,3 +117,40 @@ def test_no_plaintext_in_stored_bytes(fernet_key: str) -> None:
     assert len(raw) >= len(plaintext) + 28, (
         f"stored bytes ({len(raw)}) shorter than expected nonce+tag+plaintext"
     )
+
+
+@pytest.mark.secrets
+def test_reimport_is_undone(fernet_key: str) -> None:
+    """#2517 — later tests see the same database module and environment."""
+    importlib.import_module("server.database.engine")
+    # Read at run time: the module object is what is under test.
+    from server import database as before  # noqa: PLC0415
+
+    env = dict(os.environ)
+    with restored_modules_and_env():
+        reimport_crypto({"KMS_BACKEND": "fernet", "KMS_FERNET_KEY": fernet_key})
+        importlib.import_module("server.database.engine")
+
+    # Read at run time: the module object is what is under test.
+    from server import database as after  # noqa: PLC0415
+
+    assert after is before
+    assert dict(os.environ) == env
+
+
+@pytest.mark.secrets
+def test_first_import_is_undone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#2517 — same, when nothing had imported the database modules yet."""
+    monkeypatch.delitem(sys.modules, "server.database.engine", raising=False)
+    monkeypatch.delitem(sys.modules, "server.database", raising=False)
+
+    with restored_modules_and_env():
+        os.environ["DATABASE_URL"] = f"sqlite+aiosqlite:///{tmp_path}/block.db"
+        sys.modules.pop("server.database.engine", None)
+        sys.modules.pop("server.database", None)
+        importlib.import_module("server.database.engine")
+
+    engine = importlib.import_module("server.database.engine").engine
+    assert str(tmp_path) not in str(engine.url)

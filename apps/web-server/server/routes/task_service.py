@@ -1596,6 +1596,27 @@ def holds_worktree(
     return held
 
 
+async def drop_finished_run(task_id: str, new_status: str, service: Any = None) -> None:
+    """A move to Backlog ends the finished run (#2500). 503 if it cannot.
+
+    ``overlay_durable_status`` reads a ``done``/``failed`` row over a Backlog
+    task, so the row has to go or the move is undone on the next list. Call it
+    after every refusal and before the first write.
+    """
+    if new_status != "backlog":
+        return
+    from server.services.agent_service import get_agent_service  # noqa: PLC0415
+
+    try:
+        await (service or get_agent_service()).remove_finished_run(task_id)
+    except Exception as e:
+        logger.warning("Could not remove a finished run's record", exc_info=True)
+        raise HTTPException(
+            status_code=503,
+            detail="Could not update the build record; try again",
+        ) from e
+
+
 async def keeps_queued_place(
     task_id: str, new_status: str, service: Any = None
 ) -> bool:
