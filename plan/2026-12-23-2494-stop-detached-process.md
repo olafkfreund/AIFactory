@@ -119,7 +119,25 @@ Revert the commit. No data, schema or setting changes.
 
 ## Deviations
 
+- `docs/docs/compliance/autonomy-matrix.md`, `docs/static/compliance/autonomy-matrix.json`:
+  regenerated, because the script records line numbers of the changed files.
+
 ## Evidence
+
+- 1 red: `pytest tests/test_stop_detached_process.py` on dev → 23 failed, 1 passed
+- 1: `pytest tests/test_stop_detached_process.py tests/test_agent_service_durable_admission.py` → 33 passed
+- 1: `pytest --asyncio-mode=auto -n 4 tests` in apps/web-server → 2855 passed, 1 skipped
+- 1: `pytest` on the related root tests → 1771 passed, 4 skipped, 1 failed (test_network_check_accepts_chart_and_rejects_broad_policies, which fails on dev here too)
+- 2 red: `pytest tests/test_stop_detached_process.py` on dev → 23 failed, 1 passed
+- 2: `DATABASE_URL=<unreachable> pytest tests/test_stop_detached_process.py tests/test_agent_service_durable_admission.py` → 33 passed
+- 3 red: `pytest tests/test_stop_detached_process.py` on dev → 23 failed, 1 passed
+- 3: `pytest apps/backend/runners/github/test_gh_client.py` → 5 passed
+- 3: `cq_ratchet.py --base origin/dev` for ruff and mypy → 0 regressed
+- 4: CHANGELOG.md
+- O1: `pytest tests/test_stop_detached_process.py` → passed within the 33
+- O2: `pytest tests/test_stop_detached_process.py` → passed within the 33
+- O3: `pytest tests/test_stop_detached_process.py` and `pytest apps/backend/runners/github/test_gh_client.py` → passed
+- O4: `pytest tests/test_agent_service_durable_admission.py` → passed within the 33
 
 ## Review triage
 
