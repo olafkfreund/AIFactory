@@ -119,6 +119,17 @@ Revert the commit. No data or schema changes.
 
 ## Evidence
 
+- 1 red: `pytest tests/test_running_task_correction.py` with the code of dev → 9 failed, 3 passed
+- 1: 68881ced
+- 1: `pytest tests/test_running_task_correction.py` → 12 passed
+- 1: `pytest tests` in apps/web-server → 2837 passed, 1 skipped
+- 1: `pytest` on 156 related root test files with an unreachable database → 2423 passed, 26 skipped, 1 xpassed, 2 failed (test_merger_lifespan_wiring.py, which needs a database setting it can use: the same 2 fail on dev and pass without that setting)
+- 2: CHANGELOG.md
+- 2: apps/web-server/openapi.yaml
+- O1: `pytest tests/test_running_task_correction.py` → 12 passed
+- O2: `pytest tests/test_running_task_correction.py` → 12 passed
+- O3: `pytest tests/test_running_task_correction.py` → 12 passed
+
 ## Review triage
 
 - agy-plan r1: 4 findings
