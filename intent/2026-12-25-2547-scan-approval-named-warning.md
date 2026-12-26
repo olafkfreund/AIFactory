@@ -21,13 +21,13 @@ issue: 2547
   and the completion, with any TFactory handoff, is emitted. An in-server build
   is parked instead (#2447).
 
-## Outcome
+## Proposed outcome
 
-1. An approval that named a warning releases that warning only, at the build's
+- **O1.** An approval that named a warning releases that warning only, at the build's
    gate and at the control plane's Job pause check.
-2. A Job that finishes while the task holds a warning is parked as
+- **O2.** A Job that finishes while the task holds a warning is parked as
    `injection_scan` and can be approved. No completion is emitted.
-3. The warning a Job found can be shown and approved, also when the control
+- **O3.** The warning a Job found can be shown and approved, also when the control
    plane's tree differs or has no finding. It never clears or replaces a warning
    the control plane holds: that one is approved first.
 

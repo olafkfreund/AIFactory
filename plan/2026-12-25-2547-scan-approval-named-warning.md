@@ -29,6 +29,14 @@ files:
 Start after #2536 is merged: both change `plan_approval.py`. Build on `dev` with
 it; #2536's `named=` argument stays on both `record_plan_approval` calls.
 
+## Done when
+
+| Outcome | Proven by | When |
+|---|---|---|
+| O1 a named approval releases that warning only | `test_scan_pause_job_approve.py`: `test_a_new_finding_after_the_approval_asks_again`, `test_an_approval_that_named_another_warning_does_not_hide_this_one` | pre-merge |
+| O2 a Job that ends under a warning is parked and approvable | `test_scan_pause_job_approve.py`: `test_a_job_that_built_under_a_warning_is_parked`, `test_a_held_planning_only_job_is_parked` | pre-merge |
+| O3 a Job's warning is shown and approved, and never clears one the control plane holds | `test_scan_pause_job_approve.py`: `test_a_job_scan_pause_is_shown_and_approved`, `test_the_approval_is_of_what_the_job_saw`, `test_a_new_finding_on_the_control_plane_is_not_cleared_by_a_replay` | pre-merge |
+
 ## Steps
 
 1. `ReviewState`: add `scan_seen` (load, save), `releases_scan(digest)`, and
@@ -105,6 +113,14 @@ No live Kubernetes Job is run.
 ## Rollback
 
 Revert the commit. An extra `scan_seen` key in `review_state.json` is ignored.
+
+## Deviations
+
+None.
+
+## Evidence
+
+## Review triage
 
 - agy-plan r1: 6 findings
 - agy-plan r1 F1 [blocker] a Job claim can clear a newer control-plane warning by replaying an approved one => fixed (apps/web-server/server/services/agent_kubejob.py `_pause_confirmed`: the claim is written only when not already approved and the control plane holds no warning; apps/web-server/tests/test_scan_pause_job_approve.py::test_a_new_finding_on_the_control_plane_is_not_cleared_by_a_replay)
