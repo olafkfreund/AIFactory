@@ -15,6 +15,13 @@
 ### Fixed
 
 - Stop on a task now ends within a known time when a process the agent started keeps the build's output open. A stopped or recovered build is no longer restarted with a fallback model, a process in the build's group that ignores SIGTERM is killed, and a queued build starts once Stop has freed the slot. A process that started its own session can survive Stop; Stop only stops waiting for it. A start that is cancelled half way no longer leaves its build slot taken (#2494).
+- A plan sent back for review keeps which content-scan result was approved (#2536). Approving the
+  new plan does not ask again about a warning you already approved from its findings, while the
+  spec and the scan result are unchanged. A changed one needs a new approval on the task page, even
+  when the older review approval of the plan is still valid. A build still stops until the new plan
+  is approved. You may be asked again if a run ends before that approval, and you are if the warning was a
+  scanner crash. Tasks sent back before this release have no record and behave as before until they
+  are approved again.
 - GitLab lists apply the label and branch filter on the server and read every page up to the limit, so labelled issues behind the first page are found. Azure DevOps work items count as closed in every process, custom states included (the hub's fix, Factory#4062).
 - A task that hands over to TFactory, or opens a new GitHub pull request, now pushes its build branch before the completion event, and the event names the `branch` and `source_sha` in `correlation` (and `source_sha` at top level) when that push landed, and `correlation.pr_number` for an adopted pull request (#2518). A failed or refused push still sends the event, without `branch` and `source_sha`. The event can arrive later by the time the push takes, and a web-server restart during the push can lose the event of a local build.
 - A task moved back to Backlog (Recover, a board move or a status edit) now stays there. With the durable job store on, the next list read the finished run's record and put the task back in Human Review, with errors or as completed. That record is now removed by the move; if it cannot be, the request answers 503; try again. A task already stuck this way needs one more Recover or move after the upgrade. The finished run's Kubernetes Job log is no longer shown after the move (#2500).
