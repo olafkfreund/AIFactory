@@ -284,6 +284,11 @@ class QueueMixin:
             ids.update(await self._store().get_running_job_ids())
         return ids
 
+    async def remove_finished_run(self, task_id: str) -> None:
+        """Forget how the last run ended (#2500). A store failure raises."""
+        if self._store_enabled:
+            await self._store().remove_finished(task_id)
+
     async def remove_queued(self, task_id: str) -> bool:
         """Take a task out of the admission queue so it never starts (#2434).
 

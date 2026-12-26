@@ -109,6 +109,7 @@ from .task_service import (  # noqa: F401
     _pfactory_priority_rank,
     _resolve_task,
     _summarize_mapping,
+    drop_finished_run,
     get_execution_progress,
     get_next_spec_id,
     get_plan_with_worktree_sync,
@@ -479,6 +480,7 @@ async def update_task_status(
 
     if await keeps_queued_place(f"{project_id}:{spec_id}", update.status):
         return spec_to_task(project_id, spec_dir)
+    await drop_finished_run(f"{project_id}:{spec_id}", update.status)
 
     plan["status"] = update.status
     plan_file.write_text(json.dumps(plan, indent=2))
@@ -583,6 +585,8 @@ async def update_task(
 
         if await keeps_queued_place(f"{project_id}:{spec_id}", update.status):
             new_status = None
+        else:
+            await drop_finished_run(f"{project_id}:{spec_id}", update.status)
 
     # Update spec.md if title/description changed
     if update.title or update.description:

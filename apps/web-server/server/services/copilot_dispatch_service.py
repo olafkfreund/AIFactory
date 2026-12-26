@@ -18,15 +18,17 @@ back to the normal AIFactory coder pipeline and log a warning.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import os
 import subprocess
 from collections.abc import Callable
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from factory_common.logsafe import sanitize_log
 
+from server.services.tfactory_route import SpecRoutingError
 from server.utils.subprocess_env import child_env, github_env
 
 logger = logging.getLogger(__name__)
@@ -41,6 +43,32 @@ _MAX_POLL_MINUTES = 59
 # `user.type == "Bot"`.  The [bot] suffix only appears in the display name.
 AGENT_HANDLE = "copilot-swe-agent[bot]"
 DISPATCH_LABEL = "copilot:delegate"
+
+
+def copilot_refusal(spec_dir: Path) -> str | None:
+    """Why no local build may start while Copilot may still be working (#2533).
+
+    Nothing reports that a session ended, so it counts as working for GitHub's
+    session limit, with or without a pull request.
+    """
+    try:
+        meta = json.loads((spec_dir / "task_metadata.json").read_text())
+        sent = datetime.fromisoformat(meta["copilot_dispatch"]["dispatched_at"])
+        until = sent + timedelta(minutes=_MAX_POLL_MINUTES)
+        if datetime.now(UTC) >= until:
+            return None
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    return (
+        "This task was sent to Copilot, which may still be working on it; "
+        f"nothing was changed. Try again after {until.astimezone(UTC):%H:%M} UTC."
+    )
+
+
+def refuse_while_copilot_works(spec_dir: Path) -> None:
+    """Raise ``copilot_refusal`` as the 409 that every start path passes on."""
+    if problem := copilot_refusal(spec_dir):
+        raise SpecRoutingError(problem)
 
 
 def is_dispatch_enabled() -> bool:
