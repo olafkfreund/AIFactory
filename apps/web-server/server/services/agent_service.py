@@ -47,12 +47,15 @@ from .tfactory_route import refuse_tfactory_spec
 # subprocess_env adds apps/backend to sys.path before this import.
 # isort: split
 from core.auth import is_denied_env_key
+from core.proc_tree import kill_descendants
 
 # Module-level logger for the admission-control paths (RFC-0016 #668). The rest
 # of this (legacy) module still uses local ``import logging`` inside methods.
 _log = logging.getLogger(__name__)
 _HTTP_NOT_FOUND = 404
 _UNWATCHED_GRACE_S = 5.0
+# Seconds a stopped build gets after SIGTERM, and again after SIGKILL (#2494).
+_STOP_GRACE_S = 5.0
 _SA_NAMESPACE_FILE = Path("/var/run/secrets/kubernetes.io/serviceaccount/namespace")
 
 
@@ -160,6 +163,19 @@ def _load_backend_env(path: Path, env: dict[str, str]) -> None:
                     and not dotenv_key_blocked(key)
                 ):
                     env[key] = value.strip()
+
+
+async def _ended(proc: "asyncio.subprocess.Process | SpecJobProcess") -> None:
+    """Wait for the exit and for the end of the output.
+
+    uvloop's ``wait()`` returns at the exit, while a child may still hold the
+    pipes; the stdlib one returns only after both.
+    """
+    await proc.wait()
+    pipes = (getattr(proc, "stdout", None), getattr(proc, "stderr", None))
+    streams = [s for s in pipes if s is not None]
+    while not all(s.at_eof() for s in streams):  # noqa: ASYNC110 - no EOF event to await
+        await asyncio.sleep(0.05)
 
 
 def _exit_lifecycle(task_id: str, spec_dir: Path | None) -> tuple[str, str | None]:
@@ -402,6 +418,11 @@ class AgentService(
             spec_dir_hint = spec_dir_for(project_path, spec_id)
 
         await monitor_process(self, task_id, proc, project_path, spec_id, cmd, env)
+
+        # #2494: stop_task freed this run's row and drained. A new start of the
+        # task may be queued by now; this late exit must not write over its row.
+        if getattr(proc, "stopped_by_user", False) is True:
+            return
 
         # A build just exited (or this monitor instance handed off to a
         # failover/continuation restart). Free the durable slot first (so the
@@ -1066,10 +1087,14 @@ class AgentService(
                     parallel=parallel,
                     workers=workers,
                 )
-            except Exception:
-                await self._store().mark_terminal(
-                    task_id, "failed", error="spawn failed during admission"
-                )
+            except BaseException:  # a cancelled start frees its row too (#2494)
+                # Unless a process or Job got going: its own exit frees the row.
+                if task_id not in self.running_tasks and not await self._k8s_job_owns(
+                    task_id
+                ):
+                    await self._store().mark_terminal(
+                        task_id, "failed", error="spawn failed during admission"
+                    )
                 raise
 
         # outcome == "queued": surface the queued status for the cockpit.
@@ -1516,6 +1541,16 @@ class AgentService(
             self._task_marker_nonces.pop(task_id, None)
             self._task_user_ids.pop(task_id, None)
 
+    @staticmethod
+    def _kill_group(proc: "asyncio.subprocess.Process | SpecJobProcess") -> None:
+        """SIGKILL what is left of ``proc``'s group."""
+        # By group id, not through the leader: asyncio may have reaped it while
+        # a child in its group lives on. Group 0 is the server's own.
+        pid = getattr(proc, "pid", None)
+        if isinstance(pid, int) and pid > 0:
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                os.killpg(pid, signal.SIGKILL)
+
     async def _kill_process_group(self, proc: "asyncio.subprocess.Process") -> None:
         """SIGTERM, then SIGKILL, within a bounded time (#2484)."""
         self._signal_process_tree(proc, signal.SIGTERM)
@@ -1524,14 +1559,37 @@ class AgentService(
             with contextlib.suppress(TimeoutError):
                 await asyncio.wait_for(proc.communicate(), _UNWATCHED_GRACE_S)
         finally:
-            # By group id, not through the leader: asyncio may have reaped it
-            # while a child in its group lives on. Group 0 is the server's own.
-            if isinstance(proc.pid, int) and proc.pid > 0:
-                with contextlib.suppress(ProcessLookupError, PermissionError):
-                    os.killpg(proc.pid, signal.SIGKILL)
+            self._kill_group(proc)
         # Bounded: a child outside the group may hold a pipe open.
         with contextlib.suppress(TimeoutError):
             await asyncio.wait_for(proc.communicate(), _UNWATCHED_GRACE_S)
+
+    async def _stop_process(
+        self, proc: "asyncio.subprocess.Process | SpecJobProcess"
+    ) -> None:
+        """SIGTERM, then SIGKILL, and end ``proc.wait()`` in a bounded time (#2494).
+
+        For a process whose pipes are already being read; ``_kill_process_group``
+        is for one that nothing reads yet.
+        """
+        self._signal_process_tree(proc, signal.SIGTERM)
+        with contextlib.suppress(TimeoutError):
+            await asyncio.wait_for(_ended(proc), _STOP_GRACE_S)
+            self._kill_group(proc)  # a child that holds no pipe may live on
+            return
+        if not isinstance(proc, SpecJobProcess):
+            kill_descendants(proc)  # finds a setsid child while its parent lives
+        self._signal_process_tree(proc, signal.SIGKILL)
+        self._kill_group(proc)
+        with contextlib.suppress(TimeoutError):
+            await asyncio.wait_for(_ended(proc), _STOP_GRACE_S)
+            return
+        # A process outside the group holds a pipe open. Closing our end ends
+        # the output readers (and, on the stdlib loop, proc.wait()). There is no
+        # public API for it; the stdlib Process has this under uvloop too.
+        transport = getattr(proc, "_transport", None)
+        if transport is not None:
+            transport.close()
 
     async def stop_stale_spec_creation(self, task_id: str) -> None:
         proc = self.running_tasks.get(task_id)
@@ -1594,15 +1652,9 @@ class AgentService(
         self._task_stopped.add(task_id)
 
         proc = self.running_tasks[task_id]
-        # Kill the whole process tree (run.py + coder/git children), not just
-        # run.py — otherwise the children orphan and keep running.
-        self._signal_process_tree(proc, signal.SIGTERM)
-
-        try:
-            await asyncio.wait_for(proc.wait(), timeout=5.0)
-        except TimeoutError:
-            self._signal_process_tree(proc, signal.SIGKILL)
-            await proc.wait()
+        # The monitor must take no further step for this run (#2494).
+        proc.stopped_by_user = True  # type: ignore[attr-defined]  # ad-hoc flag on Process
+        await self._stop_process(proc)
 
         # Get actual phase and spec info BEFORE cleanup
         actual_phase = self._get_current_phase(task_id)
@@ -1684,6 +1736,8 @@ class AgentService(
             )
         )
 
+        # The monitor may have drained while this run still held its slot.
+        await self._drain_queue()
         return True
 
     async def wait_for_task(self, task_id: str) -> int:
