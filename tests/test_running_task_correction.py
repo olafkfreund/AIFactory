@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import subprocess
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -109,8 +110,12 @@ async def _endgame_hooks(tmp_path: Path) -> dict:
     """The hooks the terminal completion of TASK hands to the PR endgame."""
     spec_dir = _make_spec(tmp_path / "built", "017-endgame", commits=["abc1234"])
     end = AsyncMock(return_value={"ok": True})
+    # #2515: the watcher's fixers only run in the task's worktree.
+    tree = tmp_path / "built/.aifactory/worktrees/tasks/017-endgame"
+    tree.mkdir(parents=True)
+    subprocess.run(["git", "init", "-qb", "factory/17"], cwd=tree, check=True)
     ctx = {
-        "worktree": tmp_path,
+        "worktree": tree,
         "branch": "factory/17",
         "base": "dev",
         "repo": "o/r",
