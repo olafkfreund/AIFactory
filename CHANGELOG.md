@@ -14,6 +14,12 @@
 
 ### Fixed
 
+- The automatic hand-over to TFactory no longer sends a build commit that
+  TFactory already took. The re-test after an automatic merge sent it again:
+  TFactory normally refused it, the recorded hand-over changed to "not sent", and a
+  branch deleted on merge was pushed back. A TFactory attempt that was stopped is
+  no longer restarted by that re-test; "Send to TFactory" still sends on request
+  (#2537).
 - Stop on a task now ends within a known time when a process the agent started keeps the build's output open. A stopped or recovered build is no longer restarted with a fallback model, a process in the build's group that ignores SIGTERM is killed, and a queued build starts once Stop has freed the slot. A process that started its own session can survive Stop; Stop only stops waiting for it. A start that is cancelled half way no longer leaves its build slot taken (#2494).
 - Helm chart (#2528): `redis.enabled=true` now reaches the app. The chart set `REDIS_URL` and `REDIS_CHANNEL`; the app reads `APP_REDIS_URL` and `APP_REDIS_CHANNEL`. The Secret key stays `REDIS_URL`. **Before upgrading an install that has `redis.enabled=true`:** it starts using Redis for the first time. The URL needs a `redis://`, `rediss://` or `unix://` scheme, and with `networkPolicy.enabled` (the default) you must allow egress to Redis in `networkPolicy.egress.extraRules` before you upgrade. While Redis is blocked each published event waits about 5 seconds, so chat replies, changelog text and build progress crawl. Run an image that contains this fix, upgraded before or with the chart: an older image passes `APP_REDIS_URL` to agent processes. See `docs/docs/concepts/multi-replica.md`. `APP_REDIS_URL` is not passed to agent or build processes (the web terminal shell keeps the server's environment), and a URL without a scheme no longer raises into the code that publishes an event.
 - A plan sent back for review keeps which content-scan result was approved (#2536). Approving the

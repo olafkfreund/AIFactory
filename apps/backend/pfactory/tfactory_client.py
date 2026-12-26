@@ -371,6 +371,8 @@ def _build_worktree(spec_dir: Path, spec_id: str) -> Path:
 # HEAD (the kubejob path builds inside the k8s Job and leaves the control-plane
 # worktree on the base branch), it must NOT become the verify source_branch, or
 # TFactory checks out base and cannot find the built code (#938).
+_UNPUSHED = "_unpushed"
+
 _BASE_BRANCHES = frozenset({"main", "master", "HEAD", ""})
 
 
@@ -1225,6 +1227,8 @@ def build_ingest_payload(  # noqa: PLR0912, PLR0915 - existing payload matrix
     git_url, source_branch = _git_info_and_push(spec_dir, spec_id, adopted, handed)
     if adopted and not source_branch:
         raise PushFailed(adopted["source_branch"])
+    if not source_branch:  # origin is not known to hold the commit (#2537)
+        payload[_UNPUSHED] = True
     # Fall back to the known branch convention + project repo when the local build
     # worktree is absent or not a valid git checkout (RFC-0017 packed build repacks
     # outputs via MinIO, leaving no git-valid worktree on the control plane). The
@@ -1388,6 +1392,8 @@ async def send_handoff(
     ``reason`` is ``"not_configured"`` (no base URL), ``"auth_preflight_failed"``,
     ``"http_error"`` (non-2xx), or ``"error"`` (transport exception).
     """
+    # Ours, not TFactory's: an unpushed commit is not recorded as sent (#2537).
+    unpushed = payload.pop(_UNPUSHED, False)
     config = config or tfactory_config()
     base_url = config.get("base_url")
     if not base_url:
@@ -1425,6 +1431,8 @@ async def send_handoff(
     }
     if _spec_taken(result):
         handoff["spec_taken"] = True
+    if ok and not unpushed and payload.get("source_sha"):
+        handoff["source_sha"] = payload["source_sha"]
     v = result.get("workspace_project_id")
     if ok and isinstance(v, str) and _PROJECT_ID.fullmatch(v):
         handoff["tfactory_project_id"] = v
@@ -1783,6 +1791,38 @@ def handed_over_answers(spec_dir: Path) -> list[str]:
     return [i for i in ids if isinstance(i, str)] if isinstance(ids, list) else []
 
 
+def _sent_commit(spec_dir: Path) -> str | None:
+    """The commit of the last hand-over TFactory took, or None (#2537)."""
+    try:
+        record = json.loads((spec_dir / "tfactory_handoff.json").read_text())
+        sha = record["source_sha"]
+    except (OSError, ValueError, KeyError, TypeError, RecursionError):
+        return None
+    return sha if isinstance(sha, str) else None
+
+
+def _already_sent(spec_dir: Path, spec_id: str) -> bool:
+    """True when TFactory already took everything a hand-over could name (#2537).
+
+    Of the Job's recorded commit and the local branch, one is the sent commit and
+    the other, if any, is contained in it. Any doubt is False: send again.
+    """
+    if not (sent := _sent_commit(spec_dir)):
+        return False
+    try:
+        local = handover_commit(spec_dir, spec_id)
+        known = {c for c in (local, _recorded_build_sha(spec_id)) if c}
+        if sent not in known:
+            return False
+        located = _locate_build_commit(spec_dir, spec_id)
+        return all(
+            c == sent or bool(located and _is_ancestor(located[0], c, sent))
+            for c in known
+        )
+    except Exception:  # noqa: BLE001 - doubt means send
+        return False
+
+
 def write_handoff_record(
     spec_dir: Path, result: dict[str, Any], answer_ids: Iterable[str] | None = None
 ) -> None:
@@ -1798,6 +1838,8 @@ def write_handoff_record(
     # A failed send carried nothing: the last successful one still counts (#2479).
     if not result.get("sent"):
         answer_ids = handed_over_answers(spec_dir) or None
+    if not result.get("sent") and (commit := _sent_commit(spec_dir)):
+        result = {**result, "source_sha": commit}
     # A sent hand-over writes an empty list too: it says that none was carried.
     if answer_ids is not None:
         result = {**result, "answer_ids": sorted(answer_ids)}
@@ -1966,6 +2008,11 @@ async def maybe_auto_handoff_tfactory(
     # success in four minutes, and verify was handed a tree with no build in it.
     # Only an explicit 0 blocks — `None` means unknowable, and refusing a build
     # we merely could not measure would be worse than the bug.
+    # #2537: completion and the post-merge re-test both get here. Checked first:
+    # the payload's push would recreate a deleted branch, and a sent build whose
+    # branch is gone can count as empty.
+    if await asyncio.to_thread(_already_sent, spec_dir, spec_id):
+        return {"sent": False, "reason": "already_sent"}
     if build_commit_count(spec_dir, spec_id) == 0:
         return {"sent": False, "reason": "empty_build"}
     try:
