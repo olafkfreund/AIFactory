@@ -129,7 +129,7 @@ def _pause_confirmed(
                 verdict.write_bytes(old)
 
             def released(scan: ScanResult) -> bool:
-                return approved and state.releases_scan(scan.digest)
+                return bool(approved and state.releases_scan(scan.digest))
 
             # The Job's next gate compares the Job's own warning, so show that one
             # (#2547), but only when none is held here: a claim never replaces one.
