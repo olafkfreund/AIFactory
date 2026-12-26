@@ -120,6 +120,21 @@ None.
 
 ## Evidence
 
+- 1 red: `pytest apps/web-server/tests/test_scan_pause_job_approve.py` with dev's code → 15 failed, 3 passed
+- 2 red: `pytest apps/web-server/tests/test_scan_pause_job_approve.py` with dev's code → 15 failed, 3 passed
+- 3 red: `pytest apps/web-server/tests/test_scan_pause_job_approve.py` with dev's code → 15 failed, 3 passed
+- 4 red: `pytest apps/web-server/tests/test_scan_pause_job_approve.py` with dev's code → 15 failed, 3 passed
+- 5 red: `pytest apps/web-server/tests/test_scan_pause_job_approve.py` with dev's code → 15 failed, 3 passed
+- 1: `pytest apps/web-server/tests/test_scan_pause_job_approve.py apps/web-server/tests/test_scan_pause_delegation.py` → 48 passed
+- 2: `pytest apps/web-server/tests/test_scan_pause_job_approve.py` → 18 passed
+- 3: `pytest apps/web-server/tests/test_scan_pause_job_approve.py` → 18 passed
+- 4: `pytest` over 2279 tests of scan, Jobs and approval in tests → passed
+- 5: `pytest` over the scan, Job and approval tests in apps/web-server → 1462 passed, 1 skipped
+- 6: `aifg (ruff and mypy ratchets)` → 0 regressed
+- O1: `pytest apps/web-server/tests/test_scan_pause_job_approve.py` → passed
+- O2: `pytest apps/web-server/tests/test_scan_pause_job_approve.py` → passed
+- O3: `pytest apps/web-server/tests/test_scan_pause_job_approve.py` → passed
+
 ## Review triage
 
 - agy-plan r1: 6 findings
