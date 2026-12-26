@@ -27,8 +27,9 @@ issue: 2547
    gate and at the control plane's Job pause check.
 2. A Job that finishes while the task holds a warning is parked as
    `injection_scan` and can be approved. No completion is emitted.
-3. The warning a Job found is the one shown and approved, also when the control
-   plane's tree differs or has no finding.
+3. The warning a Job found can be shown and approved, also when the control
+   plane's tree differs or has no finding. It never clears or replaces a warning
+   the control plane holds: that one is approved first.
 
 ## Affected
 
