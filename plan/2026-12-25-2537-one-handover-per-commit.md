@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 2537
 tiers:
   1: "standard — the change only withholds a repeat send, never adds spend; tested with real local git"
