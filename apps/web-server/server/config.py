@@ -281,6 +281,7 @@ class Settings(BaseSettings):
     # #1858: when true, apply-correction refuses a hand-back with no `triage`
     # block (422). On by default since TFactory#1436 sends triage on every
     # path (TFactory#1431). Opt out: APP_REQUIRE_CORRECTION_TRIAGE=false.
+    # The portal's Request Changes (source=human_review) is exempt (#2503).
     REQUIRE_CORRECTION_TRIAGE: bool = True
 
     # extra="ignore" (#384): the web-server's environment/.env legitimately

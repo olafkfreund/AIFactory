@@ -349,3 +349,15 @@ async def test_events_shims_route_through_bus(monkeypatch):
     assert captured[1][1:] == ("b", {"y": 2})
     assert captured[2][0] == OrgScope(org_id="org-9")
     assert captured[2][1:] == ("c", {"z": 3})
+
+
+@pytest.mark.asyncio
+async def test_publish_event_survives_a_url_without_a_scheme(monkeypatch):
+    """#2528: redis-py raises ValueError on ``host:port``; callers must not."""
+    from server.config import get_settings
+    from server.websockets import event_bus
+
+    monkeypatch.setattr(get_settings(), "REDIS_URL", "redis:6379")
+    monkeypatch.setattr(event_bus, "_redis_publisher", None)
+
+    await event_bus.publish_event(event_bus.UserScope(user_id="u"), "t", {})

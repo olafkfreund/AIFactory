@@ -8,7 +8,6 @@ from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
-import claude_agent_sdk
 import pytest
 from agents import coder, parallel_integration
 from agents.parallel_integration import _seed_child_spec
@@ -60,7 +59,8 @@ async def test_standalone_omits_ask_human(
         assert all(tool.name != "ask_human" for tool in tools)
         raise ServerBuiltError
 
-    monkeypatch.setattr(claude_agent_sdk, "create_sdk_mcp_server", capture)
+    # By name: patch the module ``_run`` imports, which may have been swapped (#2517).
+    monkeypatch.setattr("claude_agent_sdk.create_sdk_mcp_server", capture)
     monkeypatch.setattr(aifactory_server, "_control_tools", lambda: [])
     with pytest.raises(ServerBuiltError):
         await aifactory_server._run(lambda: tmp_path)
@@ -72,6 +72,10 @@ def sdk_client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> MagicMock:
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setattr(client, "require_auth_token", lambda: "test-token")
     monkeypatch.setattr(human, "tool", _sdk_tool)
+    # core.client may have been first imported while another module stubbed the
+    # SDK (#2517).
+    sdk_module = importlib.import_module("claude_agent_sdk")
+    monkeypatch.setattr(client, "ClaudeAgentOptions", sdk_module.ClaudeAgentOptions)
     monkeypatch.setattr(
         client, "get_required_mcp_servers", lambda *_a, **_kw: ["aifactory"]
     )
