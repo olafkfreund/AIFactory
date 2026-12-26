@@ -271,7 +271,7 @@ def test_an_approval_that_named_another_warning_does_not_hide_this_one(
     ],
 )
 def test_a_malformed_claim_neither_clears_nor_wedges(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, broken: object
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, broken: dict[str, object]
 ) -> None:
     spec_dir, old, confirm, _ = _claim_after_approval(tmp_path, monkeypatch)
     before = (spec_dir / "injection_scan.json").read_bytes()
