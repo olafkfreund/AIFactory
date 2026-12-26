@@ -663,6 +663,7 @@ async def run_terminal_completion(
                     None,
                     "not_requested",
                     "not_configured",
+                    "already_sent",
                 ):
                     logger.warning(
                         "[AgentService] TFactory auto-handoff for %s did not send: %s",

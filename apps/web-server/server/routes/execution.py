@@ -43,6 +43,7 @@ from server.services.build_backend import (
     BuildBackendUnavailableError,
     inpod_agent_refusal,
 )
+from server.services.copilot_dispatch_service import refuse_while_copilot_works
 from server.services.github_app import project_github_token
 from server.services.handback_receipt_store import record as record_handback_receipt
 from server.services.http_verdict import honest_status
@@ -536,6 +537,8 @@ async def start_task(  # noqa: PLR0911 - refusals precede the writes they guard
     A spec that belongs to TFactory is handed over instead. When TFactory has
     it, the task moves to Human Review. When it was not sent, the answer is 409
     with the reason in ``message`` and the task is left as it was.
+
+    Answers 409 for 59 minutes after the task was sent to Copilot.
     """
 
     logger = logging.getLogger(__name__)
@@ -579,6 +582,9 @@ async def start_task(  # noqa: PLR0911 - refusals precede the writes they guard
         )
 
     require_approval_clear(spec_dir)
+
+    # #2533: Copilot may still be working; a local build would open a second PR.
+    refuse_while_copilot_works(spec_dir)
 
     # A queued task keeps its place; nothing below may write over it (#2442).
     if await keeps_queued_place(task_id, "in_progress", get_agent_service()):
@@ -795,6 +801,7 @@ async def start_task(  # noqa: PLR0911 - refusals precede the writes they guard
         # === FAST PATH: Simple tasks skip spec creation entirely ===
         if complexity == "simple":
             await refuse_while_fixing(task_id, get_agent_service(), late=True)
+            refuse_while_copilot_works(spec_dir)  # #2533: again, before the writes
             logger.info(
                 "[StartTask] Simple task fast path: generating spec + plan programmatically for %s",
                 sanitize_log(task_id),
@@ -869,6 +876,8 @@ async def start_task(  # noqa: PLR0911 - refusals precede the writes they guard
 
             try:
                 async with hold_worktree(task_id, agent_service, late=True):
+                    # #2533: again, under the claim: spec creation runs the build itself.
+                    refuse_while_copilot_works(spec_dir)
                     await agent_service.start_spec_creation(
                         task_id=task_id,
                         project_path=project_path,
@@ -1135,6 +1144,7 @@ async def start_task(  # noqa: PLR0911 - refusals precede the writes they guard
                     detail="Task is already running",
                 ) from e
             await refuse_while_fixing(task_id, agent_service, late=True)
+            refuse_while_copilot_works(spec_dir)  # it held the folder just now
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=client_error(logger, "Failed to start task", e),
@@ -1388,6 +1398,9 @@ async def recover_task(  # noqa: PLR0912 - refusals precede the writes they guar
         )
 
     require_recover_clear(spec_dir)
+    # #2533: refuse a restart before any write, not after the reset.
+    if request.autoRestart:
+        refuse_while_copilot_works(spec_dir)
 
     # Clean up from running_tasks if present
     agent_service = get_agent_service()
@@ -1421,9 +1434,8 @@ async def recover_task(  # noqa: PLR0912 - refusals precede the writes they guar
     )
     if task_id in agent_service.running_tasks:
         try:
-            proc = agent_service.running_tasks[task_id]
-            proc.terminate()
-            await proc.wait()
+            # The one stop path: bounded, and its monitor starts nothing (#2494).
+            await agent_service.stop_task(task_id)
         except Exception as e:
             logger.warning(
                 "[RecoverTask] Failed to terminate stale process for %s: %s",
@@ -2276,6 +2288,10 @@ async def dispatch_task_to_copilot(
     the gh CLI call fails and ``fallback_to_local=true``, the task's status
     is left unchanged so the caller can start the normal pipeline instead.
 
+    Answers 409 while a build of the task is queued or running, or a fixer
+    works on it; stop the task first. For 59 minutes after the hand-over, Start
+    on the task answers 409.
+
     On success the task status is set to ``copilot_running`` and the
     ``copilot_dispatch`` block is written into ``task_metadata.json``.
     """
@@ -2318,36 +2334,38 @@ async def dispatch_task_to_copilot(
 
     from server.services.delegation_runner import drop_delegation  # noqa: PLC0415
 
-    # Copilot takes over: a queued local build must not start later (#2442).
-    await refuse_while_fixing(task_id, get_agent_service())
-    await keeps_queued_place(task_id, "copilot_running", get_agent_service())
-    drop_delegation(task_id)  # handed over by hand: nothing else is posted (#2422)
-    service = CopilotDispatchService()
-    try:
-        with project_github_token(project_path):
-            dispatch_meta = await asyncio.to_thread(
-                service.dispatch, bound_repo, request.issue_number
+    # #2533: no hand-over next to a queued or running build or a fixer. The claim
+    # also keeps one from starting until the dispatch is recorded.
+    async with hold_worktree(task_id, get_agent_service()):
+        drop_delegation(task_id)  # handed over by hand: nothing else is posted (#2422)
+        service = CopilotDispatchService()
+        try:
+            with project_github_token(project_path):
+                dispatch_meta = await asyncio.to_thread(
+                    service.dispatch, bound_repo, request.issue_number
+                )
+        except RuntimeError as exc:
+            logger.warning(
+                "[copilot-dispatch] dispatch failed task=%s: %s",
+                sanitize_log(task_id),
+                sanitize_log(exc),
             )
-    except RuntimeError as exc:
-        logger.warning(
-            "[copilot-dispatch] dispatch failed task=%s: %s",
-            sanitize_log(task_id),
-            sanitize_log(exc),
-        )
-        if request.fallback_to_local:
-            return {
-                "task_id": task_id,
-                "dispatched": False,
-                "reason": client_error(logger, "dispatch task to copilot failed", exc),
-                "fallback": True,
-            }
-        raise HTTPException(
-            status_code=status.HTTP_502_BAD_GATEWAY,
-            detail=client_error(logger, "dispatch task to copilot failed", exc),
-        ) from exc
+            if request.fallback_to_local:
+                return {
+                    "task_id": task_id,
+                    "dispatched": False,
+                    "reason": client_error(
+                        logger, "dispatch task to copilot failed", exc
+                    ),
+                    "fallback": True,
+                }
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail=client_error(logger, "dispatch task to copilot failed", exc),
+            ) from exc
 
-    # Persist dispatch metadata.
-    _patch_task_metadata(task_metadata_path, {"copilot_dispatch": dispatch_meta})
+        # Persist dispatch metadata.
+        _patch_task_metadata(task_metadata_path, {"copilot_dispatch": dispatch_meta})
 
     # Emit status transition.
     await emit_task_status(task_id, "copilot_running")

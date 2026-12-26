@@ -178,8 +178,8 @@ class Settings(BaseSettings):
 
     # S3-compatible workspace storage (Epic #35 #40 half-B).
     # Empty = local-only (no snapshotting). Setting a non-empty fsspec
-    # URI (s3://, gs://, az://) enables snapshot-at-task-phase-
-    # transition upload and lazy on-demand restore. Default preserves
+    # URI (s3://, gs://, az://) enables the snapshot upload (partly wired:
+    # only a missing or invalid plan starts one; no restore). Default preserves
     # v1.0 PVC-only behavior exactly. See docs/plans/2026-05-28-s3-workspaces-design.md.
     WORKSPACE_S3_URI_BASE: str = ""
 
@@ -257,6 +257,11 @@ class Settings(BaseSettings):
     # queued FIFO instead of oversubscribing the pod. Env override
     # APP_MAX_CONCURRENT_TASKS; a value <= 0 means unlimited (pre-cap behaviour).
     MAX_CONCURRENT_TASKS: int = 5
+
+    # Auto-Fix: the most new issues one poll of a project starts (#2538). The rest
+    # wait for a later poll, oldest first; 0 starts none.
+    # Env override APP_AUTO_FIX_MAX_STARTS_PER_ROUND.
+    AUTO_FIX_MAX_STARTS_PER_ROUND: int = Field(default=3, ge=0)
 
     # Subprocess monitor tunables (#651) — surfaced on the pydantic-settings
     # boundary so the agent monitor loop has no bare magic constants. Defaults
