@@ -643,15 +643,13 @@ workspaces:
   mountPath: "/var/lib/aifactory/workspaces"
 
   # S3-compatible durable storage for project workspaces (Epic #35 #40
-  # half-B PR-2).  When enabled, the app snapshots each project's
-  # workspace dir to the configured bucket at task phase transitions
-  # (coding / review_pending / completed / failed) and lazily restores
-  # it on cold-pod access. Combined with ``redis.enabled=true``, this
-  # makes ``replicas > 1`` survive pod death without losing in-flight
-  # task state.
+  # half-B PR-2).  Partly wired: today an upload starts only when a
+  # build's plan is found missing or invalid, and nothing restores a snapshot. Do not
+  # rely on it to survive pod or volume loss. See
+  # docs/docs/concepts/workspace-storage.md.
   #
-  # Independent of ``workspaces.enabled``: operators can pair (PVC as
-  # hot cache + S3 as durable store) OR run with S3-only (no PVC).
+  # Set separately from ``workspaces.enabled``, but S3 does not replace
+  # the PVC: keep ``workspaces.enabled`` on.
   #
   # Auth: AWS S3 + MinIO get typed values blocks. Azure / GCS are
   # supported via fsspec but without typed blocks (Azure:
@@ -660,8 +658,7 @@ workspaces:
   storage:
     # Master toggle. When false (default), no S3 wiring is added —
     # the app runs in PVC-only mode (or laptop-FS mode if
-    # ``workspaces.enabled`` is also off). Setting this true on
-    # ``replicas > 1`` is strongly recommended.
+    # ``workspaces.enabled`` is also off).
     enabled: false
     # fsspec URI base. REQUIRED when ``storage.enabled=true``. Examples:
     #   s3://aifactory-prod/workspaces        (AWS S3)

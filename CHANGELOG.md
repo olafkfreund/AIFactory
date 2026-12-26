@@ -14,6 +14,7 @@
 
 ### Fixed
 
+- The workspace snapshot upload (`workspaces.storage`) no longer stops the web server from answering other requests while it runs. Uploads run one at a time on their own thread, and a build's status change does not wait for them. Today an upload starts only when a build's plan is found missing or invalid: normal phase changes do not reach it, and nothing restores a snapshot. That is not fixed here; the storage guide and the chart comment now say so (#2534; trigger and restore: #2540)
 - The automatic hand-over to TFactory no longer sends a build commit that
   TFactory already took. The re-test after an automatic merge sent it again:
   TFactory normally refused it, the recorded hand-over changed to "not sent", and a

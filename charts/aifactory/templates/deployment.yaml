@@ -208,7 +208,8 @@ spec:
             # S3-compatible durable workspace storage (Epic #35 #40
             # half-B PR-2). ``APP_WORKSPACE_S3_URI_BASE`` switches the
             # WorkspaceStore from local-only no-op into fsspec-driven
-            # snapshot+restore mode. The required-validator below
+            # snapshot upload mode (no automatic restore, see values.yaml).
+            # The required-validator below
             # blocks helm template when uriBase is empty AND for s3://
             # URIs when neither IRSA nor a credentials Secret is set.
             - name: APP_WORKSPACE_S3_URI_BASE
