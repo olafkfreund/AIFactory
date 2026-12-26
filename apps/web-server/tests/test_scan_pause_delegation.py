@@ -285,9 +285,12 @@ async def test_a_new_warning_outranks_a_valid_review_approval(tmp_path, monkeypa
     with pytest.raises(HTTPException):
         question_guards.require_unpaused(spec_dir)
 
-    # Back in planning the recorded approval is gone; a new review one counts.
+    # Back in planning the old approval still does not cover the new warning.
     task_control.write_control(spec_dir, review_reason="plan_review")
     task_control.write_control(spec_dir, clear_review_reason=True)
+    with pytest.raises(HTTPException):
+        question_guards.require_unpaused(spec_dir)
+    _approve(tmp_path, monkeypatch)
     question_guards.require_unpaused(spec_dir)
 
 

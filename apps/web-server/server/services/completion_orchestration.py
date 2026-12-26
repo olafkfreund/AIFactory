@@ -23,7 +23,9 @@ import asyncio
 import json
 import os
 import sys
+from contextlib import nullcontext
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -121,6 +123,152 @@ def _qa_did_not_approve(spec_dir: Path) -> bool:
     except (OSError, ValueError):
         return False
     return is_qa_incomplete(plan)
+
+
+async def _publish_build(  # noqa: PLR0913 - run_terminal_completion's own inputs
+    spec_dir: Path,
+    project_path: Path,
+    spec_id: str,
+    backend_path: Path | None,
+    trusted: object,
+    logger: Any,
+) -> dict[str, Any]:
+    """#2518: push the build before its completion event, and name it there.
+
+    Only a task that pushes anyway pushes here: a TFactory hand-over, or a new
+    GitHub pull request the QA gate lets through, and only the head it checked.
+    A paused
+    or held task does not, nor one whose hand-over or endgame already ran.
+    Best-effort: the hand-over and the PR endgame push again and report failures.
+    """
+    adopted: dict[str, Any] | None = None
+    named: dict[str, Any] = {}
+    try:
+        if backend_path and str(backend_path) not in sys.path:
+            sys.path.insert(0, str(backend_path))
+        # Imported late: the backend is only on the path now, and to avoid cycles.
+        from pfactory import (  # type: ignore[import-not-found,unused-ignore] # noqa: PLC0415
+            tfactory_client as tf,
+        )
+
+        from server.project_registry import org_id_for_path  # noqa: PLC0415
+
+        from . import github_app, qa_gate  # noqa: PLC0415
+        from .merger import resolve_task_head  # noqa: PLC0415
+        from .pr_endgame import (  # noqa: PLC0415
+            _default_runner,
+            _is_github,
+            _split_repo,
+            gather_pr_context,
+            is_auto_pr_enabled,
+            pause_checked,
+            push_branch,
+        )
+        from .question_guards import held_reason  # noqa: PLC0415
+        from .task_control import read_control  # noqa: PLC0415
+        from .trusted_contract import (  # noqa: PLC0415
+            adopted_handoff,
+            handoff_contract,
+        )
+
+        adopted = adopted_handoff(spec_dir, trusted)
+        free = not held_reason(spec_dir, read_control(spec_dir))
+        # An empty build never gets here: it is no longer is_completed (#1070).
+        handoff = (
+            free
+            and not (spec_dir / ".terminal_side_effects_done").exists()
+            and tf.wants_auto_handoff(spec_dir)
+        )
+        # The endgame pushes only for a pull request it opens itself.
+        if (
+            free
+            and not handoff
+            and not adopted
+            and not (spec_dir / ".pr_endgame_done").exists()
+            and is_auto_pr_enabled(project_path)
+        ):
+            try:
+                org = org_id_for_path(project_path)
+                with github_app.org_github_token(org):
+                    await github_app.warm_org_token(org)
+                    ctx = await asyncio.to_thread(
+                        gather_pr_context,
+                        project_path,
+                        spec_dir,
+                        spec_id,
+                        trusted=trusted,
+                    )
+                    # The endgame pushes only on GitHub, and only with a repo.
+                    if (
+                        ctx
+                        and not ctx.get("adopted_pr")
+                        and _is_github(ctx.get("provider", "github"))
+                        and _split_repo(ctx["repo"])
+                    ):
+                        head = await asyncio.to_thread(
+                            resolve_task_head,
+                            Path(ctx["worktree"]),
+                            ctx["branch"],
+                            _default_runner,
+                        )
+                        # The endgame's own push: never forced, and each of its
+                        # commands asks again for a pause or hold.
+                        if (
+                            head
+                            and qa_gate.check(spec_dir, head) is None
+                            and await asyncio.to_thread(
+                                partial(
+                                    push_branch,
+                                    worktree=ctx["worktree"],
+                                    branch=ctx["branch"],
+                                    base=ctx["base"],
+                                    expected_head=head,
+                                    runner=pause_checked(spec_dir),
+                                )
+                            )
+                        ):
+                            named = {"branch": ctx["branch"], "source_sha": head}
+            except Exception:  # noqa: BLE001 - a Job's push is still named below
+                logger.warning(
+                    "auto PR push before the completion event failed for %s",
+                    sanitize_log(spec_id),
+                    exc_info=True,
+                )
+        if not named:  # the hand-over's push, or what a build Job already pushed
+            # The hand-over keeps the token it pushes with today. Reading a Job's
+            # push needs the project's, which may be another installation's.
+            with (
+                nullcontext()
+                if handoff
+                else github_app.project_github_token(project_path)
+            ):
+                named = await asyncio.to_thread(
+                    tf.publish_build,
+                    spec_dir,
+                    spec_id,
+                    handoff_contract(spec_dir, trusted),
+                    push=handoff,
+                    # A pause or hold can land during the upload.
+                    held=lambda: held_reason(spec_dir, read_control(spec_dir)),
+                )
+    except Exception:  # noqa: BLE001 - the event goes out either way
+        logger.warning(
+            "build not published before the completion event for %s",
+            sanitize_log(spec_id),
+            exc_info=True,
+        )
+    if adopted and adopted.get("pr_number"):  # known even if nothing was pushed
+        named["pr_number"] = adopted["pr_number"]
+    return named
+
+
+def _event_due(spec_dir: Path) -> bool:
+    """True while this build's "completed" event has not gone out."""
+    try:
+        sent = (spec_dir / ".terminal_completion_emitted").read_text().split()[:1]
+    except OSError:
+        return True
+    return "".join(sent).endswith(":qa")
 
 
 async def run_terminal_completion(
@@ -235,6 +383,26 @@ async def run_terminal_completion(
         except Exception:  # noqa: BLE001 — never break the completion path
             logger.debug("qa-gate control write failed", exc_info=True)
 
+    _trusted_cache: list[object] = []
+
+    async def _get_trusted() -> object:
+        if not _trusted_cache:
+            _trusted_cache.append(await lookup(spec_dir))
+        return _trusted_cache[0]
+
+    # #2518: the branch is on the remote before the event names it. This awaits,
+    # so it stays ahead of the marker check below (two callers, one event).
+    published: dict[str, Any] = {}
+    if is_terminal and is_completed and _event_due(spec_dir):
+        published = await _publish_build(
+            spec_dir,
+            project_path,
+            spec_id,
+            backend_path,
+            await _get_trusted(),
+            logger,
+        )
+
     if is_terminal:
         _completion_marker = spec_dir / ".terminal_completion_emitted"
         # #2499: fire once, except around a QA rejection: the marker tags that
@@ -269,6 +437,7 @@ async def run_terminal_completion(
                     project_id=project_id,
                     spec_id=spec_id,
                     status=terminal_status,
+                    **({"published": published} if published else {}),
                 )
                 if _event.get("_delivered", True):
                     try:
@@ -308,12 +477,6 @@ async def run_terminal_completion(
     if is_completed:
         _seffx_marker = spec_dir / ".terminal_side_effects_done"
         _endgame_marker = spec_dir / ".pr_endgame_done"
-        _trusted_cache: list[object] = []
-
-        async def _get_trusted() -> object:
-            if not _trusted_cache:
-                _trusted_cache.append(await lookup(spec_dir))
-            return _trusted_cache[0]
 
         if not _seffx_marker.exists():
             try:

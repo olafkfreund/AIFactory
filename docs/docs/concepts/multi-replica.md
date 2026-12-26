@@ -57,7 +57,7 @@ You **don't** need it for:
 
 ### 1. Provision a Redis
 
-Single instance is fine for the V1.1 pilot scale. Sentinel or Cluster mode work too via the `REDIS_URL` query syntax that `redis-py` supports.
+Single instance is fine for the V1.1 pilot scale. Only `redis://`, `rediss://` and `unix://` URLs work; Sentinel and Cluster clients are not supported.
 
 If you want one inside the cluster, a minimal `bitnami/redis` chart or even a single-pod Deployment is enough. Production deployments typically point at managed Redis (ElastiCache, Azure Cache for Redis, Memorystore, etc.).
 
@@ -94,13 +94,37 @@ ingress:
     nginx.ingress.kubernetes.io/session-cookie-path: "/ws/terminal"
 ```
 
-`helm upgrade` and the next pod rollout will land with `REDIS_URL` + `REDIS_CHANNEL` injected. Each replica's startup logs a line like:
+`helm upgrade` and the next pod rollout will land with `APP_REDIS_URL` + `APP_REDIS_CHANNEL` injected (the Secret key stays `REDIS_URL`). Each replica's startup logs a line like:
 
 ```
 Redis pub/sub enabled — replica f0e9d8c7-… on channel 'aifactory:events'
 ```
 
 The UUID is unique per pod instance; logging it makes Redis traffic correlatable when you're debugging cross-replica behavior.
+
+## Before you upgrade or enable
+
+Chart releases before issue 2528 set `REDIS_URL` / `REDIS_CHANNEL`, which the app never read: an install with `redis.enabled=true` ran without Redis. From this release it connects. Check:
+
+- **The URL** starts with `redis://`, `rediss://` or `unix://`. Without a scheme there is no cross-replica delivery. Percent-encode special characters in the password (`/` as `%2F`, `#` as `%23`, `?` as `%3F`): unencoded, the URL does not parse and the warning in the server log can show part of the password.
+- **Image.** Run an image that contains this fix; upgrade it before or with the chart. An older image also reads `APP_REDIS_URL`, but passes it (with any password) to agent processes, and a URL without a scheme raises errors in it.
+- **NetworkPolicy. Do this before you upgrade.** `networkPolicy.enabled` is on by default and allows egress on DNS and public 443 only. With Redis blocked, each published event waits about 5 seconds. Events are published inline, so chat replies, changelog text and build progress crawl at about one piece per 5 seconds. Add the rule that fits your Redis:
+
+  ```yaml
+  networkPolicy:
+    egress:
+      extraRules:
+        # Redis in the cluster: its namespace (redis.aifactory.svc is in "aifactory").
+        - to: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: aifactory}}}]
+          ports: [{protocol: TCP, port: 6379}]
+        # Managed or external Redis: use its address range and port instead.
+        # - to: [{ipBlock: {cidr: 10.0.0.0/24}}]
+        #   ports: [{protocol: TCP, port: 6379}]
+  ```
+
+- **Check after the upgrade:** each pod logs `Subscribed to Redis channel` and no `Redis subscriber dropped` warnings. `Redis pub/sub enabled` only means a URL is set; it is logged even when Redis is unreachable.
+- **What goes to Redis:** UI events and live terminal output of running tasks. Use a Redis you trust, with a password, and `rediss://` if it crosses an untrusted network.
+- **Shared Redis:** `redis.channel` separates the event channel only. The terminal keys (`aifactory:rmux:*`) are not separated.
 
 ## Dev-only inline URL
 
@@ -122,19 +146,20 @@ The web-server keeps accepting traffic. The subscriber task logs a WARNING and r
 
 - Own-replica delivery still works — events fired by replica A still reach replica A's own clients (local delivery is synchronous and independent of the Redis path).
 - Other replicas' clients miss events fired during the outage window — at-most-once semantics, no replay.
+- If Redis does not answer at all (packets dropped, not refused), each published event waits about 5 s before local clients get the next one.
 
 When Redis recovers, the subscriber reconnects and normal fan-out resumes. No app restart needed.
 
 ### Redis unreachable at startup
 
-The pod starts anyway. Subscriber enters the reconnect loop. An ERROR log fires on the first failed connect; subsequent retries log at DEBUG to avoid log flooding.
+The pod starts anyway. The subscriber enters the reconnect loop and logs a WARNING on each retry.
 
 ### Multi-replica without Redis
 
 The chart doesn't block this — single-replica deployments often want to test scaling locally first. But every replica's clients will only see events fired on their own replica. You'll see a startup log:
 
 ```
-Redis pub/sub disabled (REDIS_URL unset) — in-process broadcasts only
+Redis pub/sub disabled (APP_REDIS_URL unset) — in-process broadcasts only
 ```
 
 Use this as a smoke check during deployment: if you see this log with `replicaCount > 1`, you forgot to enable Redis.
