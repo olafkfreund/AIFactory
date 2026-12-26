@@ -108,7 +108,7 @@ async def get_auto_fix_queue(project_id: str, _access: Viewer) -> list[dict[str,
 
 @router.post("/{project_id}/auto-fix/check-new")
 async def check_new_issues(project_id: str, _access: Member) -> dict[str, Any]:
-    """Manually trigger a poll: find new issues + start each one.
+    """Manually trigger a poll: find new issues + start the oldest few.
 
     This is what the frontend's "Poll now" / refresh button calls,
     and also what the 5-min auto-poll loop in ``useAutoFix.ts`` calls

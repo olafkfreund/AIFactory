@@ -224,19 +224,15 @@ const githubAPI: API['github'] = {
   },
   checkAutoFixLabels: async () => [],
   checkNewIssues: async (projectId: string) => {
-    // Backend's check-new endpoint imports + starts each new issue and
-    // returns the list of started items. The hook expects an array of
-    // ``{number, ...}``-shaped issues so it can also fire ``startAutoFix``
-    // per-issue — that's redundant after this call (the agent is
-    // already running) but harmless: startAutoFix is idempotent on the
-    // spec side and ``agent_service`` rejects double-starts with a
-    // "already running" ValueError that we swallow.
+    // Backend's check-new endpoint imports + starts new issues (up to its
+    // per-round limit) and returns the ones it started. The caller must not
+    // start them again (#2538).
     const result = await post(`/projects/${projectId}/auto-fix/check-new`, {});
     const data = (result.success ? result.data : null) as { started?: Array<{ number: number }> } | null;
     return (data?.started ?? []);
   },
   startAutoFix: async (projectId: string, issueNumber: number) => {
-    // Mostly started by polling: log a refusal here, the button shows its own.
+    // Only the Auto-Fix button calls this; it also shows the refusal itself.
     const result = await post(`/projects/${projectId}/auto-fix/${issueNumber}/start`, {});
     if (!result.success) log.warn(`Auto-fix start refused for issue #${issueNumber}`, { error: result.error });
     return result;
@@ -442,8 +438,12 @@ export const webAPI: API & { _isWebMode: boolean } = {
     log.info(`Stopping task: ${taskId}`);
     return post(`/tasks/${taskId}/stop`);
   },
-  submitReview: (taskId: string, approved: boolean, feedback?: string) =>
-    post(`/tasks/${taskId}/review`, { approved, feedback }),
+  submitReview: (taskId: string, feedback: string) =>
+    post(`/tasks/${taskId}/apply-correction`, {
+      fix_request_md: feedback,
+      source: 'human_review',
+      confirm: true,
+    }),
   updateTaskStatus: (taskId: string, status: TaskStatus, options?: { force?: boolean }) =>
     patch(`/tasks/${taskId}/status`, { status, ...(options?.force && { force: true }) }),
   recoverStuckTask: (taskId: string, options?: TaskRecoveryOptions) =>

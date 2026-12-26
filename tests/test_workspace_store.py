@@ -9,6 +9,7 @@ integration coverage lives in test_workspace_store_integration.py
 from __future__ import annotations
 
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -101,7 +102,7 @@ def test_is_remote_true_for_explicit_file_scheme():
     [
         "s3://my-bucket/workspaces",
         "gs://my-bucket/workspaces",
-        "azure://container/path",
+        "az://container/path",
     ],
 )
 def test_is_remote_true_for_cloud_schemes(uri):
@@ -441,3 +442,16 @@ async def test_download_swallows_fsspec_failure(monkeypatch, store, tmp_path):
         local_path=tmp_path / "restored",
     )
     assert ok is False
+
+
+def test_chart_uri_base_env_reaches_settings(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The env name the Helm chart sets must be one ``Settings`` reads (#2507)."""
+    from server.config import Settings
+
+    template = _WEB_SERVER.parents[1] / "charts/aifactory/templates/deployment.yaml"
+    (name,) = re.findall(
+        r"- name: (\w*WORKSPACE_S3_URI_BASE)$", template.read_text(), re.M
+    )
+    monkeypatch.setenv(name, "az://container/aifactory")
+
+    assert Settings(_env_file=None).WORKSPACE_S3_URI_BASE == "az://container/aifactory"
