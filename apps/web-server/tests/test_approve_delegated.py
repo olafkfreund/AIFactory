@@ -53,6 +53,7 @@ def _post(  # noqa: PLR0913
         running_tasks={},
         stop_stale_spec_creation=AsyncMock(),
         remove_queued=AsyncMock(return_value=False),
+        remove_finished_run=AsyncMock(),
         is_running_anywhere=AsyncMock(return_value=running),
         fixer_works=AsyncMock(return_value=False),
         is_queued_anywhere=AsyncMock(return_value=False),
