@@ -258,6 +258,11 @@ class Settings(BaseSettings):
     # APP_MAX_CONCURRENT_TASKS; a value <= 0 means unlimited (pre-cap behaviour).
     MAX_CONCURRENT_TASKS: int = 5
 
+    # Auto-Fix: the most new issues one poll of a project starts (#2538). The rest
+    # wait for a later poll, oldest first; 0 starts none.
+    # Env override APP_AUTO_FIX_MAX_STARTS_PER_ROUND.
+    AUTO_FIX_MAX_STARTS_PER_ROUND: int = Field(default=3, ge=0)
+
     # Subprocess monitor tunables (#651) — surfaced on the pydantic-settings
     # boundary so the agent monitor loop has no bare magic constants. Defaults
     # preserve the previously hardcoded behaviour: poll/sync every 3s while a

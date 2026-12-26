@@ -554,7 +554,7 @@ class TestSamlScimCoexistsWithOtherToggles:
             "SAML_ENABLED",
             "SAML_SP_ENTITY_ID",
             "SCIM_BEARER_TOKEN",
-            "REDIS_URL",
+            "APP_REDIS_URL",
             "OTEL_EXPORTER_OTLP_ENDPOINT",
             "AUDIT_ANCHOR_ENABLED",
         ):

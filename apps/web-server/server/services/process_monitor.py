@@ -500,8 +500,8 @@ async def monitor_process(
 
             # A content-scan hold exits 0 and may have no review_state.json: park it
             # like a question, never record it as completed (#2447). The reason must
-            # not be plan_review: that write drops the approval record that keeps an
-            # older approval from covering this warning. A person's stop still wins.
+            # not be plan_review: that write removes the plan approval, and this is
+            # not a plan pause. A person's stop still wins.
             control = _control_or_none(spec_dir)
             held = (
                 task_id not in service._task_stopped

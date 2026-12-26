@@ -253,16 +253,16 @@ spec:
             # ``externalSecretName``. The required-validator below
             # blocks helm template when both sources are empty.
             {{- if .Values.redis.url }}
-            - name: REDIS_URL
+            - name: APP_REDIS_URL
               value: {{ .Values.redis.url | quote }}
             {{- else }}
-            - name: REDIS_URL
+            - name: APP_REDIS_URL
               valueFrom:
                 secretKeyRef:
                   name: {{ required "redis.enabled=true requires either redis.url (dev-only inline) or redis.externalSecretName (Secret with a REDIS_URL key). Neither is set — see charts/aifactory/values.yaml." .Values.redis.externalSecretName | quote }}
                   key: REDIS_URL
             {{- end }}
-            - name: REDIS_CHANNEL
+            - name: APP_REDIS_CHANNEL
               value: {{ .Values.redis.channel | quote }}
             {{- end }}
             {{- /* SAML + SCIM validators (Epic #35 #41 PR-2). Run at template
