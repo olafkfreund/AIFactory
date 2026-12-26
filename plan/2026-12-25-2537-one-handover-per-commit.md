@@ -51,19 +51,44 @@ In `apps/backend/pfactory/tfactory_client.py`, unless said otherwise.
 
 - `send_handoff`: on success, add `source_sha` (the payload's commit) to the
   result. Both the automatic path and "Send to TFactory" record it.
+- `build_ingest_payload`: when `_git_info_and_push` returns no branch, origin is
+  not known to hold the commit (LFS refused, push not read back, git error, no
+  origin). It marks the payload with the private key `_unpushed`.
+  `send_handoff` removes the key before anything reads the payload, and records
+  no `source_sha` for such a send.
 - `write_handoff_record`: a result that was not sent keeps the previous
   `source_sha`, so a refused send by hand does not lose it.
-- `maybe_auto_handoff_tfactory`: before building the payload (which pushes),
-  return `{"sent": False, "reason": "already_sent"}` when the commit a
-  hand-over would name now equals the recorded `source_sha`. Write no record.
-- New `_named_commit`: the rule of `_recorded_hand_over`. It is the Job's
-  recorded commit (`_recorded_build_sha`), unless `handover_commit` has newer
-  commits on top of it; with no record it is `handover_commit`. So a lagging
-  local branch is not a new commit. Limit: a local branch that diverged from
-  the Job's commit also counts as the Job's commit, as the hand-over does today
-  while origin holds that commit. If that branch was deleted on origin, the
-  local work is not sent automatically; "Send to TFactory" sends it.
+- New `_already_sent(spec_dir, spec_id)`. The known commits are the Job's
+  recorded commit (`_recorded_build_sha`) and `handover_commit`, those that
+  exist. It is true only when the recorded `source_sha` is one of them and each
+  other one is its ancestor. Ancestry is asked in the repository that
+  `_locate_build_commit` returns (it may be the build worktree). No recorded
+  `source_sha`, no known commit, no repository, an unknown object or any
+  exception is false: the build is sent. So a lagging local branch is not a new
+  commit, and a diverged one is not skipped (which commit then goes out: see the
+  limits).
+- `maybe_auto_handoff_tfactory`: when `_already_sent` is true, return
+  `{"sent": False, "reason": "already_sent"}` and write no record. This is the
+  first thing after `wants_auto_handoff`, before `build_commit_count` (which can
+  fetch `origin`, and counts a merged build with a deleted branch as empty) and
+  before the payload (which pushes).
 - `services/completion_orchestration.py`: do not warn on `already_sent`.
+
+Limits, accepted: each of these sends the same commit twice, which TFactory
+normally answers with 409. No lock and no new state.
+
+- A packed build with no Job record and no local branch is sent without
+  `source_sha`, so it is sent again.
+- A send whose push was not confirmed (also a project with no `origin`) is sent
+  again.
+- There is no in-flight reservation: two calls that overlap, such as "Send to
+  TFactory" during the automatic send, both send.
+
+One more limit, unchanged from today: when the local branch has diverged from
+the Job's commit and the Job's branch is still on origin, the repeat is not
+skipped but sends the Job's commit again (`_recorded_hand_over`). TFactory
+normally answers 409, the record changes to `sent: false` (its `source_sha`
+stays), and the diverged local commits are not sent.
 
 Accepted change: after a stopped or deleted TFactory attempt, the re-test no
 longer restarts the same commit. "Send to TFactory" does.
@@ -78,8 +103,11 @@ keeps the skip before `build_ingest_payload`, and runs both test sets again.
 
 | Outcome | Proven by | When |
 |---|---|---|
-| O1 | test_one_commit_is_sent_once, test_a_repeat_does_not_recreate_a_deleted_branch, test_a_refused_send_by_hand_keeps_the_sent_commit, test_a_repeat_with_only_the_build_job_commit_is_skipped, test_a_lagging_local_branch_is_not_sent_again, test_a_local_commit_on_the_job_commit_is_sent_once | pre-merge |
-| O2 | test_a_new_commit_is_sent_again, test_a_failed_send_is_retried, test_a_newer_build_job_commit_is_not_skipped | pre-merge |
+| O1 | test_a_sent_build_is_not_reported_empty, test_completion_does_not_warn_on_a_repeat, test_one_commit_is_sent_once, test_a_repeat_does_not_recreate_a_deleted_branch, test_a_refused_send_by_hand_keeps_the_sent_commit, test_a_repeat_with_only_the_build_job_commit_is_skipped, test_a_lagging_local_branch_is_not_sent_again, test_a_local_commit_on_the_job_commit_is_sent_once | pre-merge |
+| O2 | test_a_new_commit_is_sent_again, test_a_failed_send_is_retried, test_a_newer_build_job_commit_is_not_skipped, test_a_diverged_local_branch_is_not_skipped, test_a_commit_that_never_reached_origin_is_sent_again | pre-merge |
+
+On the old code the O1 tests fail (8 runs). The O2 tests and the `http_error`
+case of the warning test pass there: they guard against a skip that is too wide.
 
 ## Steps
 
@@ -89,15 +117,15 @@ complete without it.
 1. Add `tests/test_tfactory_repeat_handoff.py`: real git with a local bare
    origin, `_httpx_poster` and `_handoff_preflight_block` patched,
    `TFACTORY_BASE_URL` set to an `.invalid` host. Then in `tfactory_client.py`:
-   in `send_handoff` (after `spec_taken`) set `source_sha` when `ok`; add
-   `_sent_commit(spec_dir)` (reads `source_sha`, None on any bad file) and
-   `_named_commit(spec_dir, spec_id)` above `write_handoff_record`; carry the
-   commit there when not sent; add the skip at the top of the `try` in
-   `maybe_auto_handoff_tfactory`, running `_named_commit` through
-   `asyncio.to_thread`. Add `already_sent` to
-   the reasons `completion_orchestration.py` does not warn on. Check: the nine
-   new tests pass. Never call a
-   real TFactory.
+   add `_UNPUSHED`; mark the payload in `build_ingest_payload`; in
+   `send_handoff` remove the mark and set `source_sha` when `ok` and not marked;
+   add `_sent_commit(spec_dir)` (reads `source_sha`, None on any bad file) and
+   `_already_sent` above `write_handoff_record`; carry the commit there when not
+   sent; add the skip in `maybe_auto_handoff_tfactory` above the
+   `build_commit_count` check, through `asyncio.to_thread`. Add `already_sent`
+   to the reasons `completion_orchestration.py` does not warn on; the new file
+   tests it through `run_terminal_completion`. Check: the 14 new test runs pass.
+   Never call a real TFactory.
 2. Add one paragraph to `guides/PFACTORY_TAG_TAXONOMY.md` under "Outbound
    TFactory transport", and one entry to `CHANGELOG.md` `[Unreleased]`,
    `### Fixed`.
@@ -133,3 +161,9 @@ old code.
 ## Evidence
 
 ## Review triage
+
+- agy-plan r1: 4 findings
+- [blocker] agy-plan r1 F1 ancestry repo and None==None skip not guarded in plan => fixed (plan/2026-12-25-2537-one-handover-per-commit.md Design: repo from _locate_build_commit, no recorded or known commit means send; apps/backend/pfactory/tfactory_client.py _already_sent)
+- agy-plan r1 F2 skip after build_commit_count can fetch or report empty_build => fixed (apps/backend/pfactory/tfactory_client.py maybe_auto_handoff_tfactory; tests/test_tfactory_repeat_handoff.py test_a_sent_build_is_not_reported_empty)
+- agy-plan r1 F3 same commit can still be sent twice (no source_sha, no lock) => fixed (plan/2026-12-25-2537-one-handover-per-commit.md Design, 'Limits, accepted'; documented only, no lock, because a second send is the smaller fault)
+- agy-plan r1 F4 no test for the completion warning; O2 tests pass on old code => fixed (tests/test_tfactory_repeat_handoff.py test_completion_does_not_warn_on_a_repeat; plan 'Done when' says the O2 tests are guards)
