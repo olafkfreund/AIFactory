@@ -85,6 +85,7 @@ None yet.
 
 - 1 red: `pytest tests/test_hub_client_copy.py` with the old copies → 2 failed
 - 1: `pytest` over the step's files and every test of the client or the GitLab provider → 80 passed
+- 1: `pytest test_gh_client.py` and `pytest test_permissions.py` in runners/github → 4 and 23 passed, as on dev
 - 1: `cmp` of both files with the hub at 2c2ca201 → equal
 - O1: `pytest tests/test_hub_client_copy.py` → passed
 - O2: `pytest tests/test_hub_client_copy.py` → passed
@@ -95,3 +96,4 @@ None yet.
 - agy-plan r1: 2 findings
 - agy-plan r1 F1 the caller list is not exact => fixed (plan/2026-12-25-4068-hub-gh-timeout-and-comment.md)
 - agy-plan r1 F2 the pin's place on the hub's main has no local check => fixed (plan/2026-12-25-4068-hub-gh-timeout-and-comment.md)
+- agy-diff r1: 0 findings
