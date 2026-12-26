@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 2547
 spec: spec/2026-12-25-2547-scan-approval-named-warning.md
 tiers:
