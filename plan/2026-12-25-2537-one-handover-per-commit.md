@@ -160,6 +160,14 @@ old code.
 
 ## Evidence
 
+- 1 red: `pytest tests/test_tfactory_repeat_handoff.py` with dev's code → 8 failed, 6 passed
+- 1: `pytest tests/test_tfactory_repeat_handoff.py` → 14 passed
+- 1: `pytest` over the hand-over tests in tests → 916 passed; in apps/web-server → 1187 passed, 1 skipped
+- 1: `aifg (ruff and mypy ratchets)` → 0 regressed
+- 2: guides/PFACTORY_TAG_TAXONOMY.md
+- O1: `pytest tests/test_tfactory_repeat_handoff.py` → passed
+- O2: `pytest tests/test_tfactory_repeat_handoff.py` → passed
+
 ## Review triage
 
 - agy-plan r1: 4 findings
