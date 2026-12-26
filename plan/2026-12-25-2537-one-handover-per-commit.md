@@ -163,8 +163,10 @@ old code.
 - 1 red: `pytest tests/test_tfactory_repeat_handoff.py` with dev's code → 8 failed, 6 passed
 - 1: `pytest tests/test_tfactory_repeat_handoff.py` → 14 passed
 - 1: `pytest` over the hand-over tests in tests → 916 passed; in apps/web-server → 1187 passed, 1 skipped
+- 1: `pytest apps/backend/pfactory/test_tfactory_*.py` → 113 passed; `pytest tests/test_completion_evidence_gate.py` after the new test file → 18 passed together
 - 1: `aifg (ruff and mypy ratchets)` → 0 regressed
 - 2: guides/PFACTORY_TAG_TAXONOMY.md
+- 2: CHANGELOG.md
 - O1: `pytest tests/test_tfactory_repeat_handoff.py` → passed
 - O2: `pytest tests/test_tfactory_repeat_handoff.py` → passed
 
@@ -175,3 +177,5 @@ old code.
 - agy-plan r1 F2 skip after build_commit_count can fetch or report empty_build => fixed (apps/backend/pfactory/tfactory_client.py maybe_auto_handoff_tfactory; tests/test_tfactory_repeat_handoff.py test_a_sent_build_is_not_reported_empty)
 - agy-plan r1 F3 same commit can still be sent twice (no source_sha, no lock) => fixed (plan/2026-12-25-2537-one-handover-per-commit.md Design, 'Limits, accepted'; documented only, no lock, because a second send is the smaller fault)
 - agy-plan r1 F4 no test for the completion warning; O2 tests pass on old code => fixed (tests/test_tfactory_repeat_handoff.py test_completion_does_not_warn_on_a_repeat; plan 'Done when' says the O2 tests are guards)
+- agy-diff r1: 1 finding
+- agy-diff r1 F1 two planned test groups and the changelog are missing from the evidence => fixed (plan/2026-12-25-2537-one-handover-per-commit.md)
