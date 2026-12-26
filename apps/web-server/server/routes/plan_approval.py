@@ -83,7 +83,7 @@ def _require_plan_review(spec_dir: Path, scan_digest: str | None = None) -> str 
     if (
         scan_digest is None
         and reason in [*allowed, "injection_scan"]
-        and scan_held(spec_dir, control)
+        and scan_held(spec_dir, control, at_approval=True)
     ):
         raise HTTPException(
             409,
@@ -141,6 +141,7 @@ async def approve_plan(
         )
 
     seen = _require_plan_review(spec_dir, request.scan_digest)
+    named = request.scan_digest is not None  # a person read this warning (#2536)
 
     # Import ReviewState from backend
     import sys
@@ -157,7 +158,7 @@ async def approve_plan(
     # may still be waiting for; write no status, start and delegate nothing.
     if await keeps_queued_place(task_id, "in_progress", get_agent_service()):
         ReviewState.load(spec_dir).approve(spec_dir, approved_by="web_user")
-        task_control.record_plan_approval(spec_dir, "web_user", scan=seen)
+        task_control.record_plan_approval(spec_dir, "web_user", scan=seen, named=named)
         await audit_task_action(_access, ACTION_TASK_APPROVE_PLAN, task_id)
         return {
             "success": True,
@@ -211,7 +212,7 @@ async def approve_plan(
     review_state.approve(spec_dir, approved_by="web_user")
     # Control-plane record of the human approval; StartTask trusts this, not
     # the agent-writable review_state.json (#1922).
-    task_control.record_plan_approval(spec_dir, "web_user", scan=seen)
+    task_control.record_plan_approval(spec_dir, "web_user", scan=seen, named=named)
 
     # Update implementation_plan.json status back to in_progress
     plan_file = spec_dir / "implementation_plan.json"
