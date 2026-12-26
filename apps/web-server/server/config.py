@@ -178,7 +178,7 @@ class Settings(BaseSettings):
 
     # S3-compatible workspace storage (Epic #35 #40 half-B).
     # Empty = local-only (no snapshotting). Setting a non-empty fsspec
-    # URI (s3://, gs://, azure://) enables snapshot-at-task-phase-
+    # URI (s3://, gs://, az://) enables snapshot-at-task-phase-
     # transition upload and lazy on-demand restore. Default preserves
     # v1.0 PVC-only behavior exactly. See docs/plans/2026-05-28-s3-workspaces-design.md.
     WORKSPACE_S3_URI_BASE: str = ""
@@ -276,6 +276,7 @@ class Settings(BaseSettings):
     # #1858: when true, apply-correction refuses a hand-back with no `triage`
     # block (422). On by default since TFactory#1436 sends triage on every
     # path (TFactory#1431). Opt out: APP_REQUIRE_CORRECTION_TRIAGE=false.
+    # The portal's Request Changes (source=human_review) is exempt (#2503).
     REQUIRE_CORRECTION_TRIAGE: bool = True
 
     # extra="ignore" (#384): the web-server's environment/.env legitimately

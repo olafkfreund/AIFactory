@@ -280,3 +280,9 @@ def test_new_deny_names_stay_denied_through_extra(clean_env, monkeypatch):
     monkeypatch.setenv("AIFACTORY_AGENT_ENV_EXTRA", "GITLAB_TOKEN,CFACTORY_READ_KEY")
     assert not is_agent_env_allowed("GITLAB_TOKEN")
     assert not is_agent_env_allowed("CFACTORY_READ_KEY")
+
+
+def test_app_redis_url_never_reaches_a_child():
+    """#2528: the URL may carry the password, and allows publishing UI events."""
+    assert is_denied_env_key("APP_REDIS_URL")
+    assert not is_denied_env_key("REDIS_URL")  # a project's own Redis

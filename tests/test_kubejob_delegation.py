@@ -503,6 +503,8 @@ async def test_reject_archive_and_manual_dispatch_drop_it(
         )
         monkeypatch.setattr(execution, "load_projects", lambda: found)
         monkeypatch.setattr(execution, "get_agent_service", lambda: env.svc)
+        # The fake store has no claim rows; the build here is not running.
+        env.svc.claim_fixer = AsyncMock(return_value=AsyncMock())
         monkeypatch.setattr(execution, "_bound_github_repo", lambda _p: "o/r")
         monkeypatch.setattr(execution, "_github_repo_identity", lambda r: r)
         monkeypatch.setattr(

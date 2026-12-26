@@ -187,7 +187,7 @@ async def lifespan(app: FastAPI):  # noqa: PLR0912, PLR0915 - app lifecycle wiri
         )
     else:
         logger.info(
-            "Redis pub/sub disabled (REDIS_URL unset) — in-process broadcasts only"
+            "Redis pub/sub disabled (APP_REDIS_URL unset) — in-process broadcasts only"
         )
 
     # Start the completion-event outbox relay when enabled (#465). Off by

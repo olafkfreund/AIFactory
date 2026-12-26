@@ -36,6 +36,13 @@ create task ─▶ SPEC (3–8 phases) ─▶ PLAN (implementation_plan.json)
   Start again. A task takes one place only: a second Start that arrives at the
   same moment answers "queued" or is refused, and a build whose start fails part
   way is stopped before its slot is freed.
+- With the durable job store on, a task the plan on disk still calls Backlog is
+  shown from the record of its last run (running, completed or errors). Moving a
+  task to Backlog (Recover, the board or a status edit) removes the record of a
+  finished run, so it stays in Backlog. A queued or running record is kept. The
+  request answers 503 if the record cannot be removed; try again. The finished
+  run's Kubernetes Job log goes with the record, so read it before you move the
+  task.
 
 ---
 
@@ -240,6 +247,19 @@ and TFactory can thread the unit of work end to end.
   `usage.budget{limit_usd, spent_usd, exceeded}` block is attached when the
   contract set `execution.budget_usd`; it reports overspend but **never aborts a
   build**.
+- **The build in the event:** when the task pushes (a TFactory hand-over, or a
+  new GitHub pull request the QA gate lets through, and the task is not paused
+  or held), the branch is pushed before the event is sent. The event then carries
+  `correlation.branch`, `correlation.source_sha` and a top-level `source_sha`.
+  A build Job's own push is named the same way while origin still holds it.
+  The push for a new pull request never rewrites the branch on origin. A task
+  that pushes nothing, or whose push failed, sends the event without `branch`
+  and `source_sha`; the failure is reported by the hand-over or the PR step as
+  before. `correlation.pr_number` is sent for an adopted pull request. A retry
+  of an undelivered event after the hand-over or the PR step has run does not
+  push again, so for a local build it carries no `branch` or `source_sha`. The
+  event waits for the push, so it can arrive later, and a web-server restart
+  during the push can lose the event of a local build.
 - **Evidence gate (RFC-0001a):** a build may only claim a success status
   (`completed`, `passed`, `verified`, `succeeded`) if it carries proof it ran. A
   build event whose `usage.total_tokens` is 0 is downgraded to `failed` with

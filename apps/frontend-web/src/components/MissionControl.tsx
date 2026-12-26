@@ -24,7 +24,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from './ui/tabs';
 import { ScrollArea } from './ui/scroll-area';
 import { ResizablePanels } from './ui/resizable-panels';
 import { cn, calculateProgress } from '../lib/utils';
-import { startTask, stopTask, recoverStuckTask, submitReview, persistTaskStatus } from '../stores/task-store';
+import { startTask, stopTask, recoverStuckTask, persistTaskStatus } from '../stores/task-store';
 import { useProjectStore } from '../stores/project-store';
 import { showsMergeReview, TASK_STATUS_LABELS } from '../shared/constants';
 import { useTaskDetail } from './task-detail/hooks/useTaskDetail';
@@ -163,14 +163,6 @@ function MissionControlContent({
   const [isCreatingPR, setIsCreatingPR] = useState(false);
   const [showCreatePRDialog, setShowCreatePRDialog] = useState(false);
   const selectedProject = useProjectStore((s) => s.getSelectedProject());
-
-  const handleReject = async () => {
-    if (!state.feedback.trim()) return;
-    state.setIsSubmitting(true);
-    await submitReview(task.id, false, state.feedback);
-    state.setIsSubmitting(false);
-    state.setFeedback('');
-  };
 
   const handleMerge = async () => {
     state.setIsMerging(true);
@@ -374,7 +366,7 @@ function MissionControlContent({
                   mergeStep={state.mergeStep}
                   phaseLogs={state.phaseLogs ?? undefined}
                   onFeedbackChange={state.setFeedback}
-                  onReject={handleReject}
+                  onReject={state.requestChanges}
                   onMerge={handleMerge}
                   onCreatePR={handleCreatePR}
                   isCreatingPR={isCreatingPR}
