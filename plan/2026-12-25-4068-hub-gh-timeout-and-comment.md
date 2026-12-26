@@ -83,6 +83,13 @@ None yet.
 
 ## Evidence
 
+- 1 red: `pytest tests/test_hub_client_copy.py` with the old copies → 2 failed
+- 1: `pytest` over the step's files and every test of the client or the GitLab provider → 80 passed
+- 1: `cmp` of both files with the hub at 2c2ca201 → equal
+- O1: `pytest tests/test_hub_client_copy.py` → passed
+- O2: `pytest tests/test_hub_client_copy.py` → passed
+- O3: `git merge-base --is-ancestor 2c2ca201 origin/main` in the hub → yes; both files equal
+
 ## Review triage
 
 - agy-plan r1: 2 findings
