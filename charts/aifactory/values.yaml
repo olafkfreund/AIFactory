@@ -643,15 +643,13 @@ workspaces:
   mountPath: "/var/lib/aifactory/workspaces"
 
   # S3-compatible durable storage for project workspaces (Epic #35 #40
-  # half-B PR-2).  When enabled, the app snapshots each project's
-  # workspace dir to the configured bucket at task phase transitions
-  # (coding / review_pending / completed / failed) and lazily restores
-  # it on cold-pod access. Combined with ``redis.enabled=true``, this
-  # makes ``replicas > 1`` survive pod death without losing in-flight
-  # task state.
+  # half-B PR-2).  Partly wired: today an upload starts only when a
+  # build's plan is found missing or invalid, and nothing restores a snapshot. Do not
+  # rely on it to survive pod or volume loss. See
+  # docs/docs/concepts/workspace-storage.md.
   #
-  # Independent of ``workspaces.enabled``: operators can pair (PVC as
-  # hot cache + S3 as durable store) OR run with S3-only (no PVC).
+  # Set separately from ``workspaces.enabled``, but S3 does not replace
+  # the PVC: keep ``workspaces.enabled`` on.
   #
   # Auth: AWS S3 + MinIO get typed values blocks. Azure / GCS are
   # supported via fsspec but without typed blocks (Azure:
@@ -660,8 +658,7 @@ workspaces:
   storage:
     # Master toggle. When false (default), no S3 wiring is added —
     # the app runs in PVC-only mode (or laptop-FS mode if
-    # ``workspaces.enabled`` is also off). Setting this true on
-    # ``replicas > 1`` is strongly recommended.
+    # ``workspaces.enabled`` is also off).
     enabled: false
     # fsspec URI base. REQUIRED when ``storage.enabled=true``. Examples:
     #   s3://aifactory-prod/workspaces        (AWS S3)
@@ -846,14 +843,20 @@ agentGithubToken:
 # ``send_to_org`` only reach clients on the originating replica.
 #
 # Behaviour when Redis is later unreachable at runtime: app keeps
-# accepting requests, in-process delivery still works, ERROR log on
+# accepting requests, in-process delivery still works, WARNING log on
 # every reconnect attempt with exponential backoff (1s → 30s). See
 # docs/docs/concepts/multi-replica.md for the operator playbook.
 #
+# The pod gets ``APP_REDIS_URL`` and ``APP_REDIS_CHANNEL`` (the names the
+# app reads). The Secret key stays ``REDIS_URL``.
+#
+# networkPolicy.enabled (the default) allows egress on 443 only: add a rule
+# for your Redis port to ``networkPolicy.egress.extraRules``.
+#
 # Auth: ``REDIS_URL`` may include the password inline
 # (``redis://:password@host:6379/0``) or use Redis 6 ACL via the
-# username field. For Sentinel / Cluster mode the URL form follows
-# redis-py's conventions; see https://redis-py.readthedocs.io/.
+# username field. Only redis://, rediss:// and
+# unix:// URLs work; Sentinel and Cluster clients are not supported.
 #
 # Terminal WebSocket streams (/ws/terminal/*) are intentionally NOT
 # fan-out'd — they hold an rmux subprocess on one specific replica.
@@ -862,7 +865,7 @@ agentGithubToken:
 # the replica that owns its terminal.
 redis:
   # Master toggle. When false (default), no Redis wiring is added —
-  # the app starts in in-process-only mode (REDIS_URL env unset).
+  # the app starts in in-process-only mode (APP_REDIS_URL env unset).
   enabled: false
   # Inline URL — use ONLY in dev / test. Leaks the password into the
   # rendered manifest and into ``kubectl describe pod``. Production

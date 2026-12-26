@@ -51,6 +51,18 @@ human-stop. (The AIFactory reviewer's verdict vocabulary is `MergeVerdict`:
 `ready_to_merge` ⇒ approve; `merge_with_changes`/`needs_revision`/`blocked` ⇒
 changes; a non-empty `blockers` list also forces changes.)
 
+Both watcher fixers (review findings and merge conflicts) run only in the task's
+worktree, `.aifactory/worktrees/tasks/<task>`, never in the project's main
+checkout. Changes the review fixer leaves uncommitted are committed there before
+the push; new untracked `.env*` files, example files too, are left out. A fixer
+that does not report a fix, leaves the branch or continues the rebase itself gets
+nothing pushed. What a failed review fixer committed or left in the worktree is
+taken off the branch and kept under `refs/aifactory/failed-fix/<task>/`. Without
+that worktree on the pull request's branch (for example a
+task built as a Kubernetes Job), no fixer starts and nothing is rebased: the log
+says why, a review finding ends the watch with `fix_failed` and a conflict ends
+it with `merge_conflict_unresolved`.
+
 ### When the merge does not go through
 
 Only a pull request that GitHub reports as conflicting or behind its base is

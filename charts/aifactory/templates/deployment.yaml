@@ -208,7 +208,8 @@ spec:
             # S3-compatible durable workspace storage (Epic #35 #40
             # half-B PR-2). ``APP_WORKSPACE_S3_URI_BASE`` switches the
             # WorkspaceStore from local-only no-op into fsspec-driven
-            # snapshot+restore mode. The required-validator below
+            # snapshot upload mode (no automatic restore, see values.yaml).
+            # The required-validator below
             # blocks helm template when uriBase is empty AND for s3://
             # URIs when neither IRSA nor a credentials Secret is set.
             - name: APP_WORKSPACE_S3_URI_BASE
@@ -252,16 +253,16 @@ spec:
             # ``externalSecretName``. The required-validator below
             # blocks helm template when both sources are empty.
             {{- if .Values.redis.url }}
-            - name: REDIS_URL
+            - name: APP_REDIS_URL
               value: {{ .Values.redis.url | quote }}
             {{- else }}
-            - name: REDIS_URL
+            - name: APP_REDIS_URL
               valueFrom:
                 secretKeyRef:
                   name: {{ required "redis.enabled=true requires either redis.url (dev-only inline) or redis.externalSecretName (Secret with a REDIS_URL key). Neither is set — see charts/aifactory/values.yaml." .Values.redis.externalSecretName | quote }}
                   key: REDIS_URL
             {{- end }}
-            - name: REDIS_CHANNEL
+            - name: APP_REDIS_CHANNEL
               value: {{ .Values.redis.channel | quote }}
             {{- end }}
             {{- /* SAML + SCIM validators (Epic #35 #41 PR-2). Run at template

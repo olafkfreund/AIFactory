@@ -91,9 +91,13 @@ def _get_client() -> Any:
     if _redis_client is None:
         import redis.asyncio as redis_asyncio
 
-        _redis_client = redis_asyncio.from_url(
-            settings.REDIS_URL, decode_responses=False
-        )
+        try:
+            _redis_client = redis_asyncio.from_url(
+                settings.REDIS_URL, decode_responses=False
+            )
+        except ValueError:  # URL without a scheme; not logged, it may hold a password
+            _log.debug("[rmux-redis] APP_REDIS_URL cannot be parsed")
+            return None
     return _redis_client
 
 

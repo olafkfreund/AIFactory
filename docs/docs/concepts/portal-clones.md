@@ -39,6 +39,8 @@ The handover workflow also auto-clones now: when you run `/handover` and the des
 
 Auto-Fix runs `git pull --ff-only` on every poll cycle (5-minute cadence) so the planner sees the latest commits without manual sync.
 
+One poll starts at most `APP_AUTO_FIX_MAX_STARTS_PER_ROUND` new issues (default 3, `0` starts none), oldest first. The rest wait for a later poll; the log and the `waiting` field of the `check-new` answer say how many. Each poll counts on its own, so pressing Refresh, or a second open tab polling at another moment, starts up to that many more. Polls happen only while the project's GitHub Issues page is open (every 5 minutes), on Refresh, or on a direct `check-new` call; a waiting issue does not start otherwise. A poll reads the newest 1000 open issues on GitHub and the newest 100 on GitLab and Azure DevOps, so older ones are not seen there. If the oldest issues up to the limit keep failing to fetch, they take every place and nothing newer starts; the `errors` field of the answer names them.
+
 ## Credential model
 
 Stored credentials live in the `git_credentials` table and are scoped per organization:

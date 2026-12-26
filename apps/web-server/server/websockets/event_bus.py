@@ -381,12 +381,12 @@ async def publish_event(scope: Scope, event_type: str, payload: dict) -> None:
     """
     await deliver_local(scope, event_type, payload)
 
-    redis_client = _get_redis_publisher()
-    if redis_client is None:
-        return  # in-process-only mode
-
-    settings = get_settings()
     try:
+        # Inside the try: a URL without a scheme raises here, not on publish.
+        redis_client = _get_redis_publisher()
+        if redis_client is None:
+            return  # in-process-only mode
+        settings = get_settings()
         envelope = _serialize_envelope(scope, event_type, payload)
         await redis_client.publish(settings.REDIS_CHANNEL, envelope)
     except Exception:

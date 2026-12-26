@@ -16,6 +16,22 @@
 
 - A `gh` call that runs out of time now ends in time, also when something it started
   still holds its output (Factory#4068).
+- The workspace snapshot upload (`workspaces.storage`) no longer stops the web server from answering other requests while it runs. Uploads run one at a time on their own thread, and a build's status change does not wait for them. Today an upload starts only when a build's plan is found missing or invalid: normal phase changes do not reach it, and nothing restores a snapshot. That is not fixed here; the storage guide and the chart comment now say so (#2534; trigger and restore: #2540)
+- The automatic hand-over to TFactory no longer sends a build commit that
+  TFactory already took. The re-test after an automatic merge sent it again:
+  TFactory normally refused it, the recorded hand-over changed to "not sent", and a
+  branch deleted on merge was pushed back. A TFactory attempt that was stopped is
+  no longer restarted by that re-test; "Send to TFactory" still sends on request
+  (#2537).
+- Stop on a task now ends within a known time when a process the agent started keeps the build's output open. A stopped or recovered build is no longer restarted with a fallback model, a process in the build's group that ignores SIGTERM is killed, and a queued build starts once Stop has freed the slot. A process that started its own session can survive Stop; Stop only stops waiting for it. A start that is cancelled half way no longer leaves its build slot taken (#2494).
+- Helm chart (#2528): `redis.enabled=true` now reaches the app. The chart set `REDIS_URL` and `REDIS_CHANNEL`; the app reads `APP_REDIS_URL` and `APP_REDIS_CHANNEL`. The Secret key stays `REDIS_URL`. **Before upgrading an install that has `redis.enabled=true`:** it starts using Redis for the first time. The URL needs a `redis://`, `rediss://` or `unix://` scheme, and with `networkPolicy.enabled` (the default) you must allow egress to Redis in `networkPolicy.egress.extraRules` before you upgrade. While Redis is blocked each published event waits about 5 seconds, so chat replies, changelog text and build progress crawl. Run an image that contains this fix, upgraded before or with the chart: an older image passes `APP_REDIS_URL` to agent processes. See `docs/docs/concepts/multi-replica.md`. `APP_REDIS_URL` is not passed to agent or build processes (the web terminal shell keeps the server's environment), and a URL without a scheme no longer raises into the code that publishes an event.
+- A plan sent back for review keeps which content-scan result was approved (#2536). Approving the
+  new plan does not ask again about a warning you already approved from its findings, while the
+  spec and the scan result are unchanged. A changed one needs a new approval on the task page, even
+  when the older review approval of the plan is still valid. A build still stops until the new plan
+  is approved. You may be asked again if a run ends before that approval, and you are if the warning was a
+  scanner crash. Tasks sent back before this release have no record and behave as before until they
+  are approved again.
 - GitLab lists apply the label and branch filter on the server and read every page up to the limit, so labelled issues behind the first page are found. Azure DevOps work items count as closed in every process, custom states included (the hub's fix, Factory#4062).
 - A task that hands over to TFactory, or opens a new GitHub pull request, now pushes its build branch before the completion event, and the event names the `branch` and `source_sha` in `correlation` (and `source_sha` at top level) when that push landed, and `correlation.pr_number` for an adopted pull request (#2518). A failed or refused push still sends the event, without `branch` and `source_sha`. The event can arrive later by the time the push takes, and a web-server restart during the push can lose the event of a local build.
 - A task moved back to Backlog (Recover, a board move or a status edit) now stays there. With the durable job store on, the next list read the finished run's record and put the task back in Human Review, with errors or as completed. That record is now removed by the move; if it cannot be, the request answers 503; try again. A task already stuck this way needs one more Recover or move after the upgrade. The finished run's Kubernetes Job log is no longer shown after the move (#2500).
@@ -37,6 +53,19 @@
   and saving a file keeps its CRLF line endings and byte order mark. Each open file has its own editor, so undo and line
   endings do not carry from one tab to another. Save asks before overwriting a file that changed on disk, and is refused
   for a file that is not UTF-8.
+- Auto-Fix no longer starts a run for every new issue at once (#2538). One poll of
+  a project starts at most 3, oldest first; the rest wait for a later poll and the
+  log and the `check-new` answer (`waiting`) say how many. Change the limit with
+  `APP_AUTO_FIX_MAX_STARTS_PER_ROUND` (0 starts none). Overlapping polls of one
+  project no longer start an issue twice, and the page no longer sends a second
+  start for each issue the server had just started. Waiting issues start only on a
+  later poll: every 5 minutes while the project's GitHub Issues page is open, on
+  Refresh, or on a direct `check-new` call. On GitHub a poll now reads the newest
+  1000 open issues (was 100), so older backlog issues are started too, a few per
+  poll. GitLab and Azure DevOps still read only the newest 100, so an older
+  waiting issue can stay unstarted there. A poll also skips issues already built
+  through the intake label, `from-issue` or a task made from one issue. Reload open portal tabs after
+  upgrading: an old tab still sends the second start.
 - `docker compose up` now passes `.env` to the app, and a data folder that uid 65532
   cannot write (the first start on Linux) now stops the app with the one `chown`
   command to run, instead of a traceback (#2506). No file is re-owned for you. Values in
@@ -49,6 +78,7 @@
   build context. Needs Docker Compose 2.24.0 or newer, or podman-compose 1.2.0 or newer.
 - A refused save on the MCP servers page (toggles, agent servers, custom servers) no longer looks saved: an error is shown and the page shows the server's settings again (#2505).
 - A refused changelog generation now shows the error instead of spinning at 0% (#2505).
+- The pull request watcher's fixers now run and commit in the task's worktree, not in the project's main checkout, so a fix reaches the pushed branch. Without a worktree no fixer starts, nothing is rebased and the log says why; tasks built as Kubernetes Jobs get no automatic fix, the watch ends and a person has to fix the pull request.
 - The stale-task sweep no longer lists or cancels a task that a build or a fixer still works on, on this replica, or on another when the job store records it (spec creation and the build it chains into on the subprocess backend are seen there only through their file writes), and it leaves a task alone when the job store cannot be read. Idle time is now counted from the last write to any file of the task, including its worktree copy, not from the task folder. `python -m server.services.stale_reaper` without `DATABASE_URL` now exits 1 and sweeps nothing (#2501).
 - A refused settings save, PR review, Insights message or stop, Auto Fix start, or onboarding LLM endpoint step now shows the server's reason, and the page no longer shows a refused switch or branch as saved, or a review or reply that never started. A token can still be typed; refused background saves are only logged (#2512).
 - Merge, discard, delete, conflict resolution and the start of spec creation are now refused with 409 while a build or a fixer works on the task; archive, abort-merge, the hand-over to TFactory and the Copilot dispatch are refused while a fixer works (#2491). A hung fixer of the pull request watcher is now cancelled after two hours, and a cancelled or timed-out Codex, Antigravity, Copilot or OpenCode session, or bash tool call of the local and OpenAI-compatible providers, kills its process and that process's children.
