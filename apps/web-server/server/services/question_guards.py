@@ -85,7 +85,9 @@ def scan_held(
         return True
     from review.state import ReviewState  # noqa: PLC0415 - backend path
 
-    return not ReviewState.load(spec_dir).is_approval_valid(spec_dir)
+    state = ReviewState.load(spec_dir)
+    # As the build's gate decides: a named approval releases that warning only.
+    return not (state.is_approval_valid(spec_dir) and state.releases_scan(scan))
 
 
 def scan_warning(
