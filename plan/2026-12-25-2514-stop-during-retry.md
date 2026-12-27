@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 2514
 spec: spec/2026-12-25-2514-stop-during-retry.md
 tiers:
