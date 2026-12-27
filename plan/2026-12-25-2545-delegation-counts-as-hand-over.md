@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 2545
 spec: spec/2026-12-25-2545-delegation-counts-as-hand-over.md
 tiers:
