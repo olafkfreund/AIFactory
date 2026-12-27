@@ -161,6 +161,16 @@ Revert the commit. No stored data or setting changes.
 
 ## Evidence
 
+- 1 red: `pytest tests/test_event_bus_redis_down.py tests/test_event_bus.py` with dev's event_bus.py, before the state object → 4 failed, 19 passed
+- 1: `pytest tests/test_event_bus_redis_down.py tests/test_event_bus.py tests/rmux/test_redis_transport.py tests/test_redis_ws_fanout_integration.py tests/test_ws_*.py tests/test_tracing.py` → 158 passed, 2 skipped
+- 1: `python scripts/ratchet_lint.py` with ruff and mypy → 0 regressed
+- 2: CHANGELOG.md
+- 2: docs/docs/concepts/multi-replica.md
+- O1: `pytest tests/test_event_bus_redis_down.py -k black_hole` → passed in the run above
+- O2: `pytest tests/test_event_bus_redis_down.py` → passed in the run above (page counts 6 and 15)
+- O3: `pytest tests/test_event_bus_redis_down.py -k "logged_once or subscriber_failure"` → passed in the run above
+- O4: `pytest tests/test_event_bus_redis_down.py -k "logged_once or subscriber_failure"` → passed in the run above
+
 ## Review triage
 
 - agy-plan r1: 3 findings
