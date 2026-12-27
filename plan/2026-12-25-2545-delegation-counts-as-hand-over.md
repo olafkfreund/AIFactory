@@ -29,8 +29,15 @@ writes the same record as "send to Copilot" (#2533), so `copilot_refusal`
 refuses for 59 minutes. Decided by the manager on the owner's pre-approval of
 2026-12-23.
 
-Needs #2533 on the base branch first (`copilot_refusal` does not exist before).
-A tried diff of this plan applies to `fix/2533-copilot-running-build`.
+#2533 is merged into the base (`copilot_refusal` raises `SpecRoutingError`, a
+409). A tried diff of this plan applies to this branch.
+
+Border: an assignment the provider ignores without raising still counts as a
+hand-over here. That is #2557, not this plan.
+
+Not covered: apply-correction with confirm still starts a QA fixer (a paid
+agent) after a delegation, as after a Copilot send (#2533). O1 covers local
+builds.
 
 ## Done when
 
@@ -38,13 +45,18 @@ A tried diff of this plan applies to `fix/2533-copilot-running-build`.
 |---|---|---|
 | O1 no local build while the agent may work, with the reason | test_no_local_build_right_after_a_delegation | pre-merge |
 | O1 no second agent is assigned, and the block is not extended | test_a_second_delegation_assigns_nobody_again | pre-merge |
+| O1 "send to Copilot" assigns no second agent after a delegation | test_a_delegated_task_is_not_sent_to_copilot_by_hand | pre-merge |
+| O1 an empty `copilot_dispatch` block still records | test_an_empty_dispatch_block_still_records | pre-merge |
 | O2 the block ends by itself | test_no_local_build_right_after_a_delegation (recorded time is now) and test_start_goes_on_after_the_session_limit | pre-merge |
 | O3 a raised assignment failure blocks nothing | test_a_failed_assignment_blocks_nothing | pre-merge |
 
 ## Steps
 
 1. Write `tests/test_delegation_records_hand_over_2545.py` first; it uses the
-   fixtures of `tests/test_stop_queued_task.py`. Cases: delegate with a fake
+   fixtures of `tests/test_stop_queued_task.py` (and patches `load_projects` in
+   `server.routes.execution` and `server.routes.task_service`, which they do
+   not) and `_copilot` and `_dispatch` of `tests/test_status_edit_queued.py`.
+   Cases: delegate with a fake
    provider, then Start after (a) the queue item is `in_review` and (b)
    `enableDelegation` is turned off: 409 naming GitLab Duo too, nothing spawned,
    the task's own metadata kept, `dispatched_at` the time of the call. Flags only
@@ -52,11 +64,15 @@ A tried diff of this plan applies to `fix/2533-copilot-running-build`.
    with auto-restart: an open delegation resets and spawns nothing; turned off it
    answers 409. Assignment raising `RuntimeError` or `NotImplementedError`:
    `copilot_refusal` is None. A second
-   delegation: one assignment in all, the record unchanged. Then:
+   delegation: one assignment in all, the record unchanged. "Send to Copilot"
+   after a delegation: 409, nothing handed over, the record unchanged.
+   `"copilot_dispatch": null` in the metadata: still recorded. Then:
    - `services/copilot_dispatch_service.py`: add, before `is_dispatch_enabled`,
      `record_hand_over(spec_dir: Path, at: str)`: if `task_metadata.json` is
      absent write `{}`, then `_update_task_metadata(path, {"dispatched_at": at})`.
-     Change the refusal text to "This task was handed to Copilot (or GitLab
+     In `_update_task_metadata`, replace a `copilot_dispatch` that is not a
+     dict with `{}` before the merge (`setdefault` kept a `null` and the record
+     was lost). Change the refusal text to "This task was handed to Copilot (or GitLab
      Duo), which may still be working on it; nothing was changed. Try again
      after HH:MM UTC."
    - `services/delegation_runner.py` `_post_and_assign`: after `delegated_at`,
@@ -66,6 +82,9 @@ A tried diff of this plan applies to `fix/2533-copilot-running-build`.
    - `routes/execution.py` `recover_task`: move the `delegation_issue` import and
      the `auto_restart` computation up to the #2533 refusal and refuse only
      `if auto_restart`. Computed once, so the two cannot disagree.
+   - `routes/execution.py` `dispatch_task_to_copilot`: first line under
+     `hold_worktree`, before `drop_delegation`,
+     `refuse_while_copilot_works(spec_dir)`. #2533 does not guard this route.
      → verify by the commands below
    Deps: none
    Traps: record as soon as `assign_to_user` returns. Never write over a
@@ -77,7 +96,12 @@ A tried diff of this plan applies to `fix/2533-copilot-running-build`.
    that time, and Start does not retry a failed plan comment; Recover on an open
    delegation still resets the card; only a raised assignment failure records
    nothing, a silently ignored one still blocks); `start_task` docstring in
-   `routes/execution.py` ("sent or delegated to Copilot (GitLab: Duo)"), then
+   `routes/execution.py` ("sent or delegated to Copilot (GitLab: Duo)") and the
+   `dispatch_task_to_copilot` docstring ("after a hand-over or a delegation,
+   this and Start on the task answer 409"). The guide and changelog also say
+   "send to Copilot" answers 409, list the issue that is deleted or not
+   accessible among the ignored assignments, and name #2557. The guide also says
+   apply-correction still starts a QA fixer. Then
    regenerate with
    `APP_DISABLE_AUTH=true python scripts/generate-openapi-spec.py` under a
    temporary HOME → verify by `git diff --stat apps/web-server/openapi.yaml`
@@ -89,10 +113,9 @@ A tried diff of this plan applies to `fix/2533-copilot-running-build`.
 
 With a temporary HOME:
 
-- `pytest tests/test_delegation_records_hand_over_2545.py` → 4 fail on the
-  #2533 code (two Start cases, requirements-only flags, the Recover refusal),
-  3 pass there, and the second-delegation
-  case fails there too (5 fail in all); 8 pass after.
+- `pytest tests/test_delegation_records_hand_over_2545.py` → on the code
+  without this change 7 fail and 3 pass (the two failed-assignment cases and
+  Recover on an open delegation); 10 pass after.
 - `pytest tests/test_dispatch_to_copilot_running.py tests/test_status_edit_queued.py tests/test_stop_queued_task.py`
   plus every test file that mentions delegation → all pass.
 - `ruff check` and `ruff format --check` on the changed Python files → clean.
