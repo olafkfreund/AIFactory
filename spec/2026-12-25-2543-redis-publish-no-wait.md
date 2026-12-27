@@ -30,7 +30,9 @@ All in `apps/web-server/server/websockets/event_bus.py`.
   subscription restored". If Redis is unreachable at startup the first publish
   waits 5 s, as does any publish already waiting when the first one fails; the
   intent allows both.
-- `stop_redis_subscriber` cancels the background task and clears both flags.
+- `stop_redis_subscriber` cancels the background task, waits for it to finish
+  before it closes the publisher, and clears both flags. The retry time needs
+  no reset: it is read only while Redis is marked down.
 
 Echo suppression and local delivery do not change, so nothing is doubled.
 

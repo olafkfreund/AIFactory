@@ -14,6 +14,7 @@ files:
   - plan/2026-12-25-2543-redis-publish-no-wait.md
   - apps/web-server/server/websockets/event_bus.py
   - tests/test_event_bus_redis_down.py
+  - tests/test_event_bus.py
   - CHANGELOG.md
   - docs/docs/concepts/multi-replica.md
 dependencies: []
@@ -49,13 +50,19 @@ setting; the terminal pane mirror is left as it is.
 ## Steps
 
 1. Test first, then the code.
+   - In `tests/test_event_bus.py`,
+     `test_publish_event_swallows_redis_publish_failure` now marks Redis down,
+     which would make the next publish in the same process skip the inline
+     send: `monkeypatch.setattr(event_bus, "_redis_is_down", False,
+     raising=False)` there, so the flag is restored after the test.
    - New `tests/test_event_bus_redis_down.py`, five tests: a real listening
      socket that never answers, with `socket_timeout=0.3` in the URL; a
      stand-in publisher that fails, then works, with the pause at 60 s and
      `_redis_retry_at` set to 0 to end it; a publisher that raises
      `ResponseError` or `MaxConnectionsError` (one
      test, two cases); a stand-in subscriber that fails, then subscribes; and
-     shutdown with a hung attempt. Bound each publish with `asyncio.wait_for`,
+     shutdown with a hung attempt, which must be cancelled and finished when
+     `stop_redis_subscriber` returns. Bound each publish with `asyncio.wait_for`,
      or old code hangs the last test. Reset `_redis_publisher`,
      `_redis_is_down`, `_redis_retry_at`, `_redis_probe`,
      `_redis_subscriber_task`, `_redis_subscription_lost` and `_clients` with
@@ -80,8 +87,10 @@ setting; the terminal pane mirror is left as it is.
        `_redis_probe = asyncio.create_task(_send_to_redis(...))`. Keep the
        client creation and serialising inside the existing `try`, so a bad
        URL or payload still never reaches the caller.
-     - `stop_redis_subscriber` (448): cancel and drop `_redis_probe`, clear
-       `_redis_is_down` and `_redis_subscription_lost`.
+     - `stop_redis_subscriber` (448): cancel `_redis_probe`, wait for it with
+       `await asyncio.wait([...])` (before the publisher is closed), drop it,
+       clear `_redis_is_down` and `_redis_subscription_lost`. No reset of
+       `_redis_retry_at`: it is read only while `_redis_is_down`.
      - `_subscriber_loop` (483-498): do not call `_mark_redis_down/up`. In
        `except`, replace the per-retry WARNING by one WARNING "Redis
        subscription lost" (with traceback) when `_redis_subscription_lost`
@@ -133,12 +142,14 @@ Through `t2.sh` (temporary HOME), one process at a time:
 - `pytest tests/test_event_bus_redis_down.py tests/test_event_bus.py
   tests/rmux/test_redis_transport.py tests/test_redis_ws_fanout_integration.py
   tests/test_ws_org_routing.py tests/test_ws_task_access.py
-  tests/test_ws_all_task_access.py`. On the trial copy (the #2528 head
-  9cecbbc8 plus this change): 126 passed, 2 skipped. The new file and
-  `test_event_bus.py` also pass with redis-py 8.1.0, the image's pin.
-- The new file without the code change: 4 failed, 2 passed (the two
-  refused-publish cases, which old code also carries on from).
-- `ruff check` and `ruff format --check` on the two Python files.
+  tests/test_ws_all_task_access.py tests/test_tracing.py
+  tests/test_ws_acw_auth.py`. On the trial copy (`origin/dev` 0e7071c9, which
+  has #2528, plus this change): 158 passed, 2 skipped. The new file and
+  `test_event_bus.py` also pass with redis-py 8.1.0, the lock file's pin.
+- Without the code change, the new file and `test_event_bus.py`: 4 failed,
+  19 passed (in the new file the two refused-publish cases pass, because old
+  code also carries on from them).
+- `ruff check` and `ruff format --check` on the three Python files.
 
 ## Rollback
 
