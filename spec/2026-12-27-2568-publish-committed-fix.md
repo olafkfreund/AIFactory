@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 2568
 intent: intent/2026-12-27-2568-publish-committed-fix.md
 ---
