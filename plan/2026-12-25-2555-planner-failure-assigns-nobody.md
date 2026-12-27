@@ -182,6 +182,18 @@ Revert the merge commit. No data or schema change.
 
 ## Evidence
 
+- 1 red: `pytest tests/test_delegation_planner_failure.py` with the new test on dev's code → 22 failed, 1 passed
+- 1: `pytest tests/test_delegation_planner_failure.py` → 23 passed
+- 1: `pytest` on the tests/ files that name delegat, correction, handback, process_monitor, auto_fix or spec_creation → 1074 passed
+- 1: `pytest apps/web-server/tests` → 3000 passed, 1 skipped
+- 1: `python scripts/cq_ratchet.py` with ruff and mypy → 0 regressed
+- 2: CHANGELOG.md
+- 2: docs/docs/concepts/delegation.md
+- O1: `pytest tests/test_delegation_planner_failure.py` → 23 passed; test_kubejob_delegation.py passed in the run above
+- O2: `pytest tests/test_delegation_planner_failure.py` → 23 passed; test_approve_delegated.py passed in the web-server run
+- O3: `pytest tests/test_delegation_planner_failure.py` → 23 passed
+- O4: `pytest tests/test_delegation_planner_failure.py` → 23 passed; test_approve_delegated.py passed in the web-server run
+
 ## Review triage
 
 - agy-plan r1: 5 findings
@@ -190,3 +202,6 @@ Revert the merge commit. No data or schema change.
 - agy-plan r1 F3 failed planning Job leaves Auto-Fix item in planning => fixed (apps/web-server/server/services/delegation_runner.py, auto_fix_service.py)
 - agy-plan r1 F4 no test for the group and setsid kill; the new test showed an orphan in the group surviving => fixed (tests/test_delegation_planner_failure.py, apps/web-server/server/services/delegation_runner.py)
 - agy-plan r1 F5 discard_failed_plan can raise despite "Never raises" => fixed (apps/web-server/server/services/delegation_runner.py)
+- agy-diff r1: 2 findings
+- agy-diff r1 F1 [blocker] a review note was committed at the repository root => fixed (removed again)
+- agy-diff r1 F2 the changelog entry is at the top of the list, not where step 2 puts it => rejected: the place was only chosen to avoid a conflict with #2495, which has merged
