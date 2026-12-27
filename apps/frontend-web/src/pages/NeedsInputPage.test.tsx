@@ -11,7 +11,8 @@ import { NeedsInputPage } from './NeedsInputPage';
 vi.mock('../components/task-detail/NeedsInputBanner', () => ({
   NeedsInputBanner: ({ taskId }: { taskId: string }) => <div>Banner {taskId}</div>,
 }));
-vi.mock('react-i18next', () => ({
+vi.mock('react-i18next', async (importOriginal) => ({
+  ...(await importOriginal<object>()), // the project store loads the real i18n setup
   useTranslation: () => ({ t: (key: string) => ({ 'needsInput.pageTitle': 'Tasks needing input', 'needsInput.empty': 'No tasks need input' })[key] ?? `UNKNOWN:${key}` }),
 }));
 

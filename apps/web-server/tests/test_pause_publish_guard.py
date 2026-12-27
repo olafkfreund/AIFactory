@@ -79,6 +79,7 @@ def _fake_gh(
                     "headRepository": {"name": "repo"},
                     "headRepositoryOwner": {"login": fork},
                     "url": PR_URL,
+                    "mergeStateStatus": "DIRTY",
                 }
             )
         if argv[2] in fail:
@@ -224,13 +225,16 @@ def test_endgame_conflict_push_is_refused(tmp_path, monkeypatch):
     spec = _spec(tmp_path)
     calls = _fake_gh(monkeypatch)
     monkeypatch.setattr(pe, "merge_pr", lambda *_a, **_k: False)
+    resolved: list[bool] = []
 
     def resolve(*_a, **_k):
+        resolved.append(True)
         _pause(spec, "plan_review")
         return type("R", (), {"resolved": True, "reason": None})()
 
     monkeypatch.setattr(pe, "resolve_pr_conflicts", resolve)
     _watch(tmp_path, spec, review_fn=_approved, conflict_fixer=lambda *_a: True)
+    assert resolved
     assert not _pushes(calls)
 
 
@@ -281,7 +285,12 @@ def test_adopted_pr_is_not_marked_ready(tmp_path, monkeypatch):
 
 
 def _complete(tmp_path: Path, spec: Path, endgame: AsyncMock) -> None:
-    ctx = {"worktree": tmp_path, "branch": BRANCH, "base": "main", "repo": "o/r"}
+    # #2515: the watcher's fixer only runs in the task's worktree.
+    tree = tmp_path / ".aifactory/worktrees/tasks" / SPEC
+    if not tree.exists():
+        _init(tree)
+        _git(tree, "checkout", "-qb", BRANCH)
+    ctx = {"worktree": tree, "branch": BRANCH, "base": "main", "repo": "o/r"}
     with (
         patch("server.services.completion.emit_terminal_completion"),
         patch(

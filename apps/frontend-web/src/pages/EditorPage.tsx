@@ -2,7 +2,7 @@
  * Monaco Editor page for file editing
  */
 
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import Editor, { loader } from '@monaco-editor/react';
 import { ChevronRight, ChevronDown, File, Folder, Save, X, Eye, Code, Columns, ExternalLink } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
@@ -19,14 +19,18 @@ import type { FileNode } from '../shared/types';
 loader.config({ paths: { vs: '/monaco/vs' } });
 
 interface FileTab {
+  projectId: string;
   path: string;
   name: string;
   content: string;
+  /** What this tab last read from or wrote to disk. */
+  saved: string;
   isDirty: boolean;
   language: string;
 }
 
 interface EditorPageProps {
+  projectId: string;
   projectPath?: string;
 }
 
@@ -190,14 +194,15 @@ function PreviewPane({ content, language }: { content: string; language: string 
   );
 }
 
-export function EditorPage({ projectPath }: EditorPageProps) {
+export function EditorPage({ projectId, projectPath }: EditorPageProps) {
   const { t } = useTranslation(['common']);
   const [files, setFiles] = useState<FileNode[]>([]);
   const [tabs, setTabs] = useState<FileTab[]>([]);
   const [activeTab, setActiveTab] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(false);
   const [viewMode, setViewMode] = useState<ViewMode>('editor');
-  const [isSaving, setIsSaving] = useState(false);
+  // A ref, not state: the Ctrl+S listener can hold an older render's saveFile.
+  const saving = useRef(false);
 
   // Keyboard shortcuts
   useEffect(() => {
@@ -259,9 +264,11 @@ export function EditorPage({ projectPath }: EditorPageProps) {
       const result = await window.API.readFile(path);
       if (result.success && result.data) {
         const newTab: FileTab = {
+          projectId,
           path,
           name,
           content: result.data.content || '',
+          saved: result.data.content || '',
           isDirty: false,
           language: result.data.language || detectLanguage(name),
         };
@@ -273,7 +280,7 @@ export function EditorPage({ projectPath }: EditorPageProps) {
     } finally {
       setIsLoading(false);
     }
-  }, [tabs]);
+  }, [tabs, projectId]);
 
   // Load directory children (for lazy loading in file tree)
   const loadChildren = useCallback(async (dirPath: string): Promise<FileNode[]> => {
@@ -316,15 +323,26 @@ export function EditorPage({ projectPath }: EditorPageProps) {
   // Save file
   const saveFile = async (path: string) => {
     const tab = tabs.find((t) => t.path === path);
-    if (!tab || isSaving) return;
+    if (!tab || saving.current) return;
+    saving.current = true;
 
-    setIsSaving(true);
     try {
-      const result = await window.API.writeFile(path, tab.content);
+      // Agents and git write here too: ask before replacing a file that changed
+      // or went away since it was loaded.
+      const disk = await window.API.readFile(path);
+      const question = disk.success
+        ? `${tab.name} changed on disk. Overwrite it?`
+        : `Could not check ${tab.name} on disk (${disk.error ?? 'unknown error'}). Save anyway?`;
+      if (disk.data?.content !== tab.saved && !window.confirm(question)) return;
+
+      // Monaco drops a byte order mark on the first edit; put it back.
+      const bom = tab.saved.startsWith('\uFEFF') ? '\uFEFF' : '';
+      const text = bom + tab.content.replace(/^\uFEFF/, '');
+      const result = await window.API.writeFile(tab.projectId, path, text);
       if (result.success) {
-        // Mark as not dirty
+        // Text typed while the request ran was not sent, so it stays dirty
         setTabs((prev) =>
-          prev.map((t) => (t.path === path ? { ...t, isDirty: false } : t))
+          prev.map((t) => (t.path === path ? { ...t, saved: text, isDirty: t.content !== tab.content } : t))
         );
         console.log('File saved successfully:', path);
       } else {
@@ -335,7 +353,7 @@ export function EditorPage({ projectPath }: EditorPageProps) {
       console.error('Error saving file:', error);
       alert(`Error saving file: ${error instanceof Error ? error.message : 'Unknown error'}`);
     } finally {
-      setIsSaving(false);
+      saving.current = false;
     }
   };
 
@@ -461,6 +479,8 @@ export function EditorPage({ projectPath }: EditorPageProps) {
             viewMode === 'editor' || !isPreviewable ? (
               // Editor only mode
               <Editor
+                // One Monaco model per file: a shared one carries line endings and undo across tabs.
+                key={activeTabData.path}
                 height="100%"
                 language={activeTabData.language}
                 value={activeTabData.content}
@@ -490,6 +510,8 @@ export function EditorPage({ projectPath }: EditorPageProps) {
               <div className="flex h-full">
                 <div className="flex-1 border-r border-border">
                   <Editor
+                    // One Monaco model per file: a shared one carries line endings and undo across tabs.
+                    key={activeTabData.path}
                     height="100%"
                     language={activeTabData.language}
                     value={activeTabData.content}

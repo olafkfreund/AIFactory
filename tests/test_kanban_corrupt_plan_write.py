@@ -46,7 +46,7 @@ def _empty_build_queue(monkeypatch: pytest.MonkeyPatch) -> None:
     """These tests queue nothing: do not read a real queue store (#2442)."""
     from server.services.agent_service import AgentService  # noqa: PLC0415
 
-    for name in ("is_queued_anywhere", "remove_queued"):
+    for name in ("is_queued_anywhere", "remove_queued", "remove_finished_run"):
         monkeypatch.setattr(AgentService, name, AsyncMock(return_value=False))
 
 

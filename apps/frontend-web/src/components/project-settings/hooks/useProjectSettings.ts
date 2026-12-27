@@ -12,6 +12,8 @@ import type {
   ProjectEnvConfig,
   GitHubSyncStatus
 } from '../../../shared/types';
+import { toast } from '../../../hooks/use-toast';
+import i18n from '../../../shared/i18n';
 
 export interface UseProjectSettingsReturn {
   // Settings state
@@ -33,7 +35,7 @@ export interface UseProjectSettingsReturn {
   envError: string | null;
   setEnvError: React.Dispatch<React.SetStateAction<string | null>>;
   isSavingEnv: boolean;
-  updateEnvConfig: (updates: Partial<ProjectEnvConfig>) => Promise<void>;
+  updateEnvConfig: (updates: Partial<ProjectEnvConfig>, background?: boolean) => Promise<void>;
 
   // Password visibility toggles
   showClaudeToken: boolean;
@@ -299,22 +301,36 @@ export function useProjectSettings(
     }
   };
 
-  const updateEnvConfig = async (updates: Partial<ProjectEnvConfig>) => {
+  // background: nobody asked for this save, so a refusal is only logged.
+  const updateEnvConfig = async (updates: Partial<ProjectEnvConfig>, background = false) => {
     if (envConfig) {
-      const newConfig = { ...envConfig, ...updates };
+      const apply = () => { setEnvConfig((prev) => prev && { ...prev, ...updates }); };
+
+      // The server refuses a token this short: it is still being typed.
+      const token = updates.githubToken?.trim();
+      if (token && token.length < 10) {
+        apply();
+        return;
+      }
 
       // Save to backend FIRST so disk is updated before effects run
       try {
-        const result = await window.API.updateProjectEnv(project.id, newConfig);
+        const result = await window.API.updateProjectEnv(project.id, updates);
         if (!result.success) {
-          console.error('[useProjectSettings] Failed to auto-save env config:', result.error);
+          if (background) {
+            console.error('[useProjectSettings] Failed to auto-save env config:', result.error);
+            return;
+          }
+          toast({ variant: 'destructive', title: i18n.t('common:errors.requestRefused'), description: result.error });
+          // Typed or cleared fields keep the new value; a switch stays as it was.
+          if (Object.values(updates).some((value) => typeof value === 'boolean')) return;
         }
       } catch (err) {
         console.error('[useProjectSettings] Error auto-saving env config:', err);
       }
 
       // Then update local state (triggers effects that read from disk)
-      setEnvConfig(newConfig);
+      apply();
     }
   };
 

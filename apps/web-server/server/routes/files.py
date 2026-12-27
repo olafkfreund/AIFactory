@@ -496,15 +496,15 @@ async def read_file_direct(
     if is_binary_file(full_path):
         return {"success": False, "error": "Cannot read binary file", "data": None}
 
+    # Bytes, not read_text: the editor saves what it got, so CRLF must survive.
     try:
-        content = full_path.read_text(encoding="utf-8")
-    except UnicodeDecodeError:
-        try:
-            content = full_path.read_text(encoding="latin-1")
-        except Exception:
-            return {"success": False, "error": "Unable to decode file", "data": None}
+        raw = full_path.read_bytes()
     except PermissionError:
         return {"success": False, "error": "Permission denied", "data": None}
+    try:
+        content = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        content = raw.decode("latin-1")
 
     stat = full_path.stat()
 
@@ -833,7 +833,15 @@ async def write_file(
     full_path.parent.mkdir(parents=True, exist_ok=True)
 
     try:
-        full_path.write_text(file_data.content, encoding="utf-8")
+        # Writing is always UTF-8, so it would re-encode any other file.
+        if full_path.is_file():
+            full_path.read_bytes().decode("utf-8")
+        full_path.write_text(file_data.content, encoding="utf-8", newline="")
+    except UnicodeDecodeError as e:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="File is not UTF-8; saving would change its encoding",
+        ) from e
     except Exception as e:
         # An OSError here renders the ABSOLUTE server path it failed on, and
         # this route is reachable by any project member (Factory#718).

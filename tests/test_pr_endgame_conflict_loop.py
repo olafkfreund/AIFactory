@@ -47,6 +47,10 @@ class SeqRunner:
         return any(marker in " ".join(c) for c in self.calls)
 
 
+# GitHub's answer for a PR that really conflicts (#2502).
+_DIRTY = CmdResult(0, '{"mergeable": "CONFLICTING", "mergeStateStatus": "DIRTY"}', "")
+
+
 def _approved() -> ReviewState:
     return ReviewState(verdict="approved", copilot_approved=True)
 
@@ -57,6 +61,7 @@ async def test_conflict_resolved_then_remerges_after_rereview():
     runner = SeqRunner(
         {
             "gh pr merge": [_CONFLICT, _OK],
+            "mergeStateStatus": [_DIRTY],
             "gh pr update-branch": [_FAIL],  # true conflict -> merge_pr returns False
             "git rebase origin/main": [_FAIL],  # conflict during resolve
             "diff --no-ext-diff --no-textconv --name-only --diff-filter=U": [
@@ -101,6 +106,7 @@ async def test_conflict_push_lfs_failure_warns_and_merges(
     runner = SeqRunner(
         {
             "gh pr merge": [_CONFLICT, _OK],
+            "mergeStateStatus": [_DIRTY],
             "gh pr update-branch": [_FAIL],
             "git rebase origin/main": [_FAIL],
             "diff --no-ext-diff --no-textconv --name-only --diff-filter=U": [
@@ -138,6 +144,7 @@ async def test_unresolvable_conflict_human_stops():
     runner = SeqRunner(
         {
             "gh pr merge": [_CONFLICT],
+            "mergeStateStatus": [_DIRTY],
             "gh pr update-branch": [_FAIL],
             "git rebase origin/main": [_FAIL],
             "diff --no-ext-diff --no-textconv --name-only --diff-filter=U": [

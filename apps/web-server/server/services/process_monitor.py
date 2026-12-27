@@ -25,6 +25,7 @@ from typing import TYPE_CHECKING
 from factory_common.logsafe import sanitize_log
 
 from server.background import spawn
+from server.services.task_phase import is_qa_incomplete
 from server.specpath import spec_dir_for
 
 from . import question_pause, task_control
@@ -218,17 +219,12 @@ async def monitor_process(
                             sanitize_log(task_id),
                         )
                         rate_limit_forced_restart = True
-                        try:
-                            proc.terminate()
-                        except Exception as terminate_exc:  # noqa: BLE001
+                        try:  # bounded: a child may keep the pipes open (#2494)
+                            await service._stop_process(proc)
+                            return_code = proc.returncode
+                        except Exception as stop_exc:  # noqa: BLE001
                             logger.debug(
-                                f"[AgentService] terminate() raised (ignored): {terminate_exc}"
-                            )
-                        try:
-                            return_code = await proc.wait()
-                        except Exception as wait_exc:  # noqa: BLE001
-                            logger.debug(
-                                f"[AgentService] proc.wait() after terminate raised (ignored): {wait_exc}"
+                                f"[AgentService] stop after rate limit raised (ignored): {stop_exc}"
                             )
                             return_code = 1
                         break
@@ -242,6 +238,12 @@ async def monitor_process(
         # Process exited - do final sync
         if project_path and spec_id:
             await service._sync_worktree_files(project_path, spec_id, task_id)
+
+        # #2494: a stopped run takes no further step: no model fallback, no
+        # profile failover, no next stage. stop_task has done the clean-up.
+        if getattr(proc, "stopped_by_user", False) is True:
+            service._task_stopped.discard(task_id)
+            return
 
         exit_model = service._task_profiles.get(task_id, {}).get("model", "unknown")
         logger.info(
@@ -392,6 +394,8 @@ async def monitor_process(
                         )  # #670: return pooled credential + pop profile
                         service._task_rate_limits.pop(task_id, None)
                         service._task_subtask_states.pop(task_id, None)
+                        # #2495: the delegation and the build both refuse a claimed task.
+                        await service.end_spec_claim(task_id)
 
                         # A delegated task is delegated, not built (#2399).
                         from server.project_registry import (  # noqa: PLC0415
@@ -499,8 +503,8 @@ async def monitor_process(
 
             # A content-scan hold exits 0 and may have no review_state.json: park it
             # like a question, never record it as completed (#2447). The reason must
-            # not be plan_review: that write drops the approval record that keeps an
-            # older approval from covering this warning. A person's stop still wins.
+            # not be plan_review: that write removes the plan approval, and this is
+            # not a plan pause. A person's stop still wins.
             control = _control_or_none(spec_dir)
             held = (
                 task_id not in service._task_stopped
@@ -745,11 +749,16 @@ async def monitor_process(
         # "completed". Builds with at least one completed subtask keep the
         # genuine success / partial-review path untouched.
         build_succeeded = return_code == 0
+        qa_incomplete = False  # #2499: QA did not approve, and the CLI exits 0
         if build_succeeded and spec_id and project_path:
             plan_file = spec_dir_for(project_path, spec_id) / "implementation_plan.json"
             if plan_file.exists():
                 try:
-                    if is_failed_build(json.loads(plan_file.read_text())):
+                    plan = json.loads(plan_file.read_text())
+                    qa_incomplete = is_qa_incomplete(plan)
+                    if qa_incomplete:
+                        build_succeeded = False
+                    if is_failed_build(plan):
                         build_succeeded = False
                         logger.warning(
                             f"[AgentService] Build {sanitize_log(spec_id)} exited cleanly but no "
@@ -971,7 +980,13 @@ async def monitor_process(
                         "Failed to send task completion notification", exc_info=True
                     )
         else:
-            if return_code == 0:
+            if qa_incomplete:
+                fail_message = "QA did not approve the build — needs attention"
+                logger.warning(
+                    "[AgentService] Task %s ended without QA approval (#2499)",
+                    sanitize_log(task_id),
+                )
+            elif return_code == 0:
                 fail_message = (
                     "Build finished but no subtask completed — needs attention"
                 )
@@ -992,6 +1007,7 @@ async def monitor_process(
                         task_id=task_id,
                         phase=TaskPhase.FAILED,
                         message=fail_message,
+                        data={"review_reason": "qa_rejected"} if qa_incomplete else {},
                     ),
                     previous_phase=actual_phase,  # Enable status event emission
                 )

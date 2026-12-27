@@ -39,6 +39,7 @@ from .build_backend import (
     kubejob_enabled,
 )
 from .build_log_stream import PlanSync
+from .copilot_dispatch_service import refuse_while_copilot_works
 from .delegation_runner import continue_delegation, drop_delegation, planner_overdue
 from .task_log_writer import TaskLogWriter
 from .task_phase import TaskPhase
@@ -241,6 +242,10 @@ class KubejobMixin:
         _marker_nonce_env: Callable[..., dict[str, str]]
         backend_path: Path
         _store_enabled: bool
+
+        async def fixer_works(self, task_id: str) -> bool:
+            raise NotImplementedError
+
         is_running: Callable[[str], bool]
         _task_profiles: dict[str, Any]
         _drain_queue: Callable[..., Any]
@@ -705,6 +710,8 @@ class KubejobMixin:
             raise GatedTaskRefusedError(question_guards.APPROVAL_PENDING)
         try:  # the drains come here without passing start_task_execution (#2474)
             refuse_tfactory_spec(spec_dir)
+            # #2533: again, admitted: a hand-over may have ended meanwhile.
+            refuse_while_copilot_works(spec_dir)
         except SpecRoutingError:
             # A drain drops the build: the card must not keep reading "queued".
             with _best_effort("unqueue", task_id):
@@ -1264,6 +1271,10 @@ class KubejobMixin:
                     # (#1551).
                     continue
                 if not self._task_stale(task.updated_at, now, deadline_seconds):
+                    continue
+                # #2495: another replica may be writing its spec.
+                on_store = getattr(self, "_store_enabled", False)
+                if on_store and await self.fixer_works(task.id):
                     continue
                 try:
                     await self._update_plan_status(

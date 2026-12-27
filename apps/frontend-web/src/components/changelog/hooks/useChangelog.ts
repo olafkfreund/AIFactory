@@ -135,6 +135,7 @@ export function useChangelog() {
         if (projectId === selectedProjectId) {
           setIsGenerating(false);
           if (result.success) {
+            setError(null); // e.g. "already in progress" from a second click
             updateGeneratedChangelog(result.changelog);
             setGenerationProgress({
               stage: 'complete',

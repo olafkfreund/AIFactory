@@ -354,6 +354,7 @@ def test_merger_does_not_block_merged_or_closed_prs(
 ) -> None:
     monkeypatch.setenv("AIFACTORY_AUTO_PR", "true")
     spec_dir = _merger_spec(tmp_path)
+    monkeypatch.setattr(mg, "merged_pr_gap", lambda *_a: None)  # no real git here
     # No QA evidence at all
     for state, expected_action, expected_status, expected_reason in (
         ("MERGED", "merged", "done", None),
@@ -843,7 +844,7 @@ async def test_manual_route_gates_existing_open_pr_but_not_merged(
                             "number": 44,
                             "state": "MERGED",
                             "url": "https://github.com/o/r/pull/44",
-                            "headRefOid": "merged-pr-head",
+                            "headRefOid": env["head_sha"],
                         }
                     ]
                 ),

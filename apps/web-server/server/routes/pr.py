@@ -35,7 +35,7 @@ from pydantic import BaseModel
 from server.error_ref import client_error
 from server.project_registry import load_projects, org_id_for_path
 from server.services import github_app, merger, qa_gate
-from server.services.approval import find_pr
+from server.services.approval import find_pr, merged_pr_gap
 from server.services.audit_service import ACTION_TASK_CREATE_PR, audit_task_route
 from server.services.build_backend import task_repo_dir
 from server.services.http_verdict import honest_status
@@ -153,7 +153,9 @@ async def create_pr_from_task(
 
     If an open or already-merged PR exists for the task branch, it is returned
     (``existing: true``) without pushing, so calling this again is safe and
-    works after the worktree was cleaned up (CFactory#457).
+    works after the worktree was cleaned up (CFactory#457). A merged PR that
+    lacks newer commits on the branch is not returned: a new one is opened
+    (#2502).
     """
 
     if options is None:
@@ -268,7 +270,28 @@ async def create_pr_from_task(
             is_github = getattr(ptype, "value", str(ptype)) == "github"
     if is_github:
         existing = find_pr(project_path, worktree_branch, options.targetRepo)
-        if existing and existing[1] in {"OPEN", "MERGED"}:
+        gap = None
+        if existing and existing[1] == "MERGED":
+            gap = await asyncio.to_thread(
+                merged_pr_gap,
+                project_path,
+                spec_id,
+                worktree_branch,
+                existing[0],
+                existing[3],
+            )
+            # Newer commits fall through to a new pull request (#2502).
+            if gap and not gap[0]:
+                return {"success": False, "error": gap[1]}
+            if gap and worktree_path is None:
+                return {
+                    "success": False,
+                    "error": f"pull request #{existing[0]} was merged, but newer "
+                    f"commits on {worktree_branch} are not merged. This task has no "
+                    "worktree: push the branch if needed and open the pull request "
+                    "on GitHub",
+                }
+        if existing and existing[1] in {"OPEN", "MERGED"} and not gap:
             if existing[1] == "OPEN":
                 open_head = _existing_open_pr_head(
                     existing,
@@ -343,7 +366,12 @@ async def create_pr_from_task(
     except (subprocess.SubprocessError, OSError) as exc:
         logger.info("fetch of %s from origin skipped: %s", worktree_branch, exc)
 
-    task_ref_sha = _resolve_task_ref_sha(worktree_path, project_path, worktree_branch)
+    try:
+        task_ref_sha = _resolve_task_ref_sha(
+            worktree_path, project_path, worktree_branch
+        )
+    except merger._SkipTask as skip:  # local and origin diverged: push nothing
+        return {"success": False, "error": skip.reason}
     gate_reason = await asyncio.to_thread(qa_gate.check, spec_dir, task_ref_sha)
     if gate_reason is not None:
         return {
