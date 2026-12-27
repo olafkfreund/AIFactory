@@ -29,17 +29,46 @@ def paused_reason(control: dict[str, object]) -> str | None:
     return None
 
 
-def scan_held(spec_dir: Path, control: dict[str, object]) -> bool:
+def _held_by_record(
+    control: dict[str, object], seen: tuple[str, str], *, named_counts: bool
+) -> bool | None:
+    """What the recorded approval says of this (spec, scan); None: nothing."""
+    # approve-plan covers the spec and the warning a person saw, nothing newer.
+    if "planApprovedScan" not in control:
+        return None
+    if (control.get("planApprovedSpec"), control["planApprovedScan"]) != seen:
+        return True
+    if control.get("planApproved"):
+        return False
+    # Sent back to review (#2536): the kept record releases only the next plan
+    # approval, and only a warning a person named. The build's own gate wants
+    # that approval, so everything else is decided as without the record.
+    if (
+        named_counts
+        and control.get("reviewReason") == "plan_review"
+        and control.get("planScanNamed") == seen[1]
+    ):
+        return False
+    return None
+
+
+def scan_held(
+    spec_dir: Path, control: dict[str, object], *, at_approval: bool = False
+) -> bool:
     """The content scan flagged the task and no approval covers it (#2435).
 
     Subprocess mode records no scan pause in the control state, and the worktree
     sync strips it from the plan, so this reads the scan's own verdict.
+    ``at_approval``: asked for a person approving on the task page or approve-plan.
     """
     verdict = spec_dir / "injection_scan.json"
+    repeatable = False
     try:
         result = json.loads(verdict.read_text(encoding="utf-8"))
         if (result["verdict"], result["mode"]) != ("flagged", "on"):
             return False
+        # A scanner crash records no content, so two crashes read the same (#2536).
+        repeatable = bool(result.get("content"))
     except FileNotFoundError:
         return False
     except (OSError, ValueError, KeyError, TypeError, RecursionError):
@@ -47,10 +76,11 @@ def scan_held(spec_dir: Path, control: dict[str, object]) -> bool:
     spec, scan = approval_digest(spec_dir / "spec.md"), approval_digest(verdict)
     if spec is None or scan is None:
         return True
-    # approve-plan covers the spec and the warning a person saw, nothing newer.
-    if "planApprovedScan" in control:
-        approved = (control.get("planApprovedSpec"), control["planApprovedScan"])
-        return approved != (spec, scan)
+    held = _held_by_record(
+        control, (spec, scan), named_counts=at_approval and repeatable
+    )
+    if held is not None:
+        return held
     if spec == "missing":  # the review hash cannot tell one unread spec from another
         return True
     from review.state import ReviewState  # noqa: PLC0415 - backend path
@@ -65,7 +95,7 @@ def scan_warning(
 
     ``digest`` is what approve-plan takes to approve exactly this warning.
     """
-    if not scan_held(spec_dir, control):
+    if not scan_held(spec_dir, control, at_approval=True):
         return None
     try:
         text = (spec_dir / "injection_scan.json").read_text(encoding="utf-8")
