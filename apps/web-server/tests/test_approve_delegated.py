@@ -360,6 +360,9 @@ def test_approve_still_builds_an_ordinary_task(tmp_path, monkeypatch):
 class _Exited:
     pid: int | None = None
 
+    stopped_by_user: bool = False
+    returncode: int | None = None
+
     def __init__(self, code: int = 0) -> None:
         self.code = code
 
@@ -600,7 +603,7 @@ async def test_a_failed_planners_plan_is_not_reused(tmp_path, monkeypatch, stopp
     service = AgentService()
     task_id = f"p:{SPEC}"
     service._task_profiles[task_id] = {"model": "gpt-5", "attempt": 1}
-    seen = []
+    seen: list[dict[str, Any]] = []
 
     async def retry(*_a: object) -> None:
         seen.extend(
@@ -625,7 +628,7 @@ async def test_a_failed_planners_plan_is_not_reused(tmp_path, monkeypatch, stopp
         assert (spec_dir / "implementation_plan.failed.json").exists()
 
 
-def _planned(tmp_path):
+def _planned(tmp_path: Path) -> Path:
     spec_dir = tmp_path / ".aifactory" / "specs" / SPEC
     spec_dir.mkdir(parents=True)
     plan = {"phases": [{"subtasks": [{"id": "1"}]}]}
@@ -640,9 +643,13 @@ async def test_a_stopped_planners_plan_is_gone_when_stop_returns(tmp_path, monke
     service = AgentService()
     task_id = f"p:{SPEC}"
     exited = asyncio.Event()
-    proc = _Exited(0)
-    proc.wait = exited.wait
-    proc.returncode = None
+
+    class _Running(_Exited):
+        async def wait(self, **_kw: Any) -> int:
+            await exited.wait()
+            return self.code
+
+    proc = _Running()
 
     async def stop(_proc: object) -> None:
         proc.returncode = 0

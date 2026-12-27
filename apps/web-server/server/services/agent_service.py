@@ -1621,8 +1621,8 @@ class AgentService(
 
         logger = logging.getLogger(__name__)
         from .delegation_runner import (  # noqa: PLC0415
-            discard_failed_plan,
             discard_stopped_job_plan,
+            discard_stopped_run_plan,
             drop_delegation,
         )
 
@@ -1663,9 +1663,7 @@ class AgentService(
         proc.stopped_by_user = True  # type: ignore[attr-defined]  # ad-hoc flag on Process
         await self._stop_process(proc)
         # Before the entry goes: the next Start must not find this plan (#2555).
-        spec_dir = self._spec_dirs.get(task_id)
-        if spec_dir and getattr(proc, "planner_only", False) is True:
-            discard_failed_plan(spec_dir.parents[2], spec_dir.name)
+        discard_stopped_run_plan(proc, self._spec_dirs.get(task_id))
 
         # Get actual phase and spec info BEFORE cleanup
         actual_phase = self._get_current_phase(task_id)

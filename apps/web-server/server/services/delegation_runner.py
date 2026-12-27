@@ -212,18 +212,22 @@ def discard_failed_plan(project_path: Path, spec_id: str) -> None:
             text = path.read_text()
             (spec_dir / "implementation_plan.failed.json").write_text(text)
             path.write_text(json.dumps({**json.loads(text), "phases": []}, indent=2))
-        except Exception:  # noqa: BLE001 - the monitor must go on
+        except Exception:  # the monitor must go on
             logger.exception(
                 "[delegation_runner] failed plan not set aside spec=%s",
                 sanitize_log(spec_id),
             )
 
 
+def _agent_service() -> Any:  # AgentService — the import would be a cycle
+    from server.services.agent_service import get_agent_service  # noqa: PLC0415
+
+    return get_agent_service()
+
+
 async def _planner_job_runs(task_id: str, spec_dir: Path) -> bool:
     """A planning Job is still out: its plan is not finished (#2555)."""
-    from ..services.agent_service import get_agent_service
-
-    agent_service = get_agent_service()
+    agent_service = _agent_service()
     if agent_service._kubejob_backend_enabled() is not True:
         return False
     if not task_control.read_control(spec_dir).get("delegation"):
@@ -232,9 +236,7 @@ async def _planner_job_runs(task_id: str, spec_dir: Path) -> bool:
 
 
 def _has_local_run(task_id: str) -> bool:
-    from ..services.agent_service import get_agent_service
-
-    return task_id in get_agent_service().running_tasks
+    return task_id in _agent_service().running_tasks
 
 
 def _park(spec_dir: Path) -> None:
@@ -288,6 +290,12 @@ def drop_delegation(task_id: str) -> Path | None:
             exc_info=True,
         )
         return None
+
+
+def discard_stopped_run_plan(proc: object, spec_dir: Path | None) -> None:
+    """A stopped local planner's plan is partial: set it aside (#2555)."""
+    if spec_dir and getattr(proc, "planner_only", False) is True:
+        discard_failed_plan(spec_dir.parents[2], spec_dir.name)
 
 
 def discard_stopped_job_plan(task_id: str, spec_dir: Path) -> None:
@@ -394,9 +402,7 @@ async def _plan_first(
     task_id: str, project_path: Path, spec_id: str, issue_number: int
 ) -> str | None:
     """Run the planner. None: post the plan now. Else the status to answer."""
-    from ..services.agent_service import get_agent_service
-
-    agent_service = get_agent_service()
+    agent_service = _agent_service()
     spec_dir = spec_dir_for(project_path, spec_id)
     # A Job returns no process: its end calls continue_delegation (#2422).
     deferred = agent_service._kubejob_backend_enabled() is True
@@ -438,6 +444,19 @@ async def _plan_first(
 
     if deferred:
         return "planning"
+    await _require_planner_done(agent_service, task_id, spec_dir, proc, queued=queued)
+    return None
+
+
+async def _require_planner_done(
+    agent_service: Any,
+    task_id: str,
+    spec_dir: Path,
+    proc: Any,
+    *,
+    queued: bool,
+) -> None:
+    """Raise unless the local planner ran to a good end (#2555)."""
     failure = None
     if queued:
         failure = (
@@ -450,7 +469,6 @@ async def _plan_first(
         # A planner that stopped to ask is a pause, not a failure.
         _require_not_paused(spec_dir, question_answers.PausedAfterPlanningError)
         raise PlannerFailedError(failure)
-    return None
 
 
 async def _delegate(  # noqa: PLR0913 - mirrors run_delegation

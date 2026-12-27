@@ -115,7 +115,8 @@ async def monitor_process(
     cmd and env are provided.
     """
     # stop_task has no cmd: it reads this to know the run's plan is partial (#2555).
-    proc.planner_only = "--stop-after-planning" in (cmd or ())  # type: ignore[attr-defined]
+    planner_only = "--stop-after-planning" in (cmd or ())
+    proc.planner_only = planner_only  # type: ignore[attr-defined]
     try:
         # Periodic sync loop while process is running. The interval and the
         # auto-continuation cap come from the pydantic-settings boundary (#651);
@@ -243,7 +244,8 @@ async def monitor_process(
 
         # A failed or stopped planner's plan must go before anything reuses it (#2555).
         stopped = getattr(proc, "stopped_by_user", False) is True
-        if (return_code != 0 or stopped) and proc.planner_only:
+        failed = return_code != 0 or stopped
+        if failed and planner_only and project_path and spec_id:
             from .delegation_runner import discard_failed_plan  # noqa: PLC0415
 
             discard_failed_plan(project_path, spec_id)
