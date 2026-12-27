@@ -148,6 +148,17 @@ Revert the commit. Refs under `refs/aifactory/failed-fix/` stay and are harmless
 
 ## Evidence
 
+- 1 red: `pytest tests/test_correction_worktree.py` with the new test on dev's code → 7 failed, 1 passed
+- 1: `pytest tests/test_correction_worktree.py` → 8 passed
+- 1: `pytest` on the tests/ files that name delegat, correction, handback, process_monitor, auto_fix or spec_creation → 1057 passed
+- 1: `pytest apps/web-server/tests` → 3001 passed, 1 skipped
+- 1: `python scripts/cq_ratchet.py` with ruff and mypy → 0 regressed
+- 2: CHANGELOG.md
+- 2: guides/pr-endgame.md
+- O1: `pytest tests/test_correction_worktree.py` → 8 passed; the refusals are in the web-server run above
+- O2: `pytest tests/test_correction_worktree.py` → 8 passed
+- O3: `pytest tests/test_handback_contract.py` and test_question_guards.py → passed in the two runs above
+
 ## Review triage
 
 - agy-plan r1: 5 findings
@@ -156,3 +167,5 @@ Revert the commit. Refs under `refs/aifactory/failed-fix/` stay and are harmless
 - agy-plan r1 F3 in-pod hand-back imports the web server for _set_aside => fixed (apps/backend/qa/correction.py)
 - agy-plan r1 F4 leftovers set aside before the agent client starts => rejected: accepted in the spec and intent (also when the fixer changes nothing); the work is committed to refs/aifactory/failed-fix/ and the ref is logged before the client is built
 - agy-plan r1 F5 no route test for the allowed Job hand-back => fixed (apps/web-server/tests/test_question_guards.py)
+- agy-diff r1: 1 finding
+- agy-diff r1 F1 [blocker] a review note was committed at the repository root => fixed (removed again; the change itself had no finding)
