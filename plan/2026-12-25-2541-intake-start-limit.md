@@ -261,3 +261,7 @@ exist only in the in-memory pass counts.
 - agy-plan r1 F2 manual start's folder-marker fallback takes another repo's gh7- spec => fixed (`_spec_is_of_another` in apps/web-server/server/routes/from_issue.py, used in apps/web-server/server/services/auto_fix_service.py; another repo is now skipped only when the poller watches it for the project, so a renamed repo's build is reused and not paid for again. An unwatched other repo is taken as this one, as on dev. It also skips a title marker that records another issue)
 - agy-plan r1 F3 a failed start marks startFailed on every Auto-Fix spec of the number; key location unspecified => fixed (apps/web-server/server/services/auto_fix_service.py marks only the spec this call starts for the first time; the plan says the key is top-level in requirements.json)
 - agy-plan r1 F4 three behaviours lack a named test => fixed (tests/test_intake_round_limit.py adds the lost hard-issue route and limit 0; manual start after a failed one was already covered by test_a_manual_start_after_a_failed_one_keeps_intakes_build)
+- agy-diff r1: 3 findings
+- agy-diff r1 F1 a spec without a URL hides the repository its provenance names => fixed (apps/web-server/server/routes/from_issue.py)
+- agy-diff r1 F2 a failed event marks a running build as not started => fixed (apps/web-server/server/services/auto_fix_service.py)
+- agy-diff r1 F3 the skipped round is not checked as busy => fixed (tests/test_intake_round_limit.py)

@@ -152,7 +152,7 @@ def test_no_intake_round_while_an_auto_fix_round_holds_the_lock(board):
 
     board.listed.append(board.issue(1, "factory:low"))
     with _InboxLock(board.path / ".aifactory" / "auto_fix", timeout=0):
-        _poll(board)
+        assert _poll(board)["busy"] == 1
     assert board.posted == []
     _poll(board)
     assert board.posted == [1]
@@ -356,6 +356,19 @@ async def test_a_manual_start_never_takes_another_issues_folder(
 
 
 @pytest.mark.asyncio
+async def test_a_spec_without_a_url_is_told_apart_by_its_provenance(board):
+    board.intake._watch_state.repos = (_cfg(board.intake, repo="o/other"),)
+    _record(board.path, "001-gh7-other", block="githubIssue")
+    req = board.path / ".aifactory/specs/001-gh7-other/requirements.json"
+    data = json.loads(req.read_text())
+    data["githubIssue"]["url"] = ""
+    data["provenance"] = {"issue_number": 7, "repo": "o/other"}
+    req.write_text(json.dumps(data))
+    result = await board.auto.start_auto_fix("p1", 7)
+    assert result["specId"] != "001-gh7-other"
+
+
+@pytest.mark.asyncio
 async def test_a_manual_start_after_a_rename_reuses_the_build(board):
     # gitRepo is o/r and nothing watches the URL's name: a rename, not a neighbour.
     _record(board.path, "001-gh7-fix-it", repo="o/old-name", built=True)
@@ -385,4 +398,16 @@ async def test_a_failed_restart_keeps_an_earlier_start_counted(board):
     with pytest.raises(RuntimeError):
         await board.auto.start_auto_fix("p1", 7)
     req = board.path / ".aifactory/specs/001-gh7-fix-it/requirements.json"
+    assert "startFailed" not in json.loads(req.read_text())
+
+
+@pytest.mark.asyncio
+async def test_a_failed_event_does_not_mark_a_running_build(board, monkeypatch):
+    # Marked, intake would start the running build a second time.
+    broken = AsyncMock(side_effect=RuntimeError("socket gone"))
+    monkeypatch.setattr("server.websockets.events.broadcast_event", broken)
+    with pytest.raises(RuntimeError):
+        await board.auto.start_auto_fix("p1", 7)
+    [name] = board.started
+    req = board.path / f".aifactory/specs/{name}/requirements.json"
     assert "startFailed" not in json.loads(req.read_text())

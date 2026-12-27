@@ -504,11 +504,13 @@ def _spec_is_of_another(
     for key in ("issue", "githubIssue"):
         record = requirements.get(key)
         if isinstance(record, dict):
-            url = str(record.get("url") or "")
-            return record.get("number") != issue_number or (
-                _url_names_other_repo(url, repo_ref)
-                and any(not _url_names_other_repo(url, w) for w in watched)
-            )
+            if record.get("number") != issue_number:
+                return True
+            if url := str(record.get("url") or ""):
+                return _url_names_other_repo(url, repo_ref) and any(
+                    not _url_names_other_repo(url, w) for w in watched
+                )
+            break  # a webhook without a URL: the provenance names the repo
     provenance = requirements.get("provenance")
     if not isinstance(provenance, dict) or not provenance.get("issue_number"):
         return False

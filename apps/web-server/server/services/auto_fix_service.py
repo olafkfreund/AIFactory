@@ -749,6 +749,7 @@ async def _start_auto_fix(
             # Already running — that's fine
             if "already running" not in str(e):
                 raise
+        claimed.clear()  # it runs now: a later failure must not mark it unstarted
 
     await broadcast_event(
         "auto_fix:started",
