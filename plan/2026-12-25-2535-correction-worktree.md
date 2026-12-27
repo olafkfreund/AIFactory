@@ -146,6 +146,8 @@ Revert the commit. Refs under `refs/aifactory/failed-fix/` stay and are harmless
 
 ## Deviations
 
+- `apps/web-server/openapi.yaml` is regenerated: the route's description changed.
+
 ## Evidence
 
 - 1 red: `pytest tests/test_correction_worktree.py` with the new test on dev's code → 7 failed, 1 passed
