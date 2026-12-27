@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 2568
 spec: spec/2026-12-27-2568-publish-committed-fix.md
 tiers:
