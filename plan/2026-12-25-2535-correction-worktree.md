@@ -149,3 +149,10 @@ Revert the commit. Refs under `refs/aifactory/failed-fix/` stay and are harmless
 ## Evidence
 
 ## Review triage
+
+- agy-plan r1: 5 findings
+- agy-plan r1 F1 [blocker] new test file missing from the reviewed workspace => rejected: tests/test_correction_worktree.py is in this worktree (untracked, so left out of the reviewer's diff), is listed in the plan's files:, and runs
+- agy-plan r1 F2 [blocker] guard report overwritten with ok:true after the tree is put back => fixed (apps/backend/qa/correction.py)
+- agy-plan r1 F3 in-pod hand-back imports the web server for _set_aside => fixed (apps/backend/qa/correction.py)
+- agy-plan r1 F4 leftovers set aside before the agent client starts => rejected: accepted in the spec and intent (also when the fixer changes nothing); the work is committed to refs/aifactory/failed-fix/ and the ref is logged before the client is built
+- agy-plan r1 F5 no route test for the allowed Job hand-back => fixed (apps/web-server/tests/test_question_guards.py)
