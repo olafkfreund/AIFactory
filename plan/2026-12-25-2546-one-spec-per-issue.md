@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 2546
 spec: spec/2026-12-25-2546-one-spec-per-issue.md
 tiers:
