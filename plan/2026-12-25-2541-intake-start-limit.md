@@ -241,6 +241,19 @@ exist only in the in-memory pass counts.
 
 ## Evidence
 
+- 1 red: `pytest tests/test_intake_round_limit.py` with the new test on dev's code → 21 failed, 9 passed
+- 1: `pytest tests/test_intake_round_limit.py` → 30 passed
+- 1: `pytest` on the tests/ files that name auto_fix, intake, from_issue, backlog_ingestion or delegation → 695 passed
+- 1: `python scripts/cq_ratchet.py` with ruff and mypy → 0 regressed
+- 2 red: `pytest tests/test_intake_round_limit.py` with the new test on dev's code → 21 failed, 9 passed
+- 2: `pytest apps/web-server/tests` → 2994 passed, 1 skipped
+- 3: CHANGELOG.md
+- 3: docs/docs/environment-reference.md
+- O1: `pytest tests/test_intake_round_limit.py` → 30 passed
+- O2: `pytest tests/test_intake_round_limit.py` → 30 passed
+- O3: `pytest tests/test_intake_round_limit.py` → 30 passed
+- O4: `pytest tests/test_intake_round_limit.py` → 30 passed
+
 ## Review triage
 
 - agy-plan r1: 4 findings
