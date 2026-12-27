@@ -147,3 +147,16 @@ async def test_skips_non_running_statuses(monkeypatch):
     )
     r = _Reaper()
     assert await r.reap_abandoned_tasks(deadline_seconds=600) == []
+
+
+async def test_leaves_a_task_another_replica_holds(monkeypatch):
+    """#2495: its spec may be written elsewhere, with no job row."""
+    _patch_enum(monkeypatch, [("x", _task("x", "in_progress", _iso(-3600)))])
+    r = _Reaper()
+    r._store_enabled = True
+
+    async def held(task_id: str) -> bool:
+        return True
+
+    r.fixer_works = held
+    assert await r.reap_abandoned_tasks(deadline_seconds=600) == []
