@@ -144,3 +144,6 @@ None.
 - agy-plan r1 F4 hold check placement against the planning-only finish is unspecified => fixed (plan/2026-12-25-2547-scan-approval-named-warning.md step 5; the code was already ordered correctly; test_a_held_planning_only_job_is_parked added)
 - agy-plan r1 F5 missing tests for a later finding, replayed or malformed claims and the queued approve path => fixed (apps/web-server/tests/test_scan_pause_job_approve.py, including test_a_queued_tasks_approval_records_the_warning)
 - agy-plan r1 F6 a pre-scan or auto approval still releases a new finding at the coder gate => deferred: #2480 (already open, owner's decision) must say whether an approval that named no warning may release a finding at the coder gate, because today the model can run on text nobody saw and a finished Job is only parked afterwards. The plan and spec state this border
+- agy-diff r1: 2 findings
+- agy-diff r1 F1 two cases of the first test pass on the old code => rejected: they guard behaviour that must stay; the claim path has its own tests that fail there, as the review says
+- agy-diff r1 F2 a malformed claim beside a finding of the control plane is not covered => fixed (apps/web-server/tests/test_scan_pause_job_approve.py::test_a_malformed_claim_neither_clears_nor_wedges)

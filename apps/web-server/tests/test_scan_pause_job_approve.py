@@ -279,6 +279,10 @@ def test_a_malformed_claim_neither_clears_nor_wedges(
     assert not confirm({**old, **broken})
     assert (spec_dir / "injection_scan.json").read_bytes() == before
 
+    # Beside a finding of the control plane's own, it does not hide that one.
+    _clone(spec_dir, OTHER + "a new line\n")
+    assert confirm({**old, **broken})
+
 
 def test_a_claim_is_rewritten_as_the_gate_writes_it(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
