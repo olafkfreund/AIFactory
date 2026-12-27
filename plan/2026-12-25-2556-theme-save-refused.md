@@ -175,6 +175,18 @@ Revert the commit. Page code only; nothing is stored or migrated.
 
 ## Evidence
 
+- 1 red: `npx vitest run refused-theme-save` with the new test on dev's code → 5 failed, 2 passed
+- 1: `npm test` in apps/frontend-web → 589 passed, 6 skipped
+- 1: `npm run typecheck`, `npm run build` → exit 0
+- 1: `npm run lint` → 0 errors, 2031 warnings (limit 2039)
+- 2: CHANGELOG.md
+- O1: `npx vitest run refused-theme-save` → passed in the run above
+- O2: `npx vitest run refused-theme-save` → passed in the run above
+- O3: `npx vitest run refused-theme-save` → passed in the run above
+- O4: `npx vitest run refused-theme-save` → passed in the run above
+
+Not checked: the page in a real browser.
+
 ## Review triage
 
 ## Deviations
