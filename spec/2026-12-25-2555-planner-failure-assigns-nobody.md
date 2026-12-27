@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 2555
 intent: intent/2026-12-25-2555-planner-failure-assigns-nobody.md
 ---
