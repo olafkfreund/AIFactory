@@ -183,3 +183,10 @@ Revert the merge commit. No data or schema change.
 ## Evidence
 
 ## Review triage
+
+- agy-plan r1: 5 findings
+- agy-plan r1 F1 [blocker] stopped local planner can post, or leave its partial plan => fixed (apps/web-server/server/services/delegation_runner.py, agent_service.py, process_monitor.py)
+- agy-plan r1 F2 [blocker] stopped Kubernetes planning Job keeps its partial plan => fixed (apps/web-server/server/services/agent_service.py, delegation_runner.py)
+- agy-plan r1 F3 failed planning Job leaves Auto-Fix item in planning => fixed (apps/web-server/server/services/delegation_runner.py, auto_fix_service.py)
+- agy-plan r1 F4 no test for the group and setsid kill; the new test showed an orphan in the group surviving => fixed (tests/test_delegation_planner_failure.py, apps/web-server/server/services/delegation_runner.py)
+- agy-plan r1 F5 discard_failed_plan can raise despite "Never raises" => fixed (apps/web-server/server/services/delegation_runner.py)
