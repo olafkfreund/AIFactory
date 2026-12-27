@@ -875,10 +875,11 @@ async def start_task(  # noqa: PLR0911 - refusals precede the writes they guard
             agent_service = get_agent_service()
 
             try:
-                async with hold_worktree(task_id, agent_service, late=True):
+                async with hold_worktree(task_id, agent_service, late=True) as claim:
                     # #2533: again, under the claim: spec creation runs the build itself.
                     refuse_while_copilot_works(spec_dir)
                     await agent_service.start_spec_creation(
+                        claim=claim,
                         task_id=task_id,
                         project_path=project_path,
                         title=title,
@@ -1434,9 +1435,8 @@ async def recover_task(  # noqa: PLR0912 - refusals precede the writes they guar
     )
     if task_id in agent_service.running_tasks:
         try:
-            proc = agent_service.running_tasks[task_id]
-            proc.terminate()
-            await proc.wait()
+            # The one stop path: bounded, and its monitor starts nothing (#2494).
+            await agent_service.stop_task(task_id)
         except Exception as e:
             logger.warning(
                 "[RecoverTask] Failed to terminate stale process for %s: %s",
@@ -1446,6 +1446,7 @@ async def recover_task(  # noqa: PLR0912 - refusals precede the writes they guar
         # Only delete if still present (might have been cleaned up by monitor)
         if task_id in agent_service.running_tasks:
             del agent_service.running_tasks[task_id]
+        await agent_service.end_spec_claim(task_id)  # #2495: before a restart
 
     # Sync from worktree to main spec first to preserve progress
     sync_worktree_to_main_spec(project_path, spec_id, replace_damaged=True)
@@ -2145,8 +2146,9 @@ def _correction_busy() -> HTTPException:
     # TFactory retries a 409 only when it says "waits in the build queue".
     return HTTPException(
         status_code=status.HTTP_409_CONFLICT,
-        detail="The task is running or waits in the build queue; nothing was "
-        "changed. Stop it, or send the correction after its build.",
+        detail="The task is running, its spec is being written, or it waits in the "
+        "build queue; nothing was changed. Stop it, or send the correction "
+        "after its build.",
     )
 
 

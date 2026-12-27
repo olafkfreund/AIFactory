@@ -11,6 +11,7 @@ the actual subprocess spawn stubbed. They complement:
 
 from __future__ import annotations
 
+import asyncio
 import sys
 from pathlib import Path
 from typing import Any, cast
@@ -178,3 +179,32 @@ async def test_durable_reconcile_on_startup_drains_dead_replica_slots(
     # Cap=1 with a still-running row -> queued p:002 stays queued.
     assert spawned2 == []
     assert await service2._store().get_queued_job_ids() == ["p:002"]
+
+
+@pytest.mark.parametrize("owner", [None, "process", "k8s-job"])
+async def test_durable_cancelled_start_frees_the_row(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, owner: str | None
+) -> None:
+    """A start cancelled half way must not leave its row ``running`` (#2494)."""
+    service, _ = await _make_service(2, tmp_path / "s.db", monkeypatch)
+    started = asyncio.Event()
+
+    async def hanging_start(*, task_id: str, **_kwargs: Any) -> None:
+        if owner == "process":  # a monitor owns it now, and frees the row on exit
+            service.running_tasks[task_id] = cast(Any, _FakeProc(task_id))
+        elif owner == "k8s-job":  # dispatched: reconcile owns the row (#1628)
+            await service._store().set_worker_ref(task_id, {"kind": "k8s-job"})
+        started.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(service, "_start_build_unit", hanging_start)
+    start = asyncio.create_task(
+        service.start_task_execution("p:001-x", tmp_path, "001-x")
+    )
+    await started.wait()
+    start.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await start
+
+    state = await service._store().reconstruct()
+    assert len(state["running"]) == (0 if owner is None else 1)
