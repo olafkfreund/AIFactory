@@ -186,4 +186,6 @@ async def test_an_empty_dispatch_block_still_records(spec) -> None:
 
 
 def test_a_record_that_cannot_be_written_stops_nothing(tmp_path: Path) -> None:
-    copilot_dispatch_service.record_hand_over(tmp_path / "gone", "2026-12-27T00:00:00+00:00")
+    copilot_dispatch_service.record_hand_over(
+        tmp_path / "gone", "2026-12-27T00:00:00+00:00"
+    )
