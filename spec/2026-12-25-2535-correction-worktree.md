@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 2535
 intent: intent/2026-12-25-2535-correction-worktree.md
 ---
