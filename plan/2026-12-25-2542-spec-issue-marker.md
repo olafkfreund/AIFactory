@@ -143,3 +143,6 @@ Revert the commit. No data or setting changes.
 ## Evidence
 
 ## Review triage
+
+- agy-plan r1: 1 finding
+- agy-plan r1 F1 an unused parameter in the test helper => fixed (tests/test_spec_issue_marker.py)
