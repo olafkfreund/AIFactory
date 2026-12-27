@@ -142,6 +142,13 @@ Revert the commit. No data or setting changes.
 
 ## Evidence
 
+- 1 red: `pytest tests/test_spec_issue_marker.py` with the new test on dev's code → 1 failed
+- 1: `pytest tests/test_spec_issue_marker.py` → 1 passed
+- 1: `pytest` on the tests/ files that name routes.github or import_github → 215 passed
+- 1: `pytest` on the apps/web-server/tests files that name github → 1946 passed, 1 skipped
+- 2: CHANGELOG.md
+- O1: `pytest tests/test_spec_issue_marker.py` → 1 passed
+
 ## Review triage
 
 - agy-plan r1: 1 finding
