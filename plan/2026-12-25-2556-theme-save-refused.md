@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 2556
 tiers:
   1: "standard - local new logic in the settings store and hook, with regression tests"
