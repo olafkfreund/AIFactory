@@ -6,6 +6,7 @@ import socket
 import sys
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from redis.exceptions import MaxConnectionsError, ResponseError
@@ -25,11 +26,8 @@ def bus(monkeypatch):
     """Fresh bus state (the names do not exist before the fix)."""
     for name, value in (
         ("_redis_publisher", None),
-        ("_redis_is_down", False),
-        ("_redis_retry_at", 0.0),
-        ("_redis_probe", None),
+        ("_redis", getattr(event_bus, "_RedisState", SimpleNamespace)()),
         ("_redis_subscriber_task", None),
-        ("_redis_subscription_lost", False),
         ("_clients", {}),
     ):
         monkeypatch.setattr(event_bus, name, value, raising=False)
@@ -105,14 +103,14 @@ async def test_outage_is_logged_once_and_recovery_once(bus, monkeypatch, caplog)
         await _publish(bus)  # fails, marks Redis down
         await burst()
         assert redis.calls == 1  # no attempt during the pause
-        bus._redis_retry_at = 0.0  # the pause is over
+        bus._redis.retry_at = 0.0  # the pause is over
         await burst()
         assert redis.calls == 2  # one attempt, not four; it fails too
         await burst()
         assert redis.calls == 2  # the failure started a new pause
 
         redis.down = False
-        bus._redis_retry_at = 0.0
+        bus._redis.retry_at = 0.0
         await _publish(bus)  # carried by the background attempt
         await asyncio.sleep(0.3)
         await _publish(bus)  # back to publishing directly
@@ -143,7 +141,7 @@ async def test_a_refused_publish_does_not_stop_publishing(bus, monkeypatch, erro
     await _publish(bus)
 
     assert redis.calls == 2
-    assert not bus._redis_is_down
+    assert not bus._redis.is_down
 
 
 async def test_subscriber_failure_does_not_stop_publishing(bus, monkeypatch, caplog):
@@ -197,11 +195,11 @@ async def test_shutdown_cancels_the_background_attempt(bus, monkeypatch):
             await asyncio.Event().wait()
 
     monkeypatch.setattr(bus, "_get_redis_publisher", lambda: Hangs())
-    monkeypatch.setattr(bus, "_redis_is_down", True, raising=False)
+    bus._redis.is_down = True
     await _publish(bus)
-    probe = bus._redis_probe
+    probe = bus._redis.probe
     await asyncio.sleep(0)
     await bus.stop_redis_subscriber()
 
     assert probe.cancelled()  # finished by the time stop returns
-    assert not bus._redis_is_down
+    assert not bus._redis.is_down

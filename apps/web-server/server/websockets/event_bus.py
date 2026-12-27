@@ -385,7 +385,6 @@ async def publish_event(scope: Scope, event_type: str, payload: dict) -> None:
     caller does not wait for it: after a pause one background task
     publishes, and its success marks Redis up again (#2543).
     """
-    global _redis_probe
     await deliver_local(scope, event_type, payload)
 
     try:
@@ -395,12 +394,12 @@ async def publish_event(scope: Scope, event_type: str, payload: dict) -> None:
             return  # in-process-only mode
         settings = get_settings()
         envelope = _serialize_envelope(scope, event_type, payload)
-        if not _redis_is_down:
+        if not _redis.is_down:
             await _send_to_redis(redis_client, settings.REDIS_CHANNEL, envelope)
-        elif time.monotonic() >= _redis_retry_at and (
-            _redis_probe is None or _redis_probe.done()
+        elif time.monotonic() >= _redis.retry_at and (
+            _redis.probe is None or _redis.probe.done()
         ):
-            _redis_probe = asyncio.create_task(
+            _redis.probe = asyncio.create_task(
                 _send_to_redis(redis_client, settings.REDIS_CHANNEL, envelope)
             )
     except Exception:
@@ -409,7 +408,10 @@ async def publish_event(scope: Scope, event_type: str, payload: dict) -> None:
 
 async def _send_to_redis(redis_client: Any, channel: str, envelope: str) -> None:
     # Imported here like the other redis imports: only needed with a Redis URL.
-    from redis.exceptions import MaxConnectionsError, ResponseError
+    from redis.exceptions import (  # noqa: PLC0415
+        MaxConnectionsError,
+        ResponseError,
+    )
 
     try:
         await redis_client.publish(channel, envelope)
@@ -426,12 +428,11 @@ async def _send_to_redis(redis_client: Any, channel: str, envelope: str) -> None
 
 def _mark_redis_down() -> None:
     """Call from an ``except`` block. Warns only on the change to down."""
-    global _redis_is_down, _redis_retry_at
-    _redis_retry_at = time.monotonic() + _REDIS_RETRY_PAUSE
-    if _redis_is_down:
+    _redis.retry_at = time.monotonic() + _REDIS_RETRY_PAUSE
+    if _redis.is_down:
         logger.debug("Redis is still unreachable", exc_info=True)
         return
-    _redis_is_down = True
+    _redis.is_down = True
     logger.warning(
         "Redis is unreachable: events reach only this replica's clients until it is back",
         exc_info=True,
@@ -439,9 +440,8 @@ def _mark_redis_down() -> None:
 
 
 def _mark_redis_up() -> None:
-    global _redis_is_down
-    if _redis_is_down:
-        _redis_is_down = False
+    if _redis.is_down:
+        _redis.is_down = False
         logger.info("Redis is back: reachable again")
 
 
@@ -454,10 +454,17 @@ _redis_subscriber_task: asyncio.Task | None = None
 _RECONNECT_BACKOFF_MIN = 1.0
 _RECONNECT_BACKOFF_MAX = 30.0
 _REDIS_RETRY_PAUSE = 5.0
-_redis_is_down = False
-_redis_retry_at = 0.0
-_redis_probe: asyncio.Task[None] | None = None
-_redis_subscription_lost = False  # logging only; never gates publishing
+
+
+@dataclass
+class _RedisState:
+    is_down: bool = False
+    retry_at: float = 0.0
+    probe: asyncio.Task[None] | None = None
+    subscription_lost: bool = False  # logging only; never gates publishing
+
+
+_redis = _RedisState()
 
 
 def _get_redis_publisher():
@@ -504,14 +511,13 @@ async def start_redis_subscriber() -> None:
 
 async def stop_redis_subscriber() -> None:
     """Stop the subscriber task and close the publisher connection."""
-    global _redis_subscriber_task, _redis_publisher, _redis_probe, _redis_is_down
-    global _redis_subscription_lost
-    if _redis_probe is not None:
-        _redis_probe.cancel()
-        await asyncio.wait([_redis_probe])  # finished before the client closes
-        _redis_probe = None
-    _redis_is_down = False
-    _redis_subscription_lost = False
+    global _redis_subscriber_task, _redis_publisher
+    if _redis.probe is not None:
+        _redis.probe.cancel()
+        await asyncio.wait([_redis.probe])  # finished before the client closes
+        _redis.probe = None
+    _redis.is_down = False
+    _redis.subscription_lost = False
     if _redis_subscriber_task is not None:
         _redis_subscriber_task.cancel()
         try:
@@ -533,7 +539,6 @@ async def _subscriber_loop() -> None:
     Same backoff policy on startup-unreachable and mid-session drops:
     1s → 30s, capped. Each successful connection resets the backoff.
     """
-    global _redis_subscription_lost
     import redis.asyncio as redis_asyncio
 
     settings = get_settings()
@@ -546,8 +551,8 @@ async def _subscriber_loop() -> None:
             await pubsub.subscribe(settings.REDIS_CHANNEL)
             backoff = _RECONNECT_BACKOFF_MIN  # reset after a healthy connect
             logger.info("Subscribed to Redis channel %r", settings.REDIS_CHANNEL)
-            if _redis_subscription_lost:
-                _redis_subscription_lost = False
+            if _redis.subscription_lost:
+                _redis.subscription_lost = False
                 logger.info("Redis subscription restored")
 
             async for message in pubsub.listen():
@@ -558,8 +563,8 @@ async def _subscriber_loop() -> None:
         except asyncio.CancelledError:
             raise
         except Exception:
-            if not _redis_subscription_lost:
-                _redis_subscription_lost = True
+            if not _redis.subscription_lost:
+                _redis.subscription_lost = True
                 logger.warning(
                     "Redis subscription lost: events from other replicas are "
                     "not received until it is restored",

@@ -157,6 +157,8 @@ Revert the commit. No stored data or setting changes.
 
 ## Deviations
 
+- Step 1: the state of the Redis connection is one small object (`_RedisState`) instead of four module variables, which the lint gate counts against the file; behaviour is unchanged.
+
 ## Evidence
 
 ## Review triage
