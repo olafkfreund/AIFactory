@@ -14,6 +14,11 @@
 
 ### Fixed
 
+- Importing a GitHub issue no longer skips it because another task has `gh` and
+  the same number in its title. Only the marker right after the spec number
+  counts, as in Auto-Fix (#2542).
+- Auto-Fix likewise no longer skips issue 2 because the title of another task
+  holds `gh2` (#2542).
 - A `gh` call that runs out of time now ends in time, also when something it started
   still holds its output (Factory#4068).
 - The workspace snapshot upload (`workspaces.storage`) no longer stops the web server from answering other requests while it runs. Uploads run one at a time on their own thread, and a build's status change does not wait for them. Today an upload starts only when a build's plan is found missing or invalid: normal phase changes do not reach it, and nothing restores a snapshot. That is not fixed here; the storage guide and the chart comment now say so (#2534; trigger and restore: #2540)
