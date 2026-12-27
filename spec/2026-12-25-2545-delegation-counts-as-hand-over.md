@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 2545
 intent: intent/2026-12-25-2545-delegation-counts-as-hand-over.md
 ---
