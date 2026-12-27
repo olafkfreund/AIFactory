@@ -61,8 +61,9 @@ Decided by the manager on the owner's pre-approval of 2026-12-23.
   refused value. A newer choice is left alone.
 - `useSettings` today replaces the whole draft when the store changes, so the
   revert would drop the other unsaved edits. It merges only the changed keys.
-  A key that the loaded settings do not have is cleared from the draft, as
-  today, so Save does not send a client default for it.
+  A key that the loaded settings do not have is removed from the draft, as
+  today (not left as `undefined`), so Save does not send a client default for
+  it and a refused save does not add one to the store.
 - No new text. The existing alert and toast say that the save failed.
 - `revertTheme` (leaving the page) reads `savedSettings`. `originalThemeRef`
   and `commitTheme` are removed.
@@ -82,6 +83,11 @@ Decided by the manager on the owner's pre-approval of 2026-12-23.
 Paths are under `apps/frontend-web/src/`. Write the test first and see it fail.
 The page lint limit is near: add no warning (no `!` in the test).
 
+Before step 1, rebase the task branch on `origin/dev`. It has moved since this
+branch point (682e8dee) and added `CHANGELOG.md` lines where step 2 writes, so
+add that line by hand. The other files of this plan had not changed there at
+0e7071c9.
+
 1. Test `__tests__/refused-theme-save.test.tsx`: render `App` at `/preferences`
    with a `window.API` proxy (`on*` members return an unsubscribe function),
    `saveSettings` answering `{ success: false }`. The mock `getSettings` sends
@@ -90,8 +96,10 @@ The page lint limit is near: add no warning (no `!` in the test).
    language through the store, where the save throws and `i18n.language` goes
    back; top-bar theme with the toast; a failure after one successful save;
    leaving Preferences with an unsaved preview; a theme chosen while a refused
-   save is pending stays; Save after a direct load sends no key that the server
-   did not send. The last two guard the design rules and pass on old code.
+   save is pending stays, and that refusal makes no store update; Save after a
+   direct load from a server that sends no `colorTheme` sends no key the server
+   did not send (not even as `undefined`), and its refusal adds none to the
+   store. The last two guard the design rules and pass on old code.
    `stores/settings-store.ts`:
    - `SettingsState` and the initial state get `savedSettings: AppSettings`
      (initial `DEFAULT_APP_SETTINGS`).
@@ -106,10 +114,9 @@ The page lint limit is near: add no warning (no `!` in the test).
      function showSaved(updates: Partial<AppSettings>): void {
        const { settings, savedSettings, updateSettings } = useSettingsStore.getState();
        // Only where the refused value is still shown.
-       updateSettings(Object.fromEntries(
-         PREVIEWED.filter((key) => key in updates && settings[key] === updates[key])
-           .map((key) => [key, savedSettings[key] ?? DEFAULT_APP_SETTINGS[key]])
-       ));
+       const back = PREVIEWED.filter((key) => key in updates && settings[key] === updates[key]);
+       if (back.length === 0) return;
+       updateSettings(Object.fromEntries(back.map((key) => [key, savedSettings[key] ?? DEFAULT_APP_SETTINGS[key]])));
      }
      ```
 
@@ -123,12 +130,16 @@ The page lint limit is near: add no warning (no `!` in the test).
    useEffect(() => {
      const before = syncedRef.current;
      syncedRef.current = currentSettings;
-       // Keys the loaded settings do not have are cleared too, so Save does not send client defaults.
-       const changed = Object.keys({ ...before, ...currentSettings })
-         .map((key) => key as keyof AppSettings)
-         .filter((key) => before[key] !== currentSettings[key])
-         .map((key) => [key, currentSettings[key]]);
-     setSettings((draft) => ({ ...draft, ...Object.fromEntries(changed) }));
+     setSettings((draft) => {
+       const next: Partial<AppSettings> = { ...draft };
+       for (const key of Object.keys({ ...before, ...currentSettings }) as (keyof AppSettings)[]) {
+         if (before[key] === currentSettings[key]) continue;
+         // A key the loaded settings do not have is removed, so Save does not send a client default.
+         if (key in currentSettings) Object.assign(next, { [key]: currentSettings[key] });
+         else delete next[key];
+       }
+       return next as AppSettings;
+     });
    }, [currentSettings]);
    ```
 
