@@ -572,6 +572,40 @@ async def start_auto_fix(
             raise
 
 
+def _spec_to_start(
+    project_id: str,
+    settings: dict[str, Any],
+    project_path: Path,
+    issue_number: int,
+    provider_type: str,
+) -> str | None:
+    """The existing spec of this issue, or None. A built one wins over a name match."""
+    from server.routes.from_issue import (  # noqa: PLC0415 - cycle
+        _find_existing_spec,
+        _spec_is_of_another,
+    )
+
+    from .intake_poller import watched_repos  # noqa: PLC0415 - cycle
+
+    listed = _listed_repo(settings, str(project_path)) or None
+    watched = watched_repos(project_id)
+    spec_id: str | None = _find_existing_spec(project_path, issue_number, listed)
+    specs_dir = project_path / ".aifactory" / "specs"
+    if spec_id is None and specs_dir.exists():
+        prefix = _issue_prefix_for(provider_type)
+        for d in specs_dir.iterdir():
+            marker = re.match(r"\d+-(gh|mr|wi)(\d+)-", d.name)
+            if (
+                marker
+                and (marker[1], int(marker[2])) == (prefix, issue_number)
+                and d.is_dir()
+                and not _spec_is_of_another(d, issue_number, listed, watched)
+            ):
+                spec_id = d.name
+                break
+    return spec_id
+
+
 async def _start_auto_fix(
     project_id: str, issue_number: int, claimed: list[str]
 ) -> dict[str, Any]:
@@ -597,30 +631,10 @@ async def _start_auto_fix(
     settings = projects[project_id].get("settings") or {}
     provider_type = (settings.get("gitProvider") or "github").lower()
 
-    # Find or create the spec dir. A spec already built wins over a name match.
-    from server.routes.from_issue import (  # noqa: PLC0415 - cycle
-        _find_existing_spec,
-        _spec_is_of_another,
+    # Find or create the spec dir.
+    spec_id = _spec_to_start(
+        project_id, settings, project_path, issue_number, provider_type
     )
-
-    from .intake_poller import watched_repos  # noqa: PLC0415 - cycle
-
-    listed = _listed_repo(settings, str(project_path)) or None
-    watched = watched_repos(project_id)
-    spec_id: str | None = _find_existing_spec(project_path, issue_number, listed)
-    specs_dir = project_path / ".aifactory" / "specs"
-    if spec_id is None and specs_dir.exists():
-        prefix = _issue_prefix_for(provider_type)
-        for d in specs_dir.iterdir():
-            marker = re.match(r"\d+-(gh|mr|wi)(\d+)-", d.name)
-            if (
-                marker
-                and (marker[1], int(marker[2])) == (prefix, issue_number)
-                and d.is_dir()
-                and not _spec_is_of_another(d, issue_number, listed, watched)
-            ):
-                spec_id = d.name
-                break
     # Only the spec being started counts again. Clearing before the lookup
     # would let a never-started one win over intake's build (#2541).
     if spec_id is not None and _set_start_failed(

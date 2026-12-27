@@ -130,6 +130,24 @@ def _has_tier_label(labels: Sequence[str]) -> bool:
     return classify_tier(list(labels)) is not None
 
 
+def _unroutable_outcome(
+    cfg: RepoConfig, issue: IntakeIssue, deps: PollerDeps, *, may_route: bool
+) -> str | None:
+    """The outcome of an issue that is not to be routed now, else None."""
+    labels_lower = {label.lower() for label in issue.labels}
+
+    # Guard 2 (label): even with a wiped DB, an already-queued issue is skipped
+    # from routing — but first give it to the self-heal, which re-opens it only
+    # if it was queued yet never built (#941).
+    if QUEUED_LABEL in labels_lower:
+        return _maybe_self_heal(cfg, issue, deps)
+
+    if not _has_tier_label(issue.labels):
+        return "skipped-no-tier"
+
+    return None if may_route else "waiting"
+
+
 def process_issue(
     cfg: RepoConfig,
     issue: IntakeIssue,
@@ -144,19 +162,9 @@ def process_issue(
     (terminal — failed-labelled + commented), ``"transient"`` (left for retry),
     ``"waiting"`` (``may_route`` is False: not claimed, left for a later pass).
     """
-    labels_lower = {label.lower() for label in issue.labels}
-
-    # Guard 2 (label): even with a wiped DB, an already-queued issue is skipped
-    # from routing — but first give it to the self-heal, which re-opens it only
-    # if it was queued yet never built (#941).
-    if QUEUED_LABEL in labels_lower:
-        return _maybe_self_heal(cfg, issue, deps)
-
-    if not _has_tier_label(issue.labels):
-        return "skipped-no-tier"
-
-    if not may_route:
-        return "waiting"
+    outcome = _unroutable_outcome(cfg, issue, deps, may_route=may_route)
+    if outcome is not None:
+        return outcome
 
     # Resolve the tier (highest-wins; migration forces hard).
     labelled = classify_tier(issue.labels)
