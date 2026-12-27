@@ -153,3 +153,4 @@ Revert the commit. No data or setting changes.
 
 - agy-plan r1: 1 finding
 - agy-plan r1 F1 an unused parameter in the test helper => fixed (tests/test_spec_issue_marker.py)
+- agy-diff r1: 0 findings
