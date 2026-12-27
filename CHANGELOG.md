@@ -14,6 +14,7 @@
 
 ### Fixed
 
+- A Stop that arrives while a failed run is being retried (with a fallback model or another profile) now ends the retry too: no new process is started, and one that had just started is ended. A retry with another profile no longer leaves a terminal file descriptor open in the web server (#2514).
 - A `gh` call that runs out of time now ends in time, also when something it started
   still holds its output (Factory#4068).
 - The workspace snapshot upload (`workspaces.storage`) no longer stops the web server from answering other requests while it runs. Uploads run one at a time on their own thread, and a build's status change does not wait for them. Today an upload starts only when a build's plan is found missing or invalid: normal phase changes do not reach it, and nothing restores a snapshot. That is not fixed here; the storage guide and the chart comment now say so (#2534; trigger and restore: #2540)
