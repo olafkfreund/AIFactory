@@ -107,6 +107,15 @@ Revert the merge commit. No data, schema or setting change.
 
 ## Evidence
 
+- 1 red: `pytest tests/test_auto_fix_round_limit.py` with the new tests on dev's code → 3 failed, 14 passed
+- 1: `pytest` on the tests/ files that name auto_fix or check-new → 167 passed
+- 1: `python scripts/cq_ratchet.py` with ruff and mypy → 0 regressed
+- 2: CHANGELOG.md
+- 2: apps/web-server/openapi.yaml
+- O1: `pytest tests/test_auto_fix_round_limit.py -k auto_fix_off` → passed in the run above
+- O2: `pytest tests/test_auto_fix_round_limit.py -k switching` → passed in the run above
+- O3: `pytest tests/test_auto_fix_round_limit.py -k auto_fix_off` → passed in the run above (the tracker still runs)
+
 ## Review triage
 
 - agy-plan r1: 0 findings
