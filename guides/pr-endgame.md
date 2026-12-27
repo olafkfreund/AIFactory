@@ -96,7 +96,9 @@ conflict resolution, the start of spec creation and the Copilot dispatch answer
 409 too. Stop a queued task before you send it to Copilot. While a fixer works,
 abort-merge and the hand-over to TFactory answer 409, and archive skips the task
 with a reason. A merge, discard or Copilot dispatch also answers 409 when the job
-store cannot be read. A spec-creation run on another replica is not seen.
+store cannot be read. A spec that is being written holds the same claim until its
+process ends, so other replicas treat it like a working fixer and refuse all of
+the above. Stop works only on the replica that writes it.
 
 For 59 minutes after a Copilot hand-over, no local build of the task starts:
 Start and Recover with auto-restart answer 409 and change nothing, and plan
