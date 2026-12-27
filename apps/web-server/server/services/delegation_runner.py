@@ -38,6 +38,7 @@ from server.services import question_answers, question_pause, task_control
 from server.services.build_backend import (
     _SWEEP_GRACE_SECONDS as JOB_START_GRACE_SECONDS,
 )
+from server.services.copilot_dispatch_service import copilot_refusal, record_hand_over
 from server.services.question_guards import paused_reason, scan_held
 from server.services.task_log_writer import TaskLogWriter
 from server.services.task_phase import TaskPhase
@@ -428,8 +429,11 @@ async def _post_and_assign(
     assigned = False
     # The comment calls above are slow.
     _require_not_paused(spec_dir, question_answers.PausedAfterPlanningError)
+    # #2545: the agent of an earlier hand-over may still be working: no second one.
+    handed_over = copilot_refusal(spec_dir) is not None
     try:
-        await provider.assign_to_user(issue_number, ["Copilot"])
+        if not handed_over:
+            await provider.assign_to_user(issue_number, ["Copilot"])
         assigned = True
     except NotImplementedError:
         logger.warning(
@@ -442,6 +446,8 @@ async def _post_and_assign(
     # 5. Emit status + broadcast event.
     # ------------------------------------------------------------------
     delegated_at = datetime.now(UTC).isoformat()
+    if assigned and not handed_over:  # record as soon as the assignment returns
+        record_hand_over(spec_dir, delegated_at)
     # Here, not in the callers: a resumed task comes back through /start.
     mark_delegated(project_id, spec_id, delegated_at)
     await emit_task_status(task_id, "delegated")

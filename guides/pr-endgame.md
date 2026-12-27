@@ -102,6 +102,19 @@ For 59 minutes after a Copilot hand-over, no local build of the task starts:
 Start and Recover with auto-restart answer 409 and change nothing, and plan
 approval and auto-fix start nothing.
 
+A delegation (the task or project setting) that assigns the issue counts as the
+same hand-over, for Duo on GitLab too. Within those 59 minutes no second
+assignment is made: Start and "send to Copilot" answer 409, and plan approval and
+auto-fix report the task delegated without assigning again. So pressing Start does not retry a plan
+comment that failed to post. Recover on an open delegation still resets the card;
+it starts no build there anyway. Apply-correction with confirm is not refused: it
+still starts a QA fixer, after a delegation as after a Copilot send.
+
+Only an assignment the provider reports as failed records nothing. GitHub with
+Copilot not enabled or an issue that is deleted or not accessible, and GitLab Duo
+with no token or any error answer, ignore the assignment silently (#2557): the task is then blocked for the 59 minutes although no
+agent works on it.
+
 A fixer still running after two hours is cancelled. A watcher fixer that is
 cancelled ends the watch with `fix_failed`. A fixer blocked in synchronous code
 cannot be cancelled and keeps its claim until the server restarts.
