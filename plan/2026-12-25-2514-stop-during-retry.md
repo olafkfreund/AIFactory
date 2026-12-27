@@ -145,6 +145,16 @@ None yet.
 
 ## Evidence
 
+- 1 red: `pytest tests/test_stop_during_retry.py` with the new test on dev's code → 12 failed, 2 passed
+- 1: `pytest tests/test_stop_during_retry.py` → 14 passed
+- 1: `pytest` on the tests/ files that name agent_service, process_monitor, stop_task or failover → 1312 passed
+- 1: `pytest apps/web-server/tests` → 2994 passed, 1 skipped
+- 1: `python scripts/cq_ratchet.py` with ruff and mypy → 0 regressed
+- 2: CHANGELOG.md
+- O1: `pytest tests/test_stop_during_retry.py` → 14 passed
+- O2: `pytest tests/test_stop_during_retry.py` → 14 passed
+- O3: `pytest tests/test_stop_during_retry.py` → 14 passed
+
 ## Review triage
 
 - agy-plan r1: 4 findings

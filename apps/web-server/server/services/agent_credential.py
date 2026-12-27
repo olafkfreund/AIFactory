@@ -475,7 +475,7 @@ class CredentialMixin:
             return None
         return proc
 
-    async def _retry_task_with_fallback_model(
+    async def _retry_task_with_fallback_model(  # noqa: PLR0913 - what to run, and the run it replaces
         self,
         task_id: str,
         project_path: Path,
