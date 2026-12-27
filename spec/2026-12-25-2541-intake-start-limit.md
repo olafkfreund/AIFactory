@@ -31,14 +31,19 @@ No issue twice:
   (`requirements.issue.number`), old specs too. It never reads the folder name:
   a title can start with `gh7-`.
   - Auto-Fix's spec counts unless its start failed (`startFailed`) and it has no
-    build record. `start_auto_fix` sets and clears that flag.
+    build record. A failed start marks only the spec it was starting for the
+    first time, never another repo's or one started earlier.
   - An imported card (`githubIssue`) counts only once it has a build record.
   - The record's URL must name the asked repo (not checked for Azure DevOps,
     whose work items belong to the project, or for a record with no URL).
 - A manual start asks `_find_existing_spec` first, for the repo Auto-Fix lists,
-  and falls back to the folder name. It clears `startFailed` only afterwards,
-  and only on the spec it starts, so a failed Auto-Fix spec never wins over a
-  build intake made since.
+  and falls back to the folder name, skipping a spec that records another
+  issue, or another repo the poller watches for this project. A URL cannot tell
+  a renamed repo from a different one, so an unwatched name is taken for this
+  repo, as before this change. It clears `startFailed` only afterwards, and only on the spec it
+  starts, so a failed Auto-Fix spec never wins over a build intake made since.
+- Self-heal: when no spec matches the repo (renamed), only intake's own specs of
+  that number count, and none whose start was lost.
 - The hard route does not call PFactory for an issue that has a build, and logs
   it. A spec of intake's own that never started is still sent.
 - Auto-Fix polls skip `factory:queued` issues, and tier-labelled ones while the
@@ -72,6 +77,26 @@ No issue twice:
 - A manual Start of a queued hard issue builds it while PFactory plans it.
 - `from-issue` still does not see unstarted imported cards or `POST /tasks`
   specs.
+- As before this change: when a queued issue has no spec under its own repo, a
+  started intake spec with the same number from another repo of the project
+  still stops self-heal. A manual Start or removing `factory:queued` unblocks.
+- After a rename or transfer, `from-issue` and the hard route do not match an
+  Auto-Fix or imported spec (its URL has the old name), so intake can build the
+  issue again. A manual Start reuses the `gh<n>-` folder, unless the poller
+  still watches the old name. Before this change `from-issue` matched none of
+  these specs under any name.
+- A manual Start after `gitRepo` moved to a different, unwatched repo reuses the
+  old repo's `gh<n>-` spec, as before this change.
+- Repo matching ignores the provider. `from-issue` refuses a prefix other than
+  the project's provider, so this needs a project whose provider changed or
+  cannot be derived: there a GitHub spec answers a GitLab or Azure DevOps
+  reference of the same path. Comparing providers would need the manual start's
+  unqualified `gitRepo` qualified, and a wrong guess there pays twice.
+- A `deduplicated` answer with an Auto-Fix spec carries `af-<project>:<spec>`,
+  not `<repo>#<n>`: it is the key that spec's own events carry
+  (`read_issue_number` finds no number in it).
+- #2546 merges after this and replaces the spec lookup, not the limit, lock or
+  claim.
 - An Auto-Fix start killed before it could set `startFailed`, or one that failed
   before this change, counts as a build. A manual Start runs it.
 - An imported card with a saved task status counts as built.
@@ -81,6 +106,6 @@ No issue twice:
 
 ## Verification
 
-`tests/test_intake_round_limit.py`: 20 cases. On the old code 16 fail; the four
+`tests/test_intake_round_limit.py`: 30 cases. On #2538's code 21 fail; the 9
 that pass guard against skipping too much. The existing auto-fix, intake,
 from-issue and delegation tests pass.

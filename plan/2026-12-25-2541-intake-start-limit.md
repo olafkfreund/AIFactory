@@ -108,24 +108,38 @@ be paid for twice.
    `_find_existing_spec` (line 451): the provenance branch compares with
    `_same_repo` and rejects a boolean (`True == 1`, #2538's
    `test_a_bad_provenance_number_hides_no_issue`); else ask
-   `_poller_spec_counts`. No folder-name match.
+   `_poller_spec_counts`, unless the new keyword `intake_only` is set. No
+   folder-name match.
+   Add `_spec_is_of_another(spec_dir, issue_number, repo_ref, watched)`: True
+   when the spec's `issue`, `githubIssue` or `provenance` record names another
+   number, or a repo that is not `repo_ref` and is in `watched`; False when it
+   records none or cannot be read. An unwatched other name may be a rename, so
+   it is not skipped: a skip there would pay for the issue twice.
    `services/auto_fix_service.py`: rename `start_auto_fix` to
-   `_start_auto_fix`; new `start_auto_fix(project_id, issue_number, *, only_new=False)`
-   takes `async with _one_delivery(project_id, issue_number)` (imported inside,
-   from `server.routes.from_issue`); with `only_new`, when the number is in
+   `_start_auto_fix(project_id, issue_number, claimed: list[str])`; new
+   `start_auto_fix(project_id, issue_number, *, only_new=False)` takes
+   `async with _one_delivery(project_id, issue_number)` (imported inside, from
+   `server.routes.from_issue`); with `only_new`, when the number is in
    `_existing_issue_numbers` return
-   `{"specId": None, "taskId": None, "status": "already-started"}`. Around the
-   call: `_set_start_failed(project, number, True)` (with the projects
-   reloaded) when it raises; it rewrites `startFailed` in the Auto-Fix specs of
-   that number. It takes `only: str | None`, one spec folder. `_run_round` passes `only_new=True` and leaves
-   an `already-started` result out of `started`.
+   `{"specId": None, "taskId": None, "status": "already-started"}`.
+   `_set_start_failed(project, number, failed, only) -> bool` writes the
+   top-level key `startFailed` of one Auto-Fix spec's `requirements.json` and
+   says whether it changed. `_start_auto_fix` puts into `claimed` only the spec
+   this call starts for the first time: one it just wrote, or one it took out of
+   `startFailed`. When the call raises, only those are marked again, never
+   another repo's spec or one started earlier (a delegated spec has no build
+   record). `_run_round` passes `only_new=True` and leaves an `already-started`
+   result out of `started`.
    Add `_listed_repo(settings, project_path)` (`gitRepo`, else the checkout's)
    and use it in `_provider_for`. `_start_auto_fix` takes
-   `_find_existing_spec(path, number, listed or None)`
-   first, and the folder marker only when that is None. Then, when a spec was
-   found, `_set_start_failed(project, number, False, only=spec_id)`; never
-   before the lookup, or a never-started Auto-Fix spec wins over intake's build
-   and is paid for again.
+   `_find_existing_spec(path, number, listed or None)` first, and the folder
+   marker (#2538's integer compare, no pattern built from the number) only when
+   that is None, skipping folders for which `_spec_is_of_another`, with
+   `watched` from the new `intake_poller.watched_repos(project_id)` (the repos
+   of this project in `_watch_state`; imported inside). Then, when a
+   spec was found, `_set_start_failed(..., False, only=spec_id)`; never before
+   the lookup, or a never-started Auto-Fix spec wins over intake's build and is
+   paid for again.
    `check_new_issues`: skip an issue when
    `owns_issue(project_id, repo, labels)` (imported inside from
    `.intake_poller`), `repo` from `_listed_repo`.
@@ -136,10 +150,21 @@ be paid for twice.
    `_route_hard` (line 383): first, when the project path exists,
    `_find_existing_spec(path, issue.number, _declared_ref(cfg))` finds a spec
    and it is not `_start_was_lost`, log it and return without posting.
+   `_build_exists`: when the repo-scoped lookup finds nothing (renamed repo),
+   ask `_find_existing_spec(path, number, intake_only=True)`, and in both cases
+   a spec that `_start_was_lost` is not a build. So another repo's Auto-Fix or
+   imported spec strands no lost start.
    `routes/auto_fix.py`, start route docstring, add: "503 while the same issue
    is being taken in by ``from-issue`` or another start." Same text in
    `openapi.yaml` (check with
    `APP_DISABLE_AUTH=true python scripts/generate-openapi-spec.py`: no diff).
+   #2546 merges after this one. Its `services/issue_specs.py` replaces the
+   lookup here: the body of `_find_existing_spec` with `intake_only`,
+   `_same_repo`, `_url_names_other_repo`, `_poller_spec_counts`,
+   `_spec_is_of_another`, the folder-marker loop and the `_build_exists`
+   fallback. #2546 must keep what the tests below pin, `startFailed` and "an
+   imported card counts only once built" included. The limit, the lock, the
+   claim, `owns_issue` and `watched_repos` stay.
    Tests: add to the new file: `_find_existing_spec` matches Auto-Fix's record,
    not another repo, issue 70 or a title that starts `gh7-`; an unbuilt imported
    card is still routed, a built one is not; another repo's #7 is still routed;
@@ -147,8 +172,18 @@ be paid for twice.
    ignores another repo's spec and prefers a built one to an imported card; no
    PFactory post for a hard issue already built; a round whose listing is stale
    starts nothing for an issue intake just wrote; a manual start reuses intake's
-   spec; a refused claim gives 503 and no start; Auto-Fix skips queued issues
-   always and tier-labelled ones only while the listed repo is watched.
+   spec; a manual start after a failed one keeps the build intake made since; a
+   refused claim gives 503 and no start; Auto-Fix skips queued issues always and
+   tier-labelled ones only while the listed repo is watched; another repo's
+   Auto-Fix or imported spec, and a lost start under an old repo name, are not a
+   build; a lost intake start of a hard issue is still sent to PFactory; limit 0
+   posts nothing; a manual start never takes another repo's or issue's `gh7-`
+   folder; a failed start marks neither another repo's spec nor one started
+   earlier; a manual start after a repo rename reuses the built spec.
+   Limits kept on purpose (spec, Risks): `from-issue` does not match a spec under
+   an old repo name; repo matching ignores the provider; do not pass `repo_ref`
+   to the dedup answer's `correlation_key`, the `af-` key is the one that spec's
+   events carry.
    The claim is new for these fakes, so give each
    `claim_fixer`: `AsyncMock(return_value=AsyncMock())` in
    `test_auto_fix_round_limit.py`, `test_auto_fix_review_gate.py`,
@@ -171,7 +206,8 @@ be paid for twice.
 3. Documents. `CHANGELOG.md`: a bullet after #2538's: the limit per pass, the
    shared lock, what each side now leaves alone, 1000 issues, the 503, that
    failing oldest issues can hold every place, the GitLab and Azure DevOps 100,
-   and before upgrading: `0` stops intake, and older labelled issues can start.
+   what a repository rename does, and before upgrading: `0` stops intake, and
+   older labelled issues can start.
    `docs/docs/environment-reference.md`: the
    `APP_AUTO_FIX_MAX_STARTS_PER_ROUND` row covers intake; a paragraph under the
    Intake poller table (limit, order, pass interval, busy, watched labels).
@@ -189,10 +225,11 @@ be paid for twice.
 
 ## Tests
 
-`pytest tests/test_intake_round_limit.py`: 20 cases, 16 red before (the other
-four guard against skipping too much). Related files, new one included, pass
-in the trial on `fix/2538-*` at 9cef9d48: 821 root, 808 web-server, 76 backend. `ruff check` and `ruff format --check` on changed
-files.
+`pytest tests/test_intake_round_limit.py`: 30 cases; on #2538's code
+(77342f74) 21 fail, and the 9 that pass guard against skipping too much. The
+related files of step 2's Verify pass in the trial: 674 root (new file
+included), 526 web-server (`--asyncio-mode=auto` when run from
+`apps/web-server`). `ruff check` and `ruff format --check` on changed files.
 
 ## Rollback
 
