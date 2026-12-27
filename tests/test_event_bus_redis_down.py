@@ -203,3 +203,46 @@ async def test_shutdown_cancels_the_background_attempt(bus, monkeypatch):
 
     assert probe.cancelled()  # finished by the time stop returns
     assert not bus._redis.is_down
+
+
+@pytest.mark.parametrize(
+    ("error", "still_down"),
+    [(ResponseError("NOPERM"), False), (MaxConnectionsError("full"), True)],
+    ids=["refused", "pool full"],
+)
+async def test_an_answer_ends_the_outage_a_full_pool_does_not(
+    bus, monkeypatch, error, still_down
+):
+    class Refuses:
+        async def publish(self, channel, message):
+            raise error
+
+    monkeypatch.setattr(bus, "_get_redis_publisher", lambda: Refuses())
+    bus._redis.is_down = True
+    await _publish(bus)
+    await bus._redis.probe
+    assert bus._redis.is_down is still_down
+
+
+async def test_an_event_during_shutdown_starts_no_new_attempt(bus, monkeypatch):
+    started = []
+
+    class Hangs:
+        async def publish(self, channel, message):
+            started.append(message)
+            await asyncio.Event().wait()
+
+    monkeypatch.setattr(bus, "_get_redis_publisher", lambda: Hangs())
+    bus._redis.is_down = True
+    await _publish(bus)
+    await asyncio.sleep(0)
+    probe = bus._redis.probe
+    late = []
+    # Runs after the attempt has ended and before stop goes on.
+    probe.add_done_callback(
+        lambda _t: late.append(asyncio.ensure_future(_publish(bus)))
+    )
+    await bus.stop_redis_subscriber()
+    await late[0]
+    await asyncio.sleep(0)
+    assert len(started) == 1

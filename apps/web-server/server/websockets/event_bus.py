@@ -512,6 +512,7 @@ async def start_redis_subscriber() -> None:
 async def stop_redis_subscriber() -> None:
     """Stop the subscriber task and close the publisher connection."""
     global _redis_subscriber_task, _redis_publisher
+    _redis.retry_at = float("inf")  # no new background attempt while stopping
     if _redis.probe is not None:
         _redis.probe.cancel()
         await asyncio.wait([_redis.probe])  # finished before the client closes

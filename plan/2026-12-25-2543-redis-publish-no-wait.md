@@ -177,3 +177,7 @@ Revert the commit. No stored data or setting changes.
 - agy-plan r1 F1 swallow test leaves Redis marked down => fixed (tests/test_event_bus.py)
 - agy-plan r1 F2 no test for the one-probe guard => rejected: test_outage_is_logged_once_and_recovery_once already publishes four times while the background attempt is in flight and asserts two calls; with the guard removed it fails with 'assert 5 == 2'
 - agy-plan r1 F3 stop does not await the probe before close, nor reset the retry time => fixed (apps/web-server/server/websockets/event_bus.py); the retry-time reset part is rejected: it is read only while _redis_is_down is true, and _mark_redis_down writes it first. The probe was already cancelled before close, but stop could return with it unfinished; the tightened shutdown test failed on that
+- agy-diff r1: 3 findings
+- agy-diff r1 F1 an event during shutdown can start a new background attempt => fixed (apps/web-server/server/websockets/event_bus.py; tests/test_event_bus_redis_down.py::test_an_event_during_shutdown_starts_no_new_attempt)
+- agy-diff r1 F2 the two refusals are not tested while Redis is marked down => fixed (tests/test_event_bus_redis_down.py::test_an_answer_ends_the_outage_a_full_pool_does_not)
+- agy-diff r1 F3 a full pool during an outage does not lengthen the pause => rejected: the spec leaves the state alone in that case, and nothing else uses the pool while Redis is down
