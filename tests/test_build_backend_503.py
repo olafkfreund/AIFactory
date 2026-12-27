@@ -34,7 +34,7 @@ class _RefusingAgentService:
         return False
 
     async def claim_fixer(self, _task_id: str) -> object:
-        return SimpleNamespace(release=AsyncMock())
+        return SimpleNamespace(release=AsyncMock(), followed=False)
 
     async def fixer_works(self, _task_id: str) -> bool:
         return False
