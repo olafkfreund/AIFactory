@@ -92,6 +92,10 @@ def project(tmp_path: Path) -> tuple[Path, Path]:
 def service(monkeypatch: pytest.MonkeyPatch) -> AgentService:
     svc = AgentService()
     svc._store_enabled = True
+    # No job store here: the claim (#2495) has its own tests.
+    svc.claim_fixer = AsyncMock(
+        return_value=SimpleNamespace(release=AsyncMock(), followed=False)
+    )
     svc._resolve_claude_token_pooled = lambda _task_id: ("oauth-test", "p", "profile")
     svc._kubejob_backend_enabled = lambda: False
     svc._marker_nonce_env = lambda _task_id: {"AIFACTORY_MARKER_NONCE": "nonce-test"}
