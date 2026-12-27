@@ -84,6 +84,7 @@ beforeEach(() => {
     getProjects: () => Promise.resolve({ success: true, data: [DEMO_PROJECT] }),
     getTasks: () => Promise.resolve({ success: true, data: mockTasks }),
     getSettings: () => Promise.resolve({ success: true, data: { onboardingCompleted: true, theme: 'dark' } }),
+    saveSettings: () => Promise.resolve({ success: true }),
     getAppVersion: () => Promise.resolve('3.21.4'),
     checkClaudeCodeVersion: () => Promise.resolve({ success: true, data: { installed: '1.0.0' } }),
     getAuthStatus: () => Promise.resolve({ success: true, data: { hasToken: true } }),

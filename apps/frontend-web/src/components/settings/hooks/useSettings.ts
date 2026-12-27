@@ -8,7 +8,7 @@ import { UI_SCALE_DEFAULT } from '../../../shared/constants';
  * Provides state management and save/load functionality
  *
  * Theme and UI scale changes are applied immediately for live preview. If the user
- * cancels without saving, call revertTheme() to restore the original values.
+ * cancels without saving, call revertTheme() to restore the saved values.
  */
 export function useSettings() {
   const currentSettings = useSettingsStore((state) => state.settings);
@@ -17,32 +17,27 @@ export function useSettings() {
   const [isSaving, setIsSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  // Store the original theme settings when the hook mounts (dialog opens)
-  // This allows us to revert if the user cancels
-  const originalThemeRef = useRef<{
-    theme: AppSettings['theme'];
-    colorTheme: AppSettings['colorTheme'];
-    uiScale: number;
-  }>({
-    theme: currentSettings.theme,
-    colorTheme: currentSettings.colorTheme,
-    uiScale: currentSettings.uiScale ?? UI_SCALE_DEFAULT
-  });
-
-  // Sync with store
+  // Sync with store. Only the keys that changed there, so a preview that is put
+  // back after a refused save does not drop the other unsaved edits.
+  const syncedRef = useRef(currentSettings);
   useEffect(() => {
-    setSettings(currentSettings);
+    const before = syncedRef.current;
+    syncedRef.current = currentSettings;
+    setSettings((draft) => {
+      const next: Partial<AppSettings> = { ...draft };
+      for (const key of Object.keys({ ...before, ...currentSettings }) as (keyof AppSettings)[]) {
+        if (before[key] === currentSettings[key]) continue;
+        // A key the loaded settings do not have is removed, so Save does not send a client default.
+        if (key in currentSettings) Object.assign(next, { [key]: currentSettings[key] });
+        else delete next[key];
+      }
+      return next as AppSettings;
+    });
   }, [currentSettings]);
 
-  // Load settings on mount and capture original theme
+  // Load settings on mount
   useEffect(() => {
     loadSettingsFromStore();
-    // Update the original theme ref when settings load
-    originalThemeRef.current = {
-      theme: currentSettings.theme,
-      colorTheme: currentSettings.colorTheme,
-      uiScale: currentSettings.uiScale ?? UI_SCALE_DEFAULT
-    };
   }, []);
 
   const saveSettings = async () => {
@@ -87,29 +82,13 @@ export function useSettings() {
   };
 
   /**
-   * Revert theme to the original values (before any preview changes).
-   * Call this when the user cancels the settings dialog without saving.
+   * Put the saved theme back (drops any preview).
+   * Call this when the user leaves without saving.
    */
   const revertTheme = useCallback(() => {
-    const original = originalThemeRef.current;
-    updateStoreSettings({
-      theme: original.theme,
-      colorTheme: original.colorTheme,
-      uiScale: original.uiScale
-    });
+    const { theme, colorTheme, uiScale } = useSettingsStore.getState().savedSettings;
+    updateStoreSettings({ theme, colorTheme, uiScale: uiScale ?? UI_SCALE_DEFAULT });
   }, [updateStoreSettings]);
-
-  /**
-   * Capture the current theme as the new "original" after successful save.
-   * This updates the reference point for future reverts.
-   */
-  const commitTheme = useCallback(() => {
-    originalThemeRef.current = {
-      theme: settings.theme,
-      colorTheme: settings.colorTheme,
-      uiScale: settings.uiScale ?? UI_SCALE_DEFAULT
-    };
-  }, [settings.theme, settings.colorTheme, settings.uiScale]);
 
   return {
     settings,
@@ -119,7 +98,6 @@ export function useSettings() {
     error,
     saveSettings,
     applyTheme,
-    revertTheme,
-    commitTheme
+    revertTheme
   };
 }

@@ -199,7 +199,7 @@ export interface PreferencesPageProps {
  */
 export function PreferencesPage({ initialSection = 'agent', onRerunWizard }: PreferencesPageProps) {
   const { t } = useTranslation(['settings', 'common', 'navigation']);
-  const { settings, setSettings, isSaving, error, saveSettings, commitTheme, revertTheme } = useSettings();
+  const { settings, setSettings, isSaving, error, saveSettings, revertTheme } = useSettings();
   const [appSection, setAppSection] = useState<AppSection>(initialSection);
   const [version, setVersion] = useState<string>('');
 
@@ -219,7 +219,6 @@ export function PreferencesPage({ initialSection = 'agent', onRerunWizard }: Pre
   const handleSave = async () => {
     const ok = await saveSettings();
     if (ok) {
-      commitTheme();
       previewRef.current = null;
     }
   };
