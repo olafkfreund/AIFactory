@@ -110,6 +110,8 @@ async def get_auto_fix_queue(project_id: str, _access: Viewer) -> list[dict[str,
 async def check_new_issues(project_id: str, _access: Member) -> dict[str, Any]:
     """Manually trigger a poll: find new issues + start the oldest few.
 
+    With Auto-Fix switched off nothing is listed or started (#2551).
+
     This is what the frontend's "Poll now" / refresh button calls,
     and also what the 5-min auto-poll loop in ``useAutoFix.ts`` calls
     when the toggle is enabled.
