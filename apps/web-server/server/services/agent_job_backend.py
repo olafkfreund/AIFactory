@@ -633,17 +633,15 @@ async def dispatch_correction_fixer(spec_dir: Path | str) -> dict[str, Any]:
             )
             if ok:
                 from qa.correction import (  # noqa: PLC0415
-                    check_fix_cycle_assertions,
+                    guard_passes,
                     publish_correction,
                 )
 
                 branch = build_backend._git(
                     ["-C", str(clone), "symbolic-ref", "--short", "HEAD"]
                 ).stdout.strip()
-                report = await asyncio.to_thread(
-                    check_fix_cycle_assertions, spec, clone
-                )
-                ok = report["ok"] and await publish_correction(
+                passed = await asyncio.to_thread(guard_passes, spec, clone)
+                ok = passed and await publish_correction(
                     spec, clone, branch, applied_paths
                 )
         else:

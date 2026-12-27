@@ -44,6 +44,7 @@ def _nothing_queued(monkeypatch):
         ),
     )
     monkeypatch.setattr(execution, "get_agent_service", lambda: idle)  # #2488
+    monkeypatch.setattr(execution, "has_task_worktree", lambda _s: True)  # #2535
 
 
 @pytest.fixture

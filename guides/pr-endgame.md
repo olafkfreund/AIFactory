@@ -63,6 +63,18 @@ task built as a Kubernetes Job), no fixer starts and nothing is rebased: the log
 says why, a review finding ends the watch with `fix_failed` and a conflict ends
 it with `merge_conflict_unresolved`.
 
+A correction sent to `apply-correction` follows the same rule: its fixer runs in
+the task's worktree or the call answers 409 (a TFactory hand-back run as a Job
+uses its own clone). The server commits and pushes only after the assertion guard
+passed. A hand-back fixer may commit on its own; a fix it committed in full stays
+local and unpushed.
+
+An in-pod hand-back first moves uncommitted work already in the worktree, also a
+person's own edits, off the task branch. A refused or failed fix is moved off the
+same way. Both are kept under `refs/aifactory/failed-fix/<task>/`. List them with
+`git for-each-ref refs/aifactory/failed-fix`, and restore one file with
+`git checkout <ref> -- <path>`.
+
 ### When the merge does not go through
 
 Only a pull request that GitHub reports as conflicting or behind its base is

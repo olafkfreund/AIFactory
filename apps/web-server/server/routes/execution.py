@@ -2149,19 +2149,18 @@ def _correction_busy() -> HTTPException:
     )
 
 
-def _require_note_target(spec_dir: Path, human: bool) -> None:
-    """Refuse a person's Request Changes before anything is written (#2503)."""
-    if not human:
-        return
+def _require_correction_target(spec_dir: Path, human: bool, local: bool) -> None:
+    """Refuse a correction before anything is written (#2503, #2535)."""
     # A paused task keeps the note with the person. A rejected approval is not
     # refused here: apply-correction is how it is retried.
-    if not approval_rejected(spec_dir):
+    if human and not approval_rejected(spec_dir):
         require_unpaused(spec_dir)
-    # Without it the fixer would edit the main checkout's branch.
-    if not has_task_worktree(spec_dir):
+    # Without it the fixer would edit the main checkout's branch. A hand-back
+    # run as a Job works in its own clone (``local`` is False).
+    if local and not has_task_worktree(spec_dir):
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail="This task has no local worktree, so requested changes "
+            detail="This task has no local worktree, so the correction "
             "cannot be applied here. Make the change on the task's branch.",
         )
 
@@ -2181,7 +2180,8 @@ async def apply_task_correction(
     except the portal's Request Changes (``source="human_review"``, no
     ``tfactory_task_id``).
     A confirmed correction is a 409 while the task runs, waits in the build
-    queue or has a fixer working.
+    queue or has a fixer working, and when the task has no local worktree for the
+    fixer (a hand-back run as a Job needs none).
     """
     *_, spec_dir = _resolve_task(task_id)
     if request.confirm:
@@ -2215,7 +2215,9 @@ async def apply_task_correction(
         use_job = correction_kubejob_enabled()
         if not use_job and (problem := inpod_agent_refusal()):
             raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=problem)
-        _require_note_target(spec_dir, human)
+        _require_correction_target(
+            spec_dir, human, not (use_job and request.tfactory_task_id)
+        )
 
     fixer: Callable[[Path], Awaitable[dict[str, Any]]] | None = (
         dispatch_correction_fixer if use_job else None
@@ -2251,7 +2253,8 @@ async def apply_task_correction(
             tfactory_task_id=request.tfactory_task_id,
             tested_sha=request.tested_sha,
             retry=retry,
-            human_note=human,
+            # #2535: every correction but a hand-back is landed like a note.
+            human_note=not request.tfactory_task_id,
         )
     finally:
         if claim is not None:
