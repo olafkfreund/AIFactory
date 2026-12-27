@@ -40,6 +40,7 @@ AIFactory users of the delegation setting, on GitHub and GitLab.
 
 - Builds on #2533, which merges first. Reuse `copilot_refusal` and its record.
 - No new setting, table, service or dependency.
+- Border: detecting an assignment the provider ignored is #2557.
 
 ## Open questions
 

@@ -143,3 +143,12 @@ Three reviews of the draft (design, operations, proof).
   assign again within the hour: confirmed by test, fixed in step 1. Guide and
   changelog wording on GitLab Duo error answers: fixed. The comment "nothing
   starts in between" overstated: reworded, window listed in the spec risks.
+
+- agy-plan r1: 7 findings
+- agy-plan r1 F1 a null or non-dict copilot_dispatch block loses the record => fixed (apps/web-server/server/services/copilot_dispatch_service.py, tests/test_delegation_records_hand_over_2545.py::test_an_empty_dispatch_block_still_records)
+- agy-plan r1 F2 auto-fix queue item may be left at 'building' on refusal => rejected: refuse_while_copilot_works raises SpecRoutingError (copilot_dispatch_service.py), an HTTPException 409, and _queued in services/auto_fix_service.py catches SpecRoutingError and restores the queue item
+- agy-plan r1 F3 'Send to Copilot' after a delegation assigns a second agent => fixed (apps/web-server/server/routes/execution.py dispatch_task_to_copilot; #2533 did not guard it)
+- agy-plan r1 F4 'dependencies: []' although the plan needs #2533 => fixed (plan/2026-12-25-2545-delegation-counts-as-hand-over.md; #2533 is merged, so the text now says so and the field stays empty)
+- agy-plan r1 F5 spec risks omit GitHub's silent return for a deleted or inaccessible issue => fixed (spec/2026-12-25-2545-delegation-counts-as-hand-over.md, guides/pr-endgame.md, CHANGELOG.md)
+- agy-plan r1 F6 the borrowed fixtures do not patch the routes' load_projects => fixed (plan/2026-12-25-2545-delegation-counts-as-hand-over.md step 1; the test patches server.routes.execution and server.routes.task_service)
+- agy-plan r1 F7 a second delegation with no subtasks errors instead of answering 'delegated' => rejected: the 409 with its reason is what O1 asks for, no second planner or agent is paid for, and it ends within 59 minutes; noted as a risk in spec/2026-12-25-2545-delegation-counts-as-hand-over.md
