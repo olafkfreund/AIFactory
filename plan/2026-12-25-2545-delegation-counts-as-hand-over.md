@@ -126,7 +126,14 @@ Revert the commit. No schema change; a leftover record expires within the hour.
 
 ## Evidence
 
-## Deviations
+- 1 red: `pytest tests/test_delegation_records_hand_over_2545.py` with the new test on dev's code → 7 failed, 3 passed
+- 1: `pytest tests/test_delegation_records_hand_over_2545.py` → 10 passed
+- 1: `pytest` on every tests/ file that names delegat, copilot_dispatch or execution → 1459 passed, 26 skipped
+- 1: `pytest` on every apps/web-server/tests file that names delegat, copilot or execution → 1312 passed
+- 2: CHANGELOG.md
+- 2: guides/pr-endgame.md
+- O1: `pytest tests/test_delegation_records_hand_over_2545.py` → 10 passed
+- O2: `pytest tests/test_delegation_records_hand_over_2545.py` → 10 passed
 
 ## Review triage
 
