@@ -154,6 +154,7 @@ None yet.
 - O1: `pytest tests/test_stop_during_retry.py` → 14 passed
 - O2: `pytest tests/test_stop_during_retry.py` → 14 passed
 - O3: `pytest tests/test_stop_during_retry.py` → 14 passed
+- O4: `pytest tests/test_stop_during_retry.py` → 14 passed
 
 ## Review triage
 
@@ -163,3 +164,4 @@ None yet.
 - agy-plan r1 F3 planned _spawn_retry signature lacks the types mypy --strict needs => fixed (plan/2026-12-25-2514-stop-during-retry.md step 1; the code is typed, per-file mypy counts stay at 7 and 10)
 - agy-plan r1 F4 the task-id-keyed _task_stopped entry can cross between a stopped run and a newer one while the retry is being ended => deferred: key _task_stopped by run, or clear it at Start, in a follow-up issue (recorded in the spec Risks and in the plan's Accepted risks and After merge)
 - How to apply: on the #2494 branch (wt/aif2494), git apply wave4/aif2514.patch (code and the new test), then wave4/aif2514-changelog.patch (the CHANGELOG line, kept separate). git apply --check passes for both there.
+- agy-diff r1: 0 findings
