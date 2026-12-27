@@ -75,8 +75,12 @@ def refuse_while_copilot_works(spec_dir: Path) -> None:
 def record_hand_over(spec_dir: Path, at: str) -> None:
     """Record a delegation (#2545) where ``copilot_refusal`` reads a dispatch."""
     path = spec_dir / "task_metadata.json"
-    if not path.exists():  # the flags may be in requirements.json only
-        path.write_text("{}")
+    try:
+        if not path.exists():  # the flags may be in requirements.json only
+            path.write_text("{}")
+    except OSError as exc:  # the agent is assigned already; the caller must go on
+        logger.warning("Hand-over not recorded in %s: %s", path, exc)
+        return
     _update_task_metadata(path, {"dispatched_at": at})
 
 

@@ -127,13 +127,14 @@ Revert the commit. No schema change; a leftover record expires within the hour.
 ## Evidence
 
 - 1 red: `pytest tests/test_delegation_records_hand_over_2545.py` with the new test on dev's code → 7 failed, 3 passed
-- 1: `pytest tests/test_delegation_records_hand_over_2545.py` → 10 passed
+- 1: `pytest tests/test_delegation_records_hand_over_2545.py` → 11 passed
 - 1: `pytest` on every tests/ file that names delegat, copilot_dispatch or execution → 1459 passed, 26 skipped
 - 1: `pytest` on every apps/web-server/tests file that names delegat, copilot or execution → 1312 passed
 - 2: CHANGELOG.md
 - 2: guides/pr-endgame.md
-- O1: `pytest tests/test_delegation_records_hand_over_2545.py` → 10 passed
-- O2: `pytest tests/test_delegation_records_hand_over_2545.py` → 10 passed
+- O1: `pytest tests/test_delegation_records_hand_over_2545.py` → 11 passed
+- O2: `pytest tests/test_delegation_records_hand_over_2545.py` → 11 passed
+- O3: `pytest tests/test_delegation_records_hand_over_2545.py` → 11 passed
 
 ## Review triage
 
@@ -159,3 +160,5 @@ Three reviews of the draft (design, operations, proof).
 - agy-plan r1 F5 spec risks omit GitHub's silent return for a deleted or inaccessible issue => fixed (spec/2026-12-25-2545-delegation-counts-as-hand-over.md, guides/pr-endgame.md, CHANGELOG.md)
 - agy-plan r1 F6 the borrowed fixtures do not patch the routes' load_projects => fixed (plan/2026-12-25-2545-delegation-counts-as-hand-over.md step 1; the test patches server.routes.execution and server.routes.task_service)
 - agy-plan r1 F7 a second delegation with no subtasks errors instead of answering 'delegated' => rejected: the 409 with its reason is what O1 asks for, no second planner or agent is paid for, and it ends within 59 minutes; noted as a risk in spec/2026-12-25-2545-delegation-counts-as-hand-over.md
+- agy-diff r1: 1 finding
+- agy-diff r1 F1 a record that cannot be written skips the steps after the assignment => fixed (apps/web-server/server/services/copilot_dispatch_service.py)
