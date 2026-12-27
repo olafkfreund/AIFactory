@@ -125,6 +125,9 @@ _AGENT_ENV_DENY_EXACT: set[str] = {
     "APP_JWT_SECRET",
     "DATABASE_URL",
     "APP_DATABASE_URL",
+    # May carry the Redis password; a holder can also publish forged UI events.
+    # Not plain REDIS_URL: projects under build use that name for their own.
+    "APP_REDIS_URL",
     # The intake poller's API token; falls back to APP_API_TOKEN, so treat it the same.
     "AIFACTORY_TOKEN",
     # #1929: per-task stdout marker nonce; an agent that read it could forge markers.

@@ -170,7 +170,7 @@ async def test_delete_of_a_queued_task_still_works_and_frees_the_claim(
 async def test_a_hung_watcher_fixer_is_cancelled(tmp_path, monkeypatch, hook):
     cancelled: list[bool] = []
 
-    async def hang(_spec: Path) -> bool:
+    async def hang(_spec: Path, **_kwargs: object) -> bool:
         try:
             await asyncio.sleep(5)
         except asyncio.CancelledError:
@@ -183,7 +183,8 @@ async def test_a_hung_watcher_fixer_is_cancelled(tmp_path, monkeypatch, hook):
         completion_orchestration, "MAX_FIXER_SECONDS", 0.05, raising=False
     )
     hooks = await _endgame_hooks(tmp_path)
-    args = ([],) if hook == "fix_fn" else (["a.py"], tmp_path)
+    tree = tmp_path / "built/.aifactory/worktrees/tasks/017-endgame"
+    args = ([],) if hook == "fix_fn" else (["a.py"], tree)
     assert await asyncio.to_thread(hooks[hook], *args) is False
     assert cancelled == [True]
 

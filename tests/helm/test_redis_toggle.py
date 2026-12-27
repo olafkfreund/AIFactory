@@ -4,16 +4,16 @@ Epic #35 #40 PR-2. The chart-level wiring for the cross-replica
 event bus.
 
 When ``redis.enabled=false`` (default):
-  • No ``REDIS_URL`` or ``REDIS_CHANNEL`` env on the container
+  • No ``APP_REDIS_URL`` or ``APP_REDIS_CHANNEL`` env on the container
   • Chart renders identically to v1.0 — no new env, no Secret ref,
     no behavioral change
 
 When ``redis.enabled=true``:
   • Operator MUST set EITHER ``url`` (dev/test only) OR
     ``externalSecretName`` (production)
-  • ``REDIS_URL`` env injected — inline value when ``url`` set,
+  • ``APP_REDIS_URL`` env injected — inline value when ``url`` set,
     Secret-ref when ``externalSecretName`` set
-  • ``REDIS_CHANNEL`` env always set from ``channel`` (default
+  • ``APP_REDIS_CHANNEL`` env always set from ``channel`` (default
     ``aifactory:events``)
   • Helm template errors with a clear message when both sources are
     empty
@@ -21,7 +21,9 @@ When ``redis.enabled=true``:
 
 from __future__ import annotations
 
+import ast
 import subprocess
+from pathlib import Path
 
 import pytest
 import yaml
@@ -55,17 +57,18 @@ def _find_deployment(docs: list[dict]) -> dict:
 
 @pytest.mark.helm
 class TestRedisOff:
-    """Default state — no REDIS_URL wiring, byte-for-byte v1.0 chart."""
+    """Default state — no Redis wiring, byte-for-byte v1.0 chart."""
 
     def test_no_redis_env_vars(self, helm_available, chart_dir) -> None:
         docs = _render(chart_dir, ["postgres.externalSecretName=test-pg"])
         dep = _find_deployment(docs)
         env = dep["spec"]["template"]["spec"]["containers"][0].get("env", [])
         names = [e["name"] for e in env]
-        assert "REDIS_URL" not in names, (
-            "REDIS_URL leaked into the container env when redis.enabled=false"
+        assert "APP_REDIS_URL" not in names, (
+            "APP_REDIS_URL leaked into the container env when redis.enabled=false"
         )
-        assert "REDIS_CHANNEL" not in names
+        assert "APP_REDIS_CHANNEL" not in names
+        assert not {"REDIS_URL", "REDIS_CHANNEL"} & set(names)
 
 
 @pytest.mark.helm
@@ -85,7 +88,7 @@ class TestRedisOnWithInlineURL:
     def test_redis_url_env_is_inline(self, helm_available, chart_dir) -> None:
         dep = _find_deployment(self._docs_on(chart_dir))
         env = dep["spec"]["template"]["spec"]["containers"][0]["env"]
-        matching = [e for e in env if e["name"] == "REDIS_URL"]
+        matching = [e for e in env if e["name"] == "APP_REDIS_URL"]
         assert len(matching) == 1
         assert matching[0].get("value") == "redis://test-redis:6379/0"
         # Sanity: inline URL = no valueFrom (must not silently double-source)
@@ -94,7 +97,7 @@ class TestRedisOnWithInlineURL:
     def test_redis_channel_default(self, helm_available, chart_dir) -> None:
         dep = _find_deployment(self._docs_on(chart_dir))
         env = dep["spec"]["template"]["spec"]["containers"][0]["env"]
-        matching = [e for e in env if e["name"] == "REDIS_CHANNEL"]
+        matching = [e for e in env if e["name"] == "APP_REDIS_CHANNEL"]
         assert len(matching) == 1
         assert matching[0]["value"] == "aifactory:events"
 
@@ -112,7 +115,7 @@ class TestRedisOnWithInlineURL:
         )
         dep = _find_deployment(docs)
         env = dep["spec"]["template"]["spec"]["containers"][0]["env"]
-        ch = next(e for e in env if e["name"] == "REDIS_CHANNEL")
+        ch = next(e for e in env if e["name"] == "APP_REDIS_CHANNEL")
         assert ch["value"] == "aifactory:prod"
 
 
@@ -133,7 +136,7 @@ class TestRedisOnWithExternalSecret:
     def test_redis_url_env_from_secret_ref(self, helm_available, chart_dir) -> None:
         dep = _find_deployment(self._docs_on(chart_dir))
         env = dep["spec"]["template"]["spec"]["containers"][0]["env"]
-        matching = [e for e in env if e["name"] == "REDIS_URL"]
+        matching = [e for e in env if e["name"] == "APP_REDIS_URL"]
         assert len(matching) == 1
         assert "value" not in matching[0]  # not inline
         secret_ref = matching[0]["valueFrom"]["secretKeyRef"]
@@ -185,6 +188,36 @@ class TestRedisCoexistsWithRmux:
         dep = _find_deployment(docs)
         env = dep["spec"]["template"]["spec"]["containers"][0]["env"]
         names = [e["name"] for e in env]
-        assert "REDIS_URL" in names
-        assert "REDIS_CHANNEL" in names
+        assert "APP_REDIS_URL" in names
+        assert "APP_REDIS_CHANNEL" in names
         assert "AIFACTORY_RMUX_ENABLED" in names
+
+
+def _names_the_app_reads() -> set[str]:
+    """Env names of ``Settings``, parsed so no web-server dependency is needed."""
+    source = Path(__file__).parents[2] / "apps/web-server/server/config.py"
+    settings = next(
+        node
+        for node in ast.parse(source.read_text()).body
+        if isinstance(node, ast.ClassDef) and node.name == "Settings"
+    )
+    assert 'env_prefix="APP_"' in source.read_text()
+    return {f"APP_{n.target.id}" for n in settings.body if isinstance(n, ast.AnnAssign)}
+
+
+@pytest.mark.helm
+@pytest.mark.parametrize(
+    "source", ["redis.url=redis://r:6379/0", "redis.externalSecretName=s"]
+)
+def test_app_reads_every_name_redis_adds(helm_available, chart_dir, source) -> None:
+    base = ["postgres.externalSecretName=test-pg"]
+
+    def names(extra: list[str]) -> set[str]:
+        dep = _find_deployment(_render(chart_dir, base + extra))
+        return {
+            e["name"] for e in dep["spec"]["template"]["spec"]["containers"][0]["env"]
+        }
+
+    added = names(["redis.enabled=true", source]) - names([])
+    assert added == {"APP_REDIS_URL", "APP_REDIS_CHANNEL"}
+    assert added <= _names_the_app_reads()

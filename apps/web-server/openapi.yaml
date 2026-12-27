@@ -9808,7 +9808,7 @@ paths:
       tags:
       - Auto-Fix
       summary: Check New Issues
-      description: 'Manually trigger a poll: find new issues + start each one.
+      description: 'Manually trigger a poll: find new issues + start the oldest few.
 
 
         This is what the frontend''s "Poll now" / refresh button calls,
