@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import sys
 from datetime import UTC, datetime
@@ -139,10 +140,8 @@ async def test_recover_refuses_a_local_restart_after_a_delegation(
 
 @pytest.mark.parametrize("error", [RuntimeError, NotImplementedError])
 async def test_a_failed_assignment_blocks_nothing(spec, error) -> None:
-    try:
+    with contextlib.suppress(RuntimeError):
         await _delegate(spec, AsyncMock(side_effect=error("no")))
-    except RuntimeError:
-        pass
 
     assert copilot_dispatch_service.copilot_refusal(spec) is None
 

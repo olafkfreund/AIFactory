@@ -79,7 +79,9 @@ def record_hand_over(spec_dir: Path, at: str) -> None:
         if not path.exists():  # the flags may be in requirements.json only
             path.write_text("{}")
     except OSError as exc:  # the agent is assigned already; the caller must go on
-        logger.warning("Hand-over not recorded in %s: %s", path, exc)
+        logger.warning(
+            "Hand-over not recorded in %s: %s", sanitize_log(path), sanitize_log(exc)
+        )
         return
     _update_task_metadata(path, {"dispatched_at": at})
 
