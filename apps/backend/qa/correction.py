@@ -131,9 +131,7 @@ async def publish_correction(  # noqa: PLR0911, PLR0912 - distinct refusal and r
     try:
         if git("symbolic-ref", "--short", "HEAD").stdout.strip() != branch:
             return False
-        git("add", "-A", "--", *(paths if paths is not None else ["."]))
-        if paths is None:
-            _unstage_extras(lambda *a: git(*a).stdout)
+        _stage(lambda *a: git(*a).stdout, paths)
         diff = git(
             "diff", "--no-ext-diff", "--no-textconv", "--cached", "--quiet", check=False
         ).returncode
@@ -186,6 +184,13 @@ async def publish_correction(  # noqa: PLR0911, PLR0912 - distinct refusal and r
     except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired):
         _log.warning("correction push or callback failed")
         return False
+
+
+def _stage(git: Callable[..., str], paths: list[str] | None) -> None:
+    """Stage ``paths``, or everything a correction may commit."""
+    git("add", "-A", "--", *(paths if paths is not None else ["."]))
+    if paths is None:
+        _unstage_extras(git)
 
 
 def _unstage_extras(git: Callable[..., str]) -> None:

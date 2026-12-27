@@ -525,7 +525,7 @@ async def test_human_note_without_a_worktree_is_refused(
 
 @pytest.mark.usefixtures("build_start")
 @pytest.mark.parametrize(
-    ("extra", "use_job"),
+    "case",
     [
         ({}, False),
         ({"source": "triage"}, True),
@@ -537,10 +537,10 @@ async def test_correction_without_a_worktree_is_refused(
     spec_dir: Path,
     note_fixer: AsyncMock,
     monkeypatch: pytest.MonkeyPatch,
-    extra: dict[str, str],
-    use_job: bool,
+    case: tuple[dict[str, str], bool],
 ) -> None:
     """#2535: no source may run a fixer in the main checkout."""
+    extra, use_job = case
     monkeypatch.setattr(execution, "correction_kubejob_enabled", lambda: use_job)
     monkeypatch.setattr(
         execution,
@@ -575,11 +575,10 @@ async def test_job_handback_needs_no_worktree(
     note_fixer.assert_not_awaited()
 
 
-@pytest.mark.usefixtures("build_start")
+@pytest.mark.usefixtures("build_start", "note_fixer")
 async def test_other_source_correction_is_recorded_for_the_worktree(
     client: AsyncClient,
     spec_dir: Path,
-    note_fixer: AsyncMock,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """#2535: the record is what keeps the fixer and the commit in the worktree."""
