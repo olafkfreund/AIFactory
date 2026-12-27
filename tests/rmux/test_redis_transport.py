@@ -123,6 +123,13 @@ async def test_disabled_when_redis_url_unset(monkeypatch):
     assert got == []
 
 
+async def test_url_without_a_scheme_does_not_raise(monkeypatch):
+    monkeypatch.setattr(get_settings(), "REDIS_URL", "redis:6379", raising=False)
+    monkeypatch.setattr(rt, "_redis_client", None)
+    assert await rt.get_pane("001") is None
+    await rt.publish_pane_bytes("001", b"x")
+
+
 async def test_panes_index_round_trip(fake_redis):
     assert rt.redis_enabled() is True
     await rt.register_pane(
