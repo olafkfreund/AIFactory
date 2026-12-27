@@ -258,8 +258,8 @@ class Settings(BaseSettings):
     # APP_MAX_CONCURRENT_TASKS; a value <= 0 means unlimited (pre-cap behaviour).
     MAX_CONCURRENT_TASKS: int = 5
 
-    # Auto-Fix: the most new issues one poll of a project starts (#2538). The rest
-    # wait for a later poll, oldest first; 0 starts none.
+    # The most new issues one Auto-Fix poll (#2538) or intake pass (#2541) starts
+    # per project. The rest wait for a later one, oldest first; 0 starts none.
     # Env override APP_AUTO_FIX_MAX_STARTS_PER_ROUND.
     AUTO_FIX_MAX_STARTS_PER_ROUND: int = Field(default=3, ge=0)
 

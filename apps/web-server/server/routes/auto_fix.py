@@ -140,7 +140,10 @@ async def start_auto_fix_one(
     issueNumber: int,
     _access: Member,
 ) -> dict[str, Any]:
-    """Import + start the agent on a single issue."""
+    """Import + start the agent on a single issue.
+
+    503 while the same issue is being taken in by ``from-issue`` or another start.
+    """
     try:
         return await auto_fix_service.start_auto_fix(project_id, issueNumber)
     except ValueError as e:

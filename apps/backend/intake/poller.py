@@ -22,9 +22,11 @@ All side-effecting collaborators are passed in via :class:`PollerDeps`.
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import time
 from collections.abc import Callable, Sequence
+from contextlib import AbstractContextManager
 from dataclasses import dataclass, field
 
 from pfactory.tiers import Tier, classify_tier, tier_for
@@ -116,18 +118,31 @@ class PollerDeps:
     requeue: Callable[[RepoConfig, int], None] | None = None
     # Grace before a build-less queued issue is treated as orphaned + re-opened.
     requeue_after_s: float = 600.0
+    # Every dispatch is a paid run (#2541): the most one pass starts per project,
+    # and the project's round lock, which raises when another round holds it.
+    max_starts: int | None = None
+    round_lock: Callable[[RepoConfig], AbstractContextManager[object]] = (
+        contextlib.nullcontext
+    )
 
 
 def _has_tier_label(labels: Sequence[str]) -> bool:
     return classify_tier(list(labels)) is not None
 
 
-def process_issue(cfg: RepoConfig, issue: IntakeIssue, deps: PollerDeps) -> str:
+def process_issue(
+    cfg: RepoConfig,
+    issue: IntakeIssue,
+    deps: PollerDeps,
+    *,
+    may_route: bool = True,
+) -> str:
     """Process a single fetched issue. Returns an outcome string.
 
     Outcomes: ``"routed"`` (dispatched + queued), ``"skipped-queued"`` (already
     queued by label or processed-store), ``"skipped-no-tier"``, ``"failed"``
-    (terminal — failed-labelled + commented), ``"transient"`` (left for retry).
+    (terminal — failed-labelled + commented), ``"transient"`` (left for retry),
+    ``"waiting"`` (``may_route`` is False: not claimed, left for a later pass).
     """
     labels_lower = {label.lower() for label in issue.labels}
 
@@ -139,6 +154,9 @@ def process_issue(cfg: RepoConfig, issue: IntakeIssue, deps: PollerDeps) -> str:
 
     if not _has_tier_label(issue.labels):
         return "skipped-no-tier"
+
+    if not may_route:
+        return "waiting"
 
     # Resolve the tier (highest-wins; migration forces hard).
     labelled = classify_tier(issue.labels)
@@ -271,7 +289,10 @@ def poll_once(
         "failed": 0,
         "transient": 0,
         "fetch-errors": 0,
+        "waiting": 0,
+        "busy": 0,
     }
+    started: dict[str, int] = {}  # per project
     for index, cfg in enumerate(repos):
         try:
             issues = deps.fetch_issues(cfg)
@@ -284,16 +305,36 @@ def poll_once(
             counts["fetch-errors"] += 1
             continue
         project_found[index] = True
-        for issue in issues:
-            try:
-                outcome = process_issue(cfg, issue, deps)
-            except Exception:  # noqa: BLE001 — defensive; one issue never kills the repo
-                logger.exception(
-                    "intake process crashed on %s#%s", cfg.repo, issue.number
-                )
-                outcome = "transient"
-            counts[outcome] = counts.get(outcome, 0) + 1
+        try:
+            with deps.round_lock(cfg):
+                _process_repo(cfg, issues, deps, counts, started)
+        except Exception as exc:  # noqa: BLE001 — no lock, no dispatch
+            logger.warning("intake round skipped for %s: %s", cfg.repo, exc)
+            counts["busy"] += 1
     return counts
+
+
+def _process_repo(
+    cfg: RepoConfig,
+    issues: Sequence[IntakeIssue],
+    deps: PollerDeps,
+    counts: dict[str, int],
+    started: dict[str, int],
+) -> None:
+    """Process one repo's issues, oldest first, within the project's limit."""
+    for issue in sorted(issues, key=lambda i: i.number):
+        may_route = (
+            deps.max_starts is None or started.get(cfg.project_id, 0) < deps.max_starts
+        )
+        try:
+            outcome = process_issue(cfg, issue, deps, may_route=may_route)
+        except Exception:  # noqa: BLE001 — defensive; one issue never kills the repo
+            logger.exception("intake process crashed on %s#%s", cfg.repo, issue.number)
+            outcome = "transient"
+        counts[outcome] = counts.get(outcome, 0) + 1
+        # A transient failure may have started the build (a timed-out POST).
+        if outcome in ("routed", "transient"):
+            started[cfg.project_id] = started.get(cfg.project_id, 0) + 1
 
 
 def _safe(fn: Callable[..., object], *args: object) -> None:

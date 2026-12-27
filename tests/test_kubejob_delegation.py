@@ -562,6 +562,7 @@ async def test_start_and_auto_fix_answer_what_the_runner_says(
             number=7, title="x", body="b", state="open", labels=[], url="u"
         )
     )
+    env.svc.claim_fixer = AsyncMock(return_value=AsyncMock())
     assert (await auto_fix_service.start_auto_fix(PROJECT, 7))["status"] == "planning"
 
 

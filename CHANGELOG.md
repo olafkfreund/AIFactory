@@ -68,6 +68,27 @@
   waiting issue can stay unstarted there. A poll also skips issues already built
   through the intake label, `from-issue` or a task made from one issue. Reload open portal tabs after
   upgrading: an old tab still sends the second start.
+- The intake poller no longer starts a run for every labelled issue at once, and
+  no longer starts an issue Auto-Fix has (#2541). One intake pass starts at most
+  `APP_AUTO_FIX_MAX_STARTS_PER_ROUND` issues per project (default 3, `0` starts
+  none), oldest first, counted apart from Auto-Fix's rounds. If that many of
+  the oldest issues keep failing transiently (log: `intake transient failure`),
+  nothing newer starts until they stop failing or lose their tier label. On
+  GitLab and Azure DevOps a pass sees only the newest 100 open issues. Before
+  upgrading: a setting of `0` now stops the intake poller too, and on GitHub
+  older open `factory:<tier>` or `factory:queued` issues past the newest 100 can
+  now start, so check those labels. Passes still run
+  every `AIFACTORY_INTAKE_INTERVAL_S`, so a backlog drains at that rate. Intake
+  and Auto-Fix rounds of one project now share one lock. `from-issue` answers
+  `deduplicated` for an issue Auto-Fix started under the same repository name,
+  with the key that spec's events carry (`af-<project>:<spec>`). After a
+  repository rename or transfer it does not recognise the older spec and can
+  build the issue again; a manual Start still reuses it. An imported card nothing has
+  started, and an Auto-Fix start that failed, do not count. While the poller
+  watches the repo Auto-Fix lists, Auto-Fix polls leave `factory:low`, `factory:medium` and `factory:hard` issues
+  to it, and always leave `factory:queued` ones. On GitHub the poller now reads
+  the newest 1000 open issues (was 100). Starting one Auto-Fix issue answers 503
+  while the same issue is being taken in.
 - `docker compose up` now passes `.env` to the app, and a data folder that uid 65532
   cannot write (the first start on Linux) now stops the app with the one `chown`
   command to run, instead of a traceback (#2506). No file is re-owned for you. Values in
