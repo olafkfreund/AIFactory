@@ -49,12 +49,16 @@ The profile retry also closes only the slave end of its terminal.
 ## Steps
 
 1. Add `tests/test_stop_during_retry.py` and see it fail (before the fix:
-   10 failed, 4 passed; the model-retry descriptor cases and the spec-creation
-   case already pass, the latter guards the new early return).
+   12 failed, 2 passed; only the model-retry descriptor cases already pass,
+   they guard the helper). The spec-creation case asserts that neither the
+   retry nor a build is started. The `before_spawn` cases also record a new
+   run's tracking after the Stop and assert it is unchanged.
+   The test file is typed: 0 errors under `mypy --strict`.
    Then:
    - `agent_credential.py`: add
-     `async def _spawn_retry(self, cmd, project_path, env: dict[str, str],
-     run)`: return
+     `async def _spawn_retry(self, cmd: list[str], project_path: Path,
+     env: dict[str, str], run: asyncio.subprocess.Process | None) ->
+     asyncio.subprocess.Process | None`: return
      `None` if `getattr(run, "stopped_by_user", False) is True`; open the pty;
      `create_subprocess_exec` with the arguments the retries use today
      (including `start_new_session=True`); close **both** pty ends in a
@@ -69,6 +73,8 @@ The profile retry also closes only the slave end of its terminal.
      `run: asyncio.subprocess.Process | None = None` as the last parameter and
      replace the spawn blocks with `return await self._spawn_retry(...)`
      (`new_cmd` in the model retry, `cmd` in the profile retry).
+   - In both, change `_task_profiles[task_id]` only if `run` is not stopped
+     (`is True`, as above): after a Stop the entry may be a newer run's.
    - `process_monitor.py`: pass `run=proc` at both calls. After each call, if
      `proc` is stopped, `service._task_stopped.discard(task_id)` and `return`.
      In the profile path this is inside `if should_retry:`, after the
@@ -93,7 +99,8 @@ The profile retry also closes only the slave end of its terminal.
   tests/test_model_fallback_visible.py tests/test_agent_credential_mixin.py
   apps/web-server/tests/test_tfactory_never_coder.py
   apps/web-server/tests/test_approve_delegated.py
-  apps/web-server/tests/test_agent_service_failover.py` → all pass.
+  apps/web-server/tests/test_agent_service_failover.py
+  tests/test_agent_service_durable_admission.py` → all pass.
 - `ruff check` and `ruff format --check` on the changed Python files.
 - `mypy --strict --config-file standards/mypy.ini` on the two changed
   modules, before and after: `agent_credential.py` 7 → 7,
@@ -110,6 +117,9 @@ These behaviours are intended (from the spec).
   rate limit, can still follow a Stop. No process is started.
 - `stop_task` can return up to about 10 s before the just-started process is
   ended.
+- A run started while a stopped retry is still being ended can lose or
+  inherit the `_task_stopped` entry (keyed by task id). Longer than today
+  only when the Stop hit the spawn itself.
 - A child the new process detached in that moment into its own session is not
   found.
 - Closing `master_fd` in the profile retry changes the child's stdin: a read
@@ -121,7 +131,9 @@ These behaviours are intended (from the spec).
 File the follow-up issue (one or two): the first-start paths that never close
 the terminal's master end (`agent_service.py`, `agent_spec_creation.py`), and
 a Stop during the chained starts (build after spec creation,
-auto-continuation), which still starts the next process.
+auto-continuation), which still starts the next process; and `_task_stopped`
+being keyed by task id, not by run, so a stopped run's monitor can clear or
+leave behind the entry of a run started right after it.
 
 ## Rollback
 
@@ -133,22 +145,11 @@ None yet.
 
 ## Evidence
 
-Trial on `dev` (e94ed5de) plus #2494, 2026-12-25:
-
-- New tests: 14 passed; on the code without the fix 10 failed, 4 passed.
-- New and related tests: 159 passed.
-- With the model-path monitor check removed, the spec-creation cases fail.
-  With `_kill_process_group` replaced by a kill of the leader only, the four
-  `during_spawn` cases fail.
-- `ruff` clean, `mypy --strict` counts unchanged, autonomy matrix check ok.
-
 ## Review triage
 
-Three-lens plan review (design, operations, proof), all checked in the code:
-
-- Confirmed, fixed: two new `mypy --strict` errors; no log line when a retry
-  is skipped or ended; no test for the model-path check (spec creation); no
-  test for the process group.
-- Confirmed, recorded as not covered with a post-merge follow-up: Stop during
-  the chained starts; the first-start descriptor leak.
-- agy plan review: not run yet.
+- agy-plan r1: 4 findings
+- agy-plan r1 F1 a stopped retry overwrites a newer run's _task_profiles, so that run's own retry is refused => fixed (apps/web-server/server/services/agent_credential.py: both retries leave the tracking alone when run is stopped; the before_spawn cases in tests/test_stop_during_retry.py check it)
+- agy-plan r1 F2 the O4 spec-creation test passes without the fix => fixed (tests/test_stop_during_retry.py also asserts that no retry process is started; both spec_creation cases fail on the old code)
+- agy-plan r1 F3 planned _spawn_retry signature lacks the types mypy --strict needs => fixed (plan/2026-12-25-2514-stop-during-retry.md step 1; the code is typed, per-file mypy counts stay at 7 and 10)
+- agy-plan r1 F4 the task-id-keyed _task_stopped entry can cross between a stopped run and a newer one while the retry is being ended => deferred: key _task_stopped by run, or clear it at Start, in a follow-up issue (recorded in the spec Risks and in the plan's Accepted risks and After merge)
+- How to apply: on the #2494 branch (wt/aif2494), git apply wave4/aif2514.patch (code and the new test), then wave4/aif2514-changelog.patch (the CHANGELOG line, kept separate). git apply --check passes for both there.

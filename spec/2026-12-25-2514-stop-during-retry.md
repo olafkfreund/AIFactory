@@ -29,6 +29,10 @@ removed the task or a new Start has replaced it.
   already closes both today. The helper logs one line when a Stop makes it
   skip or end a retry, so the operator can see that an announced fallback or
   switch did not happen.
+- A Stop and a new Start can both happen during a retry's `await`. A retry
+  whose `run` is stopped therefore leaves `_task_profiles` alone: the entry
+  may be the new run's, and `attempt: 2` in it would refuse that run's own
+  retry. No `await` lies between this check and the helper's first one.
 - `monitor_process` passes `run=proc` and, after each retry call, returns if
   `proc` is stopped. Without this a `None` result would fall through to the
   other retry and the normal exit handling. In the model path this check
@@ -60,14 +64,22 @@ removed the task or a new Start has replaced it.
   does not open it. A `bash` leader does (seen in a test).
 - Not covered: a Stop during the chained starts (build after spec creation,
   auto-continuation). See the intent's open questions.
+- Not covered: `_task_stopped` is keyed by task id, and the stopped run's
+  monitor clears it only after the retry call returns. A run started and
+  stopped, or ended, in that time can lose its own entry or see the old one.
+  The time is longer than before only when the Stop hit the spawn itself (at
+  most about 10 s). Left for a follow-up; its `stopped_by_user` mark is not
+  affected.
 
 ## Verification
 
 `tests/test_stop_during_retry.py`, both event loops, both retries:
 
-- O1: Stop during the retry's last `await` before the spawn: nothing spawned.
+- O1: Stop during the retry's last `await` before the spawn: nothing spawned,
+  and the tracking a new Start recorded meanwhile is unchanged.
 - O2: Stop right after the spawn: the process and its child have ended and
   the task is not in `running_tasks`.
 - O3: the open descriptor count is the same after three more retries.
-- O4: Stop during a spec creation's model retry: no build is started.
+- O4: Stop during a spec creation's model retry: no retry and no build is
+  started.
 - `mypy --strict` error counts of the two changed modules do not rise.
