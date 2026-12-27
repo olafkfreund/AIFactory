@@ -151,3 +151,15 @@ ordinary from-issue spec, which old code reads.
 ## Evidence
 
 ## Review triage
+
+- agy-plan r1: 6 findings
+- agy-plan r1 F1 [blocker] repository URL in gitRepo matches every repository's specs => fixed (apps/web-server/server/services/auto_fix_service.py)
+- agy-plan r1 F2 [blocker] nested GitLab path matches a shorter reference by suffix => fixed (apps/web-server/server/services/issue_specs.py)
+- agy-plan r1 F3 no listed repo lets marker fallback take another repo's folder => fixed (apps/web-server/server/services/auto_fix_service.py)
+- agy-plan r1 F4 Auto-Fix round test never matches a real issue URL => fixed (tests/test_one_spec_per_issue.py)
+- agy-plan r1 F5 github: prefix compares unequal to the bare reference => fixed (apps/web-server/server/services/issue_specs.py)
+- agy-plan r1 F6 digit-string issue number is not intake's own record => fixed (apps/web-server/server/routes/from_issue.py)
+- agy-plan r2: 3 findings
+- agy-plan r2 F1 [blocker] Intake hard route drops URL host and provider: duplicate or suppressed planning => fixed (apps/web-server/server/services/issue_specs.py)
+- agy-plan r2 F2 Non-page or provider-prefixed repository addresses match every repository, or misparse => fixed (apps/web-server/server/services/issue_specs.py)
+- agy-plan r2 F3 Nested GitLab group matches a different shorter group by path suffix => fixed (apps/web-server/server/services/issue_specs.py)
