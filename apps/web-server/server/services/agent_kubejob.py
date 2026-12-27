@@ -84,11 +84,16 @@ async def _report_orphaned_worktrees(
 
 
 def _pause_confirmed(
-    spec_dir: Path, project_path: Path, spec_id: str, reason: str
+    spec_dir: Path,
+    project_path: Path,
+    spec_id: str,
+    reason: str,
+    claimed: object = None,
 ) -> bool:
     """Whether control-plane state requires this pause (#1984).
 
-    The Job's claim is necessary, never sufficient.
+    The Job's claim is necessary, never sufficient, except that a warning it
+    ``claimed`` can add a hold (#2547).
     """
     try:
         if reason == "needs_input":
@@ -98,10 +103,14 @@ def _pause_confirmed(
             ReviewState,
             requires_review_before_coding,
         )
-        from security.content_scan import run_scan_gate  # noqa: PLC0415
+        from security.content_scan import (  # noqa: PLC0415
+            ScanResult,
+            run_scan_gate,
+        )
         from solo_mode import is_solo_mode_enabled_for_spec  # noqa: PLC0415
 
-        approved = ReviewState.load(spec_dir).is_approval_valid(spec_dir)
+        state = ReviewState.load(spec_dir)
+        approved = state.is_approval_valid(spec_dir)
         if reason == "plan_review":
             return (
                 requires_review_before_coding(spec_dir)
@@ -113,12 +122,36 @@ def _pause_confirmed(
             tree = wt if wt.is_dir() else project_path
             verdict = spec_dir / "injection_scan.json"
             old = verdict.read_bytes() if verdict.is_file() else None
-            blocks = run_scan_gate(spec_dir, tree).blocks
+            result = run_scan_gate(spec_dir, tree)
             # This tree may differ from the Job's: never clear a warning, nor a
             # verdict nobody can read (#2435).
-            if not blocks and old is not None:
+            if not result.blocks and old is not None:
                 verdict.write_bytes(old)
-            return blocks and not approved
+
+            def released(scan: ScanResult) -> bool:
+                return bool(approved and state.releases_scan(scan.digest))
+
+            # The Job's next gate compares the Job's own warning, so show that one
+            # (#2547), but only when none is held here: a claim never replaces one.
+            job = ScanResult.from_claim(claimed)
+            if (
+                job is not None
+                and not released(job)
+                and not (result.blocks and not state.releases_scan(result.digest))
+                and not question_guards.scan_held(
+                    spec_dir, task_control.read_control(spec_dir)
+                )
+            ):
+                verdict.write_text(job.to_json())
+            elif not (result.blocks and not released(result)):
+                return False
+            # A recorded approval of this warning with a stale review approval
+            # would park it with no approve control: drop the record.
+            if not question_guards.scan_held(
+                spec_dir, task_control.read_control(spec_dir)
+            ):
+                task_control.clear_plan_approval(spec_dir)
+            return True
     except Exception:  # noqa: BLE001
         return False
     return False
@@ -156,7 +189,12 @@ async def _kubejob_review_reason(job_id: str) -> tuple[Path, str] | None:
         ):
             reason: str = plan["reviewReason"]
             if await asyncio.to_thread(
-                _pause_confirmed, spec_dir, project_path, spec_id, reason
+                _pause_confirmed,
+                spec_dir,
+                project_path,
+                spec_id,
+                reason,
+                plan.get("injectionScan"),
             ):
                 return spec_dir, reason
             _log.warning(
@@ -169,6 +207,27 @@ async def _kubejob_review_reason(job_id: str) -> tuple[Path, str] | None:
     except Exception:  # noqa: BLE001 - unreadable plan: take today's path
         _log.debug(
             "[AgentService] review-pause check failed for %s",
+            sanitize_log(job_id),
+            exc_info=True,
+        )
+    return None
+
+
+def _kubejob_scan_hold(job_id: str) -> tuple[Path, str] | None:
+    """``(spec_dir, "injection_scan")`` when the finished Job's task is held.
+
+    A Job whose gate passed can still leave a warning no person approved. Park it
+    as an in-server build is parked (#2447), so it can be approved (#2547).
+    """
+    try:
+        project_id, _, spec_id = job_id.partition(":")
+        spec_dir = spec_dir_for(resolve_project_path(project_id), spec_id)
+        control = task_control.read_control(spec_dir)
+        if spec_id and question_guards.scan_held(spec_dir, control):
+            return spec_dir, "injection_scan"
+    except Exception:  # noqa: BLE001 - unreadable state: take today's path
+        _log.warning(
+            "[AgentService] scan-hold check failed for %s",
             sanitize_log(job_id),
             exc_info=True,
         )
@@ -416,6 +475,8 @@ class KubejobMixin:
         # the pause and report its spend; it is not a completion (no handoff,
         # endgame or #1407 marker).
         pause = await _kubejob_review_reason(job_id)
+        if pause is None:  # before the planning-only finish: that is held too
+            pause = await asyncio.to_thread(_kubejob_scan_hold, job_id)
         if pause is not None:
             # Any pause: nothing is posted, Start retries. Before the pause is
             # recorded, so an answer's new mark is never the one dropped (#2422).

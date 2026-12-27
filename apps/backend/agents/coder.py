@@ -1554,9 +1554,7 @@ def _injection_scan_blocks(
     # source spec dir, so the verdict stamp must land there too.
     if source_spec_dir and source_spec_dir.resolve() != spec_dir.resolve():
         try:
-            (source_spec_dir / RESULT_FILENAME).write_text(
-                json.dumps(result.to_dict(), indent=2)
-            )
+            (source_spec_dir / RESULT_FILENAME).write_text(result.to_json())
         except OSError:
             logger.warning("Could not sync %s to source spec dir", RESULT_FILENAME)
 
@@ -1574,7 +1572,10 @@ def _injection_scan_blocks(
 
     # gates.review, not gates.approval_valid: an approval is required here even
     # when plan review is not (#1983).
-    if gates.review.is_approval_valid(spec_dir):
+    # A warning other than the one the person named asks again (#2547).
+    if gates.review.is_approval_valid(spec_dir) and gates.review.releases_scan(
+        result.digest
+    ):
         print_status(
             "Injection scan flagged, but a human approved this task - continuing",
             "warning",
@@ -1598,6 +1599,8 @@ def _injection_scan_blocks(
             logger.warning(f"Failed to read plan for injection gate: {e}")
     plan["status"] = "human_review"
     plan["reviewReason"] = "injection_scan"
+    # The plan is what a Job sends back: its warning is the one approved (#2547).
+    plan["injectionScan"] = result.to_dict()
     try:
         plan_file.write_text(json.dumps(plan, indent=2))
     except OSError as e:

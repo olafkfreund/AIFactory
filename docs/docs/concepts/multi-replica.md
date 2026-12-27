@@ -108,7 +108,7 @@ Chart releases before issue 2528 set `REDIS_URL` / `REDIS_CHANNEL`, which the ap
 
 - **The URL** starts with `redis://`, `rediss://` or `unix://`. Without a scheme there is no cross-replica delivery. Percent-encode special characters in the password (`/` as `%2F`, `#` as `%23`, `?` as `%3F`): unencoded, the URL does not parse and the warning in the server log can show part of the password.
 - **Image.** Run an image that contains this fix; upgrade it before or with the chart. An older image also reads `APP_REDIS_URL`, but passes it (with any password) to agent processes, and a URL without a scheme raises errors in it.
-- **NetworkPolicy. Do this before you upgrade.** `networkPolicy.enabled` is on by default and allows egress on DNS and public 443 only. With Redis blocked, each published event waits about 5 seconds. Events are published inline, so chat replies, changelog text and build progress crawl at about one piece per 5 seconds. Add the rule that fits your Redis:
+- **NetworkPolicy. Do this before you upgrade.** `networkPolicy.enabled` is on by default and allows egress on DNS and public 443 only. With Redis blocked, events do not reach the other replicas. Publishes already waiting when the first one fails wait about 5 seconds; later events do not wait. Add the rule that fits your Redis:
 
   ```yaml
   networkPolicy:
@@ -122,7 +122,7 @@ Chart releases before issue 2528 set `REDIS_URL` / `REDIS_CHANNEL`, which the ap
         #   ports: [{protocol: TCP, port: 6379}]
   ```
 
-- **Check after the upgrade:** each pod logs `Subscribed to Redis channel` and no `Redis subscriber dropped` warnings. `Redis pub/sub enabled` only means a URL is set; it is logged even when Redis is unreachable.
+- **Check after the upgrade:** each pod logs `Subscribed to Redis channel` and no `Redis subscription lost` or `Redis is unreachable` warnings. `Redis pub/sub enabled` only means a URL is set; it is logged even when Redis is unreachable.
 - **What goes to Redis:** UI events and live terminal output of running tasks. Use a Redis you trust, with a password, and `rediss://` if it crosses an untrusted network.
 - **Shared Redis:** `redis.channel` separates the event channel only. The terminal keys (`aifactory:rmux:*`) are not separated.
 
@@ -142,17 +142,17 @@ The chart's render-time validator blocks `helm template` when `redis.enabled=tru
 
 ### Redis becomes unreachable mid-session
 
-The web-server keeps accepting traffic. The subscriber task logs a WARNING and reconnects with exponential backoff (1s → 30s, capped). While Redis is down:
+The web-server keeps accepting traffic. Sending and receiving each log one line when they fail and one when they work again: WARNING `Redis is unreachable` and INFO `Redis is back` for publishing, WARNING `Redis subscription lost` and INFO `Redis subscription restored` for the subscriber. The subscriber lines appear when its connection fails with an error; a connection that goes silent without one may not be reported. The subscriber task reconnects with exponential backoff (1s → 30s, capped). While Redis is down:
 
+- Publishing does not wait for Redis. Publishes already waiting when Redis stops answering wait about five seconds. Once one of them has failed, events go out locally at once, and one background attempt at a time, at least five seconds after the last failure, checks whether Redis is back. Events published before that attempt succeeds are not sent to other replicas.
 - Own-replica delivery still works — events fired by replica A still reach replica A's own clients (local delivery is synchronous and independent of the Redis path).
 - Other replicas' clients miss events fired during the outage window — at-most-once semantics, no replay.
-- If Redis does not answer at all (packets dropped, not refused), each published event waits about 5 s before local clients get the next one.
 
-When Redis recovers, the subscriber reconnects and normal fan-out resumes. No app restart needed.
+When Redis recovers, the next background attempt (made by the next event) restores publishing, and each replica receives again when its subscriber reconnects, within 30 s. No app restart needed.
 
 ### Redis unreachable at startup
 
-The pod starts anyway. The subscriber enters the reconnect loop and logs a WARNING on each retry.
+The pod starts anyway. The subscriber enters the reconnect loop. The `Redis subscription lost` WARNING fires on the first failed connect; later retries log at DEBUG. Events published before the first publish has failed wait about 5 s; then the pod logs `Redis is unreachable` and later ones do not wait.
 
 ### Multi-replica without Redis
 
