@@ -160,3 +160,8 @@ Revert the commit. No stored data or setting changes.
 ## Evidence
 
 ## Review triage
+
+- agy-plan r1: 3 findings
+- agy-plan r1 F1 swallow test leaves Redis marked down => fixed (tests/test_event_bus.py)
+- agy-plan r1 F2 no test for the one-probe guard => rejected: test_outage_is_logged_once_and_recovery_once already publishes four times while the background attempt is in flight and asserts two calls; with the guard removed it fails with 'assert 5 == 2'
+- agy-plan r1 F3 stop does not await the probe before close, nor reset the retry time => fixed (apps/web-server/server/websockets/event_bus.py); the retry-time reset part is rejected: it is read only while _redis_is_down is true, and _mark_redis_down writes it first. The probe was already cancelled before close, but stop could return with it unfinished; the tightened shutdown test failed on that
