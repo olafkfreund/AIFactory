@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 2542
 tiers:
   1: "standard - one match in the issue import route, with a new regression test"
