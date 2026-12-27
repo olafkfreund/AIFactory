@@ -605,7 +605,7 @@ async def test_a_failed_planners_plan_is_not_reused(tmp_path, monkeypatch, stopp
     service._task_profiles[task_id] = {"model": "gpt-5", "attempt": 1}
     seen: list[dict[str, Any]] = []
 
-    async def retry(*_a: object) -> None:
+    async def retry(*_a: object, **_k: object) -> None:
         seen.extend(
             json.loads((d / "implementation_plan.json").read_text())
             for d in (main, work)
