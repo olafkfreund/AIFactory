@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 2551
 spec: spec/2026-12-27-2551-auto-fix-switch-on-server.md
 tiers:
