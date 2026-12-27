@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 2543
 intent: intent/2026-12-25-2543-redis-publish-no-wait.md
 ---
