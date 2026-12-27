@@ -266,6 +266,8 @@ async def test_publish_event_swallows_redis_publish_failure(monkeypatch):
     fake_pub = AsyncMock()
     fake_pub.publish = AsyncMock(side_effect=RuntimeError("redis down"))
     monkeypatch.setattr(event_bus, "_get_redis_publisher", lambda: fake_pub)
+    # The failure marks Redis down; restore it for the tests that follow.
+    monkeypatch.setattr(event_bus, "_redis_is_down", False, raising=False)
 
     ws = _FakeWS()
     _register(ws)
