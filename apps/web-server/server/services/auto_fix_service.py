@@ -162,6 +162,13 @@ def mark_delegated(project_id: str, spec_id: str, delegated_at: str) -> None:
             )
 
 
+def mark_failed(project_id: str, spec_id: str, error: str) -> None:
+    """Set the task's queue item, if it has one, to ``failed`` (#2555)."""
+    for item in get_queue(project_id):
+        if item.get("specId") == spec_id:
+            _upsert_queue_item(project_id, {**item, "status": "failed", "error": error})
+
+
 def delegation_closed(project_id: str, spec_id: str) -> bool:
     """True when the queue says Copilot refused or already answered this task."""
     return any(
@@ -599,16 +606,22 @@ async def start_auto_fix(project_id: str, issue_number: int) -> dict[str, Any]:
             # take the exact same code path. The runner awaits the planner
             # subprocess (fix for gap #3 from #144) before reading the plan
             # and posting the enrichment comment.
-            from .delegation_runner import run_delegation
+            from .delegation_runner import PlannerFailedError, run_delegation
 
             provider = _provider_for(project_id)
-            outcome = await run_delegation(
-                project_id=project_id,
-                project_path=project_path,
-                spec_id=spec_id,
-                issue_number=issue_number,
-                provider=provider,
-            )
+            try:
+                outcome = await run_delegation(
+                    project_id=project_id,
+                    project_path=project_path,
+                    spec_id=spec_id,
+                    issue_number=issue_number,
+                    provider=provider,
+                )
+            except PlannerFailedError as e:
+                _upsert_queue_item(
+                    project_id, {**queue_item, "status": "failed", "error": str(e)}
+                )
+                raise
 
             return {
                 "specId": spec_id,

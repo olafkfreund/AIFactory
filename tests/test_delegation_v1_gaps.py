@@ -126,9 +126,11 @@ async def test_run_delegation_awaits_planner_before_reading_plan(tmp_path: Path)
 
     proc = MagicMock()
     proc.wait = _fake_wait
+    proc.returncode = 0
     proc.kill = MagicMock()
 
     mock_agent = MagicMock()
+    mock_agent.running_tasks = {}
     mock_agent.start_task_execution = AsyncMock(return_value=proc)
 
     mock_provider = MagicMock()
@@ -165,65 +167,6 @@ async def test_run_delegation_awaits_planner_before_reading_plan(tmp_path: Path)
 
 
 @pytest.mark.asyncio
-async def test_run_delegation_planner_timeout_does_not_block(
-    tmp_path: Path, monkeypatch
-):
-    """A hung planner is killed and the runner proceeds with degraded comment."""
-    from server.services import delegation_runner
-
-    monkeypatch.setattr(delegation_runner, "PLANNER_TIMEOUT_SECONDS", 0.05)
-
-    project_path = tmp_path / "proj"
-    spec_dir = project_path / ".aifactory" / "specs" / "001-gh99-hang"
-    spec_dir.mkdir(parents=True)
-    (spec_dir / "spec.md").write_text("# Hung\n\nBody")
-
-    async def _hang_forever():
-        await asyncio.sleep(10)
-
-    proc = MagicMock()
-    proc.wait = _hang_forever
-    proc.kill = MagicMock()
-
-    mock_agent = MagicMock()
-    mock_agent.start_task_execution = AsyncMock(return_value=proc)
-
-    mock_provider = MagicMock()
-    mock_provider.repo = "acme/widgets"
-    mock_provider.fetch_comments = AsyncMock(return_value=[])
-    mock_provider.add_comment = AsyncMock(return_value=1)
-    mock_provider.assign_to_user = AsyncMock(return_value=None)
-
-    with (
-        patch(
-            "server.services.agent_service.get_agent_service",
-            return_value=mock_agent,
-        ),
-        patch("server.websockets.events.emit_task_status", new=AsyncMock()),
-        patch("server.websockets.events.broadcast_event", new=AsyncMock()),
-    ):
-        result = await delegation_runner.run_delegation(
-            project_id="proj-1",
-            project_path=project_path,
-            spec_id="001-gh99-hang",
-            issue_number=99,
-            provider=mock_provider,
-        )
-
-    proc.kill.assert_called_once()
-    assert result["status"] == "delegated"
-    # Degraded comment is still posted + Copilot still assigned.
-    assert result["commentPosted"] is True
-    posted_body = mock_provider.add_comment.await_args.args[1]
-    assert "_Plan structure unavailable._" in posted_body
-
-
-# ---------------------------------------------------------------------------
-# Bonus — dedupe: skip re-posting when marker comment already exists
-# ---------------------------------------------------------------------------
-
-
-@pytest.mark.asyncio
 async def test_run_delegation_skips_comment_if_marker_already_present(
     tmp_path: Path,
 ):
@@ -235,11 +178,17 @@ async def test_run_delegation_skips_comment_if_marker_already_present(
     spec_dir.mkdir(parents=True)
     (spec_dir / "spec.md").write_text("# Title\n\nBody")
     (spec_dir / "implementation_plan.json").write_text(
-        json.dumps({"acceptance_criteria": ["a"], "subtasks": []})
+        json.dumps(
+            {
+                "acceptance_criteria": ["a"],
+                "phases": [{"subtasks": [{"description": "a"}]}],
+            }
+        )
     )
 
     proc = _stub_proc()
     mock_agent = MagicMock()
+    mock_agent.running_tasks = {}
     mock_agent.start_task_execution = AsyncMock(return_value=proc)
 
     mock_provider = MagicMock()

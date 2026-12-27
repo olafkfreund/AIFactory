@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import sys
 from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
@@ -23,7 +24,14 @@ from server.services.agent_service import AgentService
 from server.services.build_backend import BuildBackendUnavailableError
 from server.services.notification_service import notification_service
 from server.services.process_monitor import monitor_process
-from test_unreadable_control import SPEC, URL, _client, _delegated, _quiet
+from test_unreadable_control import (
+    SPEC,
+    URL,
+    _client,
+    _delegated,
+    _planner_writes,
+    _quiet,
+)
 
 PLANNED = {"phases": [{"subtasks": [{"id": "1", "status": "pending"}]}]}
 
@@ -46,7 +54,8 @@ def _post(  # noqa: PLR0913
         runs.append(kw)
         if start_error:
             raise start_error
-        return MagicMock(wait=AsyncMock(return_value=0))
+        _planner_writes(kw)
+        return MagicMock(wait=AsyncMock(return_value=0), returncode=0)
 
     service = MagicMock(
         start_task_execution=start,
@@ -560,3 +569,120 @@ async def test_a_failed_planner_run_is_still_recorded(tmp_path, monkeypatch):
     )
 
     record.assert_awaited()
+
+
+@pytest.mark.parametrize("route", ["start", "approve-plan"])
+def test_the_route_says_why_when_the_planner_wrote_no_plan(
+    tmp_path, monkeypatch, route
+):
+    _delegated(tmp_path)
+    monkeypatch.setattr(sys.modules[__name__], "_planner_writes", lambda _kw: None)
+    body = {"auto_restart": True} if route == "approve-plan" else {}
+
+    response, _runs, provider = _post(tmp_path, monkeypatch, route, body)
+
+    assert response.status_code == 502, response.text
+    assert "ot delegated" in response.json()["detail"]
+    provider.assign_to_user.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stopped", [False, True], ids=["failed", "stopped_exit_0"])
+async def test_a_failed_planners_plan_is_not_reused(tmp_path, monkeypatch, stopped):
+    """#2555: set aside before the monitor's retry or stop, in both copies."""
+    main = tmp_path / ".aifactory" / "specs" / SPEC
+    work = tmp_path / ".aifactory" / "worktrees" / "tasks" / SPEC
+    work = work / ".aifactory" / "specs" / SPEC
+    for spec_dir in (main, work):
+        spec_dir.mkdir(parents=True)
+        plan = {"feature": "f", "phases": [{"subtasks": [{"id": "1"}]}]}
+        (spec_dir / "implementation_plan.json").write_text(json.dumps(plan))
+    service = AgentService()
+    task_id = f"p:{SPEC}"
+    service._task_profiles[task_id] = {"model": "gpt-5", "attempt": 1}
+    seen = []
+
+    async def retry(*_a: object) -> None:
+        seen.extend(
+            json.loads((d / "implementation_plan.json").read_text())
+            for d in (main, work)
+        )
+
+    monkeypatch.setattr(service, "_retry_task_with_fallback_model", retry)
+    monkeypatch.setattr(service, "_update_plan_status", AsyncMock())
+    monkeypatch.setattr(service, "_emit_progress", AsyncMock())
+    monkeypatch.setattr(completion, "emit_usage_snapshot", MagicMock())
+    cmd = ["python", "run.py", "--stop-after-planning"]
+
+    proc = _Exited(0 if stopped else 1)
+    proc.stopped_by_user = stopped
+    await service._monitor_process(task_id, proc, tmp_path, SPEC, cmd, {"A": "1"})
+
+    assert [(p["feature"], p["phases"]) for p in seen] == (
+        [] if stopped else [("f", [])] * 2
+    )
+    for spec_dir in (main, work):
+        assert (spec_dir / "implementation_plan.failed.json").exists()
+
+
+def _planned(tmp_path):
+    spec_dir = tmp_path / ".aifactory" / "specs" / SPEC
+    spec_dir.mkdir(parents=True)
+    plan = {"phases": [{"subtasks": [{"id": "1"}]}]}
+    (spec_dir / "implementation_plan.json").write_text(json.dumps(plan))
+    return spec_dir
+
+
+@pytest.mark.asyncio
+async def test_a_stopped_planners_plan_is_gone_when_stop_returns(tmp_path, monkeypatch):
+    """#2555: the next Start may come before the monitor has finished."""
+    spec_dir = _planned(tmp_path)
+    service = AgentService()
+    task_id = f"p:{SPEC}"
+    exited = asyncio.Event()
+    proc = _Exited(0)
+    proc.wait = exited.wait
+    proc.returncode = None
+
+    async def stop(_proc: object) -> None:
+        proc.returncode = 0
+        exited.set()
+
+    async def slow_sync(*_a: object) -> None:
+        await asyncio.sleep(30)
+
+    monkeypatch.setattr(service, "_stop_process", stop)
+    monkeypatch.setattr(service, "_sync_worktree_files", slow_sync)
+    monkeypatch.setattr(service, "_update_plan_status", AsyncMock())
+    monkeypatch.setattr(service, "_emit_progress", AsyncMock())
+    monkeypatch.setattr(service, "_safe_emit_task_status", AsyncMock())
+    monkeypatch.setattr(service, "_drain_queue", AsyncMock())
+    service.running_tasks[task_id] = proc
+    service._spec_dirs[task_id] = spec_dir
+    cmd = ["python", "run.py", "--stop-after-planning"]
+    monitor = asyncio.create_task(
+        service._monitor_process(task_id, proc, tmp_path, SPEC, cmd, None)
+    )
+    await asyncio.sleep(0.05)
+
+    assert await service.stop_task(task_id)
+    plan = json.loads((spec_dir / "implementation_plan.json").read_text())
+    monitor.cancel()
+
+    assert plan["phases"] == []
+
+
+@pytest.mark.asyncio
+async def test_a_stopped_planning_jobs_plan_is_set_aside(tmp_path, monkeypatch):
+    spec_dir = _planned(tmp_path)
+    task_control.record_delegation(spec_dir, 7)
+    monkeypatch.setattr(delegation_runner, "_job_spec_dir", lambda _j: spec_dir)
+    service = AgentService()
+    monkeypatch.setattr(service, "_kubejob_backend_enabled", lambda: True)
+    monkeypatch.setattr(service, "_stop_kubejob_build", AsyncMock(return_value=True))
+
+    assert await service.stop_task(f"p:{SPEC}")
+
+    plan = json.loads((spec_dir / "implementation_plan.json").read_text())
+    assert plan["phases"] == []
+    assert (spec_dir / "implementation_plan.failed.json").exists()

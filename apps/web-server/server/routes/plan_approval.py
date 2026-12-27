@@ -319,7 +319,10 @@ async def approve_plan(
     # Outside the swallow above: a failed delegation is an error, as on /start.
     # The approval stays recorded, so Start retries it.
     if issue_number is not None:
-        from server.services.delegation_runner import run_delegation  # noqa: PLC0415
+        from server.services.delegation_runner import (  # noqa: PLC0415
+            PlannerFailedError,
+            run_delegation,
+        )
 
         try:
             outcome = await run_delegation(
@@ -331,6 +334,11 @@ async def approve_plan(
             )
         except (BuildBackendUnavailableError, HTTPException):
             raise  # 503 / 409, as on /start
+        except PlannerFailedError as e:
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail=f"Plan approved, but not delegated: {e}",
+            ) from e
         except Exception as e:
             logger = logging.getLogger(__name__)
             logger.exception(

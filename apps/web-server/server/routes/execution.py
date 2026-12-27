@@ -1087,7 +1087,10 @@ async def start_task(  # noqa: PLR0911 - refusals precede the writes they guard
 
     if issue_number is not None:
         from server.services.auto_fix_service import _provider_for  # noqa: PLC0415
-        from server.services.delegation_runner import run_delegation  # noqa: PLC0415
+        from server.services.delegation_runner import (  # noqa: PLC0415
+            PlannerFailedError,
+            run_delegation,
+        )
 
         try:
             provider = _provider_for(project_id)
@@ -1100,6 +1103,11 @@ async def start_task(  # noqa: PLR0911 - refusals precede the writes they guard
             )
         except (BuildBackendUnavailableError, HTTPException):
             raise
+        except PlannerFailedError as e:
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail=f"Not delegated: {e}",
+            ) from e
         except Exception as e:
             logger.exception(
                 f"[StartTask] Delegation failed for {sanitize_log(task_id)}"
