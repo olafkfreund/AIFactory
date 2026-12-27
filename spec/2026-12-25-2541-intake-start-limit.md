@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 2541
 intent: intent/2026-12-25-2541-intake-start-limit.md
 ---
