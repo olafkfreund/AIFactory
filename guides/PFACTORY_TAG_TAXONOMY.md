@@ -99,6 +99,17 @@ web-server environment:
 Graceful: when unset, the routing decision still records a local
 `TFACTORY_HANDOFF.md` marker and the coder is skipped — nothing is sent.
 
+A finished build with auto hand-over on is sent automatically once per build
+commit: `tfactory_handoff.json` keeps the commit TFactory took (`source_sha`),
+so the re-test after an automatic merge does not send it again. With auto merge
+on, that re-test retries a failed send. If the TFactory attempt for that commit
+was stopped or deleted, it is not restarted automatically: use "Send to
+TFactory", which always sends. In any doubt the re-test sends again: the local
+branch left the sent commit's line, or the push of the commit to `origin` could
+not be confirmed. A send carries the build Job's recorded commit while the Job's
+branch is still on `origin`, so local commits that diverged from it are not sent
+(as before).
+
 Start says what happened. When the hand-over was not sent (not configured,
 TFactory unreachable, or refused) it answers `409` with the reason in `message`,
 the card goes back to where it was (one already In progress goes to Backlog), and
