@@ -56,12 +56,38 @@ worktree, `.aifactory/worktrees/tasks/<task>`, never in the project's main
 checkout. Changes the review fixer leaves uncommitted are committed there before
 the push; new untracked `.env*` files, example files too, are left out. A fixer
 that does not report a fix, leaves the branch or continues the rebase itself gets
-nothing pushed. What a failed review fixer committed or left in the worktree is
-taken off the branch and kept under `refs/aifactory/failed-fix/<task>/`. Without
+nothing pushed. The assertion guard runs before anything is landed or pushed: a
+fix that removes or weakens assertions counts as failed. In a stopped rebase a
+conflicted test file must hold the changes of both the base branch and the pull
+request; if that cannot be told, a person decides. What a failed review fixer
+committed or left in the worktree is taken off the branch and kept under
+`refs/aifactory/failed-fix/<task>/`; a refused conflict resolution is dropped with
+the aborted rebase. Without
 that worktree on the pull request's branch (for example a
 task built as a Kubernetes Job), no fixer starts and nothing is rebased: the log
 says why, a review finding ends the watch with `fix_failed` and a conflict ends
 it with `merge_conflict_unresolved`.
+
+A correction sent to `apply-correction` follows the same rule: its fixer runs in
+the task's worktree or the call answers 409 (a TFactory hand-back run as a Job
+uses its own clone). The server commits and pushes only after the assertion guard
+passed. A hand-back fixer may commit on its own; a fix it committed in full stays
+local and unpushed.
+
+A paused task takes no correction: the call answers `409 task is paused`, except
+to retry a rejected approval (another hold, such as a content scan, still
+refuses). A redelivery of an accepted hand-back still answers `duplicate`. When
+the pause is set while a correction fixer works, nothing is pushed and TFactory
+is not told; the fix is taken off the task branch, kept under
+`refs/aifactory/failed-fix/<task>/` and the task log says so. Uncommitted work in
+the worktree, also a person's own edits, goes with it. After the pause is lifted,
+send the correction again or take the fix from that ref.
+
+An in-pod hand-back first moves uncommitted work already in the worktree, also a
+person's own edits, off the task branch. A refused or failed fix is moved off the
+same way. Both are kept under `refs/aifactory/failed-fix/<task>/`. List them with
+`git for-each-ref refs/aifactory/failed-fix`, and restore one file with
+`git checkout <ref> -- <path>`.
 
 ### When the merge does not go through
 
@@ -103,6 +129,31 @@ the above. Stop works only on the replica that writes it.
 For 59 minutes after a Copilot hand-over, no local build of the task starts:
 Start and Recover with auto-restart answer 409 and change nothing, and plan
 approval and auto-fix start nothing.
+
+A delegation (the task or project setting) that assigns the issue counts as the
+same hand-over, for Duo on GitLab too. Within those 59 minutes no second
+assignment is made: Start and "send to Copilot" answer 409, and plan approval and
+auto-fix report the task delegated without assigning again. So pressing Start does not retry a plan
+comment that failed to post. Recover on an open delegation still resets the card;
+it starts no build there anyway. Apply-correction with confirm is not refused: it
+still starts a QA fixer, after a delegation as after a Copilot send.
+
+A hand-over counts only when the provider's answer shows it. When GitHub answers
+without Copilot among the assignees, or GitLab Duo has no token or answers 3xx or
+4xx, nothing is recorded: the task stays in the backlog, its log says why, and
+a Start or plan approval that hands over itself answers 409 (`dispatch-to-copilot` answers 502, or
+`fallback: true`). Fix the cause and press Start to hand over again. To build it
+here instead, set `metadata.enableDelegation` to `false`
+(`PUT /api/tasks/{task_id}`); the portal has no control for this yet. A Duo 5xx
+answer does not say whether a workflow started, so it still counts and the 59
+minutes apply.
+
+A resume after answered questions that is refused is not retried either: the
+task goes to the backlog.
+
+Where planning runs as its own Job, the refusal comes after Start has answered:
+only the task log shows it. Auto-fix does not take up a refused issue again on a
+later scan; it waits in the backlog until someone presses Start.
 
 A fixer still running after two hours is cancelled. A watcher fixer that is
 cancelled ends the watch with `fix_failed`. A fixer blocked in synchronous code

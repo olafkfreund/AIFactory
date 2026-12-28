@@ -15,14 +15,15 @@ import signal
 import sys
 import threading
 from collections import deque
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable, Coroutine
+from contextvars import ContextVar
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, ParamSpec, TypeVar
 
 from factory_common.logsafe import sanitize_log
 
-from server.background import spawn
+from server.background import close_when_ended, spawn
 from server.specpath import spec_dir_for
 from server.utils.subprocess_env import dotenv_key_blocked, make_subprocess_env
 
@@ -30,6 +31,7 @@ from ..config import get_settings
 from . import job_state_store, project_settings_store, task_control
 from .agent_credential import CredentialMixin
 from .agent_emit import (
+    MONITORED_RUN,
     EmitMixin,
     _dedup_signature,  # noqa: F401  (re-export)
 )
@@ -213,6 +215,46 @@ def _control_or_none(spec_dir: Path) -> dict[str, Any] | None:
         return None
 
 
+# The exited run a monitor is starting the next process for (#2523).
+HANDOFF_RUN: ContextVar[Any] = ContextVar("handoff_run", default=None)
+
+
+def run_stopped() -> bool:
+    """True in a hand-off whose run a person has stopped (#2523)."""
+    return getattr(HANDOFF_RUN.get(), "stopped_by_user", False) is True
+
+
+_P = ParamSpec("_P")
+_R = TypeVar("_R")
+
+
+def _tracked_start(
+    start: Callable[_P, Awaitable[_R]],
+) -> Callable[_P, Coroutine[Any, Any, _R]]:
+    """Refuse a start after a Stop, and let a Stop wait for one under way (#2523)."""
+
+    @functools.wraps(start)
+    async def wrapper(*args: _P.args, **kwargs: _P.kwargs) -> _R:
+        self: Any = args[0]
+        task_id: Any = kwargs.get("task_id") or args[1]
+        if run_stopped():
+            raise RuntimeError("Not started: stopped by user")
+        if self.between_runs(task_id):
+            raise ValueError(f"Task {task_id} is already running")
+        done = asyncio.Event()
+        starts = self.__dict__.setdefault("_starting", {}).setdefault(task_id, set())
+        starts.add(done)
+        try:
+            return await start(*args, **kwargs)
+        finally:
+            done.set()
+            starts.discard(done)
+            if not starts:
+                self._starting.pop(task_id, None)
+
+    return wrapper
+
+
 class AgentService(
     KubejobMixin,
     CredentialMixin,
@@ -284,7 +326,8 @@ class AgentService(
         # Track spec directory per task for reading implementation plans
         self._spec_dirs: dict[str, Path] = {}
         # Track tasks that were manually stopped (to prevent _monitor_process from re-handling)
-        self._task_stopped: set[str] = set()
+        # Monitor between two processes of one task: the run a Stop marks (#2523).
+        self._handoffs: dict[str, Any] = {}
         # Track byte offset into build-progress.txt per task so the periodic
         # worktree-sync tick can emit only NEW lines as task:log events. Lets
         # the kanban detail view scroll the agent's narrative in real time
@@ -409,6 +452,8 @@ class AgentService(
         failover/continuation restarts are unchanged. Imported lazily to avoid
         an import cycle (process_monitor imports names from this module).
         """
+        HANDOFF_RUN.set(None)  # this run's own context, not an inherited one (#2523)
+        MONITORED_RUN.set(proc)  # its events end with a Stop (#2523)
         from .process_monitor import monitor_process
 
         # RFC-0016 #668: capture the spec_dir BEFORE the monitor runs, because
@@ -423,6 +468,8 @@ class AgentService(
         try:
             await monitor_process(self, task_id, proc, project_path, spec_id, cmd, env)
         finally:  # #2495: the claim lasts as long as the process
+            if getattr(self, "_handoffs", {}).get(task_id) is proc:
+                del self._handoffs[task_id]
             # Not on a cancel (shutdown): a spec Job may outlive us, let it expire.
             # Not after a retry: the next monitor releases.
             monitor = asyncio.current_task()
@@ -890,6 +937,7 @@ class AgentService(
         except (TypeError, ValueError):
             return 5
 
+    @_tracked_start
     async def start_task_execution(  # noqa: PLR0913 - public API parity with _spawn_task_execution
         self,
         task_id: str,
@@ -1410,21 +1458,30 @@ class AgentService(
         env["AIFACTORY_TASK_ID"] = task_id  # #1972: not a secret
         env["AIFACTORY_ATTEMPT_ID"] = start_attempt(spec_dir)["AIFACTORY_ATTEMPT_ID"]
 
-        master_fd, slave_fd = pty.openpty()
-        proc = await asyncio.create_subprocess_exec(
-            *cmd,
-            stdin=slave_fd,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-            cwd=str(project_path),
-            env=env,
-            # Own session/process group so stop_task can kill the whole tree
-            # (run.py + coder/git children) instead of orphaning them.
-            start_new_session=True,
-        )
+        # A Stop during the hand-off: the last point before a process exists.
+        if run_stopped():
+            self._release_task_credential(task_id)
+            raise RuntimeError("Not started: stopped by user")
 
-        # Close slave fd in parent process
-        os.close(slave_fd)
+        master_fd, slave_fd = pty.openpty()
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                *cmd,
+                stdin=slave_fd,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+                cwd=str(project_path),
+                env=env,
+                # Own session/process group so stop_task can kill the whole tree
+                # (run.py + coder/git children) instead of orphaning them.
+                start_new_session=True,
+            )
+        except BaseException:
+            os.close(master_fd)
+            raise
+        finally:
+            os.close(slave_fd)  # the child has its own
+        close_when_ended(proc, master_fd)
 
         # Track the per-spec stderr file so _process_output can mirror
         # stderr lines into it.
@@ -1634,11 +1691,33 @@ class AgentService(
 
     async def stop_task(self, task_id: str) -> bool:
         """Stop a running task, or take a queued one out of the queue."""
+        if done := self.__dict__.get("_stopping", {}).get(task_id):
+            await done.wait()  # a second Stop: the first one is cleaning up
+            return True
+        try:
+            return await self._stop_task(task_id)
+        finally:
+            if done := self.__dict__.get("_stopping", {}).pop(task_id, None):
+                done.set()
 
+    async def _stop_task(self, task_id: str) -> bool:  # noqa: PLR0912 - one per backend
         logger = logging.getLogger(__name__)
-        from .delegation_runner import drop_delegation  # noqa: PLC0415
+        from .delegation_runner import (  # noqa: PLC0415
+            discard_stopped_job_plan,
+            discard_stopped_run_plan,
+            drop_delegation,
+        )
 
-        drop_delegation(task_id)  # stopped by a person: nothing is posted (#2422)
+        pending = drop_delegation(task_id)  # stopped: nothing is posted (#2422)
+        # A Stop during a hand-off (#2523). Marked before any wait, so nothing new
+        # starts; a start already under way is let finish, then stopped below.
+        handoff = self._handoff_run(task_id)
+        if handoff is not None:
+            handoff.stopped_by_user = True
+            # No new Start until the by-id clean-up below is done.
+            self.__dict__.setdefault("_stopping", {})[task_id] = asyncio.Event()
+            for started in list(self.__dict__.get("_starting", {}).get(task_id, ())):
+                await started.wait()
         if task_id not in self.running_tasks:
             # RFC-0016 #668: a task can be parked in the admission queue rather
             # than running. Stopping it just removes it (no process to kill).
@@ -1656,21 +1735,25 @@ class AgentService(
             # RFC-0016 #671: a build may run as a k8s Job (no in-pod process to
             # signal). Stopping it deletes the Job + frees the durable slot.
             if self._kubejob_backend_enabled():
-                if await self._stop_kubejob_build(task_id):
+                stopped = await self._stop_kubejob_build(task_id)
+                if pending:  # a planning Job was out: its plan is partial (#2555)
+                    discard_stopped_job_plan(task_id, pending)
+                if stopped:
                     return True
-            logger.info(
-                "[AgentService] Task %s not in running_tasks (already stopped or never started)",
-                sanitize_log(task_id),
-            )
-            return False
+            if handoff is None:
+                logger.info(
+                    "[AgentService] Task %s not in running_tasks "
+                    "(already stopped or never started)",
+                    sanitize_log(task_id),
+                )
+                return False
 
-        # Mark as stopped BEFORE termination so _monitor_process defers to us
-        self._task_stopped.add(task_id)
-
-        proc = self.running_tasks[task_id]
+        proc: asyncio.subprocess.Process = self.running_tasks.get(task_id) or handoff
         # The monitor must take no further step for this run (#2494).
         proc.stopped_by_user = True  # type: ignore[attr-defined]  # ad-hoc flag on Process
         await self._stop_process(proc)
+        # Before the entry goes: the next Start must not find this plan (#2555).
+        discard_stopped_run_plan(proc, self._spec_dirs.get(task_id))
 
         # Get actual phase and spec info BEFORE cleanup
         actual_phase = self._get_current_phase(task_id)
@@ -1897,7 +1980,24 @@ class AgentService(
         "Stuck", offering a Recover button that resets the record out from
         under a live Job (#1619).
         """
-        return task_id in self.running_tasks or task_id in self._active_kubejob_task_ids
+        return (
+            task_id in self.running_tasks
+            or task_id in self._active_kubejob_task_ids
+            or self._handoff_run(task_id) is not None
+            or task_id in self.__dict__.get("_stopping", ())
+        )
+
+    def between_runs(self, task_id: str) -> bool:
+        """A hand-off or its Stop is under way: nobody else may start (#2523)."""
+        if task_id in self.__dict__.get("_stopping", ()):
+            return True
+        # The hand-off's own start carries HANDOFF_RUN.
+        return HANDOFF_RUN.get() is None and self._handoff_run(task_id) is not None
+
+    def _handoff_run(self, task_id: str) -> Any:
+        """The exited run whose next process is not registered yet, unless stopped."""
+        run = getattr(self, "_handoffs", {}).get(task_id)  # __new__ doubles
+        return None if getattr(run, "stopped_by_user", False) is True else run
 
     def get_running_tasks(self) -> list[str]:
         """Get list of running task IDs."""

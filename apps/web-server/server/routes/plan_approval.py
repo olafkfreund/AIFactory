@@ -157,7 +157,9 @@ async def approve_plan(
     # A queued task keeps its place (#2442): record the approval, which its build
     # may still be waiting for; write no status, start and delegate nothing.
     if await keeps_queued_place(task_id, "in_progress", get_agent_service()):
-        ReviewState.load(spec_dir).approve(spec_dir, approved_by="web_user")
+        ReviewState.load(spec_dir).approve(
+            spec_dir, approved_by="web_user", scan_seen=request.scan_digest
+        )
         task_control.record_plan_approval(spec_dir, "web_user", scan=seen, named=named)
         await audit_task_action(_access, ACTION_TASK_APPROVE_PLAN, task_id)
         return {
@@ -209,7 +211,9 @@ async def approve_plan(
 
     # Approve the plan
     review_state = ReviewState.load(spec_dir)
-    review_state.approve(spec_dir, approved_by="web_user")
+    review_state.approve(
+        spec_dir, approved_by="web_user", scan_seen=request.scan_digest
+    )
     # Control-plane record of the human approval; StartTask trusts this, not
     # the agent-writable review_state.json (#1922).
     task_control.record_plan_approval(spec_dir, "web_user", scan=seen, named=named)
@@ -319,7 +323,10 @@ async def approve_plan(
     # Outside the swallow above: a failed delegation is an error, as on /start.
     # The approval stays recorded, so Start retries it.
     if issue_number is not None:
-        from server.services.delegation_runner import run_delegation  # noqa: PLC0415
+        from server.services.delegation_runner import (  # noqa: PLC0415
+            PlannerFailedError,
+            run_delegation,
+        )
 
         try:
             outcome = await run_delegation(
@@ -331,6 +338,11 @@ async def approve_plan(
             )
         except (BuildBackendUnavailableError, HTTPException):
             raise  # 503 / 409, as on /start
+        except PlannerFailedError as e:
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail=f"Plan approved, but not delegated: {e.reason}",
+            ) from e
         except Exception as e:
             logger = logging.getLogger(__name__)
             logger.exception(

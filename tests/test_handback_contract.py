@@ -217,7 +217,7 @@ async def test_legacy_markdown_only_still_runs(tmp_path: Path):
 
 
 @pytest.mark.asyncio
-async def test_non_adopted_handback_fixer_uses_project_without_linked_worktree(
+async def test_non_adopted_handback_without_a_worktree_is_refused(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
     import phase_config
@@ -256,8 +256,8 @@ async def test_non_adopted_handback_fixer_uses_project_without_linked_worktree(
     monkeypatch.setattr(phase_config, "infer_provider_from_model", lambda *_a: "claude")
     monkeypatch.setattr(fixer, "run_qa_fixer_session", run)
     monkeypatch.setattr(correction, "publish_correction", publish)
-    assert await correction._run_fixer_bg(spec)
-    assert selected == [tmp_path]
+    assert not await correction._run_fixer_bg(spec)
+    assert selected == []
 
 
 @pytest.mark.asyncio
@@ -481,6 +481,7 @@ async def test_other_fixer_runs_are_not_moved_or_committed(
     (spec / "handback_received.json").write_text('{"human_note":true}')
     tree = tmp_path / ".aifactory/worktrees/tasks/001"
     tree.mkdir(parents=True)
+    subprocess.run(["git", "init", "-q", str(tree)], check=True)
     selected: list[Path] = []
     landed: list[object] = []
 
@@ -504,8 +505,8 @@ async def test_other_fixer_runs_are_not_moved_or_committed(
     monkeypatch.setattr(phase_config, "get_phase_thinking_budget", lambda *_a: None)
     monkeypatch.setattr(phase_config, "infer_provider_from_model", lambda *_a: "claude")
     monkeypatch.setattr(fixer, "run_qa_fixer_session", run)
-    assert await correction._run_fixer_bg(spec)
-    assert selected == [tmp_path]
+    assert await correction._run_fixer_bg(spec, tree=tree)
+    assert selected == [tree]
     assert landed == []
 
 
@@ -604,7 +605,7 @@ async def test_nonadopted_fixer_checks_out_task_branch_before_editing(
     spec.mkdir(parents=True)
     (spec / "handback_received.json").write_text('{"tfactory_task_id":"t1"}')
     worktree = tmp_path / ".aifactory/worktrees/tasks/001"
-    worktree.mkdir(parents=True)
+    (worktree / ".git").mkdir(parents=True)
     calls = []
 
     def run(args, **_kwargs):

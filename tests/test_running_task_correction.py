@@ -38,6 +38,7 @@ def fixer(monkeypatch) -> AsyncMock:
     """A harmless fixer: no test starts an agent."""
     fake = AsyncMock(return_value={"status": "started"})
     monkeypatch.setattr(correction, "_default_fixer", fake)
+    monkeypatch.setattr(execution, "has_task_worktree", lambda _s: True)  # #2535
     monkeypatch.setattr(execution, "inpod_agent_refusal", lambda: None)
     monkeypatch.setattr(
         execution,

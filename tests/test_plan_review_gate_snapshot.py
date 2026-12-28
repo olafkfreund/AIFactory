@@ -120,7 +120,7 @@ async def _drive(
         stack.enter_context(patch("run_gates.get_phase_thinking_budget", budget))
         for name, repl in patchers.items():
             stack.enter_context(patch.object(coder, name, repl))
-        await coder.run_autonomous_agent(
+        session_mock.result = await coder.run_autonomous_agent(
             project_dir=tmp_path,
             spec_dir=spec_dir,
             model="claude-sonnet-4-5",
@@ -262,7 +262,9 @@ class TestPostPlannerGate:
 # Restart without approval: the plan exists, so no planner runs and the coder
 # gate is not reached. run.py's pre-flight is the guard.
 # ---------------------------------------------------------------------------
-def _run_build(spec_dir: Path, tmp_path: Path, agent_mock: AsyncMock) -> None:
+def _run_build(
+    spec_dir: Path, tmp_path: Path, agent_mock: AsyncMock, **kwargs: object
+) -> None:
     from cli import build_commands
 
     patches = [
@@ -297,7 +299,7 @@ def _run_build(spec_dir: Path, tmp_path: Path, agent_mock: AsyncMock) -> None:
             force_direct=True,
             auto_continue=True,
             skip_qa=True,
-            force_bypass_approval=False,
+            **{"force_bypass_approval": False, **kwargs},
         )
 
 
@@ -496,3 +498,57 @@ async def test_delegated_solo_task_only_plans(
 
     assert session.await_count == 1
     prompt.assert_called_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("statuses", "result"),
+    [
+        ([("error", {})], "planner_failed"),
+        # A rate-limit resume plans again; it does not read as "plan created".
+        ([("error", {"type": "rate_limit"}), ("continue", {})], None),
+    ],
+    ids=["failed", "rate_limited"],
+)
+async def test_a_failed_delegation_planner_says_so(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, statuses: list, result: str | None
+) -> None:
+    """#2555: run.py must not report a plan after a failed planner session."""
+    spec_dir = _make_spec(tmp_path)
+    left = iter(statuses)
+
+    async def session(*_a: object, **_k: object) -> tuple:
+        _write_plan(spec_dir, PLAN_A)
+        status, info = next(left)
+        return (status, "", info)
+
+    mock = AsyncMock(side_effect=session)
+    resume = MagicMock(should_resume=True, wait_seconds=0, reason="test")
+
+    run = await _drive(
+        spec_dir,
+        tmp_path,
+        lambda _d: None,
+        extra={
+            "run_session_guarded": mock,
+            "decide_rate_limit_resume": MagicMock(return_value=resume),
+        },
+        stop_after_planning=True,
+    )
+
+    assert mock.await_count == len(statuses)
+    assert run.result == result
+
+
+def test_a_failed_delegation_planner_exits_non_zero(tmp_path: Path) -> None:
+    spec_dir = _make_spec(tmp_path)
+    with pytest.raises(SystemExit) as exc:
+        agent = AsyncMock(return_value="planner_failed")
+        _run_build(
+            spec_dir,
+            tmp_path,
+            agent,
+            stop_after_planning=True,
+            force_bypass_approval=True,
+        )
+    assert exc.value.code == 1

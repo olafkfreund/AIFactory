@@ -2,6 +2,7 @@
 
 ### Security
 
+- An approval that named a content-scan warning releases that warning only: a new or changed finding pauses the build again, in-server or Kubernetes Job, and a Job's own warning can be shown and approved, after any warning the portal itself holds. A Job that finishes while its task holds a warning is parked for approval instead of being recorded as completed (#2547)
 - `approve-plan` without `scan_digest` answers 409 while a task holds a content-scan warning that no approval covers, so an approval no longer counts a warning nobody was shown. The task page already sends the digest; the MCP approve tools cannot, so a person approves such a task on its page. The approval stores the scan result it checked. Tasks without a warning are approved as before, and automatic approvals are unchanged (#2471)
 - When an SSO sign-in takes over a local password account by verified email, what whoever registered it could still use now stops: its API keys and the service keys it created are expired, its SSO sessions, email accounts and LLM endpoints are removed, older access tokens are refused, and open WebSockets and unfinished email connect flows are closed. Terminal processes already running are not stopped. Projects, tasks and organisation git credentials stay. The audit log records `user.sso_bind` with counts (#2297)
 - A first SSO sign-in creates an account only when `email_verified` is `true`. Set `APP_OIDC_REALM_OMITS_EMAIL_VERIFIED=true` (chart `oidc.realmOmitsEmailVerified`) for a provider that never sends the claim, such as Microsoft Entra ID, or leaves it out of the ID token, such as Okta usually does. Accounts already linked keep signing in (#2297)
@@ -14,7 +15,44 @@
 
 ### Fixed
 
+- One issue gets one task (#2546). Import, `POST /api/tasks/from-issue`, the
+  intake label and Auto-Fix now find each other's specs. An imported card that
+  was never built is built in place, from its saved title and description,
+  instead of getting a second task. A task that asks for plan review is no
+  longer started past it.
+- The pull request watcher no longer pushes a fix that removed or weakened tests. The before-and-after test check now stops its fixer like a failed fix: nothing is pushed and a person decides. After a rebase conflict, a conflicted test file is compared with what both the base branch and the pull request hold (#2580)
+- A paused task no longer starts a correction: a TFactory hand-back or other
+  correction is answered with `409 task is paused`, as a person's note already
+  was (a retry after a rejected approval is still accepted). A task paused while
+  the fixer works is no longer pushed to; the fix is taken off the task branch,
+  kept under `refs/aifactory/failed-fix/<task>/` and the task log says so (#2579).
+- Stop now also works in the moment between two steps of a task: after the spec is written, between two coding rounds and while the task is being delegated to Copilot. Nothing of the task keeps running or starts afterwards, and a stopped run no longer disturbs a later one. While a Stop or such a change of step is under way, another start of the same task is refused. A build start or spec creation no longer leaves a terminal file open in the web server (#2523).
+- A `gh` call that may write (a comment, a new issue, a merge) is no longer repeated after a
+  time-out; it may have reached GitHub the first time (Factory#4072).
+- A hand-over to Copilot or GitLab Duo that the provider ignored or refused no longer
+  counts (#2557). The task log says why, nothing is blocked, and Start hands it over
+  again. `PUT /api/tasks/{id}` accepts `metadata.enableDelegation`; `false` builds
+  the task here.
+- Importing a GitHub issue no longer skips it because another task has `gh` and
+  the same number in its title. Only the marker right after the spec number
+  counts, as in Auto-Fix (#2542).
+- Auto-Fix likewise no longer skips issue 2 because the title of another task
+  holds `gh2` (#2542).
+- The server now checks the Auto-Fix switch (#2551). A `check-new` call for a
+  project with Auto-Fix New off lists and starts no issue, also from a page that
+  was opened before it was switched off, and a poll that is running stops before
+  its next start (`waiting` counts the issues left). A `check-new` call still
+  advances delegated tasks; a page loaded with Auto-Fix off does not poll, as
+  before, so their status does not move until Auto-Fix is on again or
+  `check-new` is called. A script that calls `check-new` on a project that never
+  had Auto-Fix switched on now starts nothing; the one-issue start still works.
+- An agent is no longer assigned to an issue when planning failed (#2555). When the planner session errors, the run exits with an error or is stopped at its 5 minute limit (now with its child processes), writes no plan or an empty one, or a planning Job fails (before, its plan was posted anyway), nothing is posted or assigned. The task log says why, `/start`, `/approve-plan` and the Auto-Fix start answer 502, and an Auto-Fix queue item becomes `failed`. The failed plan is kept as `implementation_plan.failed.json` and Start runs a new planner. A second Start while the planner runs waits for it. A planner waiting for a free build slot hands nothing over; it still runs later, so press Start after that.
+- A correction that the QA fixer committed itself is now pushed and reported to
+  TFactory. Unpushed commits that touch bookkeeping files, add an env file, or
+  (for a correction Job) touch a file the Job did not change are not pushed (#2568).
 - A theme or language that could not be saved no longer stays on the screen (#2556). When the server refuses the save or does not answer, the page goes back to the saved value and says so. Other unsaved edits on Preferences are kept. Leaving Preferences with an unsaved theme preview puts the saved theme back.
+- A correction never runs its fixer in the project's main checkout (#2535). Every source, a TFactory hand-back included, runs in the task's worktree; without one `POST /api/tasks/{id}/apply-correction` answers 409 (a hand-back run as a Job uses its own clone). A correction from another source is committed and pushed by the server after the assertion guard passed, like Request Changes. A hand-back whose fixer fails, or whose guard refuses or cannot run, leaves nothing of the fix on the task branch. Before an in-pod hand-back fixer starts, uncommitted work already in the worktree is moved off too, so it is never published unchecked. Both are kept under `refs/aifactory/failed-fix/<task>/`. A passing hand-back whose fixer committed everything itself is still not pushed, as before.
+- A Stop that arrives while a failed run is being retried (with a fallback model or another profile) now ends the retry too: no new process is started, and one that had just started is ended. A retry with another profile no longer leaves a terminal file descriptor open in the web server (#2514).
 - A `gh` call that runs out of time now ends in time, also when something it started
   still holds its output (Factory#4068).
 - The workspace snapshot upload (`workspaces.storage`) no longer stops the web server from answering other requests while it runs. Uploads run one at a time on their own thread, and a build's status change does not wait for them. Today an upload starts only when a build's plan is found missing or invalid: normal phase changes do not reach it, and nothing restores a snapshot. That is not fixed here; the storage guide and the chart comment now say so (#2534; trigger and restore: #2540)
@@ -51,6 +89,7 @@
 - Start on a TFactory spec now says whether the hand-over was sent (#2497). When it was not (TFactory not configured, unreachable or refusing), or TFactory gave no confirmation (timeout or 5xx, so it may have the spec), Start answers 409 with the reason and the card goes back instead of staying In progress. When it was sent, or TFactory already has the spec, the card moves to Human Review with "Sent to TFactory", and a sent hand-over writes a `task.handoff` audit row, also from MCP `task_start` and the background answer retry. A refused MCP start writes no row.
 - A build that QA did not approve (rejected at the last iteration, recurring issues, repeated errors, or QA stopped) is no longer reported as completed. It goes to Human Review as "QA Issues" (`reviewReason: qa_rejected`), sends a `failed` completion event (and, for local builds, a failure notification), and gets no TFactory handoff, PR endgame or merger pull request at build end. The server no longer pushes such a branch or opens a "not verified" pull request for it (Factory#2586); a cluster Job with a packed workspace still pushes its branch to origin, and on the local path the commits stay in the task worktree until you create the pull request yourself. The label clears when the task is started again, not after a manual `run.py --qa`. A later run that ends differently from a rejection now sends its own completion event, and so does a rejection after an earlier run's event. The build process still exits 0, so nothing retries it; it exits 1 only if the verdict cannot be written to the plan (#2499).
 - Sending a task to Copilot (`POST /api/tasks/{id}/dispatch-to-copilot`) now answers 409 while a build of it is queued or running, on every backend, so the two no longer open a pull request each (not yet seen: a spec-creation run on another replica). A queued task is no longer taken out of the queue by this request (#2442 did that): stop it first. For 59 minutes after the hand-over no local build of the task starts: Start and Recover with auto-restart answer 409, and plan approval and auto-fix start nothing (#2533).
+- A task handed to Copilot (GitLab: Duo) by the delegation setting now counts as that same hand-over: for 59 minutes after the assignment no local build starts, also when Copilot's pull request is already seen or delegation is turned off, Start answers 409 instead of delegating again, "send to Copilot" answers 409, and plan approval and auto-fix assign nobody a second time. Recover with auto-restart on an open delegation still resets the card and starts nothing. An assignment the provider reports as failed blocks nothing; one it ignores silently (Copilot not enabled or the issue not accessible; GitLab Duo with no token or any error answer; see #2557) still blocks for the 59 minutes. Start does not retry a plan comment that failed to post within that time (#2545).
 - Saving a file in the Files view works (#2504). It posted to a route that did not exist, so every save failed with
   "Not Found". A tab saves to the project it was opened in, text typed during a save stays marked unsaved, and reading
   and saving a file keeps its CRLF line endings and byte order mark. Each open file has its own editor, so undo and line
@@ -62,13 +101,34 @@
   `APP_AUTO_FIX_MAX_STARTS_PER_ROUND` (0 starts none). Overlapping polls of one
   project no longer start an issue twice, and the page no longer sends a second
   start for each issue the server had just started. Waiting issues start only on a
-  later poll: every 5 minutes while the project's GitHub Issues page is open, on
-  Refresh, or on a direct `check-new` call. On GitHub a poll now reads the newest
+  later poll while Auto-Fix New is on: every 5 minutes or on Refresh with the
+  project's GitHub Issues page open, or on a direct `check-new` call. On GitHub a poll now reads the newest
   1000 open issues (was 100), so older backlog issues are started too, a few per
   poll. GitLab and Azure DevOps still read only the newest 100, so an older
   waiting issue can stay unstarted there. A poll also skips issues already built
   through the intake label, `from-issue` or a task made from one issue. Reload open portal tabs after
   upgrading: an old tab still sends the second start.
+- The intake poller no longer starts a run for every labelled issue at once, and
+  no longer starts an issue Auto-Fix has (#2541). One intake pass starts at most
+  `APP_AUTO_FIX_MAX_STARTS_PER_ROUND` issues per project (default 3, `0` starts
+  none), oldest first, counted apart from Auto-Fix's rounds. If that many of
+  the oldest issues keep failing transiently (log: `intake transient failure`),
+  nothing newer starts until they stop failing or lose their tier label. On
+  GitLab and Azure DevOps a pass sees only the newest 100 open issues. Before
+  upgrading: a setting of `0` now stops the intake poller too, and on GitHub
+  older open `factory:<tier>` or `factory:queued` issues past the newest 100 can
+  now start, so check those labels. Passes still run
+  every `AIFACTORY_INTAKE_INTERVAL_S`, so a backlog drains at that rate. Intake
+  and Auto-Fix rounds of one project now share one lock. `from-issue` answers
+  `deduplicated` for an issue Auto-Fix started under the same repository name,
+  with the key that spec's events carry (`af-<project>:<spec>`). After a
+  repository rename or transfer it does not recognise the older spec and can
+  build the issue again; a manual Start still reuses it. An imported card nothing has
+  started, and an Auto-Fix start that failed, do not count. While the poller
+  watches the repo Auto-Fix lists, Auto-Fix polls leave `factory:low`, `factory:medium` and `factory:hard` issues
+  to it, and always leave `factory:queued` ones. On GitHub the poller now reads
+  the newest 1000 open issues (was 100). Starting one Auto-Fix issue answers 503
+  while the same issue is being taken in.
 - `docker compose up` now passes `.env` to the app, and a data folder that uid 65532
   cannot write (the first start on Linux) now stops the app with the one `chown`
   command to run, instead of a traceback (#2506). No file is re-owned for you. Values in

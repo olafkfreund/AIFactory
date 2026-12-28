@@ -74,7 +74,7 @@ Set via `APP_`-prefixed env (pydantic `Settings`). All read in
 | `APP_DEFAULT_SHELL` | `/bin/bash` | no | Shell for the built-in terminal. |
 | `APP_MAX_TERMINALS` | `20` | no | Max concurrent terminal sessions. |
 | `APP_MAX_CONCURRENT_TASKS` | `5` | no | Global cap on concurrently running builds (RFC-0016 admission control); `<= 0` = unlimited. |
-| `APP_AUTO_FIX_MAX_STARTS_PER_ROUND` | `3` | no | Most new issues one Auto-Fix poll of a project starts; `0` starts none, a negative value stops startup. |
+| `APP_AUTO_FIX_MAX_STARTS_PER_ROUND` | `3` | no | Most new issues one Auto-Fix poll, or one intake pass, starts per project; `0` starts none, a negative value stops startup. |
 | `APP_AGENT_MONITOR_SYNC_INTERVAL` | `3.0` | no | Seconds between agent-monitor poll/sync ticks. |
 | `APP_AGENT_MAX_CONTINUATION_ROUNDS` | `10` | no | Max auto-continue rounds for a finished-but-incomplete build. |
 | `APP_REDIS_URL` | `""` | no | Redis for cross-replica WebSocket fan-out. Empty = in-process only (single replica). |
@@ -357,6 +357,20 @@ Read in `apps/web-server/server/services/intake_poller.py`,
 | `PFACTORY_TOKEN` | (none) | no | PFactory token for ingest (falls back to `APP_API_TOKEN`). |
 | `PFACTORY_INGEST_URL` | `""` | no | PFactory ingest endpoint the poller posts to. |
 
+One pass starts at most `APP_AUTO_FIX_MAX_STARTS_PER_ROUND` issues per project
+(default 3, `0` starts none), oldest first; the rest wait for the next pass,
+`AIFACTORY_INTAKE_INTERVAL_S` later. A pass is skipped for a project while an
+Auto-Fix round holds its lock. While the repo Auto-Fix lists is watched,
+Auto-Fix polls leave its `factory:<tier>` issues to the poller; one the poller
+marked `factory:failed` needs a manual Start, or removal of its tier label. The
+limit is per pass in each replica. Each pass reads up to 1000 open issues per
+watched GitHub repo (about 10 API requests), so watch the token's rate limit
+when a repo has many open issues or the interval is short. On GitLab and Azure
+DevOps a pass sees only the newest 100 open issues, so older ones are not
+started. If the oldest issues, up to the limit, keep failing transiently, nothing
+newer starts: the log shows `intake transient failure on <repo>#<number>`. Fix
+the failure or remove their tier label.
+
 `POST /api/tasks/from-issue` takes an optional `agent`: `claude`, `codex` or
 `antigravity` (any other value is a 422). It runs that build's planning, coding
 and QA-fix phases on the agent; the tier still sets planning, review and
@@ -372,6 +386,25 @@ ignored, and a task with a requested agent gets no fallback model: it fails with
 the reason in its log. A redelivered issue returns the existing task unchanged.
 When the request carries `agent`, the response does too: the one the task was
 created with, or null. Compare it with what you sent.
+
+An issue has one task. From-issue, the intake label, GitHub import and Auto-Fix
+find the specs made by any of them or by `POST /api/tasks` with
+`githubIssueNumber`. A spec of another repository or provider does not count,
+except that a manual Auto-Fix start and the Auto-Fix round take a spec folder
+named for the issue unless its repository is one intake watches (it may be a
+renamed one). A spec whose Auto-Fix start failed before any build does not count
+for from-issue or the intake label.
+`POST /api/tasks` itself does not check and always creates a task, and so do the
+create-and-run and from-plan routes and a project's create-task route.
+
+An imported card that was never built is built in place. The request's tier sets
+the model and planning; a card that asks for plan review still waits for it. The
+build uses the card's title and description as saved at import (or edited
+since), not the issue's current text. A card with a saved status or a build
+record is returned as it is.
+
+A task that Auto-Fix or `POST /api/tasks` created but never built also counts:
+the intake label does not build it. Press Start on the task.
 
 A redelivery also starts the build when the first start failed and left no
 record of it (no job row past admission, log, plan or card status). It uses the

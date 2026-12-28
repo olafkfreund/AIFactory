@@ -248,7 +248,8 @@ async def test_a_failed_codex_session_kills_its_server_and_children(tmp_path):
     provider = CodexAgenticProvider(working_dir=tmp_path)
     provider._proc = proc
     await provider.__aexit__(asyncio.CancelledError, None, None)
-    assert proc.returncode == -9
+    # 255: asyncio's answer when something else reaped the killed process first.
+    assert proc.returncode in (-9, 255)
     await asyncio.sleep(2)
     assert not (tmp_path / "late.txt").exists()
 

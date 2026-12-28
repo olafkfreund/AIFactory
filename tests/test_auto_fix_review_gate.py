@@ -22,6 +22,7 @@ async def _start(tmp_path):
     svc = MagicMock()
     svc.is_queued_anywhere = AsyncMock(return_value=False)
     svc.start_task_execution = AsyncMock()
+    svc.claim_fixer = AsyncMock(return_value=AsyncMock())
     provider = MagicMock()
     provider.fetch_issue = AsyncMock(
         return_value=SimpleNamespace(

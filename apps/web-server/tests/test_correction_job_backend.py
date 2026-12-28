@@ -401,6 +401,28 @@ async def test_dispatch_creates_job_applies_result_and_runs_guard(
     assert guarded == [spec]
 
 
+@pytest.mark.parametrize("skipped", [True, False])
+async def test_job_handback_with_a_skipped_guard_publishes_nothing(
+    monkeypatch, job, skipped: bool
+) -> None:
+    """#2535: a guard that could not do its check publishes nothing."""
+    _batch, spec, _fetches = job
+    _note_repo(spec.parent.parent.parent)  # the branch the Job clones
+    (spec / "handback_received.json").write_text('{"tfactory_task_id": "t1"}')
+    report = {"ok": True, "skipped": "error"} if skipped else {"ok": True}
+    monkeypatch.setattr("qa.correction.check_fix_cycle_assertions", lambda *_a: report)
+    published: list[tuple] = []
+
+    async def publish(*args: object) -> bool:
+        published.append(args)
+        return True
+
+    monkeypatch.setattr("qa.correction.publish_correction", publish)
+    await ajb.dispatch_correction_fixer(spec)
+    await asyncio.gather(*list(ajb._CORRECTION_WAITERS))
+    assert bool(published) is not skipped
+
+
 async def test_failed_fetch_is_recorded_as_failed(monkeypatch, job) -> None:
     _batch, spec, _fetches = job
     monkeypatch.setattr("core.workspace_fetch.fetch_correction", lambda *a, **k: False)
@@ -459,6 +481,7 @@ def _no_build_running(monkeypatch) -> None:
         ),
     )
     monkeypatch.setattr(execution, "get_agent_service", lambda: idle)
+    monkeypatch.setattr(execution, "has_task_worktree", lambda _s: True)  # #2535
 
 
 @pytest.fixture
@@ -601,7 +624,7 @@ def _note_repo(proj: Path) -> tuple[Path, Path, str, str]:
     "case",
     ["lands", "paused", "unreadable", "guard_refuses", "guard_skipped", "tree_gone"],
 )
-async def test_human_correction_works_on_the_task_worktree(
+async def test_human_correction_works_on_the_task_worktree(  # noqa: PLR0915 - one assert block per case
     monkeypatch: pytest.MonkeyPatch, job: tuple, case: str
 ) -> None:
     """#2503: a person's note makes the Job clone, fill and commit the task's tree."""
@@ -660,6 +683,13 @@ async def test_human_correction_works_on_the_task_worktree(
     assert fetches[0][0] == tree
     assert _git(proj, "rev-parse", "HEAD") == main_head
     assert guarded[0] == (tree, pushed_head)  # the guard runs before any push
+    if case in ("paused", "unreadable"):  # #2579: all kept, off the task branch
+        assert _git(tree, "show", "HEAD:task.py") == "y = 1"
+        kept = _git(tree, "for-each-ref", "--format=%(refname)", "refs/aifactory")
+        assert _git(tree, "show", f"{kept}:task.py") == "y = 2"
+        assert _git(tree, "show", f"{kept}:staged.py") == "z = 1"
+        assert _git(remote, "rev-parse", "factory/001-x") == pushed_head
+        return
     assert "staged.py" in _git(tree, "diff", "--cached", "--name-only")
     assert _git(tree, "show", "HEAD:i.py") == "b = 1"
     if case.startswith("guard"):

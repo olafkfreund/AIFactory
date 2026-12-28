@@ -1551,7 +1551,9 @@ paths:
 
         imported too (epic #327 / #338). Traversal is one level, deduped by issue
 
-        number, and idempotent — a child that already has a spec is left untouched.'
+        number, and idempotent — a child that already has a spec is left untouched.
+
+        A spec counts however it was made: import, from-issue, intake, Auto-Fix or POST /tasks.'
       operationId: import_github_issues_api_projects__projectId__github_import_post
       parameters:
       - name: projectId
@@ -4216,7 +4218,14 @@ paths:
         with the reason in ``message`` and the task is left as it was.
 
 
-        Answers 409 for 59 minutes after the task was sent to Copilot.'
+        Answers 409 for 59 minutes after the task was sent or delegated to Copilot
+
+        (GitLab: Duo).
+
+
+        Answers 409 when the provider did not accept the delegation; nothing is
+
+        recorded as handed over.'
       operationId: start_task_api_tasks__task_id__start_post
       parameters:
       - name: task_id
@@ -4493,7 +4502,13 @@ paths:
 
         A confirmed correction is a 409 while the task runs, waits in the build
 
-        queue or has a fixer working.'
+        queue or has a fixer working, and when the task has no local worktree for the
+
+        fixer (a hand-back run as a Job needs none). It is also a 409 while the task
+
+        is paused, except to retry a rejected approval; a hand-back that was already
+
+        accepted still answers ``duplicate``.'
       operationId: apply_task_correction_api_tasks__task_id__apply_correction_post
       parameters:
       - name: task_id
@@ -4544,9 +4559,9 @@ paths:
 
         Answers 409 while a build of the task is queued or running, or a fixer
 
-        works on it; stop the task first. For 59 minutes after the hand-over, Start
+        works on it; stop the task first. For 59 minutes after a hand-over or a
 
-        on the task answers 409.
+        delegation, this and Start on the task answer 409.
 
 
         On success the task status is set to ``copilot_running`` and the
@@ -4583,7 +4598,12 @@ paths:
       tags:
       - Intake
       summary: Create From Issue
-      description: Ingest a labelled issue and start a tier-driven governed build.
+      description: 'Ingest a labelled issue and start a tier-driven governed build.
+
+
+        One spec per issue: an issue that already has one is answered with it. An
+
+        imported card that was never built is built in place.'
       operationId: create_from_issue_api_tasks_from_issue_post
       requestBody:
         content:
@@ -9811,6 +9831,9 @@ paths:
       description: 'Manually trigger a poll: find new issues + start the oldest few.
 
 
+        With Auto-Fix switched off nothing is listed or started (#2551).
+
+
         This is what the frontend''s "Poll now" / refresh button calls,
 
         and also what the 5-min auto-poll loop in ``useAutoFix.ts`` calls
@@ -9853,7 +9876,10 @@ paths:
       tags:
       - Auto-Fix
       summary: Start Auto Fix One
-      description: Import + start the agent on a single issue.
+      description: 'Import + start the agent on a single issue.
+
+
+        503 while the same issue is being taken in by ``from-issue`` or another start.'
       operationId: start_auto_fix_one_api_projects__project_id__auto_fix__issueNumber__start_post
       parameters:
       - name: project_id
@@ -15160,6 +15186,11 @@ components:
             type: array
           - type: 'null'
           title: Selectedskills
+        enableDelegation:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Enabledelegation
       type: object
       title: TaskMetadataUpdate
       description: 'Model for updating task metadata fields.
