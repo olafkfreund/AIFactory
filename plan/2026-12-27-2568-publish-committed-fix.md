@@ -140,3 +140,4 @@ Revert the commit. No data or stored format changes.
 - agy-plan r1 F3 Index is changed before a forbidden history is refused => fixed (apps/backend/qa/correction.py)
 - agy-plan r1 F4 Empty unpushed commit passes with an empty paths list => fixed (apps/backend/qa/correction.py)
 - agy-plan r1 F5 Risks say the fix stays staged after unreadable remote => fixed (plan/2026-12-27-2568-publish-committed-fix.md)
+- agy-diff r1: 0 findings
