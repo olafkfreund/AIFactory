@@ -1066,8 +1066,8 @@ audit:
     #
     # Prerequisites:
     #   - audit.anchor.enabled must be true.
-    #   - tenant.isolationEnabled must be true (per-tenant keys live in the
-    #     tenant's Vault path provisioned only by isolation mode).
+    #   - tenant.isolationEnabled must be true (the tenant reconciler, part of
+    #     isolation mode, issues the keys; they are stored only in the database).
     #
     # Default off for backward compatibility. Pre-v1.2 deployments run
     # unchanged; flip this to true to start per-tenant chains prospectively

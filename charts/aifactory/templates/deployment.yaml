@@ -470,11 +470,11 @@ spec:
               value: {{ $scheduler | quote }}
             {{- /* v1.2 #208 — per-tenant audit-chain anchor.
                    Validator: perTenant=true requires tenant.isolationEnabled=true
-                   (per-tenant keys live in the Vault path provisioned only by
-                   isolation mode — design open-question #6 resolution). */ -}}
+                   (the tenant reconciler, part of isolation mode, issues the
+                   per-tenant keys). */ -}}
             {{- if .Values.audit.anchor.perTenant }}
             {{- if not .Values.tenant.isolationEnabled }}
-            {{- fail "audit.anchor.perTenant=true requires tenant.isolationEnabled=true — per-tenant anchor keys live in the tenant's Vault path which is provisioned only by tenant isolation. See charts/aifactory/values.yaml." }}
+            {{- fail "audit.anchor.perTenant=true requires tenant.isolationEnabled=true — per-tenant anchor keys are issued by the tenant reconciler, which is part of tenant isolation. See charts/aifactory/values.yaml." }}
             {{- end }}
             - name: AUDIT_ANCHOR_PER_TENANT
               value: "true"
