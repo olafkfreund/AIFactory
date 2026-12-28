@@ -201,9 +201,10 @@ async def park_impossible(
 ) -> None:
     """An automatic path cannot answer 409: say it on the task and park (#2589)."""
     project_id, _, spec_id = task_id.partition(":")
-    TaskLogWriter(spec_dir, project_id).add_entry(
-        spec_id, TaskPhase.PLANNING, "info", refused.detail
-    )
+    writer = TaskLogWriter(spec_dir, project_id)
+    writer.add_entry(spec_id, TaskPhase.PLANNING, "info", refused.detail)
+    # The entry opens a phase, and the board shows an open phase as in progress.
+    writer.set_phase_status(spec_id, TaskPhase.PLANNING, "completed")
     await park_and_announce(task_id, spec_dir)
 
 

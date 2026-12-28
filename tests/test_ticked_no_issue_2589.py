@@ -178,7 +178,11 @@ async def test_declined_delegation_is_built_locally(
 
 
 def _log(spec_dir: Path) -> str:
-    return (spec_dir / "task_logs.json").read_text()
+    """The log of a task that has ended: the board shows an open phase as running."""
+    text = (spec_dir / "task_logs.json").read_text()
+    phases = json.loads(text)["phases"].values()
+    assert "active" not in [phase["status"] for phase in phases]
+    return text
 
 
 async def _spec_creation_ends(
@@ -213,8 +217,9 @@ async def test_chained_build_is_not_parked(
     """Ticked after a spec_runner that builds by itself: the build is done."""
     await _spec_creation_ends(spec, monkeypatch, ["spec_runner.py"])
 
-    assert "the task is built here, not delegated" in _log(spec)
-    assert NO_ISSUE not in _log(spec)
+    log = (spec / "task_logs.json").read_text()  # a real build has closed its phases
+    assert "the task is built here, not delegated" in log
+    assert NO_ISSUE not in log
     assert task_control.read_control(spec)["status"] != "backlog"
 
 

@@ -93,7 +93,8 @@ the full design and says what each caller does.
 Revert the commit. No data or stored format changes.
 
 ## Deviations
-None yet.
+
+- Found after the diff review, while reviewing the PFactory twin: the note on a parked task left its planning phase open, so the board showed the task as in progress. The phase is now closed.
 
 ## Evidence
 
