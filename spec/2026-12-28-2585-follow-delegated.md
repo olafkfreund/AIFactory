@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 2585
 intent: intent/2026-12-28-2585-follow-delegated.md
 ---
