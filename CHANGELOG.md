@@ -1,5 +1,9 @@
 ## [Unreleased]
 
+### Fixed
+
+- The S3 workspace snapshot upload is removed. It copied the whole project folder, `.env` and `.git` included, almost only when a plan was missing or invalid, and nothing restored a copy. `APP_WORKSPACE_S3_URI_BASE` and the chart's `workspaces.storage` are now ignored; nothing in your bucket is deleted. With a static credentials Secret, the chart no longer sets `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` in the app container; use `extraEnv` if something else there needs them (#2540)
+
 ## 3.27.0 - 2026-12-28
 
 ### Security
@@ -23,9 +27,6 @@
 
 ### Fixed
 
-### Fixed
-
-- The S3 workspace snapshot upload is removed. It copied the whole project folder, `.env` and `.git` included, almost only when a plan was missing or invalid, and nothing restored a copy. `APP_WORKSPACE_S3_URI_BASE` and the chart's `workspaces.storage` are now ignored; nothing in your bucket is deleted. With a static credentials Secret, the chart no longer sets `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` in the app container; use `extraEnv` if something else there needs them (#2540)
 - A task with "Delegate coding to the project's autonomous agent" ticked is no longer built locally (a paid run) when it cannot be handed over, because it has no linked issue or the project's git provider has no coding agent. Start, plan approval and recover with restart and `POST /api/tasks/from-issue` answer 409 with the reason; Auto-Fix, for a provider with no coding agent, records it on its queue item as `failed`; automatic steps write it on the task log and park the task. To build it here, set `metadata.enableDelegation` to `false` with `PUT /api/tasks/{task_id}` (#2589).
 - A task handed to Copilot or GitLab Duo is now followed by the server itself, also with no page
   open and with Auto-Fix off (#2585). Every 5 minutes

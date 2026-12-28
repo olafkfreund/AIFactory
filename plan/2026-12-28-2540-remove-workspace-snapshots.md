@@ -121,6 +121,18 @@ None yet.
 
 ## Evidence
 
+- 1 red: `pytest tests/test_workspace_snapshot_removed.py` on the old code → 5 failed, 1 passed
+- 1: `pytest tests/test_workspace_snapshot_removed.py` → 6 passed
+- 2 red: `pytest -m helm tests/helm/test_workspace_storage_removed.py tests/helm/test_otel_toggle.py` on a copy of the old code without the sub-chart → 2 failed, 12 passed
+- 2: `pytest -m helm tests/helm/test_workspace_storage_removed.py tests/helm/test_otel_toggle.py` on a copy without the sub-chart → 14 passed
+- 3: CHANGELOG.md
+- 3: docs/docs/concepts/workspace-storage.md
+- 2: .github/workflows/ci.yml
+- O1: `pytest tests/test_workspace_snapshot_removed.py` → 6 passed
+- O2: `pytest -m helm tests/helm/test_workspace_storage_removed.py` → pass, part of the 14 above
+- O3: docs/docs/concepts/workspace-storage.md
+- O4: `pytest` on the 117 root test files that name the artifact store, the status sender, build backends or settings → 2595 passed, 1 skipped; web-server suite → 3052 passed, 1 skipped
+
 ## Review triage
 
 - agy-plan r1: 5 findings
@@ -129,3 +141,6 @@ None yet.
 - agy-plan r1 F3 The SOC 2 guide still asks for S3 replication => fixed (guides/compliance/soc2-evidence.md)
 - agy-plan r1 F4 The environment reference still names the workspace store => fixed (docs/docs/environment-reference.md)
 - agy-plan r1 F5 The start test covers one of the old settings => fixed (tests/test_workspace_snapshot_removed.py)
+- agy-diff r1: 2 findings
+- agy-diff r1 F1 [blocker] The files to remove were still there => fixed (apps/web-server/server/services/agent_emit.py)
+- agy-diff r1 F2 Two "Fixed" headings in the changelog => fixed (CHANGELOG.md)
