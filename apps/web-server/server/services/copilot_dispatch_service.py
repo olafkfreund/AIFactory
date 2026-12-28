@@ -95,6 +95,10 @@ def is_dispatch_enabled() -> bool:
     )
 
 
+class AssignmentIgnoredError(RuntimeError):
+    """GitHub accepted the call and assigned nobody (#2557)."""
+
+
 class CopilotDispatchService:
     """Service to delegate tasks to the GitHub Copilot cloud agent."""
 
@@ -115,6 +119,8 @@ class CopilotDispatchService:
                     f"/repos/{repo_full_name}/issues/{issue_number}",
                     "-f",
                     f"assignees[]={AGENT_HANDLE}",
+                    "--jq",
+                    ".assignees[].login",
                 ],
                 capture_output=True,
                 text=True,
@@ -124,6 +130,12 @@ class CopilotDispatchService:
         if result.returncode != 0:
             raise RuntimeError(
                 f"[copilot-dispatch] gh api PATCH failed: {result.stderr.strip()}"
+            )
+        logins = {line.removesuffix("[bot]").lower() for line in result.stdout.split()}
+        if not logins & {"copilot", "copilot-swe-agent"}:
+            raise AssignmentIgnoredError(
+                "GitHub accepted the call but did not assign Copilot. Check that the "
+                "Copilot cloud agent is switched on for this repository."
             )
         dispatched_at = datetime.now(UTC).isoformat()
         logger.info(

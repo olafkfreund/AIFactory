@@ -15,6 +15,12 @@
 
 ### Fixed
 
+- A `gh` call that may write (a comment, a new issue, a merge) is no longer repeated after a
+  time-out; it may have reached GitHub the first time (Factory#4072).
+- A hand-over to Copilot or GitLab Duo that the provider ignored or refused no longer
+  counts (#2557). The task log says why, nothing is blocked, and Start hands it over
+  again. `PUT /api/tasks/{id}` accepts `metadata.enableDelegation`; `false` builds
+  the task here.
 - Importing a GitHub issue no longer skips it because another task has `gh` and
   the same number in its title. Only the marker right after the spec number
   counts, as in Auto-Fix (#2542).

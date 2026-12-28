@@ -211,6 +211,8 @@ class TaskMetadataUpdate(BaseModel):
     referencedFiles: list | None = None
     # Skills attached to this task (can be null to clear)
     selectedSkills: list[SelectedSkill] | None = None
+    # False builds the task here instead of handing it to Copilot or Duo (#2557)
+    enableDelegation: bool | None = None  # noqa: N815 - API field name
 
 
 class TaskUpdate(BaseModel):

@@ -43,6 +43,7 @@ from server.services.copilot_dispatch_service import copilot_refusal, record_han
 from server.services.question_guards import paused_reason, scan_held
 from server.services.task_log_writer import TaskLogWriter
 from server.services.task_phase import TaskPhase
+from server.services.tfactory_route import SpecRoutingError
 from server.specpath import spec_dir_for
 
 logger = logging.getLogger(__name__)
@@ -355,7 +356,7 @@ async def continue_delegation(
             provider=_provider_for(project_id),
             planned=True,
         )
-    except PlannerFailedError:
+    except (PlannerFailedError, HandOverRefusedError):
         return  # already on the task log
     except Exception as exc:  # Start retries
         note = "Delegation did not finish. Press Start to retry."
@@ -372,6 +373,18 @@ async def continue_delegation(
                 "info",
                 note,
             )
+
+
+class HandOverRefusedError(SpecRoutingError):
+    """The provider did not accept the assignment (409, #2557)."""
+
+
+_REFUSED = (
+    "Not handed over: the provider did not accept the assignment. Check that Copilot "
+    "(GitLab: Duo) is switched on and that the token may start it, then press Start. "
+    "To build it here instead, set metadata.enableDelegation to false with "
+    "PUT /api/tasks/{task_id}; the portal has no control for this yet."
+)
 
 
 async def run_delegation(  # noqa: PLR0913 - keyword-only call record
@@ -617,21 +630,26 @@ async def _post_and_assign(
     # #2545: the agent of an earlier hand-over may still be working: no second one.
     handed_over = copilot_refusal(spec_dir) is not None
     try:
-        if not handed_over:
-            await provider.assign_to_user(issue_number, ["Copilot"])
-        assigned = True
+        # #2557: only an explicit False is a refusal; None means "cannot tell".
+        assigned = handed_over or (
+            await provider.assign_to_user(issue_number, ["Copilot"]) is not False
+        )
     except NotImplementedError:
         logger.warning(
-            "[delegation_runner] provider does not support assign_to_user; "
-            "skipping Copilot assignment (project=%s)",
+            "[delegation_runner] provider does not support assign_to_user (project=%s)",
             sanitize_log(project_id),
         )
+    if not assigned:
+        TaskLogWriter(spec_dir, project_id).add_entry(
+            spec_id, TaskPhase.PLANNING, "info", _REFUSED
+        )
+        raise HandOverRefusedError(_REFUSED)
 
     # ------------------------------------------------------------------
     # 5. Emit status + broadcast event.
     # ------------------------------------------------------------------
     delegated_at = datetime.now(UTC).isoformat()
-    if assigned and not handed_over:  # record as soon as the assignment returns
+    if not handed_over:  # record as soon as the assignment returns
         record_hand_over(spec_dir, delegated_at)
     # Here, not in the callers: a resumed task comes back through /start.
     mark_delegated(project_id, spec_id, delegated_at)
@@ -653,7 +671,7 @@ async def _post_and_assign(
         "delegatedAt": delegated_at,
         "commentPosted": posted,
         "commentSkippedAsDuplicate": skipped_dup,
-        "copilotAssigned": assigned,
+        "copilotAssigned": True,
     }
 
 

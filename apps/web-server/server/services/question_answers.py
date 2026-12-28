@@ -544,7 +544,7 @@ def _taken_with_answers(
     return not lost
 
 
-async def _admit_delivery(
+async def _admit_delivery(  # noqa: PLR0912 - one branch per start outcome
     spec_dir: Path,
     task_id: str,
     batch: list[dict[str, Any]],
@@ -599,10 +599,17 @@ async def _admit_delivery(
         claim["_launch_previous_handoff"] = _handoff_record(spec_dir).get("record_id")
         claim["_launch_answer_ids"] = [record["answer_id"] for record in batch]
         _save(directory, claim)
+    from server.services import delegation_runner  # noqa: PLC0415 - import cycle
+
     try:
         result = await _start(task_id, claim["answered_by"], raw_request, access)
     except task_control.ControlUnreadableError:
         raise
+    except delegation_runner.HandOverRefusedError:
+        # #2557: a retry would assign again. The task log says why.
+        _finish_delivery(spec_dir, claim, batch)
+        await delegation_runner.park_and_announce(task_id, spec_dir)
+        return
     except PausedAfterPlanningError:
         # The answers were used. Left claimed, they would block the next answer.
         result = {"success": True, "status": "delegated"}

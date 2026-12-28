@@ -5380,6 +5380,11 @@ components:
             type: array
           - type: 'null'
           title: Selectedskills
+        enableDelegation:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Enabledelegation
       type: object
       title: TaskMetadataUpdate
       description: 'Model for updating task metadata fields.

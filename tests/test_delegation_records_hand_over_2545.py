@@ -140,7 +140,7 @@ async def test_recover_refuses_a_local_restart_after_a_delegation(
 
 @pytest.mark.parametrize("error", [RuntimeError, NotImplementedError])
 async def test_a_failed_assignment_blocks_nothing(spec, error) -> None:
-    with contextlib.suppress(RuntimeError):
+    with contextlib.suppress(RuntimeError, HTTPException):
         await _delegate(spec, AsyncMock(side_effect=error("no")))
 
     assert copilot_dispatch_service.copilot_refusal(spec) is None
