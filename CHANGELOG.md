@@ -20,6 +20,13 @@
   was never built is built in place, from its saved title and description,
   instead of getting a second task. A task that asks for plan review is no
   longer started past it.
+- Stop now also works in the moment between two steps of a task: after the spec is written, between two coding rounds and while the task is being delegated to Copilot. Nothing of the task keeps running or starts afterwards, and a stopped run no longer disturbs a later one. While a Stop or such a change of step is under way, another start of the same task is refused. A build start or spec creation no longer leaves a terminal file open in the web server (#2523).
+- A `gh` call that may write (a comment, a new issue, a merge) is no longer repeated after a
+  time-out; it may have reached GitHub the first time (Factory#4072).
+- A hand-over to Copilot or GitLab Duo that the provider ignored or refused no longer
+  counts (#2557). The task log says why, nothing is blocked, and Start hands it over
+  again. `PUT /api/tasks/{id}` accepts `metadata.enableDelegation`; `false` builds
+  the task here.
 - Importing a GitHub issue no longer skips it because another task has `gh` and
   the same number in its title. Only the marker right after the spec number
   counts, as in Auto-Fix (#2542).

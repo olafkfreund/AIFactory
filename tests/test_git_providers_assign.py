@@ -17,6 +17,7 @@ import sys
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
+import httpx
 import pytest
 
 _BACKEND = Path(__file__).parent.parent / "apps" / "backend"
@@ -206,16 +207,6 @@ async def test_gitlab_assign_to_user_triggers_duo_workflow():
     # the project_id.
     captured: dict = {}
 
-    class _FakeResp:
-        def __init__(self, status_code=201, payload=None):
-            self.status_code = status_code
-            self._payload = payload or {"id": 999}
-            self.content = b'{"id": 999}'
-            self.text = ""
-
-        def json(self):
-            return self._payload
-
     class _FakeClient:
         def __init__(self, *a, **kw):
             captured["headers"] = kw.get("headers", {})
@@ -230,7 +221,7 @@ async def test_gitlab_assign_to_user_triggers_duo_workflow():
             captured["url"] = url
             captured["json"] = json
             captured["post_headers"] = headers
-            return _FakeResp(201)
+            return httpx.Response(201, json={"id": 999})
 
     async def fake_get_repo_info():
         return {"id": 42}
@@ -238,7 +229,7 @@ async def test_gitlab_assign_to_user_triggers_duo_workflow():
     provider.get_repository_info = fake_get_repo_info  # type: ignore[assignment]
 
     with patch("httpx.AsyncClient", _FakeClient):
-        await provider.assign_to_user(7, ["Copilot"])
+        assert await provider.assign_to_user(7, ["Copilot"]) is True
 
     assert captured["url"].endswith("/api/v4/ai/duo_workflows/workflows")
     assert captured["post_headers"]["Authorization"] == "Bearer OAUTH_TOKEN"
@@ -268,14 +259,6 @@ async def test_gitlab_assign_to_user_unauth_silently_noops():
 
     provider = GitLabProvider(_repo="acme/widgets", _token="OAUTH_TOKEN")
 
-    class _FakeResp:
-        status_code = 401
-        content = b""
-        text = ""
-
-        def json(self):
-            return {}
-
     class _FakeClient:
         def __init__(self, *a, **kw):
             pass
@@ -287,7 +270,7 @@ async def test_gitlab_assign_to_user_unauth_silently_noops():
             return False
 
         async def post(self, url, headers=None, json=None):
-            return _FakeResp()
+            return httpx.Response(401)
 
     async def fake_get_repo_info():
         return {"id": 42}
@@ -296,7 +279,7 @@ async def test_gitlab_assign_to_user_unauth_silently_noops():
 
     with patch("httpx.AsyncClient", _FakeClient):
         # Must not raise.
-        await provider.assign_to_user(7, ["Copilot"])
+        assert await provider.assign_to_user(7, ["Copilot"]) is False
 
 
 # ---------------------------------------------------------------------------

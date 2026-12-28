@@ -4220,7 +4220,12 @@ paths:
 
         Answers 409 for 59 minutes after the task was sent or delegated to Copilot
 
-        (GitLab: Duo).'
+        (GitLab: Duo).
+
+
+        Answers 409 when the provider did not accept the delegation; nothing is
+
+        recorded as handed over.'
       operationId: start_task_api_tasks__task_id__start_post
       parameters:
       - name: task_id
@@ -15177,6 +15182,11 @@ components:
             type: array
           - type: 'null'
           title: Selectedskills
+        enableDelegation:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Enabledelegation
       type: object
       title: TaskMetadataUpdate
       description: 'Model for updating task metadata fields.

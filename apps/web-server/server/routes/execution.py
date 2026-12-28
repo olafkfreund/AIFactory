@@ -540,6 +540,9 @@ async def start_task(  # noqa: PLR0911 - refusals precede the writes they guard
 
     Answers 409 for 59 minutes after the task was sent or delegated to Copilot
     (GitLab: Duo).
+
+    Answers 409 when the provider did not accept the delegation; nothing is
+    recorded as handed over.
     """
 
     logger = logging.getLogger(__name__)
@@ -1449,7 +1452,8 @@ async def recover_task(  # noqa: PLR0912 - refusals precede the writes they guar
     await drop_finished_run(
         task_id, map_backend_status_to_frontend(target), agent_service
     )
-    if task_id in agent_service.running_tasks:
+    # Between two processes there is no entry, but there is a run to stop (#2523).
+    if task_id in agent_service.running_tasks or agent_service.between_runs(task_id):
         try:
             # The one stop path: bounded, and its monitor starts nothing (#2494).
             await agent_service.stop_task(task_id)
@@ -2312,6 +2316,12 @@ async def dispatch_task_to_copilot(
     """
     import asyncio
 
+    from server.services.copilot_dispatch_service import (  # noqa: PLC0415 - as below
+        AssignmentIgnoredError,
+    )
+    from server.services.task_log_writer import TaskLogWriter  # noqa: PLC0415 - lazy
+    from server.services.task_phase import TaskPhase  # noqa: PLC0415 - lazy
+
     from ..services.copilot_dispatch_service import (
         CopilotDispatchService,
         is_dispatch_enabled,
@@ -2366,18 +2376,25 @@ async def dispatch_task_to_copilot(
                 sanitize_log(task_id),
                 sanitize_log(exc),
             )
+            # Our own fixed text, safe to show; anything else stays in the log.
+            reason = (
+                str(exc)
+                if isinstance(exc, AssignmentIgnoredError)
+                else client_error(logger, "dispatch task to copilot failed", exc)
+            )
+            if isinstance(exc, AssignmentIgnoredError):
+                TaskLogWriter(spec_dir, project_id).add_entry(
+                    spec_dir.name, TaskPhase.PLANNING, "info", reason
+                )
             if request.fallback_to_local:
                 return {
                     "task_id": task_id,
                     "dispatched": False,
-                    "reason": client_error(
-                        logger, "dispatch task to copilot failed", exc
-                    ),
+                    "reason": reason,
                     "fallback": True,
                 }
             raise HTTPException(
-                status_code=status.HTTP_502_BAD_GATEWAY,
-                detail=client_error(logger, "dispatch task to copilot failed", exc),
+                status_code=status.HTTP_502_BAD_GATEWAY, detail=reason
             ) from exc
 
         # Persist dispatch metadata.
