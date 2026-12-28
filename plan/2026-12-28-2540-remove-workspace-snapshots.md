@@ -144,3 +144,5 @@ None yet.
 - agy-diff r1: 2 findings
 - agy-diff r1 F1 [blocker] The files to remove were still there => fixed (apps/web-server/server/services/agent_emit.py)
 - agy-diff r1 F2 Two "Fixed" headings in the changelog => fixed (CHANGELOG.md)
+- agy-diff r2: 1 finding
+- agy-diff r2 F1 A.17.1.2 of the ISO guide still names S3 => rejected: S3 stays in use for the artifact store and Job workspaces
