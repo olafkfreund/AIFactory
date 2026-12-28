@@ -176,13 +176,6 @@ class Settings(BaseSettings):
     REDIS_URL: str = ""
     REDIS_CHANNEL: str = "aifactory:events"
 
-    # S3-compatible workspace storage (Epic #35 #40 half-B).
-    # Empty = local-only (no snapshotting). Setting a non-empty fsspec
-    # URI (s3://, gs://, az://) enables the snapshot upload (partly wired:
-    # only a missing or invalid plan starts one; no restore). Default preserves
-    # v1.0 PVC-only behavior exactly. See docs/plans/2026-05-28-s3-workspaces-design.md.
-    WORKSPACE_S3_URI_BASE: str = ""
-
     # Federated search (#149). The cockpit (CFactory) aggregates every portal's
     # work and exposes a ranked /api/search; this portal proxies to it so its ⌘K
     # palette offers the same cross-portal search same-origin. CFACTORY_SEARCH_URL

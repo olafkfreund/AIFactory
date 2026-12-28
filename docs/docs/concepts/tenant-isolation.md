@@ -325,7 +325,6 @@ Alert when this returns >0 rows — the operator needs to intervene (typically a
 ## Compatibility with other Helm toggles
 
 - **`audit.anchor.enabled`** — independent. Per-tenant audit-chain anchor is a separate option (`audit.anchor.perTenant`); without it there is one chain across all tenants.
-- **`workspaces.storage.enabled`** — pairs naturally. Per-tenant IAM roles scope S3 access to the tenant's prefix.
 - **`redis.enabled`** — **required** for multi-replica safety (distributed mutex).
 - **`sandbox.gvisor.enabled`** — strongly recommended together (closes the web pod's privilege concentration).
 - **`otel.enabled`** — independent. Per-tenant span attributes are added automatically when tenant isolation is on.

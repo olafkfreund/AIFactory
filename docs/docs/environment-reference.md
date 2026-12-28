@@ -81,7 +81,6 @@ Set via `APP_`-prefixed env (pydantic `Settings`). All read in
 | `APP_AGENT_MAX_CONTINUATION_ROUNDS` | `10` | no | Max auto-continue rounds for a finished-but-incomplete build. |
 | `APP_REDIS_URL` | `""` | no | Redis for cross-replica WebSocket fan-out. Empty = in-process only (single replica). |
 | `APP_REDIS_CHANNEL` | `aifactory:events` | no | Redis pub/sub channel (override for shared Redis). |
-| `APP_WORKSPACE_S3_URI_BASE` | `""` | no | fsspec URI base (`s3://`, `gs://`, `az://`) enabling workspace snapshot upload (partly wired: no automatic restore, see the storage guide). Empty = local PVC only. |
 | `APP_CFACTORY_SEARCH_URL` | `http://cfactory.factory.svc.cluster.local:3111` | no | Cockpit base for federated command-palette (Cmd-K) search proxy (#149). |
 | `APP_CFACTORY_READ_KEY` | `""` | no | Read-scoped cockpit key for federated search. Empty = feature off. |
 | `APP_SKILLS_PATH` | (built-in) | no | Override path to the agent skills directory. Read in `services/skills_service.py`. |
@@ -251,7 +250,7 @@ needs them (cloud/KMS SDKs); they never reach agents.
 | Variable | Purpose |
 |----------|---------|
 | `GROQ_API_KEY`, `TOGETHER_API_KEY`, `MISTRAL_API_KEY`, `DEEPSEEK_API_KEY`, `LINEAR_API_KEY` | Additional provider/integration keys; recognized and scrubbed. |
-| `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN` | AWS credentials (boto3 / workspace store / deploy); scrubbed from agents. |
+| `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN` | AWS credentials (boto3 / deploy); scrubbed from agents. |
 | `GOOGLE_APPLICATION_CREDENTIALS` | GCP service-account path; scrubbed from agents. |
 | `AZURE_CLIENT_SECRET` | Azure app secret; scrubbed from agents. |
 | `APP_CFACTORY_READ_KEY`, `CONTEXT7_KEY`, `RAPIDAPI_KEY`, `LANGCHAIN_API_KEY`, `OPENAI_COMPATIBLE_API_KEY`, `S3_ACCESS_KEY` | Host keys scrubbed from agents (#1674). `OPENAI_COMPATIBLE_API_KEY` is restored for the runner via `RUNNER_KEEP`; `S3_ACCESS_KEY` is denied to agents and the in-pod runner (kubejob Jobs still receive both for `run.py`). |
@@ -410,9 +409,8 @@ Forwarded when present: `ANTHROPIC_BASE_URL`, `ANTHROPIC_AUTH_TOKEN`,
 `AIFACTORY_GRAPHIFY_ENABLED`, `AIFACTORY_AGENT_COMMIT_TRAILERS`.
 
 The `S3_*` namespace is what the Job-side `core/artifact_store` reads to
-reconstitute a packed workspace (distinct from the chart's fsspec
-`AIFACTORY_S3_*` / `AWS_*` `WorkspaceStore` vars below). All forwarded only when
-non-empty.
+reconstitute a packed workspace (not `AWS_*`). All
+forwarded only when non-empty.
 
 ## Execution mode & parallelism
 
@@ -729,16 +727,6 @@ are under [Intake poller](#intake-poller).)
 | `TFACTORY_TOKEN` | (none) | no | Bearer token for TFactory (falls back to `APP_API_TOKEN`). |
 | `TFACTORY_HANDOFF_PATH` | `/api/specs/ingest` | no | TFactory handoff endpoint path. |
 | `TFACTORY_PROJECT_ID` | (derived) | no | TFactory project ID for the handoff (`tfactory_client.py`). The pull-request back-fill and task calls use the project recorded in the task's `tfactory_handoff.json` first. A repeat hand-over whose send fails leaves `sent: false` in that file and keeps the last successful project as `last_sent_project_id`. |
-
-## Workspace object storage (fsspec `WorkspaceStore`)
-
-Read in `apps/web-server/server/services/workspace_store.py`. Distinct from the
-Job-side `S3_*` namespace in the [build allowlist](#build-job-env-allowlist-_passthrough_build_env).
-
-| Variable | Default | Required | Purpose |
-|----------|---------|----------|---------|
-| `AIFACTORY_S3_ENDPOINT_URL` | (none) | no | Custom S3 endpoint for the fsspec workspace store (MinIO etc.). |
-| `AIFACTORY_S3_ADDRESSING_STYLE` | (provider default) | no | S3 addressing style (`path`/`virtual`). |
 
 ## Batch API (Anthropic Message Batches)
 

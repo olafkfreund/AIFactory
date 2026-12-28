@@ -206,7 +206,6 @@ helm upgrade aifactory ./charts/aifactory -n aifactory \
 | OTel tracing (#42)                       | `otel.enabled=true`                                           | [`../../docs/docs/concepts/observability-tracing.md`](../../docs/docs/concepts/observability-tracing.md) |
 | Audit-chain anchor (#43)                 | `audit.anchor.enabled=true`                                   | [`../../docs/docs/concepts/audit-anchor.md`](../../docs/docs/concepts/audit-anchor.md)                 |
 | Multi-replica fan-out (#40)              | `replicas=N + redis.enabled=true`                             | [`../../docs/docs/concepts/multi-replica.md`](../../docs/docs/concepts/multi-replica.md)               |
-| S3 workspaces (#40)                      | `workspaces.backend=s3`                                       | [`../../docs/docs/concepts/workspace-storage.md`](../../docs/docs/concepts/workspace-storage.md)       |
 | Bedrock / Vertex (#34)                   | `providers.bedrock.enabled=true` / `providers.vertex.enabled=true` | [`../../docs/docs/concepts/cloud-llm-routing.md`](../../docs/docs/concepts/cloud-llm-routing.md)       |
 | gVisor (#37)                             | `agent.runtimeClassName=gvisor`                               | [`../../docs/docs/concepts/gvisor-sandbox.md`](../../docs/docs/concepts/gvisor-sandbox.md)             |
 
