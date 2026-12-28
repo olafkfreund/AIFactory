@@ -47,6 +47,11 @@ def agent_service(tmp_path, monkeypatch):
     override it at the class level via monkeypatch so the constructor
     works with default settings.
     """
+    # pty.openpty is faked below: there is no real descriptor to close later.
+    monkeypatch.setattr(
+        "server.services.agent_service.close_when_ended", lambda *_: None
+    )
+
     backend = tmp_path / "backend"
     backend.mkdir()
     (backend / "run.py").touch()  # not actually executed under override

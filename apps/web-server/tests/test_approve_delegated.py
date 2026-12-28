@@ -60,6 +60,7 @@ def _post(  # noqa: PLR0913
     service = MagicMock(
         start_task_execution=start,
         running_tasks={},
+        between_runs=lambda _: False,
         stop_stale_spec_creation=AsyncMock(),
         remove_queued=AsyncMock(return_value=False),
         remove_finished_run=AsyncMock(),

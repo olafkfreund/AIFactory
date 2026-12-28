@@ -370,6 +370,7 @@ async def test_recover_does_not_say_queued_for_a_drained_build(
         remove_queued=no,
         remove_finished_run=no,
         running_tasks={},
+        between_runs=lambda _: False,
         start_task_execution=park,
     )
     projects = {"p1": {"path": str(tmp_path)}}
