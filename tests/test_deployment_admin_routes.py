@@ -716,6 +716,8 @@ async def test_admin_drives_a_terminal_without_a_project(env, monkeypatch, who, 
 
 async def test_cli_login_terminal_works_for_an_admin(env, monkeypatch):
     """Real handler and ``may_use``; only the terminal back end is fake."""
+    from server.routes import cli_accounts  # noqa: PLC0415
+
     app, call = env
     sessions = app.dependency_overrides[get_db]
     monkeypatch.setattr(
@@ -723,6 +725,7 @@ async def test_cli_login_terminal_works_for_an_admin(env, monkeypatch):
         "async_session_factory",
         lambda: contextlib.asynccontextmanager(sessions)(),
     )
+    monkeypatch.setattr(cli_accounts, "_detect_cli_version", lambda cli: "1.0")
     made: dict[str, SimpleNamespace] = {}
 
     class FakeTerminals:
