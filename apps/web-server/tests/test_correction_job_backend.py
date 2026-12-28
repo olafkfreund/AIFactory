@@ -624,7 +624,7 @@ def _note_repo(proj: Path) -> tuple[Path, Path, str, str]:
     "case",
     ["lands", "paused", "unreadable", "guard_refuses", "guard_skipped", "tree_gone"],
 )
-async def test_human_correction_works_on_the_task_worktree(
+async def test_human_correction_works_on_the_task_worktree(  # noqa: PLR0915 - one assert block per case
     monkeypatch: pytest.MonkeyPatch, job: tuple, case: str
 ) -> None:
     """#2503: a person's note makes the Job clone, fill and commit the task's tree."""
@@ -683,6 +683,13 @@ async def test_human_correction_works_on_the_task_worktree(
     assert fetches[0][0] == tree
     assert _git(proj, "rev-parse", "HEAD") == main_head
     assert guarded[0] == (tree, pushed_head)  # the guard runs before any push
+    if case in ("paused", "unreadable"):  # #2579: all kept, off the task branch
+        assert _git(tree, "show", "HEAD:task.py") == "y = 1"
+        kept = _git(tree, "for-each-ref", "--format=%(refname)", "refs/aifactory")
+        assert _git(tree, "show", f"{kept}:task.py") == "y = 2"
+        assert _git(tree, "show", f"{kept}:staged.py") == "z = 1"
+        assert _git(remote, "rev-parse", "factory/001-x") == pushed_head
+        return
     assert "staged.py" in _git(tree, "diff", "--cached", "--name-only")
     assert _git(tree, "show", "HEAD:i.py") == "b = 1"
     if case.startswith("guard"):

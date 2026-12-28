@@ -79,11 +79,17 @@ def _mark_superseded(
 
 
 async def publish_correction(  # noqa: PLR0911, PLR0912, PLR0915 - distinct refusal and retry outcomes
-    spec_dir: Path, project_dir: Path, branch: str, paths: list[str] | None = None
+    spec_dir: Path,
+    project_dir: Path,
+    branch: str,
+    paths: list[str] | None = None,
+    keep_from: str | None = None,
 ) -> bool:
     """Commit a fixed task branch, push it, then report its new head.
 
     Commits the fixer made itself count too, under the same path rules (#2568).
+    A paused task gets no push (#2579); ``keep_from`` is the commit the branch
+    then goes back to.
     """
     if not _safe_branch(branch):
         return False
@@ -139,7 +145,10 @@ async def publish_correction(  # noqa: PLR0911, PLR0912, PLR0915 - distinct refu
     try:
         if git("symbolic-ref", "--short", "HEAD").stdout.strip() != branch:
             return False
-        ahead = _unpushed(git, branch, paths)
+        # #2579: asked before origin is, which may be unreachable. Nothing is
+        # published then, so the commits to publish do not matter.
+        paused = _paused(spec_dir)
+        ahead = [] if paused else _unpushed(git, branch, paths)
         if ahead is None:
             return False
         _stage(lambda *a: git(*a).stdout, paths)
@@ -154,7 +163,7 @@ async def publish_correction(  # noqa: PLR0911, PLR0912, PLR0915 - distinct refu
             *spec,
             check=False,
         ).returncode
-        if diff not in (0, 1) or (diff == 0 and not ahead):
+        if diff not in (0, 1) or (diff == 0 and not ahead and not paused):
             return False
     except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired):
         _log.warning("correction commit preparation failed")
@@ -172,6 +181,10 @@ async def publish_correction(  # noqa: PLR0911, PLR0912, PLR0915 - distinct refu
                 *spec,
             )
         head = git("rev-parse", "HEAD").stdout.strip()
+        # #2579: asked again right before the push; the pause may be newer.
+        if paused or _paused(spec_dir):
+            _hold_paused(spec_dir, project_dir, branch, keep_from)
+            return False
         url = git("remote", "get-url", "origin").stdout.strip()
         with authed_push_url(url) as (push_url, env):
             git("push", push_url, f"{head}:refs/heads/{branch}", env=env)
@@ -353,10 +366,12 @@ def land_correction(
     paths: list[str] | None = None,
     *,
     push: bool = True,
+    keep_from: str | None = None,
 ) -> bool:
     """Commit a fix on the task branch and push it if origin has that branch (#2503).
 
-    A local merge takes commits only, and a PR merge takes what origin has.
+    A local merge takes commits only, and a PR merge takes what origin has. On
+    a paused task ``keep_from`` is the commit the branch goes back to (#2579).
     """
 
     def git(*args: str, env: dict[str, str] | None = None) -> str:
@@ -405,7 +420,10 @@ def land_correction(
             )
         # #2515: without ``push`` the PR watcher pushes itself.
         if push and _paused(spec_dir):
-            _log.warning("task is paused; the fix stays unpushed in %s", tree)
+            if keep_from:
+                _hold_paused(spec_dir, tree, branch, keep_from)
+            else:
+                _log.warning("task is paused; the fix stays unpushed in %s", tree)
             return False
         if push and "origin" in git("remote").split():
             with authed_push_url(git("remote", "get-url", "origin")) as (url, env):
@@ -431,6 +449,43 @@ def land_correction(
     except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired):
         _log.warning("correction commit or push failed in %s", tree)
         return False
+
+
+def _hold_paused(spec_dir: Path, tree: Path, branch: str, base: str | None) -> None:
+    """Keep a paused task's fix, push nothing and say so on the task (#2579).
+
+    With ``base`` the fix also leaves the branch; a Job's clone has none to keep.
+    """
+    from task_logger import (  # noqa: PLC0415
+        LogPhase,
+        TaskLogger,
+    )
+
+    where = f"refs/aifactory/failed-fix/{spec_dir.name}/"
+    try:
+        if base:  # off the task branch, like a failed fix (#2515)
+            _set_aside(spec_dir, tree, spec_dir.name, branch, base)
+            kept = True
+        else:  # fetched into the project: the clone is removed afterwards
+            kept = not _git_run(
+                _project_dir_for(spec_dir),
+                "fetch",
+                "-q",
+                "--no-tags",
+                str(tree),
+                f"+HEAD:{where}{_head(tree)[1][:12]}",
+            ).returncode
+    except (OSError, RuntimeError, subprocess.TimeoutExpired):
+        kept = False
+    TaskLogger(spec_dir, emit_markers=False).log_info(
+        "The task is paused, so the correction's fix was not pushed. "
+        + (
+            f"Any change it made is kept under {where}."
+            if kept
+            else "It could not be kept."
+        ),
+        LogPhase.VALIDATION,
+    )
 
 
 def write_fix_request(spec_dir: Path | str, fix_request_md: str) -> Path:
@@ -777,20 +832,33 @@ async def _run_fixer_bg(  # noqa: PLR0912, PLR0915
                     await asyncio.to_thread(
                         _set_aside, spec_dir, project_dir, spec_dir.name, *before
                     )
-            elif before and not await asyncio.to_thread(
-                check_note_assertions, spec_dir, project_dir
-            ):
-                passed = False
-                await asyncio.to_thread(_drop_commits, project_dir, *before)
+            elif before:
+                if not await asyncio.to_thread(
+                    check_note_assertions, spec_dir, project_dir
+                ):
+                    passed = False
+                    await asyncio.to_thread(_drop_commits, project_dir, *before)
+                # #2579: a person's correction is held like a hand-back's.
+                if await asyncio.to_thread(_paused, spec_dir):
+                    passed = False
+                    await asyncio.to_thread(
+                        _hold_paused, spec_dir, project_dir, *before
+                    )
         fixed = status == "fixed" and passed
         if fixed and handback and not job_fixer:
             from pfactory.tfactory_client import _build_branch  # noqa: PLC0415
 
             fixed = await publish_correction(
-                spec_dir, project_dir, _build_branch(spec_dir.name, spec_dir)
+                spec_dir,
+                project_dir,
+                _build_branch(spec_dir.name, spec_dir),
+                None,
+                before[1] if before else None,
             )
         elif fixed and before:
-            fixed = await asyncio.to_thread(land_correction, spec_dir, project_dir)
+            fixed = await asyncio.to_thread(
+                land_correction, spec_dir, project_dir, keep_from=before[1]
+            )
     except Exception:  # noqa: BLE001 — background best-effort
         _log.exception("background QA fixer failed for %s", spec_dir)
     finally:
@@ -871,6 +939,7 @@ async def apply_correction(  # noqa: PLR0912, PLR0915 - receipt reservation and 
     tested_sha: str | None = None,
     retry: bool = False,
     human_note: bool = False,
+    check_pause: Callable[[], None] | None = None,
 ) -> dict:
     """Write a fix-request onto a spec and (on confirm) run the QA Fixer.
 
@@ -894,6 +963,8 @@ async def apply_correction(  # noqa: PLR0912, PLR0915 - receipt reservation and 
         correlation_key: RFC-0001 key for keyed logging/observability.
         retry: ``True`` skips the stale ``tested_sha`` check (#2178); only the
             rejected-approval retry passes it.
+        check_pause: raises when the task is paused; a duplicate is answered
+            first (#2579).
 
     Returns:
         A JSON-able dict describing what happened. On a malformed ``triage`` the
@@ -1000,6 +1071,9 @@ async def apply_correction(  # noqa: PLR0912, PLR0915 - receipt reservation and 
                 "stale": True,
                 "message": "Stale tested SHA: the task head has moved past it",
             }
+    # #2579: after the duplicate receipt, before anything is written or reserved.
+    if check_pause and not (reservation is not None and reservation.exists()):
+        check_pause()
     if reservation is not None:
         reservation.parent.mkdir(exist_ok=True)
         try:
