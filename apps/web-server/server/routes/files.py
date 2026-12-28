@@ -45,9 +45,9 @@ from ..config import get_settings
 from .project_authz import (
     accessible_project_ids,
     guarded_by,
+    require_deployment_admin,
     require_project_access,
     require_project_role,
-    resolve_owner_org_id,
 )
 
 logger = logging.getLogger(__name__)
@@ -56,7 +56,8 @@ router = APIRouter()
 
 
 def _reject_secret_file(path: Path) -> None:
-    if path.name == ".env" or path.name.startswith(".env."):
+    # .git/config can hold a remote's token
+    if ".git" in path.parts or path.name == ".env" or path.name.startswith(".env."):
         raise HTTPException(status_code=404, detail="File not found")
 
 
@@ -295,7 +296,7 @@ async def _invisible_project_filter(
             getattr(request.state, "user", None), pid, "viewer", db
         )
     else:
-        await resolve_owner_org_id(request, db)
+        await require_deployment_admin(request, db)
     from server.project_registry import aload_projects  # noqa: PLC0415
 
     projects = await aload_projects()
@@ -819,8 +820,6 @@ async def write_file(
 ):
     """Write content to a file."""
     full_path = resolve_path(project_id, path)
-    _reject_secret_file(full_path)
-
     # Containment (#320): never let writes land in .git/ (hooks/config → RCE
     # on the next git operation).
     if ".git" in full_path.parts:
@@ -828,6 +827,7 @@ async def write_file(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Writing into .git/ is not allowed",
         )
+    _reject_secret_file(full_path)
 
     # Ensure parent directory exists
     full_path.parent.mkdir(parents=True, exist_ok=True)
@@ -969,6 +969,8 @@ async def search_files(
             file_pattern,
             "--glob",
             "!.env*",
+            "--glob",
+            "!**/.git/**",
             "--",  # no flags past here — query/path are positional (#323 H5)
             query,
             search_root,
@@ -991,6 +993,7 @@ async def search_files(
                     and not Path(data["data"]["path"]["text"])
                     .resolve()
                     .name.startswith(".env")
+                    and ".git" not in Path(data["data"]["path"]["text"]).resolve().parts
                 ):
                     match_data = data["data"]
                     results.append(
@@ -1022,6 +1025,7 @@ async def search_files(
             if (
                 file_path.resolve().name == ".env"
                 or file_path.resolve().name.startswith(".env.")
+                or ".git" in file_path.resolve().parts
                 or project_id_for_path(str(file_path.resolve())) != project_id
                 or not file_path.is_file()
                 or is_binary_file(file_path)

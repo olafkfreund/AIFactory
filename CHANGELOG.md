@@ -4,6 +4,17 @@
 
 ### Security
 
+- Deployment secrets, settings changes, host installs/logins, server logs, cross-project search and the host's GitHub identity now need a deployment administrator (the shared token, or an account whose own role is admin or owner). Other signed-in users get 403; `GET /api/settings` gives them declared non-secret fields only, administrators see secret-named values masked, and `GET /api/settings/token` returns a masked value.
+- Opening a terminal, registering or repointing a project to a local folder, creating a GitHub repository and copying the host's GitHub token into a project also need a deployment administrator. `GET /api/projects/{id}/env` no longer returns the stored git token.
+- Also limited to deployment administrators: driving a terminal or a live agent console, opening a worktree in an IDE or terminal, listing the host account's repositories and branches, and any host folder outside a registered project (`git init`, adding a remote, scanning and listing). An API key counts only with an administrator owner AND the new `admin` scope (mintable by deployment administrators only); `api` or `task:merge` is no longer enough, so **every existing API key loses these routes**: mint new ones with `api` and `admin` after the upgrade. The shared token can now erase a user, search and test LLM endpoints.
+- A personal API key without the `admin` scope can no longer create or change organisations, members, roles, API keys, git credentials or LLM endpoints, or erase its owner. A key sees only its own organisation in `GET /api/orgs` and `GET /api/keys`, and no key creates an organisation.
+- Reading the host GitHub token and model list, the Claude credential check and MCP service detection also need a deployment administrator. A refused link answers 403.
+- Let only people you trust start agent runs, clone projects or set a project's MCP commands: agents run commands as the server user.
+- Repositories are cloned with `core.symlinks=false`, and a request refuses a symbolic link that leads out of a registered project or into its `.git`.
+- After upgrading, follow the order in "Deployment administrators" in the environment reference before replacing any credential.
+- Other users now get 403 when the portal saves their preferences or tab state, and the setup wizard cannot save for them.
+- `POST /api/users/{user_id}/gdpr-erasure` is limited to that user or a deployment administrator.
+- `POST /api/auth/register` is no longer open: send the deployment API token as `Authorization: Bearer`.
 - An approval that named a content-scan warning releases that warning only: a new or changed finding pauses the build again, in-server or Kubernetes Job, and a Job's own warning can be shown and approved, after any warning the portal itself holds. A Job that finishes while its task holds a warning is parked for approval instead of being recorded as completed (#2547)
 
 ### Added

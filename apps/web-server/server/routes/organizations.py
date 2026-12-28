@@ -54,7 +54,7 @@ from ..database import Organization, OrgMember, User
 from ..database.engine import get_db
 from ..utils.slug import slugify
 from .auth_routes import get_current_user
-from .project_authz import _team_grants
+from .project_authz import _team_grants, key_org_id, refuse_low_key
 
 logger = logging.getLogger(__name__)
 
@@ -160,6 +160,16 @@ class OrgMemberResponse(BaseModel):
         from_attributes = True
 
 
+def _refuse_key_caller(request: Request) -> None:
+    """Keys do not manage keys: an org admin's user key would otherwise pass."""
+    principal = getattr(request.state, "user", None)
+    if isinstance(principal, dict) and principal.get("api_key_id"):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Service keys are managed by signed-in users only",
+        )
+
+
 # ---------------------------------------------------------------------------
 # Dependency: require_org_role
 # ---------------------------------------------------------------------------
@@ -194,6 +204,8 @@ class OrgRoleChecker:
         current_user: User = Depends(get_current_user),
         db: AsyncSession = Depends(get_db),
     ) -> OrgMember:
+        if request.method not in ("GET", "HEAD"):
+            refuse_low_key(request)
         principal = getattr(request.state, "user", None)
         if (
             isinstance(principal, dict)
@@ -252,6 +264,7 @@ def require_org_role(minimum_role: str) -> OrgRoleChecker:
 
 @router.post(
     "",
+    dependencies=[Depends(_refuse_key_caller)],
     response_model=OrgResponse,
     status_code=status.HTTP_201_CREATED,
     summary="Create a new organization",
@@ -316,6 +329,7 @@ async def create_organization(
     summary="List organizations the current user belongs to",
 )
 async def list_organizations(
+    request: Request,
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
@@ -346,6 +360,8 @@ async def list_organizations(
         .where(OrgMember.user_id == current_user.id)
         .order_by(Organization.name)
     )
+    if (bound := key_org_id(request)) is not None:
+        query = query.where(Organization.id == bound)
 
     result = await db.execute(query)
     rows = result.all()
@@ -867,16 +883,6 @@ class ServiceKeyCreate(BaseModel):
         if not set(scopes) <= SERVICE_SCOPES:
             raise ValueError(f"Allowed scopes: {', '.join(sorted(SERVICE_SCOPES))}")
         return sorted(set(scopes))
-
-
-def _refuse_key_caller(request: Request) -> None:
-    """Keys do not manage keys: an org admin's user key would otherwise pass."""
-    principal = getattr(request.state, "user", None)
-    if isinstance(principal, dict) and principal.get("api_key_id"):
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Service keys are managed by signed-in users only",
-        )
 
 
 def _service_key_view(key: ApiKey) -> dict[str, Any]:

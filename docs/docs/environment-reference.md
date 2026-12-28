@@ -51,6 +51,7 @@ Set via `APP_`-prefixed env (pydantic `Settings`). All read in
 | `APP_PORT` | `3101` | no | Listen port. |
 | `APP_DEBUG` | `false` | no (on=debug) | Debug mode. It does not relax the `APP_DISABLE_AUTH` or wildcard-CORS boot guards; those have their own opt-ins (`APP_ALLOW_INSECURE_AUTH`, `APP_ALLOW_WILDCARD_CORS`). |
 | `APP_API_TOKEN` | auto-generated | no | Admin bearer token. Auto-generated to `~/.aifactory/.token` (0600) on first run if unset. Also read directly as `APP_API_TOKEN` by intake/handoff clients. |
+| `APP_LEGACY_SHARED_TOKEN_FULL_ACCESS` | `true` | no | Whether the shared `APP_API_TOKEN` has full access. When `false` it is not a deployment administrator and cannot register users. |
 | `APP_DISABLE_AUTH` | `false` | no (on=bypass) | Bypass auth — every request treated as admin. Local dev only; the server refuses to bind a non-loopback host with this on unless `APP_ALLOW_INSECURE_AUTH`. |
 | `APP_ALLOW_INSECURE_AUTH` | `false` | no (on=insecure) | Explicit opt-in to run `APP_DISABLE_AUTH` on a non-loopback host. Never set in production. Same name as PFactory/TFactory. |
 | `APP_JWT_SECRET` | auto-generated | no | HMAC secret for JWTs. Persisted to `~/.aifactory/.jwt_secret` if unset so tokens survive restarts. |
@@ -86,6 +87,90 @@ Set via `APP_`-prefixed env (pydantic `Settings`). All read in
 | `APP_SKILLS_PATH` | (built-in) | no | Override path to the agent skills directory. Read in `services/skills_service.py`. |
 | `APP_FILE_BROWSE_ROOTS` | `""` | no | Extra `os.pathsep`-separated roots the file browser may serve. Read in `routes/files.py`. |
 | `APP_PROJECTS_DATA_DIR` | (data dir) | no | Copilot-MCP project data root fallback (`routes/copilot_mcp.py`). |
+
+### Deployment administrators
+
+These need a deployment administrator: deployment secrets and settings, host
+installs and logins, server logs, cross-project search, terminals, typing into a
+live agent console, opening a worktree in an IDE or terminal on the host, using
+the host's GitHub account, and any host folder outside a registered project.
+
+A deployment administrator is the shared `APP_API_TOKEN` (while it has full
+access), or an active account whose own role is `admin` or `owner`.
+Organization roles do not count. An API key counts only when its owner is such
+an account and the key has the `admin` scope (REST calls also need `api`).
+`api` or `task:merge` alone is not enough, and only a deployment administrator
+can mint a key with `admin`. For SSO users the role
+comes from `APP_OIDC_GROUP_TO_ROLE` or `APP_OIDC_DEFAULT_ROLE` (default
+`member`, so map an admin group).
+
+`POST /api/auth/register` is closed: it needs
+`Authorization: Bearer <APP_API_TOKEN>`.
+
+Secret-named settings (`...key`, `...token`, `...secret`, `...password`) show
+administrators only their last four characters; saving that mask back keeps the
+stored value. Other users get the declared, non-secret settings only.
+
+Repositories are cloned with `core.symlinks=false`. A request also refuses a
+symbolic link that leads out of a registered project or into its `.git`, in
+older clones too.
+
+**What this does not close.** A project member who may start agent runs, clone a
+project or set its MCP commands can still have code run as the server user, and
+that code can read the server's files and secrets. Only give accounts to people
+you trust with the host. Closing this needs a separate sandbox.
+
+**API keys and accounts.** A personal `acw_` key without the `admin` scope
+cannot create or change organisations, members, roles, API keys, git
+credentials or LLM endpoints, and cannot erase its owner. A key bound to an
+organisation sees only that organisation in `GET /api/orgs` and
+`GET /api/keys`. No key creates an organisation.
+
+**Before you upgrade.** No existing API key has the administrator routes any
+more. List the automation that needs them; its new `api` plus `admin` keys are
+made after the restart below. Map an SSO admin group, or set `users.role` for
+local administrators. Read the KMS note below and have a new
+`KMS_FERNET_KEY` ready.
+
+**After you upgrade**, in this order:
+
+1. Stop the old pods and every running agent job, and suspend the audit anchor
+   and teardown cron jobs. Registration stays open until the old pods are gone.
+2. While nothing runs, with SQL: deactivate unknown accounts and check the known
+   ones (role, email).
+3. While nothing runs, on the volume: look through projects, settings, profiles,
+   base URLs, env files, terminal sessions, the host account, and the `.git`
+   config, hooks, attributes and symbolic links of existing clones for changes,
+   and undo them. The loops that start with the server act on these files.
+4. Still stopped: delete every API key
+   (`DELETE FROM api_keys;`, which includes ownerless service keys), set a new
+   `APP_API_TOKEN`, a new `APP_JWT_SECRET` and a new `KMS_FERNET_KEY`, run the
+   KMS statements below.
+5. Start the new version.
+6. Only then enter all other secrets again, newly issued: provider keys, Claude
+   and CLI logins, the GitHub token, git credentials, mail client secrets and
+   service tokens. Create the new API keys.
+
+**KMS note.** A new `KMS_FERNET_KEY` makes every stored secret unreadable.
+There is no command that rewraps them: `python -m server.crypto rotate-root`
+only rewraps the `kms_data_keys` table, which holds none of these. So, in
+step 4:
+
+```sql
+DELETE FROM git_credentials;
+DELETE FROM email_accounts;
+DELETE FROM oidc_refresh_sessions;
+UPDATE llm_endpoints SET api_key = NULL;
+DELETE FROM project_settings;
+UPDATE audit_signing_keys SET retired_at = CURRENT_TIMESTAMP
+  WHERE retired_at IS NULL;
+```
+
+Sealed values in `settings.json` and the profile files then read as empty;
+enter them again. Audit anchors signed before the change can no longer be
+verified, so verify them before step 1. You may keep the old KMS key, and skip
+these statements, only if `SELECT email, role, created_at FROM users;` shows no
+account you do not know. That does not show what a known account read.
 
 ## Authentication & provider credentials
 

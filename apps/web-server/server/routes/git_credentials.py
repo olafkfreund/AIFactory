@@ -34,6 +34,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from ..database import GitCredential, OrgMember, User
 from ..database.engine import get_db
 from .auth_routes import get_current_user
+from .project_authz import ACCOUNT_CHANGE
 
 logger = logging.getLogger(__name__)
 
@@ -132,6 +133,7 @@ async def _verify_org_membership(
     response_model=GitCredentialResponse,
     status_code=status.HTTP_201_CREATED,
     summary="Store a new Git credential",
+    dependencies=ACCOUNT_CHANGE,
 )
 async def create_git_credential(
     body: CreateGitCredentialRequest,
@@ -197,6 +199,7 @@ async def list_git_credentials(
     "/{cred_id}",
     status_code=status.HTTP_204_NO_CONTENT,
     summary="Delete a Git credential",
+    dependencies=ACCOUNT_CHANGE,
 )
 async def delete_git_credential(
     cred_id: str,

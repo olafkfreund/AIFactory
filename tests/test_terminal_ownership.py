@@ -18,6 +18,7 @@ from server.pty import access  # noqa: E402
 from server.pty.manager import DuplicateSessionError, PTYManager  # noqa: E402
 from server.pty.session import PTYSession  # noqa: E402
 from server.routes import terminal  # noqa: E402
+from server.routes.project_authz import require_deployment_admin  # noqa: E402
 from server.websockets import terminal as terminal_ws  # noqa: E402
 
 ALICE = {"id": "alice", "role": "user"}
@@ -92,6 +93,9 @@ def env(tmp_path, monkeypatch):
 
     app = FastAPI()
     app.include_router(terminal.router, prefix="/api/terminals")
+    # Project ownership is under test; the deployment admin gate on create is
+    # covered by tests/test_deployment_admin_routes.py.
+    app.dependency_overrides[require_deployment_admin] = lambda: None
     app.include_router(terminal_ws.router)
 
     @app.middleware("http")

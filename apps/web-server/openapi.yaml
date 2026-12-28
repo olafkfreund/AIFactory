@@ -14,7 +14,10 @@ paths:
 
         Creates the user record, a default *Personal* organization, and adds
 
-        the user as its owner.  Returns JWT access and refresh tokens.'
+        the user as its owner.  Returns JWT access and refresh tokens.
+
+
+        Not open: the request must carry the deployment''s shared token.'
       operationId: register_api_auth_register_post
       requestBody:
         content:
@@ -11187,6 +11190,31 @@ components:
           - type: 'null'
           title: Globalopenaiapikey
           description: Global OpenAI API key
+        globalGoogleApiKey:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Globalgoogleapikey
+        globalGroqApiKey:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Globalgroqapikey
+        globalOpenRouterApiKey:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Globalopenrouterapikey
+        memoryVoyageApiKey:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Memoryvoyageapikey
+        memoryAzureApiKey:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Memoryazureapikey
         globalAnthropicApiKey:
           anyOf:
           - type: string
@@ -14346,6 +14374,31 @@ components:
           - type: string
           - type: 'null'
           title: Globalopenaiapikey
+        globalGoogleApiKey:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Globalgoogleapikey
+        globalGroqApiKey:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Globalgroqapikey
+        globalOpenRouterApiKey:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Globalopenrouterapikey
+        memoryVoyageApiKey:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Memoryvoyageapikey
+        memoryAzureApiKey:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Memoryazureapikey
         globalAnthropicApiKey:
           anyOf:
           - type: string

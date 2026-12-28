@@ -13,9 +13,10 @@ import sys
 from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.openapi.utils import get_openapi
+from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.types import Receive, Scope, Send
@@ -80,6 +81,7 @@ from .routes import (
 from .services import github_app, project_settings_store
 from .services.build_backend import BuildBackendUnavailableError
 from .services.skills_service import init_skills_service
+from .specpath import LinkGuard, LinkRefusedError
 from .tenancy import RequestTenantMiddleware
 from .websockets import (
     events as events_ws,
@@ -465,6 +467,11 @@ class SPAStaticFiles(StaticFiles):
         return response
 
 
+async def _link_refused(request: Request, exc: Exception) -> JSONResponse:  # noqa: ARG001
+    """The fixed 403 for a refused link; the path is never sent back."""
+    return JSONResponse({"detail": "A link leads out of the project"}, status_code=403)
+
+
 def create_app() -> FastAPI:  # noqa: PLR0915 - router and middleware wiring
     """Create and configure the FastAPI application."""
     settings = get_settings()
@@ -517,6 +524,7 @@ def create_app() -> FastAPI:  # noqa: PLR0915 - router and middleware wiring
             )
         )
     app.add_exception_handler(BuildBackendUnavailableError, build_backend_unavailable)
+    app.add_exception_handler(LinkRefusedError, _link_refused)
 
     # OTel FastAPI instrumentation (Epic #35 #42 PR-1). Installs at
     # the ASGI layer so the request span is opened BEFORE any user
@@ -538,6 +546,9 @@ def create_app() -> FastAPI:  # noqa: PLR0915 - router and middleware wiring
         allow_methods=["*"],
         allow_headers=["*"],
     )
+
+    # A link in a cloned repository must not lead a request out of its project.
+    app.add_middleware(LinkGuard)
 
     # Add token auth middleware
     app.add_middleware(TokenAuthMiddleware)

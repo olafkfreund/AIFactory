@@ -1,6 +1,10 @@
 """Validation for request-supplied path components (#1056).
 
-Deliberately import-side-effect free: it is used from route modules.
+Free of import side effects (the link guard's audit hook is inert until a
+request switches it on), unlike ``server.paths``, which runs
+``migrate_legacy_data()`` at module load. A validator that copies files when
+you import it cannot be used from a route module, which is exactly where it
+is needed most.
 
 Lives at server level rather than under ``routes/`` or ``services/`` because
 both layers need it: routes must reject a bad component before building a
@@ -12,8 +16,12 @@ from __future__ import annotations
 import contextlib
 import os
 import re
-from collections.abc import Iterable
+import sys
+import threading
+from collections.abc import Awaitable, Callable, Iterable
+from contextvars import ContextVar
 from pathlib import Path, PurePath
+from typing import Any
 
 from server import project_registry
 
@@ -268,3 +276,143 @@ def path_in_project(path: str, project_id: str) -> bool:
     except (OSError, RuntimeError, ValueError):
         return False
     return any(_inside(target, root) for root in roots)
+
+
+# --------------------------------------------------------------------------
+# Links out of a project
+# --------------------------------------------------------------------------
+#
+# A cloned repository, or an agent, can leave a symbolic link in a project.
+# The server then reads or writes the target: its own token file, ``.git/config``.
+# Dozens of places build file paths inside a project, many for one file at a
+# time, so the check sits on the file call itself (a Python audit hook) instead
+# of on each path builder. It runs only while ``LinkGuard`` serves a request and
+# in tasks that request starts.
+
+_GUARD_ON: ContextVar[bool] = ContextVar("link_guard", default=False)
+# event -> (path argument, its dir_fd argument, follow a link in the last name).
+# "open" carries no dir_fd; a tree walk opens its top folder by full path first.
+_EVENTS: dict[str, tuple[tuple[int, int | None, bool], ...]] = {
+    "open": ((0, None, True),),
+    "os.listdir": ((0, None, True),),
+    "os.scandir": ((0, None, True),),
+    "os.truncate": ((0, None, True),),
+    "os.chmod": ((0, 2, True),),
+    "os.utime": ((0, 3, True),),
+    "os.remove": ((0, 1, False),),
+    "os.rmdir": ((0, 1, False),),
+    "os.mkdir": ((0, 2, False),),
+    "os.rename": ((0, 2, False), (1, 3, False)),
+    "os.link": ((0, 2, True), (1, 3, False)),
+    "os.symlink": ((1, 2, False),),
+}
+# Python's own files are never in a project, and imports must not wait on the
+# registry.
+_OWN_CODE = tuple({sys.prefix + os.sep, sys.base_prefix + os.sep})
+
+
+class LinkRefusedError(PermissionError):
+    """A request named a project path that a link leads out of the project."""
+
+
+def _imported_from(path: str, roots: list[str]) -> bool:
+    """Whether *path* is under a ``sys.path`` folder that holds no project."""
+    for entry in filter(None, sys.path):
+        folder = os.path.abspath(entry)  # noqa: PTH100 - kept as written
+        if (path == folder or path.startswith(folder + os.sep)) and not any(
+            Path(root).is_relative_to(folder) for root in roots
+        ):
+            return True
+    return False
+
+
+def _real(path: str, follow: bool) -> str:
+    """Where *path* leads; the last name itself stays when not *follow*."""
+    if follow:
+        return os.path.realpath(path)
+    head, name = os.path.split(path.rstrip(os.sep) or os.sep)
+    return os.path.abspath(os.path.join(os.path.realpath(head), name))  # noqa: PTH100, PTH118 - kept as written
+
+
+def leaves_project(path: str, follow: bool = True) -> bool:
+    """True when a link takes *path*, named inside a project, out of it.
+
+    Out of it means outside the project folder, or into its ``.git``. A path
+    with no link in it is never refused. ``..`` after a link counts from the
+    link's target, so the part before each ``..`` is looked at too.
+    """
+    if _real(path, follow) == os.path.abspath(path):  # noqa: PTH100 - kept as written
+        return False  # no link changes where it leads, with or without ".."
+    parts = os.path.join(Path.cwd(), path).split(os.sep)  # noqa: PTH118, PTH206 - kept as written
+    starts = [
+        os.sep.join(parts[:i]) or os.sep  # noqa: PTH118 - kept as written
+        for i, part in enumerate(parts)
+        if part == ".."
+    ]
+    return any(_leaves(path, follow, os.path.abspath(p)) for p in (path, *starts))  # noqa: PTH100 - kept as written
+
+
+def _leaves(path: str, follow: bool, lexical: str) -> bool:
+    """Whether *path* really is outside the project that holds *lexical*."""
+    real = _real(path, follow)
+    if real == lexical or lexical.startswith(_OWN_CODE):
+        return False
+    refused = False
+    projects = project_registry.load_projects().values()
+    roots = [project["path"] for project in projects if project.get("path")]
+    for root in roots:
+        real_root = os.path.realpath(root)
+        for named in {os.path.abspath(root), real_root}:  # noqa: PTH100 - kept as written
+            if not Path(lexical).is_relative_to(named):
+                continue
+            if Path(real).is_relative_to(real_root):
+                inner = Path(real).relative_to(real_root).parts
+                named_inner = Path(lexical).relative_to(named).parts
+                if ".git" not in inner or ".git" in named_inner:
+                    return False
+            refused = True
+    return refused and not _imported_from(lexical, roots)
+
+
+def _audit(event: str, args: tuple[Any, ...]) -> None:
+    if event not in _EVENTS or not _GUARD_ON.get():
+        return
+    # The registry reads on this thread; asking it from here would wait forever.
+    if threading.current_thread().name == "project-registry":
+        return
+    off = _GUARD_ON.set(False)  # the registry read below opens files itself
+    try:
+        for index, fd_index, follow in _EVENTS[event]:
+            path = args[index]
+            if not isinstance(path, (str, bytes, os.PathLike)):
+                continue  # an open descriptor, checked when it was opened
+            name = os.fsdecode(path)
+            fd = args[fd_index] if fd_index is not None else None
+            if isinstance(fd, int) and fd >= 0:
+                try:
+                    name = os.path.join(os.readlink(f"/proc/self/fd/{fd}"), name)  # noqa: PTH115, PTH118 - kept as written
+                except OSError:
+                    continue  # no /proc: the walk's top folder was checked
+            if leaves_project(name, follow):
+                raise LinkRefusedError("A link leads out of the project")
+    finally:
+        _GUARD_ON.reset(off)
+
+
+sys.addaudithook(_audit)
+
+
+class LinkGuard:
+    """ASGI middleware: refuse linked-out project paths in requests and sockets."""
+
+    def __init__(self, app: Callable[..., Awaitable[None]]) -> None:
+        self.app = app
+
+    async def __call__(
+        self, scope: dict[str, Any], receive: object, send: object
+    ) -> None:
+        token = _GUARD_ON.set(scope["type"] != "lifespan")
+        try:
+            await self.app(scope, receive, send)
+        finally:
+            _GUARD_ON.reset(token)
