@@ -90,8 +90,8 @@ format changes; items already moved to `in_review` or `declined` stay so.
 
 ## Risks
 
-As in the spec. The main one: GitLab's provider drops a merge request it cannot
-load, and the tracker cannot see that.
+As in the spec. A merge request GitLab's provider cannot load is noted, and nothing
+is declined in that check.
 
 ## Deviations
 

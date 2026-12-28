@@ -60,9 +60,9 @@ Decided by the manager on the owner's pre-approval of 2026-12-23.
 - `gh` and GitLab ignore `since`: with 200 or more pull requests newer than the
   oldest hand-over, nothing in that project is declined until that item moves.
 - The GitLab provider drops a merge request whose details fail to load and only
-  logs it, so the tracker cannot tell; such a hand-over could be declined. It
-  also loads the details of up to 200 merge requests of every state on each
-  check. Neither is changed here; both need the provider.
+  logs it. The tracker notes such a failure and declines nothing in that check.
+  The provider also loads the details of up to 200 merge requests of every state
+  on each check; changing that needs the provider.
 - The queue is read and written as everywhere in the server: a short blocking call
   to the project store. Writers that do not take the round lock can still race on
   another replica, as they can today.
