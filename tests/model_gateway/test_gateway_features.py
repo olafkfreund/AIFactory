@@ -408,8 +408,8 @@ def test_no_failover_on_4xx(fakes, tmp_path, clock):
 
 def test_failover_on_connection_error(fakes, tmp_path, clock):
     a, b = fakes(), fakes()
-    a.close()
     server, base = _two(fakes, tmp_path, a, b)
+    a.close()  # only now, or the gateway could be given this port
     assert _call(base, body={"model": "cheap"})[0] == 200
     assert len(b.seen) == 1
     server.shutdown()
