@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 2579
 spec: spec/2026-12-28-2579-paused-correction.md
 tiers:
