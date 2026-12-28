@@ -176,6 +176,13 @@ Revert the PR. The pin returns with it. No data migration.
 
 ## Evidence
 
+- 1 red: `pytest tests/test_github_assign_to_user.py tests/test_gitlab_duo_answer.py` in the Factory repository (its pull request 4075) on main's code → 34 failed, 13 passed
+- 1: `pytest tests/test_github_assign_to_user.py tests/test_gitlab_duo_answer.py tests/test_http_github_provider.py` in the Factory repository → 74 passed
+- 2: `python check_factory_github_drift.py --canonical shared/factory-github --service apps/backend/runners/github` → matches the hub at 87ec3d76
+- 3 red: `pytest tests/test_ignored_assignment_2557.py` with the new test on dev's code → 12 failed, 1 passed
+- 3: `pytest tests/test_ignored_assignment_2557.py` → 13 passed
+- 3: `pytest` on the tests/ files that name delegation, Copilot, Auto-Fix, the client or a provider → 1373 passed, 3 skipped, 2 failed on old stand-ins that are fixed since
+- 3: `pytest` on apps/web-server/tests → 3025 passed, 1 skipped
 - 4: guides/pr-endgame.md
 - 4: CHANGELOG.md
 - O1: `pytest tests/test_ignored_assignment_2557.py tests/test_git_providers_assign.py` → 21 passed
