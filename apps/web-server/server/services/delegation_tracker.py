@@ -153,12 +153,13 @@ async def scan_delegated_tasks(project_id: str) -> dict[str, Any]:
             handed_over_at - _HANDOVER_SLACK if handed_over_at else None,
         )
         if match is not None:
-            updated = dict(item)
-            updated["status"] = "in_review"
-            updated["prNumber"] = match["number"]
-            updated["prUrl"] = match["url"]
-            updated["updatedAt"] = now.isoformat()
-            _upsert_queue_item(project_id, updated)
+            updated = {
+                "status": "in_review",
+                "prNumber": match["number"],
+                "prUrl": match["url"],
+                "updatedAt": now.isoformat(),
+            }
+            _upsert_queue_item(project_id, {**item, **updated})
             promoted.append(
                 {
                     "issueNumber": issue_number,
@@ -176,11 +177,9 @@ async def scan_delegated_tasks(project_id: str) -> dict[str, Any]:
             and delegated_at is not None
             and now - delegated_at >= timedelta(hours=DECLINE_AFTER_HOURS)
         ):
-            updated = dict(item)
-            updated["status"] = "declined"
-            updated["declinedAt"] = now.isoformat()
-            updated["updatedAt"] = now.isoformat()
-            _upsert_queue_item(project_id, updated)
+            stamp = now.isoformat()
+            updated = {"status": "declined", "declinedAt": stamp, "updatedAt": stamp}
+            _upsert_queue_item(project_id, {**item, **updated})
             declined.append({"issueNumber": issue_number})
             events.append((item, "declined", None))
 

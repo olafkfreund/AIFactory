@@ -19,7 +19,9 @@ from runners.github.providers.http_github_provider import HttpGitHubProvider
 from server import project_registry
 from server.config import get_settings
 from server.services import auto_fix_service, delegation_tracker
-from test_question_checker import isolated_lifespan  # type: ignore[import-not-found]  # noqa: F401
+from test_question_checker import (
+    isolated_lifespan,  # type: ignore[import-not-found]  # noqa: F401
+)
 
 
 def _project(path: Path, status: str = "delegated") -> dict[str, Any]:
