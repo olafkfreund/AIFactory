@@ -538,7 +538,8 @@ async def start_task(  # noqa: PLR0911 - refusals precede the writes they guard
     it, the task moves to Human Review. When it was not sent, the answer is 409
     with the reason in ``message`` and the task is left as it was.
 
-    Answers 409 for 59 minutes after the task was sent to Copilot.
+    Answers 409 for 59 minutes after the task was sent or delegated to Copilot
+    (GitLab: Duo).
     """
 
     logger = logging.getLogger(__name__)
@@ -1399,8 +1400,15 @@ async def recover_task(  # noqa: PLR0912 - refusals precede the writes they guar
         )
 
     require_recover_clear(spec_dir)
+    # A delegated task is never built here (#2399); Start delegates it again.
+    from server.services.delegation_runner import delegation_issue  # noqa: PLC0415
+
+    auto_restart = (
+        request.autoRestart
+        and delegation_issue(project_id, projects[project_id], spec_dir) is None
+    )
     # #2533: refuse a restart before any write, not after the reset.
-    if request.autoRestart:
+    if auto_restart:
         refuse_while_copilot_works(spec_dir)
 
     # Clean up from running_tasks if present
@@ -1457,13 +1465,6 @@ async def recover_task(  # noqa: PLR0912 - refusals precede the writes they guar
 
     # Reset status from request body or default to backlog
     reset_status = request.targetStatus or "backlog"
-    # A delegated task is never built here (#2399); Start delegates it again.
-    from server.services.delegation_runner import delegation_issue  # noqa: PLC0415
-
-    auto_restart = (
-        request.autoRestart
-        and delegation_issue(project_id, projects[project_id], spec_dir) is None
-    )
     auto_restarted = False
     auto_restart_error = None
     reset_to = reset_status
@@ -2295,8 +2296,8 @@ async def dispatch_task_to_copilot(
     is left unchanged so the caller can start the normal pipeline instead.
 
     Answers 409 while a build of the task is queued or running, or a fixer
-    works on it; stop the task first. For 59 minutes after the hand-over, Start
-    on the task answers 409.
+    works on it; stop the task first. For 59 minutes after a hand-over or a
+    delegation, this and Start on the task answer 409.
 
     On success the task status is set to ``copilot_running`` and the
     ``copilot_dispatch`` block is written into ``task_metadata.json``.
@@ -2343,6 +2344,7 @@ async def dispatch_task_to_copilot(
     # #2533: no hand-over next to a queued or running build or a fixer. The claim
     # also keeps one from starting until the dispatch is recorded.
     async with hold_worktree(task_id, get_agent_service()):
+        refuse_while_copilot_works(spec_dir)  # #2545: no second paid agent
         drop_delegation(task_id)  # handed over by hand: nothing else is posted (#2422)
         service = CopilotDispatchService()
         try:
