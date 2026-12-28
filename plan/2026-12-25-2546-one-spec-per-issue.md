@@ -149,6 +149,7 @@ ordinary from-issue spec, which old code reads.
 ## Deviations
 - #2542 merged first and fixed the same lookup in `routes/github.py`; the shared lookup replaces it, its tests still pass.
 - `docs/docs/compliance/autonomy-matrix.md` and `docs/static/compliance/autonomy-matrix.json` were generated again: they count one module more.
+- The provider prefix is matched without spaces in the pattern (CodeQL: slow on long runs of spaces); the text is stripped before and after instead.
 
 ## Evidence
 

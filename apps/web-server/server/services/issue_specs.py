@@ -32,7 +32,7 @@ _ISSUE_PAGE = re.compile(r"(?:/-)?/(?:issues|work_items)/\d+/?$")
 _GITHUB_API = re.compile(r"api\.github\.com/repos/|(?<=/)api/v3/repos/", re.I)
 # Work item and API addresses that carry no repository path.
 _NO_REPO = re.compile(r"/(?:_?workitems|_apis/wit|api/v4/projects)/", re.I)
-_PREFIX = re.compile(r"\s*(github|gitlab|azure_devops):\s*", re.I)
+_PREFIX = re.compile(r"(github|gitlab|azure_devops):", re.I)
 # Hosts whose provider is unambiguous; self-hosted hosts derive nothing.
 HOST_PROVIDER = {
     "github.com": "github",
@@ -91,7 +91,7 @@ def _split_prefix(value: str | None) -> tuple[str, str]:
     """``(provider prefix or "", the rest)``."""
     raw = (value or "").strip()
     if match := _PREFIX.match(raw):
-        return match[1].lower(), raw[match.end() :]
+        return match[1].lower(), raw[match.end() :].lstrip()
     return "", raw
 
 
