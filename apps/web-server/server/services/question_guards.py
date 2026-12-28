@@ -124,9 +124,15 @@ def held_reason(spec_dir: Path, control: dict[str, object]) -> str | None:
     return "injection_scan" if scan_held(spec_dir, control) else None
 
 
-def require_unpaused(spec_dir: Path) -> None:
-    """Refuse with 409 while the task is paused for a person, or may be."""
-    if reason := held_reason(spec_dir, read_control(spec_dir)):
+def require_unpaused(spec_dir: Path, *, retry_rejected: bool = False) -> None:
+    """Refuse with 409 while the task is paused for a person, or may be.
+
+    ``retry_rejected`` lets a rejected approval through; any other hold counts.
+    """
+    control = read_control(spec_dir)
+    if retry_rejected and approval_rejected(spec_dir):
+        control = {**control, "reviewReason": None}
+    if reason := held_reason(spec_dir, control):
         raise HTTPException(409, f"task is paused: {reason}")
 
 
