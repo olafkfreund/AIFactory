@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 2580
 spec: spec/2026-12-28-2580-watcher-test-guard.md
 tiers:
