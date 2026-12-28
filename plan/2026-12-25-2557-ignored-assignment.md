@@ -176,3 +176,10 @@ None yet.
 ## Evidence
 
 ## Review triage
+
+- agy-plan r1: 5 findings
+- agy-plan r1 F1 [blocker] A 2xx other than 200 and 201 read as refused => fixed (apps/backend/runners/github/providers/gitlab_provider.py)
+- agy-plan r1 F2 An empty entry in GitHub's answer raised => fixed (apps/backend/runners/github/providers/_github_json.py)
+- agy-plan r1 F3 The guide lost an unrelated sentence => fixed (guides/pr-endgame.md)
+- agy-plan r1 F4 Return paths without a hub test => fixed (plan/2026-12-25-2557-ignored-assignment.md)
+- agy-plan r1 F5 Old pin and handler shape in the plan => fixed (plan/2026-12-25-2557-ignored-assignment.md)
