@@ -51,6 +51,10 @@ class _FakeProvider:
         return self._issues[number]
 
 
+async def _released():
+    return None
+
+
 class _StubAgent:
     def __init__(self):
         self.started = []
@@ -60,6 +64,9 @@ class _StubAgent:
 
     async def start_task_execution(self, **kw):
         self.started.append(kw)
+
+    async def claim_fixer(self, task_id):
+        return SimpleNamespace(release=_released)
 
 
 def _setup(tmp_path, monkeypatch, *, issues, settings=None):

@@ -74,7 +74,7 @@ Set via `APP_`-prefixed env (pydantic `Settings`). All read in
 | `APP_DEFAULT_SHELL` | `/bin/bash` | no | Shell for the built-in terminal. |
 | `APP_MAX_TERMINALS` | `20` | no | Max concurrent terminal sessions. |
 | `APP_MAX_CONCURRENT_TASKS` | `5` | no | Global cap on concurrently running builds (RFC-0016 admission control); `<= 0` = unlimited. |
-| `APP_AUTO_FIX_MAX_STARTS_PER_ROUND` | `3` | no | Most new issues one Auto-Fix poll of a project starts; `0` starts none, a negative value stops startup. |
+| `APP_AUTO_FIX_MAX_STARTS_PER_ROUND` | `3` | no | Most new issues one Auto-Fix poll, or one intake pass, starts per project; `0` starts none, a negative value stops startup. |
 | `APP_AGENT_MONITOR_SYNC_INTERVAL` | `3.0` | no | Seconds between agent-monitor poll/sync ticks. |
 | `APP_AGENT_MAX_CONTINUATION_ROUNDS` | `10` | no | Max auto-continue rounds for a finished-but-incomplete build. |
 | `APP_REDIS_URL` | `""` | no | Redis for cross-replica WebSocket fan-out. Empty = in-process only (single replica). |
@@ -356,6 +356,20 @@ Read in `apps/web-server/server/services/intake_poller.py`,
 | `AIFACTORY_URL` | `""` | conditional | AIFactory base URL for poller callbacks. |
 | `PFACTORY_TOKEN` | (none) | no | PFactory token for ingest (falls back to `APP_API_TOKEN`). |
 | `PFACTORY_INGEST_URL` | `""` | no | PFactory ingest endpoint the poller posts to. |
+
+One pass starts at most `APP_AUTO_FIX_MAX_STARTS_PER_ROUND` issues per project
+(default 3, `0` starts none), oldest first; the rest wait for the next pass,
+`AIFACTORY_INTAKE_INTERVAL_S` later. A pass is skipped for a project while an
+Auto-Fix round holds its lock. While the repo Auto-Fix lists is watched,
+Auto-Fix polls leave its `factory:<tier>` issues to the poller; one the poller
+marked `factory:failed` needs a manual Start, or removal of its tier label. The
+limit is per pass in each replica. Each pass reads up to 1000 open issues per
+watched GitHub repo (about 10 API requests), so watch the token's rate limit
+when a repo has many open issues or the interval is short. On GitLab and Azure
+DevOps a pass sees only the newest 100 open issues, so older ones are not
+started. If the oldest issues, up to the limit, keep failing transiently, nothing
+newer starts: the log shows `intake transient failure on <repo>#<number>`. Fix
+the failure or remove their tier label.
 
 `POST /api/tasks/from-issue` takes an optional `agent`: `claude`, `codex` or
 `antigravity` (any other value is a 422). It runs that build's planning, coding
