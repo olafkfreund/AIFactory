@@ -1636,9 +1636,13 @@ class AgentService(
         """Stop a running task, or take a queued one out of the queue."""
 
         logger = logging.getLogger(__name__)
-        from .delegation_runner import drop_delegation  # noqa: PLC0415
+        from .delegation_runner import (  # noqa: PLC0415
+            discard_stopped_job_plan,
+            discard_stopped_run_plan,
+            drop_delegation,
+        )
 
-        drop_delegation(task_id)  # stopped by a person: nothing is posted (#2422)
+        pending = drop_delegation(task_id)  # stopped: nothing is posted (#2422)
         if task_id not in self.running_tasks:
             # RFC-0016 #668: a task can be parked in the admission queue rather
             # than running. Stopping it just removes it (no process to kill).
@@ -1656,7 +1660,10 @@ class AgentService(
             # RFC-0016 #671: a build may run as a k8s Job (no in-pod process to
             # signal). Stopping it deletes the Job + frees the durable slot.
             if self._kubejob_backend_enabled():
-                if await self._stop_kubejob_build(task_id):
+                stopped = await self._stop_kubejob_build(task_id)
+                if pending:  # a planning Job was out: its plan is partial (#2555)
+                    discard_stopped_job_plan(task_id, pending)
+                if stopped:
                     return True
             logger.info(
                 "[AgentService] Task %s not in running_tasks (already stopped or never started)",
@@ -1671,6 +1678,8 @@ class AgentService(
         # The monitor must take no further step for this run (#2494).
         proc.stopped_by_user = True  # type: ignore[attr-defined]  # ad-hoc flag on Process
         await self._stop_process(proc)
+        # Before the entry goes: the next Start must not find this plan (#2555).
+        discard_stopped_run_plan(proc, self._spec_dirs.get(task_id))
 
         # Get actual phase and spec info BEFORE cleanup
         actual_phase = self._get_current_phase(task_id)
