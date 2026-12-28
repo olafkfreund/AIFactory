@@ -163,6 +163,13 @@ def mark_delegated(project_id: str, spec_id: str, delegated_at: str) -> None:
             )
 
 
+def mark_failed(project_id: str, spec_id: str, error: str) -> None:
+    """Set the task's queue item, if it has one, to ``failed`` (#2555)."""
+    for item in get_queue(project_id):
+        if item.get("specId") == spec_id:
+            _upsert_queue_item(project_id, {**item, "status": "failed", "error": error})
+
+
 def delegation_closed(project_id: str, spec_id: str) -> bool:
     """True when the queue says Copilot refused or already answered this task."""
     return any(
@@ -606,6 +613,31 @@ def _spec_to_start(
     return spec_id
 
 
+async def _delegate_queued(
+    project_id: str,
+    project_path: Path,
+    spec_id: str,
+    issue_number: int,
+    queue_item: dict[str, Any],
+) -> dict[str, Any]:
+    """Delegate; a failed planner marks the queue item ``failed`` (#2555)."""
+    from .delegation_runner import PlannerFailedError, run_delegation
+
+    try:
+        return await run_delegation(
+            project_id=project_id,
+            project_path=project_path,
+            spec_id=spec_id,
+            issue_number=issue_number,
+            provider=_provider_for(project_id),
+        )
+    except PlannerFailedError as e:
+        _upsert_queue_item(
+            project_id, {**queue_item, "status": "failed", "error": str(e)}
+        )
+        raise
+
+
 async def _start_auto_fix(
     project_id: str, issue_number: int, claimed: list[str]
 ) -> dict[str, Any]:
@@ -715,15 +747,11 @@ async def _start_auto_fix(
             # take the exact same code path. The runner awaits the planner
             # subprocess (fix for gap #3 from #144) before reading the plan
             # and posting the enrichment comment.
-            from .delegation_runner import run_delegation
-
-            provider = _provider_for(project_id)
-            outcome = await run_delegation(
-                project_id=project_id,
-                project_path=project_path,
-                spec_id=spec_id,
-                issue_number=issue_number,
-                provider=provider,
+            # Its planner costs money: when this fails a person starts it again,
+            # intake does not build it (#2541).
+            claimed.clear()
+            outcome = await _delegate_queued(
+                project_id, project_path, spec_id, issue_number, queue_item
             )
 
             return {
@@ -805,6 +833,11 @@ async def _pull_clone_if_any(project_id: str) -> None:
         )
 
 
+def _switched_on(project_id: str) -> bool:
+    """Read the saved switch now; a page that is still open may not know it changed."""
+    return bool((get_config(project_id) or {}).get("enabled"))
+
+
 async def check_new_and_start_all(project_id: str) -> dict[str, Any]:
     """Manual-poll convenience: find new issues + start the oldest few.
 
@@ -857,7 +890,15 @@ async def _run_round(project_id: str) -> dict[str, Any]:
     # Fast-forward portal-managed clones before we look for new issues.
     await _pull_clone_if_any(project_id)
 
-    new_issues = await check_new_issues(project_id)
+    # Off means no new runs (#2551); delegated tasks below still advance.
+    new_issues: list[dict[str, Any]] = []
+    if _switched_on(project_id):
+        new_issues = await check_new_issues(project_id)
+    else:
+        logger.info(
+            "[auto_fix] project=%s: Auto-Fix is off, nothing listed",
+            sanitize_log(project_id),
+        )
     started: list[dict[str, Any]] = []
     errors: list[dict[str, Any]] = []
 
@@ -874,6 +915,13 @@ async def _run_round(project_id: str) -> dict[str, Any]:
         )
 
     for iss in batch:
+        # A start can take minutes: switching off stops the rest of the round.
+        if not _switched_on(project_id):
+            logger.info(
+                "[auto_fix] project=%s: Auto-Fix switched off, round stopped",
+                sanitize_log(project_id),
+            )
+            break
         try:
             result = await start_auto_fix(project_id, iss["number"], only_new=True)
             if result["status"] != "already-started":
@@ -903,7 +951,7 @@ async def _run_round(project_id: str) -> dict[str, Any]:
     return {
         "checked": len(new_issues),
         "started": started,
-        "waiting": waiting,
+        "waiting": len(new_issues) - len(started) - len(errors),
         "errors": errors,
         "delegation": delegation_summary,
     }

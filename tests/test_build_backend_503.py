@@ -30,6 +30,8 @@ _KEY = "super-secret-cfactory-key"
 
 
 class _RefusingAgentService:
+    running_tasks: dict = {}  # noqa: RUF012 - nothing runs
+
     def _kubejob_backend_enabled(self) -> bool:
         return False
 

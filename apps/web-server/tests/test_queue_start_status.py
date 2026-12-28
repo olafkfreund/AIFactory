@@ -138,8 +138,10 @@ async def test_failed_start_shows_on_the_card(
 async def test_failed_planner_goes_to_backlog(
     tmp_path: Path, events: list[Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    async def nothing(_task_id: str) -> None:
-        return None
+    told = []
+
+    async def nothing(_task_id: str, **kw: object) -> None:
+        told.append(kw.get("failed"))
 
     monkeypatch.setattr(delegation_runner, "continue_delegation", nothing)
     spec_dir = _spec(tmp_path)
@@ -147,6 +149,7 @@ async def test_failed_planner_goes_to_backlog(
     await _queue(service, tmp_path, planning=True)._drain_queue()
     assert task_control.read_control(spec_dir)["status"] == "backlog"
     assert events == [(TASK, "backlog")]
+    assert told == ["the planner could not be started"]
 
 
 async def test_failure_keeps_a_status_the_start_already_set(
@@ -302,7 +305,7 @@ async def test_reload_keeps_backlog(
 ) -> None:
     """A planner or a TFactory spec that failed to start stays in Backlog."""
 
-    async def nothing(_task_id: str) -> None:
+    async def nothing(_task_id: str, **_kw: object) -> None:
         return None
 
     monkeypatch.setattr(delegation_runner, "continue_delegation", nothing)

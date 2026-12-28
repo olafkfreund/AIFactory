@@ -411,3 +411,20 @@ async def test_a_failed_event_does_not_mark_a_running_build(board, monkeypatch):
     [name] = board.started
     req = board.path / f".aifactory/specs/{name}/requirements.json"
     assert "startFailed" not in json.loads(req.read_text())
+
+
+@pytest.mark.asyncio
+async def test_a_failed_delegation_is_left_to_a_person(board, monkeypatch):
+    # Its planner may have run: marked, intake would pay for a second one.
+    from server.services import auto_fix_service, delegation_runner
+
+    failed = AsyncMock(side_effect=delegation_runner.PlannerFailedError("no plan"))
+    monkeypatch.setattr(delegation_runner, "run_delegation", failed)
+    monkeypatch.setattr(
+        auto_fix_service, "_read_task_metadata", lambda _d: {"enableDelegation": True}
+    )
+    with pytest.raises(delegation_runner.PlannerFailedError):
+        await board.auto.start_auto_fix("p1", 7)
+    [req] = board.path.glob(".aifactory/specs/*/requirements.json")
+    assert "startFailed" not in json.loads(req.read_text())
+    assert failed.await_count == 1
