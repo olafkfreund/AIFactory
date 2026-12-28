@@ -321,11 +321,11 @@ async def lifespan(app: FastAPI):  # noqa: PLR0912, PLR0915 - app lifecycle wiri
         yield
     finally:
         question_stop.set()
+        follow_stop.set()
         try:
             await _asyncio.wait_for(question_task, timeout=5.0)
         except (TimeoutError, _asyncio.CancelledError):
             question_task.cancel()
-        follow_stop.set()
         try:
             await _asyncio.wait_for(app.state.delegation_follow_task, timeout=5.0)
         except (TimeoutError, _asyncio.CancelledError):

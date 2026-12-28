@@ -180,7 +180,8 @@ async def test_an_item_changed_while_another_is_announced_is_kept(
     providers["p1"].fetch_prs.return_value = [_pr(), _pr(number=8, title="Fix #2")]
 
     async def fail_meanwhile(*_a: object, **_k: object) -> None:
-        auto_fix_service.mark_failed("p1", "002-gh2-y", "stopped")
+        if events.await_count == 1:  # only while the first item is announced
+            auto_fix_service.mark_failed("p1", "002-gh2-y", "stopped")
 
     events.side_effect = fail_meanwhile
 
