@@ -112,29 +112,6 @@ def _own_worktree(
     return None
 
 
-def _set_aside(spec_dir: Path, tree: Path, spec_id: str, branch: str, to: str) -> None:
-    """Take a failed fix off the task branch, so no later push carries it (#2515).
-
-    What the fixer committed or left is kept under ``refs/aifactory/failed-fix/``.
-    """
-    from qa.correction import _git_run, _head, land_correction  # noqa: PLC0415
-
-    on = _head(tree)[0] == branch
-    if on and not land_correction(spec_dir, tree, push=False):
-        raise RuntimeError("could not set the failed fix aside")
-    ref = f"refs/heads/{branch}"
-    tip = str(_git_run(tree, "rev-parse", ref).stdout).strip()
-    if tip == to:
-        return
-    keep = f"refs/aifactory/failed-fix/{spec_id}/{tip[:12]}"
-    undo = ("reset", "-q", "--keep", to) if on else ("update-ref", ref, to, tip)
-    if (
-        _git_run(tree, "update-ref", keep, tip).returncode
-        or _git_run(tree, *undo).returncode
-    ):
-        raise RuntimeError("could not set the failed fix aside")
-
-
 async def _run_watcher_fixer(
     spec_dir: Path,
     tree: Path,
@@ -144,7 +121,7 @@ async def _run_watcher_fixer(
     rebasing: bool = False,
 ) -> None:
     """Run the fixer in ``tree``; raise unless it fixed and stayed on the branch."""
-    from qa.correction import _git_run, _head  # noqa: PLC0415 - backend path shim
+    from qa.correction import _git_run, _head, _set_aside  # noqa: PLC0415 - path shim
 
     def stopped_at() -> str:
         ref = ("rev-parse", "-q", "--verify", "REBASE_HEAD")

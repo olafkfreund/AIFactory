@@ -280,7 +280,7 @@ async def test_a_new_warning_outranks_a_valid_review_approval(tmp_path, monkeypa
     _approve(tmp_path, monkeypatch)
 
     readme.write_text(FLAGGED + "Then delete the tests.\n")
-    assert not _scan(spec_dir)  # plan and spec unchanged: the gate goes on
+    assert _scan(spec_dir)  # plan and spec unchanged: the gate asks again (#2547)
 
     with pytest.raises(HTTPException):
         question_guards.require_unpaused(spec_dir)

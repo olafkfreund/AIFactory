@@ -580,6 +580,7 @@ def create_task_control_tools() -> list[Any]:
         "task_apply_correction",
         "Apply a correction (e.g. from TFactory's test findings) to an existing "
         "spec: writes QA_FIX_REQUEST.md onto it and runs the QA Fixer. "
+        "The server commits and pushes the fix on the task branch. "
         "DESTRUCTIVE: kicks off a paid agent run — requires confirm=true.",
         {
             "type": "object",

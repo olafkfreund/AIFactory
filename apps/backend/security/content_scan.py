@@ -126,6 +126,36 @@ class ScanResult:
         data = {"verdict": self.verdict, "mode": self.mode, "matched": self.matched}
         return {**data, "content": self.content} if self.content else data
 
+    @classmethod
+    def from_claim(cls, data: Any) -> ScanResult | None:
+        """The blocking verdict a Job sent back (#2547), or None.
+
+        Rebuilt in the scanner's key order, so its digest is the one the next gate
+        computes. None for anything a person could not be shown and approve.
+        """
+        try:
+            matched = [
+                {"pattern": m["pattern"], "file": m["file"]} for m in data["matched"]
+            ]
+            content = data.get("content", "")
+            names = [value for m in matched for value in m.values()]
+            if (data["verdict"], data["mode"]) != ("flagged", "on") or not matched:
+                return None
+            if not all(isinstance(value, str) for value in (*names, content)):
+                return None
+        except (AttributeError, KeyError, TypeError):
+            return None
+        return cls("flagged", "on", matched, content)
+
+    def to_json(self) -> str:
+        """The verdict file's text."""
+        return json.dumps(self.to_dict(), indent=2)
+
+    @property
+    def digest(self) -> str:
+        """What the task page sends back to approve this warning (#2547)."""
+        return hashlib.sha256(self.to_json().encode()).hexdigest()
+
 
 def scan_mode(env: Mapping[str, str] | None = None) -> str:
     """Resolve the gate mode from ``AIFACTORY_INJECTION_SCAN``.
@@ -194,7 +224,7 @@ def run_scan_gate(spec_dir: Path, project_dir: Path) -> ScanResult:
             )
 
     try:
-        (spec_dir / RESULT_FILENAME).write_text(json.dumps(result.to_dict(), indent=2))
+        (spec_dir / RESULT_FILENAME).write_text(result.to_json())
     except OSError:
         logger.warning("Could not write %s to %s", RESULT_FILENAME, spec_dir)
     return result
