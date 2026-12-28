@@ -21,6 +21,11 @@
   counts (#2557). The task log says why, nothing is blocked, and Start hands it over
   again. `PUT /api/tasks/{id}` accepts `metadata.enableDelegation`; `false` builds
   the task here.
+- Importing a GitHub issue no longer skips it because another task has `gh` and
+  the same number in its title. Only the marker right after the spec number
+  counts, as in Auto-Fix (#2542).
+- Auto-Fix likewise no longer skips issue 2 because the title of another task
+  holds `gh2` (#2542).
 - The server now checks the Auto-Fix switch (#2551). A `check-new` call for a
   project with Auto-Fix New off lists and starts no issue, also from a page that
   was opened before it was switched off, and a poll that is running stops before
