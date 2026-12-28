@@ -238,7 +238,7 @@ Revert the commit. No schema change. `startFailed` stays in some
 exist only in the in-memory pass counts.
 
 ## Deviations
-- #2555 merged first. A delegation that fails is never marked `startFailed`: its planner may have run, so intake must not pay for a second one; a person starts it again (`auto_fix_service.py`, `tests/test_intake_round_limit.py`).
+- #2555 merged first. A delegation that fails is never marked `startFailed`: its planner may have run, so intake must not pay for a second one; a person starts it again (`auto_fix_service.py`, `tests/test_intake_round_limit.py`). `tests/test_delegation_planner_failure.py` gets the claim its stand-in lacked.
 
 ## Evidence
 

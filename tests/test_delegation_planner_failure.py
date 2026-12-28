@@ -322,12 +322,13 @@ async def test_auto_fix_marks_the_queue_item_failed(
     )
     monkeypatch.setattr(auto_fix_service, "_provider_for", lambda _p: env.p)
     env.svc.is_queued_anywhere = AsyncMock(return_value=False)
+    env.svc.claim_fixer = AsyncMock(return_value=AsyncMock())
     env.svc.procs = [_Proc(1)]
     items: list[dict] = []
     monkeypatch.setattr(
         auto_fix_service, "_upsert_queue_item", lambda _p, item: items.append(item)
     )
-    with contextlib.suppress(Exception):
+    with pytest.raises(delegation_runner.PlannerFailedError):
         await auto_fix_service.start_auto_fix("proj-1", 42)
     _posted(env, 0)
     assert items[-1]["status"] == "failed"
