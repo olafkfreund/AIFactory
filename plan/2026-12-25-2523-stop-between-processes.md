@@ -206,3 +206,8 @@ None yet.
 ## Evidence
 
 ## Review triage
+
+- agy-plan r1: 3 findings
+- agy-plan r1 F1 [blocker] Normal-end stop check came after user id, events, notify and reap => fixed (apps/web-server/server/services/process_monitor.py)
+- agy-plan r1 F2 _starting kept an empty set for every task ever started => fixed (apps/web-server/server/services/agent_service.py)
+- agy-plan r1 F3 Stopped Kubernetes build stayed "running" until the next reconcile tick => fixed (apps/web-server/server/services/agent_kubejob.py)
