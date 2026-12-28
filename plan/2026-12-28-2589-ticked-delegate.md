@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 2589
 spec: spec/2026-12-28-2589-ticked-delegate.md
 tiers:
