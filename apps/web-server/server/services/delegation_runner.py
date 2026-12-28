@@ -31,6 +31,7 @@ from http import HTTPStatus
 from pathlib import Path
 from typing import Any
 
+from core.proc_tree import kill_descendants
 from factory_common.logsafe import sanitize_log
 from fastapi import HTTPException
 
@@ -52,13 +53,88 @@ logger = logging.getLogger(__name__)
 ENRICHMENT_MARKER = "## ✨ AIFactory enrichment"
 
 # How long to wait for the planner subprocess to write
-# implementation_plan.json before giving up and posting whatever we have.
-# 5 min covers the 95p planner runtime; longer is rare enough that we
-# accept a degraded comment over an indefinite hang.
+# implementation_plan.json before killing it and failing the delegation (#2555).
 PLANNER_TIMEOUT_SECONDS = 300
+# How long to wait for the process monitor to finish with the planner: it copies
+# the plan back from the worktree after the process has exited.
+MONITOR_TIMEOUT_SECONDS = 60
 
 # The running post per task in this process: a second caller shares it (#2422).
 _posting: dict[str, asyncio.Task[dict[str, Any]]] = {}
+
+
+_planning: dict[str, asyncio.Task[str | None]] = {}  # planner runs in this process
+
+
+class PlannerFailedError(Exception):
+    """No plan came out of the planner: nothing is posted or assigned (#2555).
+
+    ``reason`` is a fixed text of ours, safe to show in an answer.
+    """
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
+
+
+def _log_planner_failure(
+    spec_dir: Path, project_id: str, reason: str, detail: str = ""
+) -> None:
+    """Say why it was not delegated, on the task and its Auto-Fix item."""
+    logger.warning(
+        "[delegation_runner] not delegated task=%s: %s",
+        sanitize_log(spec_dir.name),
+        sanitize_log(reason),
+    )
+    with contextlib.suppress(Exception):  # the log line above is the fallback
+        writer = TaskLogWriter(spec_dir, project_id)
+        note = f"Not delegated: {reason}. Nothing was posted or assigned."
+        writer.add_entry(
+            spec_dir.name,
+            TaskPhase.PLANNING,
+            "error",
+            f"{note}\n{detail}".strip(),
+        )
+        writer.set_phase_status(spec_dir.name, TaskPhase.PLANNING, "failed")
+    with contextlib.suppress(Exception):
+        from .auto_fix_service import mark_failed  # noqa: PLC0415 - import cycle
+
+        mark_failed(project_id, spec_dir.name, detail or reason)
+
+
+async def _wait_for_planner(agent_service: Any, task_id: str, proc: Any) -> str | None:
+    """Wait for the planner and the monitor. None, or why the run failed."""
+    while True:
+        timed_out = False
+        try:
+            await asyncio.wait_for(proc.wait(), timeout=PLANNER_TIMEOUT_SECONDS)
+        except TimeoutError:
+            timed_out = True
+            # The monitor retries a failed run only on attempt 1. Our kill must
+            # not start a paid run that nothing judges.
+            agent_service._task_profiles.setdefault(task_id, {})["attempt"] = 2
+            # The whole group and any setsid child: the model CLI spends too.
+            kill_descendants(proc)
+            agent_service._kill_group(proc)  # by group id: the leader may be gone
+        # The monitor copies the plan back, then drops or replaces the entry.
+        for _ in range(int(MONITOR_TIMEOUT_SECONDS / 0.1)):
+            if agent_service.running_tasks.get(task_id) is not proc:
+                break
+            await asyncio.sleep(0.1)
+        if timed_out:
+            return f"the planner did not finish within {PLANNER_TIMEOUT_SECONDS} s"
+        # The monitor may start a retry (profile failover, model fallback): that
+        # run is the one to judge.
+        retry = agent_service.running_tasks.get(task_id)
+        if retry in (None, proc):
+            break
+        proc = retry
+    # A stopped planner may exit 0 with a partial plan.
+    if getattr(proc, "stopped_by_user", False) is True:
+        return "the planner was stopped"
+    if proc.returncode != 0:
+        return f"the planner process exited with code {proc.returncode}"
+    return None
 
 
 def _require_not_paused(
@@ -126,6 +202,51 @@ def _has_subtasks(spec_dir: Path) -> bool:
         return False
 
 
+def discard_failed_plan(project_path: Path, spec_id: str) -> None:
+    """Set aside a failed planner's plan, so the next run plans again (#2555).
+
+    Both copies: the next planner reads the worktree one. A copy is kept as
+    ``implementation_plan.failed.json``. Never raises.
+    """
+    if not project_path or not spec_id:
+        return
+    worktree = project_path / ".aifactory" / "worktrees" / "tasks" / spec_id
+    for root in (project_path, worktree):
+        try:
+            spec_dir = spec_dir_for(root, spec_id)
+            if not _has_subtasks(spec_dir):
+                continue
+            path = spec_dir / "implementation_plan.json"
+            text = path.read_text()
+            (spec_dir / "implementation_plan.failed.json").write_text(text)
+            path.write_text(json.dumps({**json.loads(text), "phases": []}, indent=2))
+        except Exception:  # the monitor must go on
+            logger.exception(
+                "[delegation_runner] failed plan not set aside spec=%s",
+                sanitize_log(spec_id),
+            )
+
+
+def _agent_service() -> Any:  # AgentService — the import would be a cycle
+    from server.services.agent_service import get_agent_service  # noqa: PLC0415
+
+    return get_agent_service()
+
+
+async def _planner_job_runs(task_id: str, spec_dir: Path) -> bool:
+    """A planning Job is still out: its plan is not finished (#2555)."""
+    agent_service = _agent_service()
+    if agent_service._kubejob_backend_enabled() is not True:
+        return False
+    if not task_control.read_control(spec_dir).get("delegation"):
+        return False
+    return task_id in (await agent_service._active_job_ids() or ())
+
+
+def _has_local_run(task_id: str) -> bool:
+    return task_id in _agent_service().running_tasks
+
+
 def _park(spec_dir: Path) -> None:
     """Nothing runs here any more (#2399): an active status reads as stuck."""
     control = task_control.read_control(spec_dir)
@@ -162,23 +283,44 @@ def planner_overdue(job_id: str) -> bool:
     )
 
 
-def drop_delegation(task_id: str) -> None:
-    """Forget a pending delegation: the task was stopped. Never raises."""
+def drop_delegation(task_id: str) -> Path | None:
+    """Forget a pending delegation. Never raises.
+
+    The spec folder when one was pending, so a stop can set its plan aside.
+    """
     try:
-        task_control.claim_delegation(_job_spec_dir(task_id))
+        spec_dir = _job_spec_dir(task_id)
+        return spec_dir if task_control.claim_delegation(spec_dir) else None
     except Exception:  # noqa: BLE001 - a stop must not fail over this
         logger.warning(
             "[delegation_runner] could not drop delegation task=%s",
             sanitize_log(task_id),
             exc_info=True,
         )
+        return None
 
 
-async def continue_delegation(job_id: str, active: set[str] | None = None) -> None:
+def discard_stopped_run_plan(proc: object, spec_dir: Path | None) -> None:
+    """A stopped local planner's plan is partial: set it aside (#2555)."""
+    if spec_dir and getattr(proc, "planner_only", False) is True:
+        discard_failed_plan(spec_dir.parents[2], spec_dir.name)
+
+
+def discard_stopped_job_plan(task_id: str, spec_dir: Path) -> None:
+    """A stopped planning Job's plan is partial: set it aside and say so."""
+    discard_failed_plan(spec_dir.parents[2], spec_dir.name)
+    project_id = task_id.partition(":")[0]
+    _log_planner_failure(spec_dir, project_id, "the planner was stopped")
+
+
+async def continue_delegation(
+    job_id: str, active: set[str] | None = None, failed: str | None = None
+) -> None:
     """The planner's Job has ended: post the plan and assign (#2422). Never raises.
 
     The pending mark is taken before any await, so a second call does nothing.
     ``active`` holds the running or queued job ids: a newer run keeps the mark.
+    ``failed`` says why the planner run failed: nothing is posted (#2555).
     """
     if job_id in (active or ()):
         return
@@ -188,6 +330,8 @@ async def continue_delegation(job_id: str, active: set[str] | None = None) -> No
         marker = task_control.claim_delegation(spec_dir)
         if marker is None:
             return
+        if failed:
+            discard_failed_plan(spec_dir.parents[2], spec_id)
         from core import (  # type: ignore[import-not-found,unused-ignore]  # noqa: PLC0415
             workspace_fetch,
         )
@@ -199,6 +343,9 @@ async def continue_delegation(job_id: str, active: set[str] | None = None) -> No
         project = load_projects()[project_id]
         if delegation_issue(project_id, project, spec_dir) != marker.get("issue"):
             return  # turned off, declined or changed meanwhile
+        if failed:
+            _log_planner_failure(spec_dir, project_id, "the planner run failed", failed)
+            return
         await asyncio.to_thread(workspace_fetch.maybe_fetch_plan, spec_dir, spec_id)
         await run_delegation(
             project_id=project_id,
@@ -208,6 +355,8 @@ async def continue_delegation(job_id: str, active: set[str] | None = None) -> No
             provider=_provider_for(project_id),
             planned=True,
         )
+    except PlannerFailedError:
+        return  # already on the task log
     except Exception as exc:  # Start retries
         note = "Delegation did not finish. Press Start to retry."
         if isinstance(exc, HTTPException) and exc.status_code == HTTPStatus.CONFLICT:
@@ -244,7 +393,11 @@ async def run_delegation(  # noqa: PLR0913 - keyword-only call record
             provider=provider,
             planned=planned,
         )
-    except Exception:
+    except Exception as exc:
+        if isinstance(exc, PlannerFailedError):
+            _log_planner_failure(
+                spec_dir_for(project_path, spec_id), project_id, str(exc)
+            )
         await park_and_announce(
             f"{project_id}:{spec_id}", spec_dir_for(project_path, spec_id)
         )
@@ -257,15 +410,14 @@ async def _plan_first(
     task_id: str, project_path: Path, spec_id: str, issue_number: int
 ) -> str | None:
     """Run the planner. None: post the plan now. Else the status to answer."""
-    from ..services.agent_service import get_agent_service
-
-    agent_service = get_agent_service()
+    agent_service = _agent_service()
     spec_dir = spec_dir_for(project_path, spec_id)
     # A Job returns no process: its end calls continue_delegation (#2422).
     deferred = agent_service._kubejob_backend_enabled() is True
     pending = task_control.read_control(spec_dir).get("delegation")
     if deferred:
         task_control.record_delegation(spec_dir, issue_number)
+    queued = False
     try:
         proc = await agent_service.start_task_execution(
             task_id=task_id,
@@ -275,6 +427,7 @@ async def _plan_first(
             force=True,
             stop_after_planning=True,
         )
+        queued = proc is None
     except ValueError as e:
         # Keep the mark while queued: a build that launches from the queue drops it.
         if deferred and "already queued" in str(e):
@@ -299,21 +452,31 @@ async def _plan_first(
 
     if deferred:
         return "planning"
-    if proc is not None:
-        try:
-            await asyncio.wait_for(proc.wait(), timeout=PLANNER_TIMEOUT_SECONDS)
-        except TimeoutError:
-            logger.warning(
-                "[delegation_runner] planner timed out after %ss task=%s — "
-                "posting comment with whatever was written so far",
-                sanitize_log(PLANNER_TIMEOUT_SECONDS),
-                sanitize_log(task_id),
-            )
-            # ponytail: process may have exited on its own between the timeout
-            # and the kill attempt.
-            with contextlib.suppress(ProcessLookupError):
-                proc.kill()
+    await _require_planner_done(agent_service, task_id, spec_dir, proc, queued=queued)
     return None
+
+
+async def _require_planner_done(
+    agent_service: Any,
+    task_id: str,
+    spec_dir: Path,
+    proc: Any,
+    *,
+    queued: bool,
+) -> None:
+    """Raise unless the local planner ran to a good end (#2555)."""
+    failure = None
+    if queued:
+        failure = (
+            "the planner is waiting for a free build slot; "
+            "press Start again when it has run"
+        )
+    elif proc is not None:
+        failure = await _wait_for_planner(agent_service, task_id, proc)
+    if failure:
+        # A planner that stopped to ask is a pause, not a failure.
+        _require_not_paused(spec_dir, question_answers.PausedAfterPlanningError)
+        raise PlannerFailedError(failure)
 
 
 async def _delegate(  # noqa: PLR0913 - mirrors run_delegation
@@ -348,8 +511,24 @@ async def _delegate(  # noqa: PLR0913 - mirrors run_delegation
             return await asyncio.shield(running)
         await emit_task_status(task_id, "planning")
     # An existing plan needs no planner: no run, on either build backend (#2399).
-    if not planned and not _has_subtasks(spec_dir):
-        waiting = await _plan_first(task_id, project_path, spec_id, issue_number)
+    # A running planner's plan is not one yet: wait for that run (#2555).
+    # So is any other live run: a planner the queue started is not in _planning.
+    busy = not planned and (
+        await _planner_job_runs(task_id, spec_dir)
+        or (task_id not in _planning and _has_local_run(task_id))
+    )
+    if not planned and (busy or task_id in _planning or not _has_subtasks(spec_dir)):
+        run = _planning.get(task_id)
+        if busy:
+            waiting: str | None = "planning"
+        else:
+            if run is None:
+                run = asyncio.create_task(
+                    _plan_first(task_id, project_path, spec_id, issue_number)
+                )
+                _planning[task_id] = run
+                run.add_done_callback(lambda _done: _planning.pop(task_id, None))
+            waiting = await asyncio.shield(run)
         if waiting:
             return {
                 "specId": spec_id,
@@ -375,6 +554,12 @@ async def _delegate(  # noqa: PLR0913 - mirrors run_delegation
     # ------------------------------------------------------------------
     # The planner may have stopped to ask.
     _require_not_paused(spec_dir, question_answers.PausedAfterPlanningError)
+    # run.py exits 0 also when the planner session fails: the plan is the proof.
+    if not _has_subtasks(spec_dir):
+        raise PlannerFailedError(
+            "no plan was found (the planner wrote none, or it could not be "
+            "read back from storage)"
+        )
     # Posting now, so a still pending Job end must not post or assign again.
     task_control.claim_delegation(spec_dir)
     post = _posting.get(task_id)

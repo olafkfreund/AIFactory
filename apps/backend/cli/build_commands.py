@@ -595,6 +595,8 @@ def handle_build_command(
 
         if result == "needs_input":
             return
+        if result == "planner_failed":
+            sys.exit(1)  # nothing is posted or assigned (#2555)
 
         # Delegation mode: planner has written implementation_plan.json and
         # we hand off to the vendor agent (Copilot) from auto_fix_service.

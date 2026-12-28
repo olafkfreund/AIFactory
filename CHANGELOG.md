@@ -15,6 +15,7 @@
 
 ### Fixed
 
+- An agent is no longer assigned to an issue when planning failed (#2555). When the planner session errors, the run exits with an error or is stopped at its 5 minute limit (now with its child processes), writes no plan or an empty one, or a planning Job fails (before, its plan was posted anyway), nothing is posted or assigned. The task log says why, `/start`, `/approve-plan` and the Auto-Fix start answer 502, and an Auto-Fix queue item becomes `failed`. The failed plan is kept as `implementation_plan.failed.json` and Start runs a new planner. A second Start while the planner runs waits for it. A planner waiting for a free build slot hands nothing over; it still runs later, so press Start after that.
 - A correction that the QA fixer committed itself is now pushed and reported to
   TFactory. Unpushed commits that touch bookkeeping files, add an env file, or
   (for a correction Job) touch a file the Job did not change are not pushed (#2568).
