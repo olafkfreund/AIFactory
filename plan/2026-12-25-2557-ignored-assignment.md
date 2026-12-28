@@ -197,3 +197,4 @@ Revert the PR. The pin returns with it. No data migration.
 - agy-plan r1 F3 The guide lost an unrelated sentence => fixed (guides/pr-endgame.md)
 - agy-plan r1 F4 Return paths without a hub test => fixed (plan/2026-12-25-2557-ignored-assignment.md)
 - agy-plan r1 F5 Old pin and handler shape in the plan => fixed (plan/2026-12-25-2557-ignored-assignment.md)
+- agy-diff r1: 0 findings
