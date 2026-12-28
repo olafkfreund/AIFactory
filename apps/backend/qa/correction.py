@@ -39,7 +39,7 @@ from core.git_credentials import authed_push_url
 from factory_common.logsafe import sanitize_log
 from trusted_plan import _safe_branch
 
-from .assertion_guard import snapshot_test_assertions
+from .assertion_guard import count_assertions, snapshot_test_assertions
 
 __all__ = [
     "apply_correction",
@@ -659,6 +659,40 @@ def snapshot_correction_workspace(spec_dir: Path, workspace: Path) -> None:
         held.write_text(json.dumps(record["assertion_baseline"]))
 
 
+def _snapshot_watcher_tree(spec_dir: Path, tree: Path) -> None:
+    """The baseline for the PR watcher's fixer; raises when it cannot be told (#2580).
+
+    A file in conflict in a stopped rebase holds both sides and markers, so its
+    count comes from the versions git keeps: ancestor, base and pull request.
+    """
+    snapshot_correction_workspace(spec_dir, tree)
+    listed = _git_run(tree, "ls-files", "-u", "-z")
+    if listed.returncode:
+        raise RuntimeError("could not list the conflicted files")
+    receipt = spec_dir / _HANDBACK_RECORD
+    record = json.loads(receipt.read_text())
+    baseline = record["assertion_baseline"]
+    stages: dict[str, dict[str, int]] = {}
+    for entry in filter(None, listed.stdout.split("\0")):
+        meta, path = entry.split("\t", 1)
+        _mode, sha, stage = meta.split()
+        if path not in baseline:
+            continue
+        blob = _git_run(tree, "cat-file", "blob", sha)
+        if blob.returncode:
+            raise RuntimeError("could not read a conflicted test file")
+        stages.setdefault(path, {})[stage] = count_assertions(blob.stdout)
+    for path, sides in stages.items():
+        # A side that deleted the file counts as zero.
+        base, pr = sides.get("2", 0), sides.get("3", 0)
+        need = max(base, pr)
+        if "1" in sides:
+            # Both changes applied, and never less than both sides still hold.
+            need = max(base + pr - sides["1"], min(base, pr))
+        baseline[path] = need
+    receipt.write_text(json.dumps(record, indent=2))
+
+
 def guard_passes(spec_dir: Path, tree: Path) -> bool:
     """The assertion guard ran and found nothing: nothing else may be committed."""
     report = check_fix_cycle_assertions(spec_dir, tree)
@@ -768,9 +802,7 @@ async def _run_fixer_bg(  # noqa: PLR0912, PLR0915
         job_fixer = bool(os.environ.get("AIFACTORY_CORRECTION_FETCH_ID"))
         if tree is not None:
             project_dir = tree  # #2515: the PR watcher checked it
-            # The assertion guard compares the tree the fixer edits with itself.
-            with contextlib.suppress(OSError, ValueError):
-                snapshot_correction_workspace(spec_dir, tree)
+            await asyncio.to_thread(_snapshot_watcher_tree, spec_dir, tree)
         elif not job_fixer:
             # #2535: never the main checkout. The route says why before this.
             if not has_task_worktree(spec_dir):
@@ -844,6 +876,9 @@ async def _run_fixer_bg(  # noqa: PLR0912, PLR0915
                     await asyncio.to_thread(
                         _hold_paused, spec_dir, project_dir, *before
                     )
+            elif tree is not None:
+                # #2580: before the watcher lands or pushes anything.
+                passed = await asyncio.to_thread(guard_passes, spec_dir, tree)
         fixed = status == "fixed" and passed
         if fixed and handback and not job_fixer:
             from pfactory.tfactory_client import _build_branch  # noqa: PLC0415
@@ -869,8 +904,11 @@ async def _run_fixer_bg(  # noqa: PLR0912, PLR0915
         # even on fixer failure so a crashed-after-editing cycle is still
         # checked. Best-effort; only flags when a baseline was recorded.
         # An in-pod hand-back was checked above, before its tree was put back.
-        if not (handback and before) and (
-            not (handback or human) or job_fixer or not fixed
+        # The watcher's tree was checked above too (#2580).
+        if (
+            tree is None
+            and not (handback and before)
+            and (not (handback or human) or job_fixer or not fixed)
         ):
             await asyncio.to_thread(check_fix_cycle_assertions, spec_dir, project_dir)
     return fixed

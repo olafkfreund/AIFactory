@@ -56,8 +56,13 @@ worktree, `.aifactory/worktrees/tasks/<task>`, never in the project's main
 checkout. Changes the review fixer leaves uncommitted are committed there before
 the push; new untracked `.env*` files, example files too, are left out. A fixer
 that does not report a fix, leaves the branch or continues the rebase itself gets
-nothing pushed. What a failed review fixer committed or left in the worktree is
-taken off the branch and kept under `refs/aifactory/failed-fix/<task>/`. Without
+nothing pushed. The assertion guard runs before anything is landed or pushed: a
+fix that removes or weakens assertions counts as failed. In a stopped rebase a
+conflicted test file must hold the changes of both the base branch and the pull
+request; if that cannot be told, a person decides. What a failed review fixer
+committed or left in the worktree is taken off the branch and kept under
+`refs/aifactory/failed-fix/<task>/`; a refused conflict resolution is dropped with
+the aborted rebase. Without
 that worktree on the pull request's branch (for example a
 task built as a Kubernetes Job), no fixer starts and nothing is rebased: the log
 says why, a review finding ends the watch with `fix_failed` and a conflict ends
