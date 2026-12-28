@@ -86,14 +86,16 @@ None yet.
 
 ## Evidence
 
-- 1 red: the two audit test files on HEAD's code → 4 failed, 4 passed; the reconciler test fails on "Vault write failed ... 'kv_put'", and the signed-before check passes on both, as it should
-- 1: `pytest` on tests/audit and the reconciler, tear-down and schema test files → 153 passed, 5 skipped
+- 1 red: `pytest tests/audit/test_anchor_key_no_vault_2458.py tests/audit/test_per_tenant_reconciler_hook.py` on dev's code → 4 failed, 4 passed
+- 1: `pytest tests/audit/test_anchor_key_no_vault_2458.py tests/audit/test_per_tenant_reconciler_hook.py` → 8 passed
 - 2: CHANGELOG.md
 - 2: docs/docs/concepts/audit-anchor.md
 - 2: guides/deployment/runbook.md
-- O1: `test_reconciler_issues_the_key_to_the_database_only` → passed
-- O2: `test_anchor_signed_before_still_verifies` → passed
-- O3: diff of the guide, runbook and chart
+- 2: guides/compliance/iso27001-evidence.md
+- 2: `helm template` on a chart copy without its sub-chart, `audit.anchor.enabled=true`, `perTenant=true` → refused with the new text; with `tenant.isolationEnabled=true` it renders
+- O1: `pytest tests/audit/test_anchor_key_no_vault_2458.py tests/audit/test_per_tenant_reconciler_hook.py` → 8 passed
+- O2: `pytest tests/audit/test_anchor_key_no_vault_2458.py` → pass, part of the 8 above
+- O3: docs/docs/concepts/audit-anchor.md
 
 ## Review triage
 
@@ -103,3 +105,7 @@ None yet.
 - agy-plan r1 F3 The chart's changed failure text has no check in the plan => fixed (plan/2026-12-28-2458-remove-vault-anchor-copy.md)
 - agy-plan r1 F4 The ISO 27001 guide names a command and a runbook that do not exist => fixed (guides/compliance/iso27001-evidence.md)
 - agy-plan r1 F5 The test checks a removed log text => fixed (tests/audit/test_anchor_key_no_vault_2458.py)
+- agy-diff r1: 3 findings
+- agy-diff r1 F1 [blocker] A.18.1.3 still names the missing runbook => fixed (guides/compliance/iso27001-evidence.md)
+- agy-diff r1 F2 A.12.4.3 still names an audit entry that is never written => fixed (guides/compliance/iso27001-evidence.md)
+- agy-diff r1 F3 Two "Fixed" headings in the changelog => fixed (CHANGELOG.md)

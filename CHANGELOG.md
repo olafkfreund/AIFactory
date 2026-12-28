@@ -23,8 +23,6 @@
 
 ### Fixed
 
-### Fixed
-
 - Per-tenant audit-anchor keys are stored in the database only. The copy the
   guides said was in Vault was never written, and the code that tried to write it
   is gone. The auditor guide, the KMS rotation runbook and the chart now say where
