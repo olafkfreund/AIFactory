@@ -98,6 +98,19 @@ load, and the tracker cannot see that.
 
 ## Evidence
 
+- 1 red: `pytest apps/web-server/tests/test_delegation_follow.py` with the new tests on dev's code → 23 failed, 3 passed
+- 1: `pytest apps/web-server/tests/test_delegation_follow.py` → 26 passed
+- 1: `pytest` on the tests/ files that name delegation, auto_fix, a provider, the client or the settings → 2837 passed, 29 skipped
+- 1: `pytest` on apps/web-server/tests → 3051 passed, 1 skipped
+- 2: CHANGELOG.md
+- 2: docs/docs/concepts/delegation.md
+- O1: `pytest apps/web-server/tests/test_delegation_follow.py` → 26 passed
+- O2: `pytest apps/web-server/tests/test_delegation_follow.py` → 26 passed
+- O3: `pytest apps/web-server/tests/test_delegation_follow.py` → 26 passed
+- O4: `pytest apps/web-server/tests/test_delegation_follow.py` → 26 passed
+- O5: `pytest apps/web-server/tests/test_delegation_follow.py` → 26 passed
+- O6: `pytest apps/web-server/tests/test_delegation_follow.py` → 26 passed
+
 ## Review triage
 
 - agy-plan r1: 5 findings
