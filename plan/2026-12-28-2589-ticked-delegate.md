@@ -97,6 +97,17 @@ None yet.
 
 ## Evidence
 
+- 1 red: `pytest tests/test_ticked_no_issue_2589.py` with the new tests on dev's code → 14 failed, 4 passed
+- 1: `pytest tests/test_ticked_no_issue_2589.py` → 18 passed
+- 1: `pytest` on the tests/ files that name delegation, auto_fix, from_issue or the process monitor → 1130 passed
+- 1: `pytest` on apps/web-server/tests → 3052 passed, 1 skipped
+- 2: CHANGELOG.md
+- 2: docs/docs/concepts/delegation.md
+- O1: `pytest tests/test_ticked_no_issue_2589.py` → 18 passed
+- O2: `pytest tests/test_ticked_no_issue_2589.py` → 18 passed
+- O3: `pytest tests/test_ticked_no_issue_2589.py` → 18 passed
+- O4: `pytest tests/test_ticked_no_issue_2589.py` → 18 passed
+
 ## Review triage
 
 - agy-plan r1: 4 findings
