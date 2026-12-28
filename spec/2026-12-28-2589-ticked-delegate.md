@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 2589
 intent: intent/2026-12-28-2589-ticked-delegate.md
 ---
