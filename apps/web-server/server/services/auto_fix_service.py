@@ -713,6 +713,11 @@ async def _pull_clone_if_any(project_id: str) -> None:
         )
 
 
+def _switched_on(project_id: str) -> bool:
+    """Read the saved switch now; a page that is still open may not know it changed."""
+    return bool((get_config(project_id) or {}).get("enabled"))
+
+
 async def check_new_and_start_all(project_id: str) -> dict[str, Any]:
     """Manual-poll convenience: find new issues + start the oldest few.
 
@@ -765,7 +770,15 @@ async def _run_round(project_id: str) -> dict[str, Any]:
     # Fast-forward portal-managed clones before we look for new issues.
     await _pull_clone_if_any(project_id)
 
-    new_issues = await check_new_issues(project_id)
+    # Off means no new runs (#2551); delegated tasks below still advance.
+    new_issues: list[dict[str, Any]] = []
+    if _switched_on(project_id):
+        new_issues = await check_new_issues(project_id)
+    else:
+        logger.info(
+            "[auto_fix] project=%s: Auto-Fix is off, nothing listed",
+            sanitize_log(project_id),
+        )
     started: list[dict[str, Any]] = []
     errors: list[dict[str, Any]] = []
 
@@ -782,6 +795,13 @@ async def _run_round(project_id: str) -> dict[str, Any]:
         )
 
     for iss in batch:
+        # A start can take minutes: switching off stops the rest of the round.
+        if not _switched_on(project_id):
+            logger.info(
+                "[auto_fix] project=%s: Auto-Fix switched off, round stopped",
+                sanitize_log(project_id),
+            )
+            break
         try:
             result = await start_auto_fix(project_id, iss["number"])
             started.append({**iss, **result})
@@ -810,7 +830,7 @@ async def _run_round(project_id: str) -> dict[str, Any]:
     return {
         "checked": len(new_issues),
         "started": started,
-        "waiting": waiting,
+        "waiting": len(new_issues) - len(started) - len(errors),
         "errors": errors,
         "delegation": delegation_summary,
     }
