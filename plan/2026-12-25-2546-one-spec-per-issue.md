@@ -147,8 +147,25 @@ Revert the commit. No schema or data change. A card already taken over stays an
 ordinary from-issue spec, which old code reads.
 
 ## Deviations
+- #2542 merged first and fixed the same lookup in `routes/github.py`; the shared lookup replaces it, its tests still pass.
+- `docs/docs/compliance/autonomy-matrix.md` and `docs/static/compliance/autonomy-matrix.json` were generated again: they count one module more.
 
 ## Evidence
+
+- 1 red: `pytest tests/test_one_spec_per_issue.py` with the new tests on dev's code, a stub for the missing module → 47 failed, 35 passed
+- 1: `pytest tests/test_one_spec_per_issue.py` → 82 passed
+- 1: `pytest` on the tests/ files that name auto_fix, from_issue, intake, delegation or the GitHub routes → 909 passed
+- 2 red: `pytest tests/test_one_spec_per_issue.py` with the new tests on dev's code, a stub for the missing module → 47 failed, 35 passed
+- 2: `pytest tests/test_one_spec_per_issue.py` → 82 passed
+- 2: `pytest` on apps/web-server/tests → 3025 passed, 1 skipped
+- 3: CHANGELOG.md
+- 3: docs/docs/environment-reference.md
+- 3: apps/web-server/openapi.yaml
+- O1: `pytest tests/test_one_spec_per_issue.py` → 82 passed
+- O2: `pytest tests/test_one_spec_per_issue.py` → 82 passed
+- O3: `pytest tests/test_one_spec_per_issue.py` → 82 passed
+- O4: `pytest tests/test_one_spec_per_issue.py` → 82 passed
+- O5: `pytest tests/test_one_spec_per_issue.py` → 82 passed
 
 ## Review triage
 
