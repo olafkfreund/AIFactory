@@ -689,6 +689,7 @@ async def update_task(
                 "mode",
                 "requireReviewBeforeCoding",
                 "selectedSkills",
+                "enableDelegation",  # delegation reads it from here too
             ]
             for field in model_fields:
                 if field in metadata_dict:
