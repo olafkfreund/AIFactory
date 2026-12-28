@@ -263,6 +263,10 @@ class Settings(BaseSettings):
     # Env override APP_AUTO_FIX_MAX_STARTS_PER_ROUND.
     AUTO_FIX_MAX_STARTS_PER_ROUND: int = Field(default=3, ge=0)
 
+    # Minutes between the server's own checks on delegated tasks (#2585); 0 = off.
+    # Env override APP_DELEGATION_FOLLOW_INTERVAL_MINUTES.
+    DELEGATION_FOLLOW_INTERVAL_MINUTES: int = Field(default=5, ge=0)
+
     # Subprocess monitor tunables (#651) — surfaced on the pydantic-settings
     # boundary so the agent monitor loop has no bare magic constants. Defaults
     # preserve the previously hardcoded behaviour: poll/sync every 3s while a
