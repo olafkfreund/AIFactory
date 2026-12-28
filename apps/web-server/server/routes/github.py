@@ -1927,7 +1927,8 @@ async def import_github_issues(projectId: str, request: ImportIssuesRequest):
     def _existing_spec_for_issue(number: int) -> str | None:
         """An existing spec dir for this issue, if any (idempotency guard)."""
         for d in specs_dir.iterdir():
-            if d.is_dir() and re.match(rf"\d+-gh{number}-", d.name):
+            serial, _, rest = d.name.partition("-")
+            if serial.isdigit() and rest.startswith(f"gh{number}-") and d.is_dir():
                 return d.name
         return None
 

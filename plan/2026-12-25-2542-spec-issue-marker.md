@@ -139,6 +139,7 @@ ruff format --check apps/web-server/server/routes/github.py tests/test_spec_issu
 Revert the commit. No data or setting changes.
 
 ## Deviations
+- The match splits the folder name instead of using a regular expression: CodeQL flags a pattern built from a request value.
 
 ## Evidence
 
