@@ -80,3 +80,8 @@ None yet.
 ## Evidence
 
 ## Review triage
+
+- agy-plan r1: 3 findings
+- agy-plan r1 F1 The test does not prove that the pull request's own test change is not counted => fixed (tests/test_watcher_fixer_worktree.py)
+- agy-plan r1 F2 A file added on both sides is an exception that the risks do not name => fixed (spec/2026-12-28-2580-watcher-test-guard.md)
+- agy-plan r1 F3 A conflicted test file that is not UTF-8 stops the fixer => rejected: it fails closed, as for every baseline that cannot be read, and a person decides
