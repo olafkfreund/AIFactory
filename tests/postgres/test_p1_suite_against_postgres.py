@@ -106,7 +106,7 @@ def test_full_pytest_suite_passes_against_postgres(test_postgres_url: str) -> No
             env=env,
             capture_output=True,
             text=True,
-            timeout=600,
+            timeout=1200,  # 7 to 9 minutes on a normal runner; the job has 30
         )
     finally:
         _delete_audit_rows_except(test_postgres_url, existing)
