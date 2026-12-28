@@ -15,6 +15,9 @@
 
 ### Fixed
 
+- A correction that the QA fixer committed itself is now pushed and reported to
+  TFactory. Unpushed commits that touch bookkeeping files, add an env file, or
+  (for a correction Job) touch a file the Job did not change are not pushed (#2568).
 - A theme or language that could not be saved no longer stays on the screen (#2556). When the server refuses the save or does not answer, the page goes back to the saved value and says so. Other unsaved edits on Preferences are kept. Leaving Preferences with an unsaved theme preview puts the saved theme back.
 - A correction never runs its fixer in the project's main checkout (#2535). Every source, a TFactory hand-back included, runs in the task's worktree; without one `POST /api/tasks/{id}/apply-correction` answers 409 (a hand-back run as a Job uses its own clone). A correction from another source is committed and pushed by the server after the assertion guard passed, like Request Changes. A hand-back whose fixer fails, or whose guard refuses or cannot run, leaves nothing of the fix on the task branch. Before an in-pod hand-back fixer starts, uncommitted work already in the worktree is moved off too, so it is never published unchecked. Both are kept under `refs/aifactory/failed-fix/<task>/`. A passing hand-back whose fixer committed everything itself is still not pushed, as before.
 - A Stop that arrives while a failed run is being retried (with a fallback model or another profile) now ends the retry too: no new process is started, and one that had just started is ended. A retry with another profile no longer leaves a terminal file descriptor open in the web server (#2514).
