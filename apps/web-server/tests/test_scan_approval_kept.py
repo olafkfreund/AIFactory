@@ -91,7 +91,11 @@ def test_an_approval_that_named_no_warning_is_not_kept(
     # review_state.json is approved automatically, so approve-plan records unseen.
     spec_dir, client = _held(tmp_path, monkeypatch, "plan_review")
     _verdict(spec_dir, FOUND, content="a1")  # not a crash, so only the name counts
-    ReviewState.load(spec_dir).approve(spec_dir, approved_by="auto")
+    # Stored before #2480: it names nothing and releases any warning.
+    state = ReviewState.load(spec_dir)
+    state.approve(spec_dir, approved_by="auto")
+    state.scan_seen = ""
+    state.save(spec_dir)
     assert _approve(client).status_code == 200
     _send_back(spec_dir)
     _replan(spec_dir)

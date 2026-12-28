@@ -100,8 +100,9 @@ class ReviewState:
         spec_hash: Hash of spec files at time of approval (for change detection)
         saved_spec_hash: The same hash after an ImplementationPlan save (#1924)
         review_count: Number of review sessions conducted
-        scan_seen: Digest of the content-scan warning a person named when
-            approving (#2547); "" when none was ever named
+        scan_seen: Digest of the content-scan warning this approval releases:
+            the one a person named (#2547), else "none" (#2480). "" only in a
+            record stored before #2480, which releases any warning
     """
 
     approved: bool = False
@@ -189,8 +190,7 @@ class ReviewState:
     def releases_scan(self, digest: str) -> bool:
         """Whether this approval may release the scan verdict ``digest`` (#2547).
 
-        A person who named a warning released that one only. An approval that
-        named none is left as before (#2480).
+        Only a named warning is released (#2480); "" is a record from before.
         """
         return self.scan_seen in ("", digest)
 
@@ -211,7 +211,8 @@ class ReviewState:
             scan_seen: Digest of the scan warning the person named; None keeps
                 the one recorded before
         """
-        self.scan_seen = scan_seen or self.scan_seen
+        # Before the fields below change: was the stored approval still valid?
+        self.scan_seen = scan_seen or self.scan_seen or self._kept_release(spec_dir)
         self.approved = True
         self.approved_by = approved_by
         self.approved_at = datetime.now(UTC).isoformat()
@@ -221,6 +222,21 @@ class ReviewState:
 
         if auto_save:
             self.save(spec_dir)
+
+    def _kept_release(self, spec_dir: Path) -> str:
+        """What renewing a record that names no warning may release (#2480).
+
+        A still valid approval from before keeps the warning on disk released.
+        Anything else releases none, also a warning written later.
+        """
+        if self.is_approval_valid(spec_dir):
+            try:
+                verdict = Path(spec_dir) / "injection_scan.json"
+                text = verdict.read_text(encoding="utf-8")
+                return hashlib.sha256(text.encode()).hexdigest()
+            except (OSError, UnicodeDecodeError):
+                pass
+        return "none"
 
     def reject(self, spec_dir: Path, auto_save: bool = True) -> None:
         """
@@ -235,6 +251,7 @@ class ReviewState:
         self.approved_at = ""
         self.spec_hash = ""
         self.saved_spec_hash = ""
+        self.scan_seen = "none"  # its release of a warning ends with it (#2480)
         self.review_count += 1
 
         if auto_save:
@@ -274,6 +291,7 @@ class ReviewState:
         self.approved_at = ""
         self.spec_hash = ""
         self.saved_spec_hash = ""
+        self.scan_seen = "none"
         # Keep approved_by and feedback as history
 
         if auto_save:

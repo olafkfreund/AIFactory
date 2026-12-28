@@ -1,7 +1,6 @@
 """Helm chart acceptance tests for the OpenTelemetry tracing toggle.
 
-Epic #35 #42 PR-2. Mirrors the shape of test_redis_toggle.py +
-test_workspace_storage_toggle.py.
+Epic #35 #42 PR-2. Mirrors the shape of test_redis_toggle.py.
 
 When ``otel.enabled=false`` (default):
   • No OTEL_* env vars on the container

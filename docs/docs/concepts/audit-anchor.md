@@ -210,30 +210,24 @@ audit:
     enabled: true       # must be true
     perTenant: true     # enables per-tenant chains
 tenant:
-  isolationEnabled: true  # required (keys live in Vault paths provisioned by isolation)
+  isolationEnabled: true  # required (the tenant reconciler issues the keys)
 ```
 
-### Auditor handover workflow
+### Where the per-tenant keys are
 
-After a KMS root rotation, write the Vault copy again from the database before
-you retire the old root (deployment runbook, "Rotating the KMS root key").
+The only copy of a tenant's key is in the database: table `audit_signing_keys`,
+the row with the tenant's `org_id`, column `wrapped_key`, encrypted with your
+KMS root. AIFactory writes no copy to Vault or anywhere else.
 
-```bash
-# 1. Export tenant's rows + anchors:
-aifactory audit export --org-id <uuid> --format ndjson --include-anchors > tenant-export.ndjson
+A key is issued only by the tenant reconciler, and this release ships no job or
+service that runs it. Until a key exists, the daily job signs no anchor for that
+tenant.
 
-# 2. Retrieve wrapped key from Vault:
-vault kv get -format=json aifactory/orgs/<uuid>/anchor-key-wrapped > wrapped-key.json
-
-# 3. Unwrap via KMS (one-shot, KMS-audited):
-aifactory kms unwrap --backend aws-kms < wrapped-key.json > raw-key.bin
-
-# 4. Verify offline (no DB or KMS access required):
-python -m server.audit verify-anchor --org-id <uuid> --export tenant-export.ndjson --key raw-key.bin
-PASS: 12,438 rows + 31 anchors verified against tenant chain
-```
-
-The KMS unwrap step is the only one requiring operator credentials. Each unwrap is KMS-audited and logged as `audit.handover.tenant-key.unwrap` at `classification='confidential'`.
+No command hands a key to an auditor. An operator with database and KMS access
+has to unwrap `wrapped_key`. Verify a tenant's export with
+`verify_tenant_anchored_export(raw, signing_keys, org_id)` from
+`server.services.audit_export`; the function under
+[Verifying an export](#verifying-an-export) is for the shared chain.
 
 ### ISO 27001 controls enabled by per-tenant chains
 
@@ -244,7 +238,7 @@ The KMS unwrap step is the only one requiring operator credentials. Each unwrap 
 
 ### What's preserved on org delete
 
-When an org is soft-deleted (`Organization.deleted_at` set), the audit chain rows, `tenant_audit_state` row, and `audit_signing_keys` row all stay as legal-hold artefacts. The per-tenant chain is sealed (`lifecycle='sealed'`); no new rows are appended. The Vault copy of the wrapped key is removed at day-30 tear-down so no further handover is possible, but the DB-side key row stays so historical anchors remain verifiable.
+When an org is soft-deleted (`Organization.deleted_at` set), the audit chain rows, `tenant_audit_state` row, and `audit_signing_keys` row all stay as legal-hold artefacts. The per-tenant chain is sealed (`lifecycle='sealed'`); no new rows are appended. The key row stays in the database, so historical anchors remain verifiable.
 
 ## What's not yet supported
 

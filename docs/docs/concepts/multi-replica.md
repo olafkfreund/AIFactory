@@ -51,7 +51,7 @@ You **don't** need it for:
 | Task progress / log / status events | Works — they use the functions above |
 | Agent-spawned events from any replica | Works — see above |
 | Terminal WS streams (`/ws/terminal/*`) | **Stateful per-replica** — needs ingress sticky-cookie (see below) |
-| Workspace storage across replicas | Separate spec (Epic #35 #40 S3 half) |
+| Workspace storage across replicas | Not handled here: needs a shared (RWX) volume |
 
 ## Enable in AIFactory
 

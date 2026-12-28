@@ -194,25 +194,9 @@ Capture the role-id + secret-id into a Kubernetes Secret named `aifactory-vault-
    `new.key`. Resume each CronJob with
    `-p '{"spec":{"suspend":false}}'`.
 
-7. Only then retire the old key, after these two:
-
-   - `LITELLM_MASTER_KEY_WRAPPED` is not rotated: wrap the LiteLLM master key
-     with the new root and update its Secret.
-   - Per-tenant audit anchors: the copy in Vault KV, which auditors read, is
-     still on the old root. For each such org, write the wrapped key and its
-     metadata again from the database (`<label>` is the one from step 5):
-
-     ```bash
-     psql <connection> -Atc "select encode(wrapped_key, 'hex') from audit_signing_keys
-       where org_id = '<uuid>' and retired_at is null
-       order by version desc limit 1" | tr -d '\n' |
-       vault kv put aifactory/orgs/<uuid>/anchor-key-wrapped value=-
-     psql <connection> -Atc "select json_build_object('version', version,
-       'org_id', org_id, 'kms_key_id', '<label>') from audit_signing_keys
-       where org_id = '<uuid>' and retired_at is null
-       order by version desc limit 1" | tr -d '\n' |
-       vault kv put aifactory/orgs/<uuid>/anchor-key-metadata value=-
-     ```
+7. Only then retire the old key, after this: `LITELLM_MASTER_KEY_WRAPPED` is
+   not rotated, so wrap the LiteLLM master key with the new root and update its
+   Secret.
 
 Outside Kubernetes: stop the application and its scheduled jobs, then run the
 step 5 command from `apps/web-server` as the user that owns the data directory,

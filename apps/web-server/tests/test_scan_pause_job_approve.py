@@ -347,10 +347,13 @@ async def test_a_job_that_built_under_a_warning_is_parked(
     get, approve = _page(tmp_path, monkeypatch)
     task_control.write_control(spec_dir, status="human_review")
 
-    ReviewState.load(spec_dir).approve(spec_dir, approved_by="web_user")
+    state = ReviewState.load(spec_dir)
+    state.approve(spec_dir, approved_by="web_user")
+    state.scan_seen = ""  # stored before #2480: the Job's gate still passes it
+    state.save(spec_dir)
     task_control.record_plan_approval(spec_dir, "web_user")
     task_control.write_control(spec_dir, status="in_progress")
-    assert not _scan(spec_dir)  # the gate passes (#2480 decides whether it should)
+    assert not _scan(spec_dir)
 
     completion = await _build_ends(spec_dir, monkeypatch)
     completion.assert_not_awaited()  # no "completed", no TFactory handoff

@@ -642,51 +642,6 @@ workspaces:
   # podSecurityContext.fsGroup automatically).
   mountPath: "/var/lib/aifactory/workspaces"
 
-  # S3-compatible durable storage for project workspaces (Epic #35 #40
-  # half-B PR-2).  Partly wired: today an upload starts only when a
-  # build's plan is found missing or invalid, and nothing restores a snapshot. Do not
-  # rely on it to survive pod or volume loss. See
-  # docs/docs/concepts/workspace-storage.md.
-  #
-  # Set separately from ``workspaces.enabled``, but S3 does not replace
-  # the PVC: keep ``workspaces.enabled`` on.
-  #
-  # Auth: AWS S3 + MinIO get typed values blocks. Azure / GCS are
-  # supported via fsspec but without typed blocks (Azure:
-  # AZURE_STORAGE_CONNECTION_STRING via extraEnv; GCS: Workload Identity
-  # Federation) — see docs/docs/concepts/workspace-storage.md.
-  storage:
-    # Master toggle. When false (default), no S3 wiring is added —
-    # the app runs in PVC-only mode (or laptop-FS mode if
-    # ``workspaces.enabled`` is also off).
-    enabled: false
-    # fsspec URI base. REQUIRED when ``storage.enabled=true``. Examples:
-    #   s3://aifactory-prod/workspaces        (AWS S3)
-    #   s3://my-minio-bucket/workspaces        (MinIO; also set aws.endpointUrl)
-    #   gs://my-gcs-bucket/workspaces          (GCS via gcsfs — env-var auth only)
-    #   az://container/aifactory               (Azure Blob via adlfs — env-var auth only)
-    uriBase: ""
-    # AWS-style auth. Also covers MinIO (an S3-compatible API) via the
-    # endpointUrl override below.
-    aws:
-      # IRSA / IAM-role-for-service-account (EKS) OR
-      # IAM-instance-role (EC2-backed nodes). When true, no Secret is
-      # referenced and the operator sets the appropriate SA
-      # annotation / role outside the chart. Recommended for production.
-      useInstanceRole: false
-      # Name of an existing Secret with keys ``AWS_ACCESS_KEY_ID`` +
-      # ``AWS_SECRET_ACCESS_KEY``. REQUIRED when
-      # ``useInstanceRole=false`` AND ``uriBase`` is an s3:// URI.
-      credentialsSecretName: ""
-      # MinIO / other S3-compatible: override the endpoint URL. Leave
-      # empty for AWS S3 itself.
-      endpointUrl: ""
-      # MinIO typically needs path-style addressing
-      # (``http://minio:9000/bucket/key``); AWS S3 prefers virtual-
-      # hosted (``http://bucket.s3.amazonaws.com/key``). ``auto`` lets
-      # boto3 pick.
-      addressingStyle: "auto"  # auto | virtual | path
-
 # ---------------------------------------------------------------------------
 # Remote Control — Claude Code's native --remote-control flag.
 #
@@ -1066,8 +1021,8 @@ audit:
     #
     # Prerequisites:
     #   - audit.anchor.enabled must be true.
-    #   - tenant.isolationEnabled must be true (per-tenant keys live in the
-    #     tenant's Vault path provisioned only by isolation mode).
+    #   - tenant.isolationEnabled must be true (the tenant reconciler, part of
+    #     isolation mode, issues the keys; they are stored only in the database).
     #
     # Default off for backward compatibility. Pre-v1.2 deployments run
     # unchanged; flip this to true to start per-tenant chains prospectively

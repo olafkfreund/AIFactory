@@ -1,5 +1,16 @@
 ## [Unreleased]
 
+## 3.28.0 - 2026-12-28
+
+### Fixed
+
+- A content-scan warning is now released only by a person who was shown it. Automatic approvals (`auto`, `auto-simple`, a trusted plan) and approvals given before the warning existed no longer let a flagged task be built or merged: it waits. Approve it on its task page, or with `python -m review.main --spec-dir <spec folder>` in `apps/backend`, which now shows the findings. Approvals already stored stay valid, and tasks without a warning run as before. `AIFACTORY_INJECTION_SCAN=warn` still switches the stop off (#2480)
+- The S3 workspace snapshot upload is removed. It copied the whole project folder, `.env` and `.git` included, almost only when a plan was missing or invalid, and nothing restored a copy. `APP_WORKSPACE_S3_URI_BASE` and the chart's `workspaces.storage` are now ignored; nothing in your bucket is deleted. With a static credentials Secret, the chart no longer sets `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` in the app container; use `extraEnv` if something else there needs them (#2540)
+- Per-tenant audit-anchor keys are stored in the database only. The copy the
+  guides said was in Vault was never written, and the code that tried to write it
+  is gone. The auditor guide, the KMS rotation runbook and the chart now say where
+  the keys are (#2458).
+
 ## 3.27.0 - 2026-12-28
 
 ### Security

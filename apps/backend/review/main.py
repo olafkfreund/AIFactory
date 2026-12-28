@@ -33,7 +33,7 @@ Usage:
         state = run_review_checkpoint(spec_dir)
 
     # CLI use (for manual review)
-    python aifactory/review.py --spec-dir aifactory/specs/001-feature
+    python -m review.main --spec-dir aifactory/specs/001-feature
 """
 
 import sys
@@ -46,6 +46,7 @@ from review import (
     # Display functions
     run_review_checkpoint,
 )
+from review.reviewer import held_warning, show_held_warning
 from ui import print_status
 
 
@@ -84,7 +85,9 @@ def main():
         # Just show status
         display_review_status(spec_dir)
         state = ReviewState.load(spec_dir)
-        if state.is_approval_valid(spec_dir):
+        held = held_warning(spec_dir, state) is not None
+        show_held_warning(spec_dir, state)
+        if state.is_approval_valid(spec_dir) and not held:
             print()
             print_status("Ready to build.", "success")
             sys.exit(0)
@@ -96,7 +99,7 @@ def main():
     # Run interactive review
     try:
         state = run_review_checkpoint(spec_dir, auto_approve=args.auto_approve)
-        if state.is_approved():
+        if state.is_approved() and held_warning(spec_dir, state) is None:
             sys.exit(0)
         else:
             sys.exit(1)
