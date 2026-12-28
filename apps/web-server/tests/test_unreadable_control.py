@@ -383,6 +383,7 @@ def _dispatch_service(start: AsyncMock) -> MagicMock:
         claim_fixer=AsyncMock(return_value=AsyncMock()),
         prior_build=AsyncMock(return_value=None),
         running_tasks={},
+        between_runs=lambda _: False,
     )
 
 
@@ -619,10 +620,9 @@ def test_monitor_needs_input_announces_nothing(
     monkeypatch.setattr(service, "_emit_progress", AsyncMock())
     monkeypatch.setattr(service, "_safe_emit_task_status", AsyncMock())
     monkeypatch.setattr(service, "_update_plan_status", AsyncMock())
-    service.running_tasks[TASK] = cast(Any, _Exit0())
-    asyncio.run(
-        monitor_process(service, TASK, cast(Any, _Exit0()), tmp_path / "repo", SPEC)
-    )
+    proc = cast(Any, _Exit0())
+    service.running_tasks[TASK] = proc  # the monitor gets the registered run
+    asyncio.run(monitor_process(service, TASK, proc, tmp_path / "repo", SPEC))
     cast(AsyncMock, service._safe_emit_task_status).assert_not_awaited()
     cast(AsyncMock, service._update_plan_status).assert_not_awaited()
     opened.assert_not_called()
@@ -843,11 +843,10 @@ def test_monitor_does_not_announce_a_refused_status(
     monkeypatch.setattr(service, "_release_task_credential", release)
     monkeypatch.setattr(notification_service.notification_service, "notify", notify)
     service._task_user_ids[TASK] = "u"
-    service.running_tasks[TASK] = cast(Any, exit_type())
+    proc = cast(Any, exit_type())
+    service.running_tasks[TASK] = proc  # the monitor gets the registered run
 
-    asyncio.run(
-        monitor_process(service, TASK, cast(Any, exit_type()), tmp_path / "repo", SPEC)
-    )
+    asyncio.run(monitor_process(service, TASK, proc, tmp_path / "repo", SPEC))
 
     announced = {c.args[0].phase.value for c in emit.await_args_list}
     assert not announced & {"completed", "failed", "plan_review"}, announced

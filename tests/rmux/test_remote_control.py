@@ -48,6 +48,11 @@ def fake_proc() -> MagicMock:
 @pytest.fixture
 def agent_service(tmp_path, monkeypatch):
     """Minimal AgentService whose backend_path + project paths point at tmp."""
+    # pty.openpty is faked below: there is no real descriptor to close later.
+    monkeypatch.setattr(
+        "server.services.agent_service.close_when_ended", lambda *_: None
+    )
+
     backend = tmp_path / "backend"
     backend.mkdir()
     (backend / "run.py").touch()

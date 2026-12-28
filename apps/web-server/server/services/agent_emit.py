@@ -14,6 +14,7 @@ import asyncio
 import json
 import logging
 import secrets
+from contextvars import ContextVar
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -77,6 +78,15 @@ def _dedup_signature(payload: dict) -> tuple:
         payload.get("subtasksTotal"),
         tuple((s.get("id"), s.get("status")) for s in subtasks),
     )
+
+
+# The run whose monitor is executing; set by ``AgentService._monitor_process``.
+MONITORED_RUN: ContextVar[Any] = ContextVar("monitored_run", default=None)
+
+
+def _monitor_stopped() -> bool:
+    """True in the monitor of a stopped run: its late events are dropped (#2523)."""
+    return getattr(MONITORED_RUN.get(), "stopped_by_user", False) is True
 
 
 class EmitMixin:
@@ -152,6 +162,8 @@ class EmitMixin:
         ``asyncio.Lock``.
         """
 
+        if _monitor_stopped():
+            return
         _logger = logging.getLogger(__name__)
         sig = _dedup_signature(payload)
         if not force and self._last_emitted_task_update.get(task_id) == sig:
@@ -184,6 +196,8 @@ class EmitMixin:
         """
         from ..observability.tracing import task_phase_span
 
+        if _monitor_stopped():
+            return
         await emit_task_status(task_id, status, review_reason)
         if status in ("coding", "review_pending", "completed", "failed"):
             with task_phase_span(task_id, status):
@@ -336,6 +350,8 @@ class EmitMixin:
             )
 
         # Also emit to local callbacks
+        if _monitor_stopped():
+            return
         callbacks = self._progress_callbacks.get(progress.task_id, [])
         for callback in callbacks:
             try:
