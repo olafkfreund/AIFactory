@@ -180,7 +180,7 @@ After the plan review, part of steps 1 and 2:
 
 ## Tests
 
-- `pytest tests/test_stop_between_processes.py` → 28 passed.
+- `pytest tests/test_stop_between_processes.py` → 29 passed.
 - The `tests/` files that name a changed module (104), without `-n` (workers
   collect different tests) → 1601 passed, 56 skipped, 4 failed in
   `test_agent_service_kubejob_backend.py` for the bare service; that file then
@@ -206,16 +206,16 @@ None yet.
 ## Evidence
 
 - 1 red: `pytest tests/test_stop_between_processes.py` with the new tests on dev's code, the one missing name added as None → 28 failed
-- 1: `pytest tests/test_stop_between_processes.py` → 28 passed
+- 1: `pytest tests/test_stop_between_processes.py` → 29 passed
 - 1: `pytest` on the tests/ files that name the agent service, the monitor, Jobs, execution or background tasks → 1481 passed, 16 skipped
 - 2 red: `pytest tests/test_stop_between_processes.py` with the new tests on dev's code, the one missing name added as None → 28 failed
-- 2: `pytest tests/test_stop_between_processes.py` → 28 passed
+- 2: `pytest tests/test_stop_between_processes.py` → 29 passed
 - 2: `pytest` on apps/web-server/tests → 3025 passed, 1 skipped
-- 3: `pytest tests/test_stop_between_processes.py` → 28 passed
+- 3: `pytest tests/test_stop_between_processes.py` → 29 passed
 - 4: CHANGELOG.md
-- O1: `pytest tests/test_stop_between_processes.py` → 28 passed
-- O2: `pytest tests/test_stop_between_processes.py` → 28 passed
-- O3: `pytest tests/test_stop_between_processes.py` → 28 passed
+- O1: `pytest tests/test_stop_between_processes.py` → 29 passed
+- O2: `pytest tests/test_stop_between_processes.py` → 29 passed
+- O3: `pytest tests/test_stop_between_processes.py` → 29 passed
 
 ## Review triage
 
@@ -223,3 +223,6 @@ None yet.
 - agy-plan r1 F1 [blocker] Normal-end stop check came after user id, events, notify and reap => fixed (apps/web-server/server/services/process_monitor.py)
 - agy-plan r1 F2 _starting kept an empty set for every task ever started => fixed (apps/web-server/server/services/agent_service.py)
 - agy-plan r1 F3 Stopped Kubernetes build stayed "running" until the next reconcile tick => fixed (apps/web-server/server/services/agent_kubejob.py)
+- agy-diff r1: 2 findings
+- agy-diff r1 F1 A stop during the last progress event still sent a notification => fixed (apps/web-server/server/services/process_monitor.py)
+- agy-diff r1 F2 Child tasks keep a reference to the ended process until they exit => rejected: harmless, the process is only held in memory a little longer

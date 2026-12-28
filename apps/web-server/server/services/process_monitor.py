@@ -1048,7 +1048,8 @@ async def monitor_process(
                     ),
                     previous_phase=actual_phase,  # Enable status event emission
                 )
-            if _notif_user_id and written:  # a refused completion is no success
+            # A refused completion is no success; a run stopped just now sends nothing.
+            if _notif_user_id and written and not overtaken():
                 try:
                     from .notification_service import notification_service
 
@@ -1098,7 +1099,7 @@ async def monitor_process(
                     previous_phase=actual_phase,  # Enable status event emission
                 )
             # A planner-only exit 0 is not a build, so not a failed one.
-            if _notif_user_id and not planned_only:
+            if _notif_user_id and not planned_only and not overtaken():
                 try:
                     from .notification_service import notification_service
 

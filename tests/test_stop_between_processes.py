@@ -22,6 +22,7 @@ from server.routes import execution  # type: ignore[import-not-found]
 from server.services import (  # type: ignore[import-not-found]
     agent_emit,
     delegation_runner,
+    notification_service,
     project_settings_store,
     question_pause,
 )
@@ -501,13 +502,17 @@ async def test_a_stop_while_the_end_is_written_keeps_the_next_run(
     reap.assert_not_awaited()
 
 
+@pytest.mark.parametrize("command", ["false", "true"])
 async def test_a_stop_while_the_end_is_announced_keeps_the_terminal(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, command: str
 ) -> None:
     service = _service(monkeypatch, tmp_path)
     reap = AsyncMock()
     monkeypatch.setattr(integration, "reap_if_enabled", reap)
-    old = await _run("false")
+    notify = AsyncMock()
+    monkeypatch.setattr(notification_service.notification_service, "notify", notify)
+    service._task_user_ids[TASK] = "u1"
+    old = await _run(command)
 
     async def announce(*_: Any, **__: Any) -> None:
         # And started again: the session is the next run's.
@@ -519,6 +524,7 @@ async def test_a_stop_while_the_end_is_announced_keeps_the_terminal(
     await service._monitor_process(TASK, old, tmp_path, "001-x")
 
     reap.assert_not_awaited()
+    notify.assert_not_awaited()  # no "failed" or "completed" for a stopped run
 
 
 async def test_a_stop_between_two_events_drops_the_later_ones(
