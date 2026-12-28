@@ -16,3 +16,5 @@
 01e850302b219d0a7a6736e57ba6cd0ed4d30824:tests/test_investigation_scrub.py:generic-api-key:54
 # #2351: fake PEM fixture in an early commit of the transcript test (now built at runtime)
 4849c26d0be07e4d5b1d129b09c985c7be06a3be:apps/backend/task_logger/test_transcript.py:private-key:138
+# #2351: fake PEM fixture ("fakebody") in the squash commit of #2371, not a key
+b720d732cdb80b832a80c7d6e2c3b24ce96f19cb:apps/backend/task_logger/test_tool_input.py:private-key:107

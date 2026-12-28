@@ -1,5 +1,7 @@
 ## [Unreleased]
 
+## 3.26.0 - 2026-12-25
+
 ### Security
 
 - An approval that named a content-scan warning releases that warning only: a new or changed finding pauses the build again, in-server or Kubernetes Job, and a Job's own warning can be shown and approved, after any warning the portal itself holds. A Job that finishes while its task holds a warning is parked for approval instead of being recorded as completed (#2547)
@@ -191,6 +193,182 @@
 - A command-line merge no longer gives up on the smart merge when a task changed a submodule, a link to a folder, or put a folder where a file was. A symbolic link that both sides changed is now left for the user; it could be replaced by a text file while the merge reported success. A file the task added is never merged into another file the base had renamed from the same name. (#2416)
 - Approving a delegated task now hands it to the provider's agent instead of building it locally, Recover and the start after spec creation no longer build a delegated task either, and a planner-only run is no longer continued or completed as a local build. (#2399)
 - Task rows had an empty `repo`: rows and completion events now report it from the project's repository records only. Settings, clone URLs and an issue repository that is not one of those records are no longer reported; self-hosted instances report none. (#2364)
+
+## 3.25.2 - 2026-12-23
+
+Merged to `dev` since 3.25.1.
+
+### Fixed
+
+- A paused task is never merged, pushed or given a pull request, whichever route asks for it. A request for a paused task answers 409, and the automatic merge waits until the pause is lifted. (#2395, #2385)
+
+### Changed
+
+- The test suite uses a temporary home folder, so a local run no longer writes to `~/.aifactory`. (#2393, #2388)
+
+## 3.25.1 - 2026-12-23
+
+Merged to `dev` since 3.25.0.
+
+### Fixed
+
+- The issue intake reports a watched repository whose project is missing once, in the log and in the health response, instead of failing on it every 30 seconds. (#2391, #2390)
+
+## 3.25.0 - 2026-12-23
+
+Merged to `dev` since 3.24.0.
+
+### Fixed
+
+- Local work is kept: a failed pull of a project cloned from a URL, a local merge and a direct build no longer discard uncommitted or unpushed changes. (#2386, #2381)
+- The command-line merge and `resolve-uncommitted` keep the work they did not merge. (#2383, #2380, #2382, #2374)
+- A paused task is not merged, also when the pause arrives while GitHub credentials are prepared, and a pause state that cannot be read counts as paused. (#2375, #2363, #2387, #2376, #2378)
+- A stalled review shows a badge and a reason, and no longer starts a merge review. (#2352, #2343)
+- A fix that TFactory refuses is logged and shown, and is reported and audited as not applied. (#2346, #2341, #2328, #2326, #2344, #2342)
+- Every URL form of a repository counts as one identity. (#2338, #2332, #2353, #2340)
+- Raw HTML in Markdown no longer crashes the page, and a refused terminal is reported once. (#2369, #2368, #2329, #2230)
+
+### Added
+
+- An organisation context pack in the agent prompt, off unless `AIFACTORY_ORG_CONTEXT` is set. (#2334, #2331)
+- The project list carries the caller's role. (#2335, Factory#3905)
+
+### Changed
+
+- The project list and organisation reads load team grants once. (#2339, #2336, #2345, #2337)
+- Baked agent CLI pins (claude-code 2.1.353, gemini-cli 0.74.1, codex 0.179.0), pinned GHCR base images, vite 7.3.8. (#2348, #2310, #2358, #2350)
+
+### Security
+
+- Redaction and repository targeting re-vendored from the hub, with one private-key rule for task logs. (#2371, #2351, #2379)
+- Dependency alerts cleared in authlib, parse5, http-cache-semantics, semver, es-toolkit and the docs site. (#2360, #2359, #2367, #2377)
+
+## 3.24.0 - 2026-12-11
+
+Merged to `dev` since 3.23.2.
+
+### Added
+
+- Projects can hold several repositories in the registry, with a service registry read endpoint. (#2305, #2194)
+- Project settings manage the project's repositories and service keys. (#2318, #2194)
+- A service registry endpoint reads one user's project roles. (#2316, #2315)
+- LLM review prompts use the Factory reviewer contract. (#2278, #2275)
+
+### Changed
+
+- Specialist sub-agents follow the Factory reviewer contract, and the legacy review routes are removed. (#2308, #2279)
+- Portal captions and body text are larger, and the pipeline strip wraps on narrow screens. (#2322, Factory#4015)
+- Build Jobs no longer inherit Kubernetes service-link environment variables: `job_dispatch.py` is re-vendored at Factory#3987. (#2283, Factory#3855)
+- Baked agent CLI pins (claude-code 2.1.337, gemini-cli 0.72.0, codex 0.174.0), pinned GHCR base images, i18next 26 and react-i18next 16.6.6. (#2189, #2294, #2312)
+
+### Fixed
+
+- Project → General settings are grouped into Agents and Pull requests, and the unused notification switches are gone. (#2323, #2198)
+- Onboarding progress announces each step to screen readers. (#2321, #2320)
+- A stale TFactory handback is refused, and a branch head change during the ready flip is detected. (#2309, #2178)
+- A page view makes one task-list request and writes no settings. (#2301, Factory#3873)
+- Token usage reports a believable context share and shows cache reads as their own category. (#2300, #2234)
+- UI test findings AIF-3, AIF-4, AIF-6, AIF-9 and AIF-10 are fixed. (#2299, #2198)
+- Opening a terminal without the admin role says that the admin role is needed. (#2298, #2230)
+
+### Security
+
+- Every project authorization checks the request tenant. (#2317, #2314)
+- OIDC binds to an existing account only on a verified email, and logs a subject fingerprint when it refuses a bind. (#2304, #2307, #2261)
+- Cleared the P0 image and lockfile findings, bumped dompurify for CVE-2026-144292, and cleared high alerts in cross-spawn, websocket-driver, typescript-eslint (minimatch 11) and the docs dependencies. (#2290, #2302, #2311, #2313)
+
+## 3.23.2 - 2026-11-28
+
+Merged to `dev` since 3.23.1.
+
+### Fixed
+
+- The task list (`GET /api/tasks`) now carries each task's correlation key: the contract or synthetic `af-` key that its completion events use. CFactory's poller then keeps a `factory submit` task on the run's work item, and AIFactory's usage is no longer pruned.
+  - Issue keys (`owner/repo#n`) are left out until CFactory's routes accept `/` (CFactory#603).
+  - A malformed issue URL no longer breaks the list. (#2272, #2273)
+
+## 3.23.1 - 2026-11-27
+
+Merged to `dev` since 3.23.0.
+
+### Fixed
+
+- The auto-merge gate no longer holds forever when TFactory records a `not_run` verdict, which TFactory uses for a test that gave no evidence.
+  - Those rows are ignored, as in TFactory's own VAL.
+  - A `reject` still fails, and accept or flag passes.
+  - An all-`not_run` or unknown result still holds.
+  - The PR's evidence Votes line says how many rows were excluded. (#2269, #2270)
+
+## 3.23.0 - 2026-11-27
+
+Merged to `dev` since 3.22.0.
+
+### Fixed
+
+- A `factory submit` (trusted-plan) task now reports under its signed contract's correlation key wherever AIFactory used to invent `af-<task>`. This covers its completion, worker and progress events, the task list's `correlationKey` and the TFactory handoff, so CFactory threads PFactory, AIFactory and TFactory onto one work item, with AIFactory's usage on it.
+  - Issue-intake tasks keep `<repo>#<n>`, which also wins over a contract key in the handoff.
+  - Keys are validated: at most 128 characters from a safe set, never all digits.
+  - The job-state row keeps its S3-safe key. (#2266, #2267, Factory#3939)
+
+## 3.22.0 - 2026-11-27
+
+Merged to `dev` since 3.21.18.
+
+### Added
+
+- Factory coders can ask you a question mid-build (`ask_human`). The task pauses in Needs you with the question, and you answer it in the portal, either on the task's deep link `/p/<slug>/tasks/<id>` or in the "needs input" banner. Approval questions need a signed-in user (SSO cookie session) and a short-lived confirm token. API keys, service principals and bearer JWTs are refused. The MCP server gains `questions_pending` and `answer_question`, and an optional content-free notice can go to the agent bus. (Factory#3906, #2262)
+
+### Fixed
+
+- The auto-PR body lists the task's approved intent, spec and plan paths, taken from the signed `provenance.source_artifacts`. Tasks without them keep the same body. (#2263, #2264)
+
+## 3.21.18 - 2026-11-26
+
+Merged to `dev` since 3.21.17.
+
+### Fixed
+
+- When TFactory commits its accepted tests onto the PR branch, the merge no longer stalls. The QA gate and the merge gate both accept the new head, but only when it is TFactory's own test-only commit made directly on the verified build. That means TFactory's writer record has to match, GitHub must report a single parent equal to the verified SHA, and every changed file must be a test file that TFactory committed. CI still runs on the real head. This also clears CFactory "Approve (PR + merge)" returning `qa_stale` (HTTP 409). (#2258, #2259)
+
+## 3.21.17 - 2026-11-26
+
+Merged to `dev` since 3.21.16.
+
+### Fixed
+
+- The merge gate looks up the TFactory verdict in the right project. The handoff records TFactory's `workspace_project_id`, and the verdict lookup sends it as `?project_id=`, so a spec id that exists in more than one TFactory project no longer returns 409 (no trusted verdict). (#2255, #2256)
+
+## 3.21.16 - 2026-11-26
+
+Merged to `dev` since 3.21.15.
+
+### Fixed
+
+- Build Job names end in a 12-hex hash of the full job id, so two projects building the same spec slug no longer collide (409 AlreadyExists); the reaper and orphan sweeper prove ownership from the `factory.io/job-id-full` annotation, and sweeper deletes carry a uid precondition. (Factory#3922, #2253)
+
+## 3.21.15 - 2026-11-26
+
+Merged to `dev` since 3.21.14.
+
+### Fixed
+
+- A task whose contract requires the `ci-green` system gate auto-merges once the host CI is measured green. Before this, nothing cleared the gate, so every planned task in a repo with CI was held at hold-blocking. Every other gate still holds. (#2248, #2251)
+
+## 3.21.14 - 2026-11-26
+
+Merged to `dev` since 3.21.13.
+
+### Changed
+
+- The PR endgame logs where an "auto_merge off" decision came from (settings not loaded, global env, or project setting), without the value. (#2248, #2249)
+
+## 3.21.13 - 2026-11-25
+
+Merged to `dev` since 3.21.12.
+
+### Fixed
+
+- The QA report endpoint serves the protected `qa_evidence_report.md` when `qa_report.md` is absent, so approved tasks no longer return 404. (#2233, #2246)
 
 ## 3.21.12 - 2026-11-25
 
