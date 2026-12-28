@@ -856,6 +856,13 @@ def test_monitor_does_not_announce_a_refused_status(
     assert "task_complete" not in [c.kwargs["type"] for c in notify.await_args_list]
 
 
+def _planner_writes(kw: dict[str, Any]) -> None:
+    """What a planner run leaves: a plan with work in it (#2555)."""
+    spec_dir = Path(kw["project_path"]) / ".aifactory" / "specs" / kw["spec_id"]
+    plan = {"phases": [{"subtasks": [{"id": "1.1", "status": "pending"}]}]}
+    (spec_dir / "implementation_plan.json").write_text(json.dumps(plan))
+
+
 def _delegated(tmp_path: Path, spec_id: str = SPEC) -> Path:
     spec_dir = tmp_path / "repo" / ".aifactory" / "specs" / spec_id
     spec_dir.mkdir(parents=True)
