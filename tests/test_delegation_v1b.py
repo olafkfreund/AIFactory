@@ -284,7 +284,12 @@ def _make_project_layout(tmp_path: Path, enable_delegation: bool) -> Path:
     )
     (spec_dir / "spec.md").write_text("# Test issue\n\nBody")
     (spec_dir / "implementation_plan.json").write_text(
-        json.dumps({"acceptance_criteria": ["it works"], "subtasks": []})
+        json.dumps(
+            {
+                "acceptance_criteria": ["it works"],
+                "phases": [{"name": "Impl", "subtasks": [{"description": "do it"}]}],
+            }
+        )
     )
     return project_path
 
@@ -295,6 +300,9 @@ async def test_start_auto_fix_delegation_branch_assigns_copilot(tmp_path: Path):
     branch fires: status="delegated", comment posted, Copilot assigned,
     coder/QA pipeline skipped."""
     project_path = _make_project_layout(tmp_path, enable_delegation=True)
+    [plan] = project_path.rglob("implementation_plan.json")
+    planned = plan.read_text()
+    plan.write_text("{}")
 
     projects_fixture = {
         "proj-1": {
@@ -309,7 +317,14 @@ async def test_start_auto_fix_delegation_branch_assigns_copilot(tmp_path: Path):
 
     mock_agent_service = MagicMock()
     mock_agent_service.is_queued_anywhere = AsyncMock(return_value=False)
-    mock_agent_service.start_task_execution = AsyncMock(return_value=None)
+    mock_agent_service.running_tasks = {}
+
+    async def _planner_wait():
+        plan.write_text(planned)
+
+    mock_agent_service.start_task_execution = AsyncMock(
+        return_value=MagicMock(wait=_planner_wait, returncode=0)
+    )
 
     with (
         patch("server.project_registry.load_projects", return_value=projects_fixture),

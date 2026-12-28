@@ -29,6 +29,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
 from server.error_ref import client_error
+from server.services.delegation_runner import PlannerFailedError
 
 from ..services import auto_fix_service
 from .project_authz import ProjectAccess, require_project_access
@@ -151,6 +152,8 @@ async def start_auto_fix_one(
         ) from e
     except HTTPException:
         raise  # e.g. 409: the pause state cannot be read
+    except PlannerFailedError as e:
+        raise HTTPException(status_code=502, detail=f"Not delegated: {e.reason}") from e
     except Exception as e:
         logger.exception(
             "[auto_fix] start_auto_fix failed project=%s issue=%s",
