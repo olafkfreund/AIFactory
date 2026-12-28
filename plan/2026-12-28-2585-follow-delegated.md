@@ -50,7 +50,7 @@ Decided by the manager on the owner's pre-approval of 2026-12-23.
 - Delivered work, the author, the issue number, the hand-over time, the narrowed
   list and errors: as in the spec, "What counts as delivered".
 - The two provider files are copies of the hub's (Factory#4077) and are not
-  edited here. The manager sets the new hub commit in the drift workflow and in
+  edited here; the drift workflow names the new hub commit.
 
 ## Done when
 
