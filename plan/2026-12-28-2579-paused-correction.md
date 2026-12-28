@@ -129,3 +129,4 @@ Revert the commit. No data or stored format changes; kept refs stay.
 - agy-plan r1 F3 Paused person's correction stayed committed on the branch, without log => fixed (apps/backend/qa/correction.py)
 - agy-plan r1 F4 Missing tests: duplicate, Job log line, rejected approval with scan => fixed (tests/test_paused_correction.py)
 - agy-plan r1 F5 Unreachable origin lost a paused Job's fix before the pause check => fixed (apps/backend/qa/correction.py)
+- agy-diff r1: 0 findings
