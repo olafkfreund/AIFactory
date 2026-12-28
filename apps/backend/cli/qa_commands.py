@@ -22,7 +22,12 @@ from qa_loop import (
     run_qa_validation_loop,
     should_run_qa,
 )
-from review import ReviewState, display_review_status
+from review import (
+    ReviewState,
+    display_review_status,
+    held_warning,
+    show_held_warning,
+)
 from ui import (
     Icons,
     icon,
@@ -81,9 +86,12 @@ def handle_review_status_command(spec_dir: Path) -> None:
     # Also show if approval is valid for build
     review_state = ReviewState.load(spec_dir)
     print()
-    if review_state.is_approval_valid(spec_dir):
+    held = held_warning(spec_dir, review_state) is not None
+    if held:
+        show_held_warning(spec_dir, review_state)
+    if review_state.is_approval_valid(spec_dir) and not held:
         print(success(f"{icon(Icons.SUCCESS)} Ready to build - approval is valid."))
-    elif review_state.approved:
+    elif review_state.approved and not held:
         print(
             warning(
                 f"{icon(Icons.WARNING)} Spec changed since approval - re-review required."

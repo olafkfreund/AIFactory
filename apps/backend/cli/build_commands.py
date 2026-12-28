@@ -458,7 +458,7 @@ def handle_build_command(
                 [
                     "",
                     highlight("To review and approve:"),
-                    f"  python aifactory/review.py --spec-dir {spec_dir}",
+                    f"  python -m review.main --spec-dir {spec_dir}",
                     "",
                     muted("Or use --force to bypass this check (not recommended)."),
                 ]

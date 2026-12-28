@@ -362,7 +362,7 @@ Examples:
                 print()
                 print(f"  {muted('To approve the spec, run:')}")
                 print(
-                    f"  {highlight(f'python aifactory/review.py --spec-dir {orchestrator.spec_dir}')}"
+                    f"  {highlight(f'python -m review.main --spec-dir {orchestrator.spec_dir}')}"
                 )
                 print()
                 print(

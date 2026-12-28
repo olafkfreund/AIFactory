@@ -188,6 +188,26 @@ def _scan_targets(spec_dir: Path, project_dir: Path) -> list[Path]:
     return targets
 
 
+def read_warning(spec_dir: Path) -> tuple[list[dict[str, str]], str | None]:
+    """The stored verdict's findings and digest, for a person to read and name.
+
+    ``([], None)``: nothing readable to show, so nothing to approve.
+    """
+    try:
+        text = (spec_dir / RESULT_FILENAME).read_text(encoding="utf-8")
+        matched = json.loads(text)["matched"]
+        findings = [{"pattern": m["pattern"], "file": m["file"]} for m in matched]
+        # The scanner never flags without a finding, or with anything but names.
+        if not findings or not all(
+            isinstance(value, str) for item in findings for value in item.values()
+        ):
+            return [], None
+    except (OSError, ValueError, KeyError, TypeError, RecursionError):
+        return [], None
+    # One read, hashed as ``ScanResult.digest``: the list shown is this digest's.
+    return findings, hashlib.sha256(text.encode()).hexdigest()
+
+
 def run_scan_gate(spec_dir: Path, project_dir: Path) -> ScanResult:
     """Scan the task's untrusted content and persist the verdict.
 

@@ -460,7 +460,8 @@ def test_the_merger_leaves_a_held_tasks_status(tmp_path):
 def test_a_valid_review_approval_covers_the_hold(tmp_path):
     spec_dir = _delegated(tmp_path)
     _flag(spec_dir)
-    ReviewState().approve(spec_dir, "auto-simple")
+    digest = task_control.approval_digest(spec_dir / "injection_scan.json")
+    ReviewState().approve(spec_dir, scan_seen=digest)
 
     question_guards.require_unpaused(spec_dir)
 

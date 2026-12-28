@@ -45,9 +45,11 @@ from .formatters import (
 from .reviewer import (
     ReviewChoice,
     get_review_menu_options,
+    held_warning,
     open_file_in_editor,
     prompt_feedback,
     run_review_checkpoint,
+    show_held_warning,
 )
 from .state import (
     REVIEW_STATE_FILE,
@@ -76,6 +78,8 @@ __all__ = [
     "display_review_status",
     # Reviewer
     "ReviewChoice",
+    "held_warning",
+    "show_held_warning",
     "run_review_checkpoint",
     "open_file_in_editor",
     "get_review_menu_options",
