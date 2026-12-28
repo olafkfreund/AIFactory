@@ -187,7 +187,7 @@ async def _exit(
     spec_dir = tmp_path / "repo" / ".aifactory" / "specs" / SPEC
     service._spec_dirs[f"p:{SPEC}"] = spec_dir
     if stopped:
-        service._task_stopped.add(f"p:{SPEC}")
+        process.stopped_by_user = True  # what stop_task sets
     monkeypatch.setattr(service, "_is_early_failure", lambda *_: False)
     spies = {
         name: AsyncMock()
@@ -285,11 +285,10 @@ async def test_a_person_stop_of_a_held_build_stays_a_stop(tmp_path, monkeypatch)
     task_control.write_control(spec_dir, status="failed", clear_review_reason=True)
     _plan(spec_dir, PENDING)
 
-    service, spies = await _exit(tmp_path, monkeypatch, stopped=True)
+    _, spies = await _exit(tmp_path, monkeypatch, stopped=True)
 
     control = task_control.read_control(spec_dir)
     assert (control["status"], control.get("reviewReason")) == ("failed", None)
-    assert f"p:{SPEC}" not in service._task_stopped
     spies["_safe_emit_task_status"].assert_not_awaited()
     spies["_emit_progress"].assert_not_awaited()
 

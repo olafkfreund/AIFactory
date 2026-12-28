@@ -138,7 +138,6 @@ async def test_stop_during_a_retry_leaves_no_process(
             else:
                 pytest.fail("the retry's process group is still there")
         assert TASK not in service.running_tasks
-        assert TASK not in service._task_stopped
         if moment == "before_spawn":  # the stopped retry left it alone
             assert service._task_profiles[TASK] == newer
     finally:

@@ -20,7 +20,7 @@ from typing import TYPE_CHECKING, Any
 
 from factory_common.logsafe import sanitize_log
 
-from server.background import spawn
+from server.background import close_when_ended, spawn
 from server.specpath import spec_dir_for
 from server.utils.subprocess_env import dotenv_key_blocked, make_subprocess_env
 
@@ -93,6 +93,7 @@ class SpecCreationMixin:
         # sibling mixins; declared so mypy resolves the self.* refs (#703 pattern).
         backend_path: Any
         running_tasks: dict[str, Any]
+        between_runs: Any  # AgentService (#2523)
         _store_enabled: bool
         _spec_creation_procs: dict[str, Any]
         _spec_claims: dict[str, FixerClaim]
@@ -169,7 +170,7 @@ class SpecCreationMixin:
         """Start spec creation for a task."""
 
         logger = logging.getLogger(__name__)
-        if task_id in self.running_tasks:
+        if task_id in self.running_tasks or self.between_runs(task_id):
             raise ValueError(f"Task {task_id} is already running")
         # #1932: kubejob without a store drops --no-build, so refuse before the spawn.
         if problem := backend_config_error(self._store_enabled):
@@ -408,29 +409,32 @@ class SpecCreationMixin:
             import pty
 
             master_fd, slave_fd = pty.openpty()
+            try:
+                # #363: optional OS sandbox — passthrough unless AIFACTORY_AGENT_SANDBOX
+                # is set and bwrap is installed (zero behaviour change by default).
+                from .sandbox import build_sandboxed_command
 
-            # #363: optional OS sandbox — passthrough unless AIFACTORY_AGENT_SANDBOX
-            # is set and bwrap is installed (zero behaviour change by default).
-            from .sandbox import build_sandboxed_command
+                cmd = build_sandboxed_command(cmd, project_path)
 
-            cmd = build_sandboxed_command(cmd, project_path)
-
-            proc = await asyncio.create_subprocess_exec(
-                *cmd,
-                stdin=slave_fd,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-                cwd=str(project_path),
-                env=env,
-                # Own session/process group so stop_task can kill the WHOLE tree —
-                # run.py spawns coder subprocesses (Claude SDK, git); without this,
-                # proc.terminate() only signals run.py and the children orphan and
-                # keep running (the stop-resistance bug).
-                start_new_session=True,
-            )
-
-            # Close slave fd in parent process
-            os.close(slave_fd)
+                proc = await asyncio.create_subprocess_exec(
+                    *cmd,
+                    stdin=slave_fd,
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.PIPE,
+                    cwd=str(project_path),
+                    env=env,
+                    # Own session/process group so stop_task can kill the WHOLE tree —
+                    # run.py spawns coder subprocesses (Claude SDK, git); without this,
+                    # proc.terminate() only signals run.py and the children orphan and
+                    # keep running (the stop-resistance bug).
+                    start_new_session=True,
+                )
+            except BaseException:
+                os.close(master_fd)
+                raise
+            finally:
+                os.close(slave_fd)  # the child has its own
+            close_when_ended(proc, master_fd)
 
         self.running_tasks[task_id] = proc
         self._spec_creation_procs[task_id] = proc
