@@ -99,3 +99,10 @@ load, and the tracker cannot see that.
 ## Evidence
 
 ## Review triage
+
+- agy-plan r1: 5 findings
+- agy-plan r1 F1 An item changed while another one is announced is overwritten => fixed (apps/web-server/server/services/delegation_tracker.py)
+- agy-plan r1 F2 The author app/github-copilot is not recognised => fixed (apps/web-server/server/services/delegation_tracker.py)
+- agy-plan r1 F3 Queue calls block shortly, and writers without the round lock can race => fixed (spec/2026-12-28-2585-follow-delegated.md)
+- agy-plan r1 F4 The loop test ends before a second round => fixed (apps/web-server/tests/test_delegation_follow.py)
+- agy-plan r1 F5 The plan names a test that holds no hub commit => fixed (plan/2026-12-28-2585-follow-delegated.md)
