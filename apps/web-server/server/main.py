@@ -308,14 +308,28 @@ async def lifespan(app: FastAPI):  # noqa: PLR0912, PLR0915 - app lifecycle wiri
     question_stop = _asyncio.Event()
     question_task = _asyncio.create_task(question_checker.run(stop=question_stop))
 
+    # #2585: follow delegated tasks with no page open. In-process: the queue's
+    # project lock is on the data volume.
+    from .services import delegation_tracker  # noqa: PLC0415
+
+    follow_stop = _asyncio.Event()
+    app.state.delegation_follow_task = _asyncio.create_task(
+        delegation_tracker.follow_loop(stop=follow_stop)
+    )
+
     try:
         yield
     finally:
         question_stop.set()
+        follow_stop.set()
         try:
             await _asyncio.wait_for(question_task, timeout=5.0)
         except (TimeoutError, _asyncio.CancelledError):
             question_task.cancel()
+        try:
+            await _asyncio.wait_for(app.state.delegation_follow_task, timeout=5.0)
+        except (TimeoutError, _asyncio.CancelledError):
+            app.state.delegation_follow_task.cancel()
 
     # Shutdown
     if app.state.investigations_on:

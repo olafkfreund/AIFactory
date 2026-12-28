@@ -75,6 +75,7 @@ Set via `APP_`-prefixed env (pydantic `Settings`). All read in
 | `APP_MAX_TERMINALS` | `20` | no | Max concurrent terminal sessions. |
 | `APP_MAX_CONCURRENT_TASKS` | `5` | no | Global cap on concurrently running builds (RFC-0016 admission control); `<= 0` = unlimited. |
 | `APP_AUTO_FIX_MAX_STARTS_PER_ROUND` | `3` | no | Most new issues one Auto-Fix poll, or one intake pass, starts per project; `0` starts none, a negative value stops startup. |
+| `APP_DELEGATION_FOLLOW_INTERVAL_MINUTES` | `5` | no | Minutes between the server's checks on tasks handed to Copilot or Duo; `0` turns them off (an Auto-Fix poll still checks), a negative value stops startup. |
 | `APP_AGENT_MONITOR_SYNC_INTERVAL` | `3.0` | no | Seconds between agent-monitor poll/sync ticks. |
 | `APP_AGENT_MAX_CONTINUATION_ROUNDS` | `10` | no | Max auto-continue rounds for a finished-but-incomplete build. |
 | `APP_REDIS_URL` | `""` | no | Redis for cross-replica WebSocket fan-out. Empty = in-process only (single replica). |

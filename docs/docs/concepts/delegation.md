@@ -88,7 +88,7 @@ A planner that fails hands nothing over: no comment is posted and no agent is as
 
 When no build slot is free, the planner waits in the queue and nothing is posted or assigned. It still runs, and costs, when a slot frees. Press Start after it has run to hand its plan over.
 
-The 5-minute polling lag comes from piggybacking on the existing Auto-Fix poll. A webhook-driven receiver is on the roadmap.
+The server checks delegated tasks itself every 5 minutes, with Auto-Fix on or off and with no page open ([`APP_DELEGATION_FOLLOW_INTERVAL_MINUTES`](../environment-reference.md), `0` turns it off). An Auto-Fix poll checks its project too. A webhook-driven receiver is on the roadmap.
 
 ## What AIFactory's enrichment comment contains
 
@@ -124,7 +124,7 @@ Format lives in `apps/web-server/server/services/delegation_formatter.py`. If `i
 - **GitLab Duo entitlement.** GitLab projects need a Duo Pro or Duo Enterprise add-on attached to the namespace (GitLab Premium 17.4+ is the floor). The Duo Workflow API authenticates with `Authorization: Bearer <token>` (not `PRIVATE-TOKEN`) — configure the project's `gitToken` setting accordingly. Calls to `POST /api/v4/ai/duo_workflows/workflows` return 401/403 without an active Duo seat; AIFactory silently no-ops on those and the tracker detects the miss by polling for the resulting MR.
 - **Azure DevOps.** Permanently unsupported — ADO has no autonomous coding agent equivalent. The toggle stays disabled.
 - **Polling lag.** Up to 5 minutes between Copilot opening a PR and the AIFactory UI reflecting it. Webhook-driven receiver TBD.
-- **Decline detection is heuristic.** "24h with no matching PR" → declined. If Copilot opened a PR with a title that doesn't reference `#<issue-number>`, the tracker won't link it and the task may incorrectly be marked declined. Title conventions matter.
+- **Decline detection is heuristic.** "24h with no matching PR, open, merged or closed" → declined. If Copilot opened a PR with a title that doesn't reference `#<issue-number>`, the tracker won't link it and the task may incorrectly be marked declined. Title conventions matter.
 
 ## FAQ
 
@@ -164,6 +164,6 @@ It shows up as `in_review` like any other PR. The human reviewer (you) is the me
 - **Planner-only run**: `run.py --stop-after-planning` exits cleanly after `implementation_plan.json` is written. No coder, no QA.
 - **Comment format**: `delegation_formatter.render_plan_as_comment(plan_json, spec_md)` → markdown string.
 - **Assignment**: `provider.assign_to_user(issue_number, ["Copilot"])` → GraphQL `replaceActorsForAssignable` with the `copilot-swe-agent` bot node ID resolved via `suggestedActors(capabilities: [CAN_BE_ASSIGNED])`.
-- **Tracker**: `delegation_tracker.scan_delegated_tasks(project_id)` runs every poll. For each delegated queue item, fetches open PRs, matches Copilot's bot author + `#<N>` in title/body, promotes to `in_review`. After 24h with no match: `declined`. Both transitions emit `task:status` WebSocket events.
+- **Tracker**: `delegation_tracker.scan_delegated_tasks(project_id)` runs from the server's own loop and from every Auto-Fix poll. For each delegated queue item, fetches PRs in every state, matches Copilot's bot author + `#<N>` in title/body (not one created more than an hour before the hand-over), and promotes to `in_review`, also for a PR that was merged or closed without merging. After 24h with no match: `declined`, unless the provider failed or its list of 200 was cut off. Both transitions emit `task:status` WebSocket events.
 
 Related epic + sub-issues: [#92](https://github.com/olafkfreund/AIFactory/issues/92) (epic) · [#93](https://github.com/olafkfreund/AIFactory/issues/93) (V1-A protocol) · [#94](https://github.com/olafkfreund/AIFactory/issues/94) (V1-B auto-fix wiring) · [#95](https://github.com/olafkfreund/AIFactory/issues/95) (V1-C frontend) · [#98](https://github.com/olafkfreund/AIFactory/issues/98) (V1.5 Duo Workflow).
