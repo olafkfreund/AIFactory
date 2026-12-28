@@ -387,7 +387,8 @@ async def test_a_failed_start_marks_only_the_spec_it_was_starting(board):
         p.parent.name: json.loads(p.read_text()).get("startFailed")
         for p in board.path.glob(".aifactory/specs/*/requirements.json")
     }
-    assert marked.pop("001-gh7-other") is None
+    other = marked.pop("001-gh7-other")
+    assert other is None
     assert list(marked.values()) == [True]
 
 
