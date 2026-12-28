@@ -205,6 +205,18 @@ None yet.
 
 ## Evidence
 
+- 1 red: `pytest tests/test_stop_between_processes.py` with the new tests on dev's code, the one missing name added as None → 28 failed
+- 1: `pytest tests/test_stop_between_processes.py` → 28 passed
+- 1: `pytest` on the tests/ files that name the agent service, the monitor, Jobs, execution or background tasks → 1481 passed, 16 skipped
+- 2 red: `pytest tests/test_stop_between_processes.py` with the new tests on dev's code, the one missing name added as None → 28 failed
+- 2: `pytest tests/test_stop_between_processes.py` → 28 passed
+- 2: `pytest` on apps/web-server/tests → 3025 passed, 1 skipped
+- 3: `pytest tests/test_stop_between_processes.py` → 28 passed
+- 4: CHANGELOG.md
+- O1: `pytest tests/test_stop_between_processes.py` → 28 passed
+- O2: `pytest tests/test_stop_between_processes.py` → 28 passed
+- O3: `pytest tests/test_stop_between_processes.py` → 28 passed
+
 ## Review triage
 
 - agy-plan r1: 3 findings
