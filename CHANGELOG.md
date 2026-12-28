@@ -1,17 +1,25 @@
 ## [Unreleased]
 
+## 3.27.0 - 2026-12-28
+
 ### Security
 
+- Deployment secrets, settings changes, host installs/logins, server logs, cross-project search and the host's GitHub identity now need a deployment administrator (the shared token, or an account whose own role is admin or owner). Other signed-in users get 403; `GET /api/settings` gives them declared non-secret fields only, administrators see secret-named values masked, and `GET /api/settings/token` returns a masked value.
+- Opening a terminal, registering or repointing a project to a local folder, creating a GitHub repository and copying the host's GitHub token into a project also need a deployment administrator. `GET /api/projects/{id}/env` no longer returns the stored git token.
+- Also limited to deployment administrators: driving a terminal or a live agent console, opening a worktree in an IDE or terminal, listing the host account's repositories and branches, and any host folder outside a registered project (`git init`, adding a remote, scanning and listing). An API key counts only with an administrator owner AND the new `admin` scope (mintable by deployment administrators only); `api` or `task:merge` is no longer enough, so **every existing API key loses these routes**: mint new ones with `api` and `admin` after the upgrade. The shared token can now erase a user, search and test LLM endpoints.
+- A personal API key without the `admin` scope can no longer create or change organisations, members, roles, API keys, git credentials or LLM endpoints, or erase its owner. A key sees only its own organisation in `GET /api/orgs` and `GET /api/keys`, and no key creates an organisation.
+- Reading the host GitHub token and model list, the Claude credential check and MCP service detection also need a deployment administrator. A refused link answers 403.
+- Let only people you trust start agent runs, clone projects or set a project's MCP commands: agents run commands as the server user.
+- Repositories are cloned with `core.symlinks=false`, and a request refuses a symbolic link that leads out of a registered project or into its `.git`.
+- After upgrading, follow the order in "Deployment administrators" in the environment reference before replacing any credential.
+- Other users now get 403 when the portal saves their preferences or tab state, and the setup wizard cannot save for them.
+- `POST /api/users/{user_id}/gdpr-erasure` is limited to that user or a deployment administrator.
+- `POST /api/auth/register` is no longer open: send the deployment API token as `Authorization: Bearer`.
 - An approval that named a content-scan warning releases that warning only: a new or changed finding pauses the build again, in-server or Kubernetes Job, and a Job's own warning can be shown and approved, after any warning the portal itself holds. A Job that finishes while its task holds a warning is parked for approval instead of being recorded as completed (#2547)
-- `approve-plan` without `scan_digest` answers 409 while a task holds a content-scan warning that no approval covers, so an approval no longer counts a warning nobody was shown. The task page already sends the digest; the MCP approve tools cannot, so a person approves such a task on its page. The approval stores the scan result it checked. Tasks without a warning are approved as before, and automatic approvals are unchanged (#2471)
-- When an SSO sign-in takes over a local password account by verified email, what whoever registered it could still use now stops: its API keys and the service keys it created are expired, its SSO sessions, email accounts and LLM endpoints are removed, older access tokens are refused, and open WebSockets and unfinished email connect flows are closed. Terminal processes already running are not stopped. Projects, tasks and organisation git credentials stay. The audit log records `user.sso_bind` with counts (#2297)
-- A first SSO sign-in creates an account only when `email_verified` is `true`. Set `APP_OIDC_REALM_OMITS_EMAIL_VERIFIED=true` (chart `oidc.realmOmitsEmailVerified`) for a provider that never sends the claim, such as Microsoft Entra ID, or leaves it out of the ID token, such as Okta usually does. Accounts already linked keep signing in (#2297)
 
 ### Added
 
 - GitLab co-mounted builds (#2173): a branch that only exists in the worktree is pushed with the project's GitLab token before the draft merge request is opened. Never forced; the token never meets the worktree's git configuration.
-- GitLab projects get the PR endgame (#2173): a clean build opens a draft merge request, records the verify evidence as a note, and marks it ready only when TFactory passed the exact head, the merge request is still open, and the head, source branch and target branch are unchanged. A paused task opens nothing and marks nothing ready. A GitLab merge request is never merged automatically, comment approvals are not read, and until TFactory can verify GitLab projects the issue ends at `factory:needs-human`.
-- A scope check, report only (#2277): before a pull request is opened, files and dependencies the build changed outside its plan are recorded under `scopeCheck` in `task_metadata.json` and listed in the PR body. It never withholds a pull request.
 
 ### Fixed
 
@@ -152,6 +160,23 @@
 - The pull request watcher's fixers now run and commit in the task's worktree, not in the project's main checkout, so a fix reaches the pushed branch. Without a worktree no fixer starts, nothing is rebased and the log says why; tasks built as Kubernetes Jobs get no automatic fix, the watch ends and a person has to fix the pull request.
 - The stale-task sweep no longer lists or cancels a task that a build or a fixer still works on, on this replica, or on another when the job store records it (spec creation and the build it chains into on the subprocess backend are seen there only through their file writes), and it leaves a task alone when the job store cannot be read. Idle time is now counted from the last write to any file of the task, including its worktree copy, not from the task folder. `python -m server.services.stale_reaper` without `DATABASE_URL` now exits 1 and sweeps nothing (#2501).
 - A refused settings save, PR review, Insights message or stop, Auto Fix start, or onboarding LLM endpoint step now shows the server's reason, and the page no longer shows a refused switch or branch as saved, or a review or reply that never started. A token can still be typed; refused background saves are only logged (#2512).
+- The Helm chart can keep the app data directory on a volume: `persistence.data.enabled=true` (off by default, so an upgrade changes nothing). Without it portal settings, saved profiles and credentials, `.jwt_secret`, `.token` and, with `workspaces.enabled=false`, cloned repositories and their task specs are lost whenever the pod is replaced. Copy the folder out before turning it on: see the chart README (#2513).
+
+## 3.26.0 - 2026-12-25
+
+### Security
+
+- `approve-plan` without `scan_digest` answers 409 while a task holds a content-scan warning that no approval covers, so an approval no longer counts a warning nobody was shown. The task page already sends the digest; the MCP approve tools cannot, so a person approves such a task on its page. The approval stores the scan result it checked. Tasks without a warning are approved as before, and automatic approvals are unchanged (#2471)
+- When an SSO sign-in takes over a local password account by verified email, what whoever registered it could still use now stops: its API keys and the service keys it created are expired, its SSO sessions, email accounts and LLM endpoints are removed, older access tokens are refused, and open WebSockets and unfinished email connect flows are closed. Terminal processes already running are not stopped. Projects, tasks and organisation git credentials stay. The audit log records `user.sso_bind` with counts (#2297)
+- A first SSO sign-in creates an account only when `email_verified` is `true`. Set `APP_OIDC_REALM_OMITS_EMAIL_VERIFIED=true` (chart `oidc.realmOmitsEmailVerified`) for a provider that never sends the claim, such as Microsoft Entra ID, or leaves it out of the ID token, such as Okta usually does. Accounts already linked keep signing in (#2297)
+
+### Added
+
+- GitLab projects get the PR endgame (#2173): a clean build opens a draft merge request, records the verify evidence as a note, and marks it ready only when TFactory passed the exact head, the merge request is still open, and the head, source branch and target branch are unchanged. A paused task opens nothing and marks nothing ready. A GitLab merge request is never merged automatically, comment approvals are not read, and until TFactory can verify GitLab projects the issue ends at `factory:needs-human`.
+- A scope check, report only (#2277): before a pull request is opened, files and dependencies the build changed outside its plan are recorded under `scopeCheck` in `task_metadata.json` and listed in the PR body. It never withholds a pull request.
+
+### Fixed
+
 - Merge, discard, delete, conflict resolution and the start of spec creation are now refused with 409 while a build or a fixer works on the task; archive, abort-merge, the hand-over to TFactory and the Copilot dispatch are refused while a fixer works (#2491). A hung fixer of the pull request watcher is now cancelled after two hours, and a cancelled or timed-out Codex, Antigravity, Copilot or OpenCode session, or bash tool call of the local and OpenAI-compatible providers, kills its process and that process's children.
 - A task now has at most one agent in its worktree. While a correction fixer or the pull request watcher's fixer works, a second correction, Start, Recover and a plan approval that restarts the task answer 409 and the watcher waits. A correction fixer still running after two hours is cancelled. Before, a second correction or a build ran next to the fixer. A redelivered hand-back that arrives while its fix runs is now answered 409 (and retried) instead of `duplicate`.
 - A confirmed correction for a task that is running is now refused with 409 and changes nothing. Before, it started the QA fixer in the worktree next to the running build. The 409 says "The task is running or waits in the build queue", for both cases, so TFactory sends the hand-back again later. A preview (`confirm: false`) works as before. The PR verdict watcher now waits while a build of its task runs: it starts no fixer, rebase, push or merge (#2488).
@@ -159,7 +184,6 @@
 - A build whose start fails after its process was launched is now stopped, so it no longer runs unwatched while its slot is given to another build (#2484).
 - Two Start requests arriving together when all build slots are taken now queue the task once; before, it could be queued twice and run again after it finished (#2484).
 - A queued build that cannot be started when its slot frees now shows as failed in Human Review, with a reason, instead of staying in Backlog without a word. A delegated planning build goes back to Backlog and is delegated as before, and a spec that belongs to TFactory still goes to Backlog. A build that starts is stored as in progress, so a reload no longer shows it in Backlog, and a card no longer stays on "Queued" when the build started while Start was still answering. Recover with auto-restart no longer says Queued for a build that left the queue while it answered (#2476).
-- The Helm chart can keep the app data directory on a volume: `persistence.data.enabled=true` (off by default, so an upgrade changes nothing). Without it portal settings, saved profiles and credentials, `.jwt_secret`, `.token` and, with `workspaces.enabled=false`, cloned repositories and their task specs are lost whenever the pod is replaced. Copy the folder out before turning it on: see the chart README (#2513).
 - Start on a TFactory spec now sends what TFactory requires (`project_id`, `spec_text`, `format`); before, TFactory refused every such hand-over on the default path. Without a readable spec text or a project, Start answers `409` and sends nothing. The answered questions of a spec travel in `spec_text` with both hand-overs; some recognised secret shapes are replaced, not all. A spec TFactory has already taken does not receive later answers (#2479, #2482).
 - A spec that belongs to TFactory (`handoff:tfactory`, `type:testing`) no longer starts the AIFactory coder through any web-server path; Start still hands it over. from-issue and delegation answer 409, Auto-Fix reports the refusal, and Recover with auto-restart and resuming after a plan approval say why nothing was restarted. A build already queued for such a spec is dropped when its turn comes, and its card goes back to backlog. An answered question whose hand-over was sent now counts as delivered, so the spec is not sent again. Specs imported by Auto-Fix are recognised too (#2474).
 - A task that waits in the build queue now shows "Queued" on its card, in its detail dialog and in Mission Control, with a Stop button instead of Start. Stop takes it out of the queue; the card stays in Backlog and offers Start again. Before, the card looked like any Backlog card, or left the board when it was queued while the page was open. A queued retry of a failed task no longer shows the last run's progress or sits in the Failed list. Task responses carry a new `queued` field (#2448).
@@ -191,6 +215,182 @@
 - A command-line merge no longer gives up on the smart merge when a task changed a submodule, a link to a folder, or put a folder where a file was. A symbolic link that both sides changed is now left for the user; it could be replaced by a text file while the merge reported success. A file the task added is never merged into another file the base had renamed from the same name. (#2416)
 - Approving a delegated task now hands it to the provider's agent instead of building it locally, Recover and the start after spec creation no longer build a delegated task either, and a planner-only run is no longer continued or completed as a local build. (#2399)
 - Task rows had an empty `repo`: rows and completion events now report it from the project's repository records only. Settings, clone URLs and an issue repository that is not one of those records are no longer reported; self-hosted instances report none. (#2364)
+
+## 3.25.2 - 2026-12-23
+
+Merged to `dev` since 3.25.1.
+
+### Fixed
+
+- A paused task is never merged, pushed or given a pull request, whichever route asks for it. A request for a paused task answers 409, and the automatic merge waits until the pause is lifted. (#2395, #2385)
+
+### Changed
+
+- The test suite uses a temporary home folder, so a local run no longer writes to `~/.aifactory`. (#2393, #2388)
+
+## 3.25.1 - 2026-12-23
+
+Merged to `dev` since 3.25.0.
+
+### Fixed
+
+- The issue intake reports a watched repository whose project is missing once, in the log and in the health response, instead of failing on it every 30 seconds. (#2391, #2390)
+
+## 3.25.0 - 2026-12-23
+
+Merged to `dev` since 3.24.0.
+
+### Fixed
+
+- Local work is kept: a failed pull of a project cloned from a URL, a local merge and a direct build no longer discard uncommitted or unpushed changes. (#2386, #2381)
+- The command-line merge and `resolve-uncommitted` keep the work they did not merge. (#2383, #2380, #2382, #2374)
+- A paused task is not merged, also when the pause arrives while GitHub credentials are prepared, and a pause state that cannot be read counts as paused. (#2375, #2363, #2387, #2376, #2378)
+- A stalled review shows a badge and a reason, and no longer starts a merge review. (#2352, #2343)
+- A fix that TFactory refuses is logged and shown, and is reported and audited as not applied. (#2346, #2341, #2328, #2326, #2344, #2342)
+- Every URL form of a repository counts as one identity. (#2338, #2332, #2353, #2340)
+- Raw HTML in Markdown no longer crashes the page, and a refused terminal is reported once. (#2369, #2368, #2329, #2230)
+
+### Added
+
+- An organisation context pack in the agent prompt, off unless `AIFACTORY_ORG_CONTEXT` is set. (#2334, #2331)
+- The project list carries the caller's role. (#2335, Factory#3905)
+
+### Changed
+
+- The project list and organisation reads load team grants once. (#2339, #2336, #2345, #2337)
+- Baked agent CLI pins (claude-code 2.1.353, gemini-cli 0.74.1, codex 0.179.0), pinned GHCR base images, vite 7.3.8. (#2348, #2310, #2358, #2350)
+
+### Security
+
+- Redaction and repository targeting re-vendored from the hub, with one private-key rule for task logs. (#2371, #2351, #2379)
+- Dependency alerts cleared in authlib, parse5, http-cache-semantics, semver, es-toolkit and the docs site. (#2360, #2359, #2367, #2377)
+
+## 3.24.0 - 2026-12-11
+
+Merged to `dev` since 3.23.2.
+
+### Added
+
+- Projects can hold several repositories in the registry, with a service registry read endpoint. (#2305, #2194)
+- Project settings manage the project's repositories and service keys. (#2318, #2194)
+- A service registry endpoint reads one user's project roles. (#2316, #2315)
+- LLM review prompts use the Factory reviewer contract. (#2278, #2275)
+
+### Changed
+
+- Specialist sub-agents follow the Factory reviewer contract, and the legacy review routes are removed. (#2308, #2279)
+- Portal captions and body text are larger, and the pipeline strip wraps on narrow screens. (#2322, Factory#4015)
+- Build Jobs no longer inherit Kubernetes service-link environment variables: `job_dispatch.py` is re-vendored at Factory#3987. (#2283, Factory#3855)
+- Baked agent CLI pins (claude-code 2.1.337, gemini-cli 0.72.0, codex 0.174.0), pinned GHCR base images, i18next 26 and react-i18next 16.6.6. (#2189, #2294, #2312)
+
+### Fixed
+
+- Project → General settings are grouped into Agents and Pull requests, and the unused notification switches are gone. (#2323, #2198)
+- Onboarding progress announces each step to screen readers. (#2321, #2320)
+- A stale TFactory handback is refused, and a branch head change during the ready flip is detected. (#2309, #2178)
+- A page view makes one task-list request and writes no settings. (#2301, Factory#3873)
+- Token usage reports a believable context share and shows cache reads as their own category. (#2300, #2234)
+- UI test findings AIF-3, AIF-4, AIF-6, AIF-9 and AIF-10 are fixed. (#2299, #2198)
+- Opening a terminal without the admin role says that the admin role is needed. (#2298, #2230)
+
+### Security
+
+- Every project authorization checks the request tenant. (#2317, #2314)
+- OIDC binds to an existing account only on a verified email, and logs a subject fingerprint when it refuses a bind. (#2304, #2307, #2261)
+- Cleared the P0 image and lockfile findings, bumped dompurify for CVE-2026-144292, and cleared high alerts in cross-spawn, websocket-driver, typescript-eslint (minimatch 11) and the docs dependencies. (#2290, #2302, #2311, #2313)
+
+## 3.23.2 - 2026-11-28
+
+Merged to `dev` since 3.23.1.
+
+### Fixed
+
+- The task list (`GET /api/tasks`) now carries each task's correlation key: the contract or synthetic `af-` key that its completion events use. CFactory's poller then keeps a `factory submit` task on the run's work item, and AIFactory's usage is no longer pruned.
+  - Issue keys (`owner/repo#n`) are left out until CFactory's routes accept `/` (CFactory#603).
+  - A malformed issue URL no longer breaks the list. (#2272, #2273)
+
+## 3.23.1 - 2026-11-27
+
+Merged to `dev` since 3.23.0.
+
+### Fixed
+
+- The auto-merge gate no longer holds forever when TFactory records a `not_run` verdict, which TFactory uses for a test that gave no evidence.
+  - Those rows are ignored, as in TFactory's own VAL.
+  - A `reject` still fails, and accept or flag passes.
+  - An all-`not_run` or unknown result still holds.
+  - The PR's evidence Votes line says how many rows were excluded. (#2269, #2270)
+
+## 3.23.0 - 2026-11-27
+
+Merged to `dev` since 3.22.0.
+
+### Fixed
+
+- A `factory submit` (trusted-plan) task now reports under its signed contract's correlation key wherever AIFactory used to invent `af-<task>`. This covers its completion, worker and progress events, the task list's `correlationKey` and the TFactory handoff, so CFactory threads PFactory, AIFactory and TFactory onto one work item, with AIFactory's usage on it.
+  - Issue-intake tasks keep `<repo>#<n>`, which also wins over a contract key in the handoff.
+  - Keys are validated: at most 128 characters from a safe set, never all digits.
+  - The job-state row keeps its S3-safe key. (#2266, #2267, Factory#3939)
+
+## 3.22.0 - 2026-11-27
+
+Merged to `dev` since 3.21.18.
+
+### Added
+
+- Factory coders can ask you a question mid-build (`ask_human`). The task pauses in Needs you with the question, and you answer it in the portal, either on the task's deep link `/p/<slug>/tasks/<id>` or in the "needs input" banner. Approval questions need a signed-in user (SSO cookie session) and a short-lived confirm token. API keys, service principals and bearer JWTs are refused. The MCP server gains `questions_pending` and `answer_question`, and an optional content-free notice can go to the agent bus. (Factory#3906, #2262)
+
+### Fixed
+
+- The auto-PR body lists the task's approved intent, spec and plan paths, taken from the signed `provenance.source_artifacts`. Tasks without them keep the same body. (#2263, #2264)
+
+## 3.21.18 - 2026-11-26
+
+Merged to `dev` since 3.21.17.
+
+### Fixed
+
+- When TFactory commits its accepted tests onto the PR branch, the merge no longer stalls. The QA gate and the merge gate both accept the new head, but only when it is TFactory's own test-only commit made directly on the verified build. That means TFactory's writer record has to match, GitHub must report a single parent equal to the verified SHA, and every changed file must be a test file that TFactory committed. CI still runs on the real head. This also clears CFactory "Approve (PR + merge)" returning `qa_stale` (HTTP 409). (#2258, #2259)
+
+## 3.21.17 - 2026-11-26
+
+Merged to `dev` since 3.21.16.
+
+### Fixed
+
+- The merge gate looks up the TFactory verdict in the right project. The handoff records TFactory's `workspace_project_id`, and the verdict lookup sends it as `?project_id=`, so a spec id that exists in more than one TFactory project no longer returns 409 (no trusted verdict). (#2255, #2256)
+
+## 3.21.16 - 2026-11-26
+
+Merged to `dev` since 3.21.15.
+
+### Fixed
+
+- Build Job names end in a 12-hex hash of the full job id, so two projects building the same spec slug no longer collide (409 AlreadyExists); the reaper and orphan sweeper prove ownership from the `factory.io/job-id-full` annotation, and sweeper deletes carry a uid precondition. (Factory#3922, #2253)
+
+## 3.21.15 - 2026-11-26
+
+Merged to `dev` since 3.21.14.
+
+### Fixed
+
+- A task whose contract requires the `ci-green` system gate auto-merges once the host CI is measured green. Before this, nothing cleared the gate, so every planned task in a repo with CI was held at hold-blocking. Every other gate still holds. (#2248, #2251)
+
+## 3.21.14 - 2026-11-26
+
+Merged to `dev` since 3.21.13.
+
+### Changed
+
+- The PR endgame logs where an "auto_merge off" decision came from (settings not loaded, global env, or project setting), without the value. (#2248, #2249)
+
+## 3.21.13 - 2026-11-25
+
+Merged to `dev` since 3.21.12.
+
+### Fixed
+
+- The QA report endpoint serves the protected `qa_evidence_report.md` when `qa_report.md` is absent, so approved tasks no longer return 404. (#2233, #2246)
 
 ## 3.21.12 - 2026-11-25
 

@@ -39,6 +39,7 @@ import contextlib
 import logging
 import uuid
 from pathlib import Path
+from typing import Any
 
 from fastapi import (
     APIRouter,
@@ -52,11 +53,15 @@ from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.websockets import WebSocketState
 
+from server.auth import _ws_acw_principal, _ws_extract_token
+from server.pty.access import signed_in_admin
 from server.routes.project_authz import (
     _auth_disabled,
     authorize_project_for_user,
     guarded_by,
+    is_deployment_admin,
     is_service_principal,
+    require_deployment_admin,
 )
 from server.tenancy import current_request_tenant, tenant_matches
 
@@ -102,7 +107,11 @@ async def _authorize_console(
         # Older Redis entries without a tenant belong to the default tenant.
         if not (
             tenant_matches(state.tenant_id, current_request_tenant())
-            and (_auth_disabled() or is_service_principal(user))
+            and (
+                _auth_disabled()
+                or is_service_principal(user)
+                or await signed_in_admin(user)
+            )
         ):
             raise HTTPException(
                 status_code=403,
@@ -143,6 +152,20 @@ async def _read_fifo_chunks(fifo_path: Path, chunk: int = 4096):
             fh.close()
         except OSError:
             pass
+
+
+async def _may_type(websocket: WebSocket, user: dict[str, Any]) -> bool:
+    """Whether this socket's principal is still a deployment administrator."""
+    if user is _WS_SERVICE_PRINCIPAL:  # the shared token; no user row
+        user = {"is_legacy_shared_token": True}
+    principal: dict[str, Any] | None = user
+    try:
+        if user.get("api_key_id"):  # the key may be revoked or re-scoped by now
+            principal = await _ws_acw_principal(_ws_extract_token(websocket) or "")
+        async with _db_engine.async_session_factory() as db:
+            return await is_deployment_admin(principal, db)
+    except Exception:  # noqa: BLE001 - lookup failure fails closed
+        return False
 
 
 def _resolve_state_or_404(spec_id: str) -> SessionState:
@@ -236,7 +259,10 @@ class AttachRequest(BaseModel):
 # ---------------------------------------------------------------------------
 
 
-@router.post("/{spec_id}/agent-console/attach")
+@router.post(
+    "/{spec_id}/agent-console/attach",
+    dependencies=[Depends(require_deployment_admin)],
+)
 @guarded_by(authorize_project_for_user)
 async def attach(
     spec_id: str,
@@ -473,6 +499,8 @@ async def agent_console_ws(websocket: WebSocket, spec_id: str):
                         state.attached_connection_id,
                         cid,
                     )
+                    continue
+                if not await _may_type(websocket, user):  # demoted while attached
                     continue
                 # Forward.  Convert bytes→str if necessary; rmux
                 # send-keys accepts ESC sequences as raw text on stdin.

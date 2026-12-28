@@ -209,7 +209,8 @@ def test_admin_gets_full_payload_and_member_cannot_patch(api):
     data = client.get("/api/projects/p/env", headers={"X-Test-User": "admin"}).json()[
         "data"
     ]
-    assert data["gitToken"] == "git-secret-sentinel"
+    # The stored git token is never returned, not even to a project admin.
+    assert "gitToken" not in data and data["githubTokenSet"] is True
     assert data["graphitiProviderConfig"]["openaiApiKey"] == "openai-secret-sentinel"
     response = client.patch(
         "/api/projects/p/env", json={}, headers={"X-Test-User": "member"}

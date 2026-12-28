@@ -26,6 +26,7 @@ from server.routes.project_authz import (
     guarded_by,
     project_guard,
     project_guard_for,
+    require_deployment_admin,
     require_project_access,
 )
 from server.services.http_verdict import honest_status
@@ -65,9 +66,11 @@ def _confined(path: str) -> str:
 async def _authorize_git_path(request: Request, path: str, role: str) -> None:
     """If ``path`` falls inside a registered project, enforce ``role`` on it."""
     pid = project_id_for_path(path)
-    if pid:
-        async with contextlib.asynccontextmanager(get_db)() as db:
+    async with contextlib.asynccontextmanager(get_db)() as db:
+        if pid:
             await require_project_access(role)._authorize(pid, request, db)
+        else:  # a host folder outside every project
+            await require_deployment_admin(request, db)
 
 
 @project_guard_for("path")
@@ -250,7 +253,7 @@ async def initialize_git(request: InitGitRequest):
 # Ollama Routes
 # ============================================
 
-ollama_router = APIRouter()
+ollama_router = APIRouter(dependencies=[Depends(require_deployment_admin)])
 
 DEFAULT_OLLAMA_URL = "http://localhost:11434"
 
@@ -470,7 +473,7 @@ async def check_claude_code_version():
     }
 
 
-@claude_code_router.post("/install")
+@claude_code_router.post("/install", dependencies=[Depends(require_deployment_admin)])
 @honest_status
 async def install_claude_code():
     """Install Claude Code CLI, including Node.js via fnm if needed.
@@ -846,7 +849,7 @@ class McpServerConfig(BaseModel):
     headers: dict | None = None
 
 
-@mcp_router.post("/health")
+@mcp_router.post("/health", dependencies=[Depends(require_deployment_admin)])
 async def check_mcp_health(server: McpServerConfig):
     """Check health of an MCP server."""
     if server.type == "http" and server.url:
@@ -906,7 +909,7 @@ async def check_mcp_health(server: McpServerConfig):
     }
 
 
-@mcp_router.post("/test-connection")
+@mcp_router.post("/test-connection", dependencies=[Depends(require_deployment_admin)])
 async def test_mcp_connection(server: McpServerConfig):
     """Test full MCP connection."""
     # TODO: Actually test MCP protocol
@@ -921,7 +924,7 @@ async def test_mcp_connection(server: McpServerConfig):
     }
 
 
-@mcp_router.get("/detect")
+@mcp_router.get("/detect", dependencies=[Depends(require_deployment_admin)])
 async def detect_mcp_services():
     """Detect pre-installed services and CLIs that can be used as MCP servers."""
     import shutil
@@ -993,7 +996,9 @@ async def check_source_update():
     }
 
 
-@updates_router.post("/source/download")
+@updates_router.post(
+    "/source/download", dependencies=[Depends(require_deployment_admin)]
+)
 @honest_status
 async def download_source_update():  # noqa: PLR0912 - #1832 pins guard
     """

@@ -24,13 +24,15 @@ import time
 from pathlib import Path
 
 from factory_common.logsafe import sanitize_log
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field, SecretStr
 
 from server.error_ref import client_error
 from server.paths import atomic_write_secret_json
 from server.services.http_verdict import honest_status
 from server.utils.subprocess_env import child_env
+
+from .project_authz import require_deployment_admin
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -656,7 +658,7 @@ def _broadcast_cli_auth_event(
 # ---------------------------------------------------------------------------
 
 
-@router.get("/cli-accounts/detect")
+@router.get("/cli-accounts/detect", dependencies=[Depends(require_deployment_admin)])
 async def detect_cli_accounts():
     """Detect Codex and Antigravity CLIs and their credential status.
 
@@ -678,14 +680,18 @@ async def detect_cli_accounts():
     }
 
 
-@router.get("/cli-accounts/{cli}/status")
+@router.get(
+    "/cli-accounts/{cli}/status", dependencies=[Depends(require_deployment_admin)]
+)
 async def get_cli_status(cli: str):
     """Get detailed status for a specific CLI."""
     cli = _validate_cli(cli)
     return _get_cli_status(cli).model_dump()
 
 
-@router.post("/cli-accounts/{cli}/import")
+@router.post(
+    "/cli-accounts/{cli}/import", dependencies=[Depends(require_deployment_admin)]
+)
 @honest_status
 async def import_cli_credentials(cli: str):
     """Import existing credentials from the CLI's default location."""
@@ -764,7 +770,9 @@ async def import_cli_credentials(cli: str):
         }
 
 
-@router.post("/cli-accounts/{cli}/api-key")
+@router.post(
+    "/cli-accounts/{cli}/api-key", dependencies=[Depends(require_deployment_admin)]
+)
 async def set_cli_api_key(cli: str, body: APIKeyRequest):
     """Save a manual API key for a CLI."""
     cli = _validate_cli(cli)
@@ -779,7 +787,9 @@ async def set_cli_api_key(cli: str, body: APIKeyRequest):
     return {"success": True, "message": f"API key saved for {cli}"}
 
 
-@router.post("/cli-accounts/{cli}/start-login")
+@router.post(
+    "/cli-accounts/{cli}/start-login", dependencies=[Depends(require_deployment_admin)]
+)
 async def start_cli_login(cli: str, request: Request):
     """Start terminal-based login polling.
 
@@ -827,7 +837,10 @@ async def start_cli_login(cli: str, request: Request):
         }
 
 
-@router.post("/cli-accounts/{cli}/start-login-terminal")
+@router.post(
+    "/cli-accounts/{cli}/start-login-terminal",
+    dependencies=[Depends(require_deployment_admin)],
+)
 async def start_cli_login_terminal(cli: str, request: Request):
     """Start an interactive terminal session that runs the CLI login command.
 
@@ -954,7 +967,9 @@ def _npm_install_cli(cli: str, package: str) -> subprocess.CompletedProcess:
     return result
 
 
-@router.post("/cli-accounts/{cli}/install")
+@router.post(
+    "/cli-accounts/{cli}/install", dependencies=[Depends(require_deployment_admin)]
+)
 @honest_status
 def install_or_update_cli(cli: str):
     """Install or update a CLI tool via npm.
@@ -1044,7 +1059,7 @@ def install_or_update_cli(cli: str):
     }
 
 
-@router.delete("/cli-accounts/{cli}")
+@router.delete("/cli-accounts/{cli}", dependencies=[Depends(require_deployment_admin)])
 async def remove_cli_account(cli: str):
     """Remove stored credentials for a CLI."""
     cli = _validate_cli(cli)

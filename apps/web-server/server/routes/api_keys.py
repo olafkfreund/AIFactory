@@ -19,12 +19,18 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from server.mcp_remote.auth import MCP_READ_SCOPE
+from server.mcp_remote.auth import MCP_READ_SCOPE, parse_scopes
 
 from ..database import ApiKey, OrgMember, User
 from ..database.engine import get_db
 from .auth_routes import get_current_user
 from .organizations import _role_level
+from .project_authz import (
+    ACCOUNT_CHANGE,
+    ADMIN_SCOPE,
+    key_org_id,
+    require_admin_principal,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -196,6 +202,11 @@ async def create_api_key(
             detail="Setting an autonomy ceiling requires the 'admin' org role",
         )
 
+    # The `admin` scope opens deployment secrets and host actions. Parsed as the
+    # stored string is, so "api,admin" in one entry does not slip through.
+    if ADMIN_SCOPE in parse_scopes(",".join(body.scopes or ())):
+        await require_admin_principal(principal, db)
+
     # Generate a secure random key with the acw_ prefix
     raw_key = f"{KEY_PREFIX}{secrets.token_urlsafe(32)}"
 
@@ -252,6 +263,7 @@ async def create_api_key(
     summary="List current user's API keys",
 )
 async def list_api_keys(
+    request: Request,
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
@@ -261,11 +273,10 @@ async def list_api_keys(
     never the full key or its hash.
     """
 
-    result = await db.execute(
-        select(ApiKey)
-        .where(ApiKey.user_id == current_user.id)
-        .order_by(ApiKey.created_at.desc())
-    )
+    query = select(ApiKey).where(ApiKey.user_id == current_user.id)
+    if (bound := key_org_id(request)) is not None:
+        query = query.where(ApiKey.org_id == bound)
+    result = await db.execute(query.order_by(ApiKey.created_at.desc()))
     keys = result.scalars().all()
 
     return [
@@ -287,11 +298,13 @@ async def list_api_keys(
 
 @router.delete(
     "/{key_id}",
+    dependencies=ACCOUNT_CHANGE,
     status_code=status.HTTP_204_NO_CONTENT,
     summary="Revoke (delete) an API key",
 )
 async def revoke_api_key(
     key_id: str,
+    request: Request,
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
@@ -301,12 +314,13 @@ async def revoke_api_key(
     """
 
     # Verify the key exists and belongs to the current user
-    result = await db.execute(
-        select(ApiKey).where(
-            ApiKey.id == key_id,
-            ApiKey.user_id == current_user.id,
-        )
+    query = select(ApiKey).where(
+        ApiKey.id == key_id,
+        ApiKey.user_id == current_user.id,
     )
+    if (bound := key_org_id(request)) is not None:
+        query = query.where(ApiKey.org_id == bound)
+    result = await db.execute(query)
     api_key = result.scalar_one_or_none()
     if api_key is None:
         raise HTTPException(

@@ -98,6 +98,9 @@ from .project_authz import (
     accessible_project_ids,
     authorize_project_for_user,
     guarded_by,
+    is_deployment_admin,
+    require_admin_for_host_path,
+    require_deployment_admin,
     require_project_access,
     require_project_role,
     resolve_owner_org_id,
@@ -482,8 +485,12 @@ def project_to_response(project_id: str, project_data: dict) -> dict:
 # --------------------------------------------------------------------------
 
 
-async def _resolve_git_credential(cred_id: str) -> tuple[str, str] | None:
+async def _resolve_git_credential(
+    cred_id: str, user: dict[str, Any]
+) -> tuple[str, str] | None:
     """Look up a stored Git credential by id and return (username, token).
+
+    Only one of an organisation the caller belongs to; an administrator may use any.
 
     Returns ``None`` (rather than raising) if the credential doesn't
     exist or its kind isn't supported — the caller falls back to an
@@ -492,13 +499,18 @@ async def _resolve_git_credential(cred_id: str) -> tuple[str, str] | None:
     """
     from sqlalchemy import select
 
-    from ..database import GitCredential
+    from server.database import GitCredential, OrgMember
+
     from ..database.engine import get_db
 
     async for session in get_db():
-        result = await session.execute(
-            select(GitCredential).where(GitCredential.id == cred_id)
-        )
+        query = select(GitCredential).where(GitCredential.id == cred_id)
+        if not await is_deployment_admin(user, session):
+            mine = select(OrgMember.org_id).where(OrgMember.user_id == user.get("id"))
+            query = query.where(GitCredential.org_id.in_(mine))
+            if user.get("org_id"):  # a key works in its own organisation only
+                query = query.where(GitCredential.org_id == user["org_id"])
+        result = await session.execute(query)
         cred = result.scalar_one_or_none()
         if cred is None:
             return None
@@ -638,7 +650,7 @@ def _refuse_overlap(org_id: str | None, path: Path, skip: str | None = None) -> 
         )
 
 
-@router.post("/scan")
+@router.post("/scan", dependencies=[Depends(require_deployment_admin)])
 @guarded_by(accessible_project_ids)
 async def scan_for_projects(
     request: ScanProjectsRequest,
@@ -790,7 +802,10 @@ def _slug_error(exc: SlugConflictError) -> HTTPException:
     )
 
 
-@router.post("", status_code=status.HTTP_201_CREATED)
+@router.post(
+    "",
+    status_code=status.HTTP_201_CREATED,
+)
 @guarded_by(authorize_project_for_user, require_project_role)
 async def add_project(  # noqa: PLR0912, PLR0915 - one flow: clone or local, then register
     project: ProjectCreate,
@@ -816,6 +831,9 @@ async def add_project(  # noqa: PLR0912, PLR0915 - one flow: clone or local, the
         org_id = await resolve_owner_org_id(request, db)
     else:
         raise HTTPException(status_code=401, detail="Authentication required")
+    # Checked here, not on the route: the stdio-MCP proxy calls this handler.
+    if project.path:
+        await require_deployment_admin(request, db)
 
     if project.gitUrl:
         # Clone mode — defer to project_workspace_service.
@@ -841,7 +859,9 @@ async def add_project(  # noqa: PLR0912, PLR0915 - one flow: clone or local, the
         # git_credentials table and pass it to the clone service.
         credential: tuple[str, str] | None = None
         if project.gitCredentialId:
-            credential = await _resolve_git_credential(project.gitCredentialId)
+            credential = await _resolve_git_credential(
+                project.gitCredentialId, getattr(request.state, "user", None) or {}
+            )
         # before the clone: a repo another project of the org holds is refused
         claimed_ref = parse_repo_ref(project.gitUrl, allow_userinfo=True)
         if claimed_ref and await arepo_claimed(org_id, claimed_ref.match_key):
@@ -989,7 +1009,7 @@ async def get_project(
     return project_to_response(project_id, projects[project_id])
 
 
-@router.put("/{project_id}")
+@router.put("/{project_id}", dependencies=[Depends(require_admin_for_host_path)])
 async def update_project(
     project_id: str,
     project: ProjectUpdate,
@@ -1693,7 +1713,7 @@ async def list_project_tasks(
         )
 
     project_path = Path(projects[project_id]["path"])
-    spec_dirs = tasks_module.get_spec_dirs(project_path)
+    spec_dirs = tasks_module.listable_spec_dirs(project_path)
 
     # Multi-tenancy (#925): scope to the caller's tenant when the flag is on.
     if multi_tenant_enabled():

@@ -11,6 +11,7 @@ from server.config import get_settings
 from server.database import engine
 from server.routes.project_authz import (
     authorize_project_for_user,
+    is_deployment_admin,
     project_guard,
     project_matches_request_tenant,
 )
@@ -32,12 +33,30 @@ async def project_ok(
     return True
 
 
+async def _deployment_admin(user: dict[str, Any] | None) -> bool:
+    try:
+        async with engine.async_session_factory() as db:
+            return await is_deployment_admin(user, db)
+    except Exception:  # noqa: BLE001 - lookup failure fails closed
+        return False
+
+
+async def signed_in_admin(user: dict[str, Any] | None) -> bool:
+    """A deployment administrator by sign-in; auth-disabled keeps its own rules."""
+    return not get_settings().DISABLE_AUTH and await _deployment_admin(user)
+
+
 @project_guard
 async def may_use(
     user: dict[str, Any] | None, session: Any, role: str = "viewer"
 ) -> bool:
-    if session.project_id is None and not tenant_matches(
-        getattr(session, "tenant_id", None), current_request_tenant()
+    # Driving a shell reaches the deployment's secrets; the socket rechecks this.
+    administers = role == "admin"
+    if (administers and not await _deployment_admin(user)) or (
+        session.project_id is None
+        and not tenant_matches(
+            getattr(session, "tenant_id", None), current_request_tenant()
+        )
     ):
         return False
     if (
@@ -61,9 +80,8 @@ async def may_use(
         return False
     if session.owner_id is None:
         role = "admin"
-    # Old project-less sessions are readable by their owner, but cannot open a shell.
-    return (
-        role == "viewer"
-        if session.project_id is None
-        else await project_ok(user, session.project_id, role)
-    )
+    if session.project_id is None:
+        # The CLI login terminal: `administers` was checked above. Others may
+        # only read an old project-less session of their own.
+        return administers or role == "viewer"
+    return await project_ok(user, session.project_id, role)

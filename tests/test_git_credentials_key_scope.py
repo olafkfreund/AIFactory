@@ -57,7 +57,9 @@ def client(tmp_path, monkeypatch):
     async def _principal(request: Request, call_next):
         request.state.user = {"id": "u"}
         if key_org := request.headers.get("X-Key-Org"):
-            request.state.user.update(api_key_id="k1", org_id=key_org)
+            request.state.user.update(
+                api_key_id="k1", org_id=key_org, scopes=["admin", "api"]
+            )
         return await call_next(request)
 
     async def _db():

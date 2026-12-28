@@ -31,6 +31,7 @@ from server.routes import (
     files,
     git,
     github,
+    project_authz,
     project_github,
     stale,
     tasks,
@@ -40,6 +41,15 @@ from server.services import copilot_dispatch_service as dispatch_service
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 _DUMMY_HASH = "test-" + "hash"
+
+
+def _as_deployment_admin(monkeypatch) -> None:
+    """These tests cover the project rules behind the deployment-admin guard."""
+
+    async def yes(*_args: object) -> bool:
+        return True
+
+    monkeypatch.setattr(project_authz, "is_deployment_admin", yes)
 
 
 def _acw(user_id: str | None, org_id: str, scopes: set[str]) -> dict[str, object]:
@@ -292,6 +302,7 @@ def test_ownerless_org_key_browses_only_own_org(authz_env):
 
 
 def test_github_pre_registration_routes_and_destination(authz_env, monkeypatch):
+    _as_deployment_admin(monkeypatch)
     client, p1, p2, workspace = authz_env
     project_registry.load_projects()["p1"]["settings"] = {"gitRepo": "own/existing"}
     project_registry.load_projects()["p2"]["settings"] = {"gitRepo": "other/private"}
@@ -479,6 +490,7 @@ def test_github_repo_identity_rejects_invalid_host_and_large_components():
 
 
 def test_git_init_cannot_stage_hidden_registered_child(authz_env, monkeypatch):
+    _as_deployment_admin(monkeypatch)
     client, _p1, p2, workspace = authz_env
     monkeypatch.setattr(git, "get_db", client.app.dependency_overrides[get_db])
     monkeypatch.setattr(git, "browse_roots", lambda: [workspace])
@@ -494,6 +506,7 @@ def test_git_init_cannot_stage_hidden_registered_child(authz_env, monkeypatch):
 
 
 def test_ownerless_org_key_can_init_own_unregistered_checkout(authz_env, monkeypatch):
+    _as_deployment_admin(monkeypatch)
     client, _p1, _p2, workspace = authz_env
     monkeypatch.setattr(git, "get_db", client.app.dependency_overrides[get_db])
     monkeypatch.setattr(git, "browse_roots", lambda: [workspace])
@@ -510,7 +523,10 @@ def test_ownerless_org_key_can_init_own_unregistered_checkout(authz_env, monkeyp
     assert response.status_code == 200
 
 
-def test_files_list_and_discover_filter_invisible_projects_and_404_direct(authz_env):
+def test_files_list_and_discover_filter_invisible_projects_and_404_direct(
+    authz_env, monkeypatch
+):
+    _as_deployment_admin(monkeypatch)
     client, _p1, p2, workspace = authz_env
     # Listing parent workspace filters out p2 for Alice
     r = client.get(
@@ -688,6 +704,7 @@ def test_from_plan_resolves_slug_before_project_role_check(
 def test_worktree_open_in_ide_and_terminal_enforce_member_role(
     authz_env, monkeypatch: pytest.MonkeyPatch
 ):
+    _as_deployment_admin(monkeypatch)
     client, p1, p2, _ = authz_env
     monkeypatch.setattr(worktree_tools.subprocess, "Popen", MagicMock())
 

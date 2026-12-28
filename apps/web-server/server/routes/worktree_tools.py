@@ -30,6 +30,7 @@ from server.pty.access import project_id_for_path
 from server.routes.project_authz import (
     guarded_by,
     project_guard,
+    require_deployment_admin,
     require_project_role,
 )
 from server.services.argv_safety import assert_not_option
@@ -280,7 +281,10 @@ def get_terminal_command(terminal: str, path: str) -> list[str]:
     return terminal_commands.get(terminal, terminal_commands.get("system", ["xterm"]))
 
 
-@router.post("/worktree/open-in-ide", dependencies=[Depends(_worktree_path_member)])
+@router.post(
+    "/worktree/open-in-ide",
+    dependencies=[Depends(require_deployment_admin), Depends(_worktree_path_member)],
+)
 @guarded_by(_worktree_path_member)
 @honest_status
 async def open_worktree_in_ide(request: OpenInIDERequest):
@@ -322,7 +326,8 @@ async def open_worktree_in_ide(request: OpenInIDERequest):
 
 
 @router.post(
-    "/worktree/open-in-terminal", dependencies=[Depends(_worktree_path_member)]
+    "/worktree/open-in-terminal",
+    dependencies=[Depends(require_deployment_admin), Depends(_worktree_path_member)],
 )
 @guarded_by(_worktree_path_member)
 @honest_status

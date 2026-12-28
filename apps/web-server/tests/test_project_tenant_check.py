@@ -31,6 +31,7 @@ from server.database.models import (
 )
 from server.main import create_app
 from server.mcp_remote import auth, server, tools
+from server.pty import access
 from server.pty.manager import PTYManager
 from server.pty.session import PTYSession
 from server.routes import execution, project_authz, tasks, terminal
@@ -383,6 +384,13 @@ def test_project_websockets(
     monkeypatch.setattr(get_settings(), "DISABLE_AUTH", principal == "service")
     if not multi_tenant:
         monkeypatch.delenv("AIFACTORY_MULTI_TENANT")
+
+    async def allow(_user):
+        return True
+
+    # Tenant rules are under test; the deployment-admin rule for shells is
+    # covered by tests/test_deployment_admin_routes.py.
+    monkeypatch.setattr(access, "_deployment_admin", allow)
     session = pty_manager.create_session(project_id=PROJECT_A, owner_id="member")
     client = TestClient(tenant_app)
     for tenant in ("A", "B"):
