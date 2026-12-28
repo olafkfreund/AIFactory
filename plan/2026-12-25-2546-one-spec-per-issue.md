@@ -180,3 +180,4 @@ ordinary from-issue spec, which old code reads.
 - agy-plan r2 F1 [blocker] Intake hard route drops URL host and provider: duplicate or suppressed planning => fixed (apps/web-server/server/services/issue_specs.py)
 - agy-plan r2 F2 Non-page or provider-prefixed repository addresses match every repository, or misparse => fixed (apps/web-server/server/services/issue_specs.py)
 - agy-plan r2 F3 Nested GitLab group matches a different shorter group by path suffix => fixed (apps/web-server/server/services/issue_specs.py)
+- agy-diff r1: 0 findings
