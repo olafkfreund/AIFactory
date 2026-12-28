@@ -179,6 +179,8 @@ was not tested there. After they land, rebase and rerun the tests.
 Revert the merge commit. No data or schema change.
 
 ## Deviations
+- Two tests failed once each in CI on a busy machine: `tests/test_stop_detached_process.py` now waits up to 2 s for a killed child, `tests/test_worktree_actions_ask_fixer.py` accepts asyncio's exit code 255 for an already reaped process.
+- `PlannerFailedError` has a `reason`, so answers show no exception text (`plan_approval.py`, `execution.py`, `auto_fix.py`).
 
 ## Evidence
 
