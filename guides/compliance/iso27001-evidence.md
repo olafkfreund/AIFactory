@@ -123,7 +123,7 @@ This document covers AIFactory as a self-hosted Kubernetes deployment using the 
 
 ### A.12.3.1 Information backup
 
-- **AIFactory contribution**: All state lives in Postgres + optional S3 workspace storage (Epic #35 #40). Both have well-documented backup paths (`pg_dump`, S3 versioning).
+- **AIFactory contribution**: State lives in Postgres and the workspace volume. Back up both (`pg_dump`, volume snapshots).
 - **Operator responsibility**: Configure your Postgres backup cadence + retention. Test restores quarterly.
 
 ### A.12.4.1 Event logging

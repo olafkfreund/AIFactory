@@ -209,8 +209,8 @@ This document covers AIFactory as a self-hosted Kubernetes deployment using the 
 
 ### A1.2 — Backups + recovery
 
-- **AIFactory contribution**: All persistent state in Postgres + optional S3 workspace storage (Epic #35 #40). Backup/restore drill at `scripts/drills/backup-restore.sh` exercises the round-trip; CI verifies the script stays runnable. Stateless agents — no agent-local state survives pod restart.
-- **Operator responsibility**: `pg_dump --format=custom` daily, retain >= 90 days, off-site replication for DR. Test restores quarterly. S3 versioning + cross-region replication for workspace data.
+- **AIFactory contribution**: All persistent state in Postgres and the workspace volume. Backup/restore drill at `scripts/drills/backup-restore.sh` exercises the round-trip; CI verifies the script stays runnable. Stateless agents — no agent-local state survives pod restart.
+- **Operator responsibility**: `pg_dump --format=custom` daily, retain >= 90 days, off-site replication for DR. Test restores quarterly. Back up the workspace volume with your cluster's tools; it holds the only copy.
 
 ### A1.3 — Recovery testing
 
