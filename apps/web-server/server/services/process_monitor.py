@@ -269,8 +269,12 @@ async def monitor_process(
             )
             if _fb_is_non_claude and _fb_attempt <= 1:
                 new_proc = await service._retry_task_with_fallback_model(
-                    task_id, project_path, spec_id, cmd, env
+                    task_id, project_path, spec_id, cmd, env, run=proc
                 )
+                # #2514: stopped while the retry was starting.
+                if getattr(proc, "stopped_by_user", False) is True:
+                    service._task_stopped.discard(task_id)
+                    return
                 if new_proc:
                     service._task_rate_limits.pop(task_id, None)
                     service.running_tasks[task_id] = new_proc
@@ -670,7 +674,13 @@ async def monitor_process(
                         env,
                         failed_profile_id,
                         reason,
+                        run=proc,
                     )
+
+                # #2514: stopped while the retry was starting.
+                if getattr(proc, "stopped_by_user", False) is True:
+                    service._task_stopped.discard(task_id)
+                    return
 
                 if new_proc:
                     # Clear the flag for the new attempt so it can detect rate limits again.
