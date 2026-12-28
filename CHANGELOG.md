@@ -15,6 +15,13 @@
 
 ### Fixed
 
+- A task handed to Copilot or GitLab Duo is now followed by the server itself, also with no page
+  open and with Auto-Fix off (#2585). Every 5 minutes
+  (`APP_DELEGATION_FOLLOW_INTERVAL_MINUTES`, `0` turns it off) the agent's pull request is noticed,
+  open, merged or closed without merging, and a hand-over with none after 24 hours is marked
+  declined. Nothing is started. After the upgrade, old hand-overs with no pull request are marked
+  declined on the first check. A Copilot pull request is now also recognised with the `gh`
+  provider, and `#12` no longer matches `#123`.
 - A paused task no longer starts a correction: a TFactory hand-back or other
   correction is answered with `409 task is paused`, as a person's note already
   was (a retry after a rejected approval is still accepted). A task paused while
