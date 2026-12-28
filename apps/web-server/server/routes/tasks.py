@@ -117,6 +117,7 @@ from .task_service import (  # noqa: F401
     get_worktree_spec_dir,
     hold_worktree,
     keeps_queued_place,
+    listable_spec_dirs,
     load_spec_metadata,
     map_backend_status_to_frontend,
     overlay_durable_status,
@@ -169,7 +170,7 @@ async def list_tasks(
     tenant = resolve_tenant(request) if multi_tenant_enabled() else None
     for pid in project_ids:
         project_path = Path(projects[pid]["path"])
-        spec_dirs = get_spec_dirs(project_path)
+        spec_dirs = listable_spec_dirs(project_path)
         if tenant is not None:
             spec_dirs = [d for d in spec_dirs if spec_tenant(d) == tenant]
         for spec_dir in spec_dirs:

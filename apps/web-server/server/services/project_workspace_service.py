@@ -404,7 +404,9 @@ async def clone_or_update(
         # Fresh clone. The `--` separates options from positional args so a
         # `fetch_url`/branch beginning with '-' can't be parsed as a git flag
         # (#323 C5 defense-in-depth; the route validates these too).
-        cmd = ["clone"]
+        # A committed link could point at host secrets; --config keeps the
+        # setting for later checkouts, pulls and worktrees.
+        cmd = ["clone", "--config", "core.symlinks=false"]
         if branch:
             cmd.extend(["--branch", branch])
         cmd.extend(["--", fetch_url, str(workspace)])

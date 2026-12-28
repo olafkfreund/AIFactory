@@ -27,6 +27,7 @@ from .._get_email_oauth_credentials import (
 )
 from ..config import get_settings
 from ..database import EmailAccount, engine
+from .project_authz import ACCOUNT_CHANGE
 
 logger = logging.getLogger(__name__)
 
@@ -143,7 +144,7 @@ async def list_email_accounts(request: Request):
     ]
 
 
-@router.delete("/accounts/{account_id}")
+@router.delete("/accounts/{account_id}", dependencies=ACCOUNT_CHANGE)
 async def disconnect_email_account(account_id: str, request: Request):
     """Disconnect (delete) an email account."""
     user_id = _get_user_id(request)
@@ -188,7 +189,7 @@ async def get_credentials_status():
 # --------------------------------------------------------------------------
 
 
-@router.post("/test/{account_id}")
+@router.post("/test/{account_id}", dependencies=ACCOUNT_CHANGE)
 async def send_test_email(account_id: str, request: Request):
     """Send a test email to verify the connection works."""
     user_id = _get_user_id(request)

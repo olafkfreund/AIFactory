@@ -130,10 +130,8 @@ class ConflictService:
         logger.info(f"Detecting conflicts for task {sanitize_log(task_id)}")
 
         try:
-            # Run in thread pool to avoid blocking
-            loop = asyncio.get_event_loop()
-            result = await loop.run_in_executor(
-                None,
+            # A thread that keeps the request context: the link check stays on.
+            result = await asyncio.to_thread(
                 self._detect_conflicts_sync,
                 task_id,
                 worktree_path,
@@ -265,10 +263,8 @@ class ConflictService:
         logger.info(f"Resolving conflicts for task {task_id} (use_ai={use_ai})")
 
         try:
-            # Run in thread pool to avoid blocking
-            loop = asyncio.get_event_loop()
-            result = await loop.run_in_executor(
-                None,
+            # A thread that keeps the request context: the link check stays on.
+            result = await asyncio.to_thread(
                 self._resolve_conflicts_sync,
                 task_id,
                 worktree_path,
@@ -414,9 +410,7 @@ class ConflictService:
         logger.info(f"AI three-way merge for {file_path}")
 
         try:
-            loop = asyncio.get_event_loop()
-            result = await loop.run_in_executor(
-                None,
+            result = await asyncio.to_thread(
                 self._ai_merge_three_way_sync,
                 file_path,
                 base_content,
@@ -550,9 +544,7 @@ TASK: Intelligently merge both sets of changes into the base.
         logger.info(f"Resolving conflict markers in {file_path}")
 
         try:
-            loop = asyncio.get_event_loop()
-            result = await loop.run_in_executor(
-                None,
+            result = await asyncio.to_thread(
                 self._resolve_conflict_markers_sync,
                 file_path,
                 content,

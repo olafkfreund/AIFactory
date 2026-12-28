@@ -8,19 +8,20 @@ import contextlib
 import json
 import logging
 import os
+import re
 import shutil
 import subprocess
 import threading
 import time
 from pathlib import Path
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from factory_common.logsafe import sanitize_log
 from factory_common.url_safety import (
     assert_safe_outbound_url,
     build_no_redirect_opener,
 )
-from fastapi import APIRouter, Body, HTTPException, Query
+from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request
 from pydantic import (
     AliasChoices,
     BaseModel,
@@ -29,6 +30,7 @@ from pydantic import (
     SecretStr,
     field_validator,
 )
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from server.crypto.secret_field import (
     seal,
@@ -37,8 +39,10 @@ from server.crypto.secret_field import (
     unseal_fields,
     unseal_profiles,
 )
+from server.database.engine import get_db
 from server.error_ref import client_error
 from server.paths import atomic_write_secret_json, write_secret_file
+from server.routes.project_authz import is_deployment_admin, require_deployment_admin
 from server.services.http_verdict import honest_status
 from server.utils.subprocess_env import child_env
 
@@ -229,6 +233,11 @@ class AppSettings(BaseModel):
     globalOpenAIApiKey: str | None = Field(
         None, description="Global OpenAI API key", repr=False
     )
+    globalGoogleApiKey: str | None = Field(default=None, repr=False)  # noqa: N815 - portal field name
+    globalGroqApiKey: str | None = Field(default=None, repr=False)  # noqa: N815 - portal field name
+    globalOpenRouterApiKey: str | None = Field(default=None, repr=False)  # noqa: N815 - portal field name
+    memoryVoyageApiKey: str | None = Field(default=None, repr=False)  # noqa: N815 - portal field name
+    memoryAzureApiKey: str | None = Field(default=None, repr=False)  # noqa: N815 - portal field name
     globalAnthropicApiKey: str | None = Field(
         None, description="Global Anthropic API key", repr=False
     )
@@ -462,6 +471,11 @@ class SettingsUpdate(BaseModel):
     autoUpdateAutoBuild: bool | None = None
     globalClaudeOAuthToken: str | None = Field(default=None, repr=False)
     globalOpenAIApiKey: str | None = Field(default=None, repr=False)
+    globalGoogleApiKey: str | None = Field(default=None, repr=False)  # noqa: N815 - portal field name
+    globalGroqApiKey: str | None = Field(default=None, repr=False)  # noqa: N815 - portal field name
+    globalOpenRouterApiKey: str | None = Field(default=None, repr=False)  # noqa: N815 - portal field name
+    memoryVoyageApiKey: str | None = Field(default=None, repr=False)  # noqa: N815 - portal field name
+    memoryAzureApiKey: str | None = Field(default=None, repr=False)  # noqa: N815 - portal field name
     globalAnthropicApiKey: str | None = Field(default=None, repr=False)
     onboardingCompleted: bool | None = None
     betaUpdates: bool | None = None
@@ -609,13 +623,44 @@ def _mirror_to_global_config(settings: AppSettings) -> None:
 # --------------------------------------------------------------------------
 
 
+_SECRET_NAME = re.compile(r"(key|token|secret|password)$", re.IGNORECASE)
+
+
+_MASK_TAIL = 4
+
+
+def _mask(value: str) -> str:
+    return f"...{value[-_MASK_TAIL:]}" if len(value) > _MASK_TAIL else "..."
+
+
+def _masked(loaded: AppSettings) -> AppSettings:
+    """*loaded* with every secret-named value cut to its last four characters."""
+    hidden = {
+        name: _mask(value)
+        for name, value in loaded.model_dump().items()
+        if _SECRET_NAME.search(name) and isinstance(value, str) and value
+    }
+    return loaded.model_copy(update=hidden)
+
+
 @router.get("", response_model=AppSettings)
-async def get_app_settings():
+async def get_app_settings(
+    request: Request, db: Annotated[AsyncSession, Depends(get_db)]
+):
     """Get current application settings."""
-    return load_app_settings()
+    loaded = load_app_settings()
+    if await is_deployment_admin(getattr(request.state, "user", None), db):
+        return _masked(loaded)
+    # Every signed-in user needs the preferences; only an admin gets the secrets.
+    # Declared fields only: the model is extra="allow", so an unknown key may
+    # hold a secret under any name.
+    shown = [n for n, f in AppSettings.model_fields.items() if f.repr]
+    return AppSettings.model_construct(**{n: getattr(loaded, n) for n in shown})
 
 
-@router.put("", response_model=AppSettings)
+@router.put(
+    "", dependencies=[Depends(require_deployment_admin)], response_model=AppSettings
+)
 async def update_app_settings(update: SettingsUpdate):
     """Update application settings (partial update)."""
     current = load_app_settings()
@@ -623,15 +668,29 @@ async def update_app_settings(update: SettingsUpdate):
     # Apply updates
     update_dict = update.model_dump(exclude_unset=True)
     current_dict = current.model_dump()
+    # A form sends back the mask it was shown; that must not replace the secret.
+    for name, value in list(update_dict.items()):
+        stored = current_dict.get(name)
+        if (
+            _SECRET_NAME.search(name)
+            and isinstance(stored, str)
+            and stored
+            and value == _mask(stored)
+        ):
+            del update_dict[name]
     current_dict.update(update_dict)
 
     updated = AppSettings(**current_dict)
     save_app_settings(updated)
 
-    return updated
+    return _masked(updated)
 
 
-@router.post("/reset", response_model=AppSettings)
+@router.post(
+    "/reset",
+    dependencies=[Depends(require_deployment_admin)],
+    response_model=AppSettings,
+)
 async def reset_app_settings():
     """Reset application settings to defaults."""
     default = AppSettings()
@@ -639,17 +698,17 @@ async def reset_app_settings():
     return default
 
 
-@router.get("/token")
+@router.get("/token", dependencies=[Depends(require_deployment_admin)])
 async def get_api_token():
     """Get the current API token (for display to user)."""
     settings = get_settings()
     return {
-        "token": settings.API_TOKEN,
-        "note": "Use this token in the Authorization header: Bearer <token>",
+        "token": _mask(settings.API_TOKEN),
+        "note": "Masked. Read the full token from APP_API_TOKEN or the .token file.",
     }
 
 
-@router.post("/token/regenerate")
+@router.post("/token/regenerate", dependencies=[Depends(require_deployment_admin)])
 async def regenerate_api_token():
     """Regenerate the API token."""
     import secrets
@@ -669,7 +728,7 @@ async def regenerate_api_token():
     }
 
 
-@router.post("/api-key")
+@router.post("/api-key", dependencies=[Depends(require_deployment_admin)])
 async def update_api_key(request: UpdateApiKeyRequest):
     """Update global API key and optionally save to .env file.
 
@@ -774,7 +833,7 @@ async def update_api_key(request: UpdateApiKeyRequest):
         )
 
 
-@router.get("/local-llm/detect")
+@router.get("/local-llm/detect", dependencies=[Depends(require_deployment_admin)])
 async def detect_local_llm_providers():
     """Detect locally installed/running LLM providers via CLI and process checks.
 
@@ -995,7 +1054,7 @@ async def detect_local_llm_providers():
     return {"providers": list(results)}
 
 
-@router.get("/ollama/models")
+@router.get("/ollama/models", dependencies=[Depends(require_deployment_admin)])
 @honest_status
 async def list_ollama_models(
     ollamaBaseUrl: str = Query(default="http://localhost:11434"),
@@ -1050,7 +1109,7 @@ async def list_ollama_models(
         }
 
 
-@router.post("/ollama/models")
+@router.post("/ollama/models", dependencies=[Depends(require_deployment_admin)])
 @honest_status
 async def list_ollama_models_post(
     ollama_base_url: str = Body(
@@ -1060,7 +1119,7 @@ async def list_ollama_models_post(
     return await list_ollama_models(ollama_base_url)
 
 
-@router.get("/openai-compat/models")
+@router.get("/openai-compat/models", dependencies=[Depends(require_deployment_admin)])
 @honest_status
 async def list_openai_compat_models(
     baseUrl: str = Query(default="http://localhost:8080"),
@@ -1123,7 +1182,7 @@ class OpenAICompatTestRequest(BaseModel):
     )
 
 
-@router.post("/openai-compat/test")
+@router.post("/openai-compat/test", dependencies=[Depends(require_deployment_admin)])
 @honest_status
 async def test_openai_compat_connection(request: OpenAICompatTestRequest):
     """Test connectivity to an OpenAI-compatible server.
@@ -1176,7 +1235,7 @@ async def test_openai_compat_connection(request: OpenAICompatTestRequest):
         }
 
 
-@router.post("/ollama/pull")
+@router.post("/ollama/pull", dependencies=[Depends(require_deployment_admin)])
 @honest_status
 async def pull_ollama_model(
     modelName: str = Body(..., embed=True),
@@ -1216,7 +1275,7 @@ async def pull_ollama_model(
         }
 
 
-@router.post("/ollama/test")
+@router.post("/ollama/test", dependencies=[Depends(require_deployment_admin)])
 @honest_status
 async def test_ollama_connection(
     ollamaBaseUrl: str = Body(..., embed=True), modelName: str = Body(..., embed=True)
@@ -1282,7 +1341,7 @@ async def get_tab_state():
     return {"success": True, "data": data}
 
 
-@router.put("/tab-state")
+@router.put("/tab-state", dependencies=[Depends(require_deployment_admin)])
 async def save_tab_state(state: dict):
     """Save tab state."""
     try:
@@ -1402,7 +1461,7 @@ def _sync_env_token_for_active_profile(
         )
 
 
-@router.get("/claude-profiles")
+@router.get("/claude-profiles", dependencies=[Depends(require_deployment_admin)])
 async def get_claude_profiles():
     """Get all Claude profiles."""
     return {"success": True, "data": load_profiles()}
@@ -1426,7 +1485,7 @@ class ClaudeProfile(BaseModel):
     isDefault: bool = Field(False, alias="isActive")
 
 
-@router.post("/claude-profiles")
+@router.post("/claude-profiles", dependencies=[Depends(require_deployment_admin)])
 @honest_status
 async def save_claude_profile(profile: ClaudeProfile):
     """Save a Claude profile.
@@ -1504,7 +1563,9 @@ async def save_claude_profile(profile: ClaudeProfile):
     return {"success": True, "data": profile_data}
 
 
-@router.delete("/claude-profiles/{profile_id}")
+@router.delete(
+    "/claude-profiles/{profile_id}", dependencies=[Depends(require_deployment_admin)]
+)
 @honest_status
 async def delete_claude_profile(profile_id: str):
     """Delete a Claude profile.
@@ -1557,7 +1618,9 @@ class ProfileRename(BaseModel):
     name: str
 
 
-@router.patch("/claude-profiles/{profile_id}")
+@router.patch(
+    "/claude-profiles/{profile_id}", dependencies=[Depends(require_deployment_admin)]
+)
 @honest_status
 async def rename_claude_profile(profile_id: str, update: ProfileRename):
     """Rename a Claude profile with validation."""
@@ -1612,7 +1675,9 @@ class ActiveProfileRequest(BaseModel):
     profileId: str
 
 
-@router.post("/claude-profiles/active")
+@router.post(
+    "/claude-profiles/active", dependencies=[Depends(require_deployment_admin)]
+)
 @honest_status
 async def set_active_claude_profile(request: ActiveProfileRequest):
     """Set the active Claude profile."""
@@ -1641,7 +1706,10 @@ async def set_active_claude_profile(request: ActiveProfileRequest):
         }
 
 
-@router.post("/claude-profiles/{profile_id}/initialize")
+@router.post(
+    "/claude-profiles/{profile_id}/initialize",
+    dependencies=[Depends(require_deployment_admin)],
+)
 @honest_status
 async def initialize_claude_profile(profile_id: str):
     """Initialize a Claude profile.
@@ -1740,7 +1808,10 @@ def _poll_token_and_save(
     )
 
 
-@router.post("/claude-profiles/{profile_id}/start-oauth")
+@router.post(
+    "/claude-profiles/{profile_id}/start-oauth",
+    dependencies=[Depends(require_deployment_admin)],
+)
 @honest_status
 async def start_claude_profile_oauth(profile_id: str):
     """
@@ -1779,7 +1850,10 @@ async def start_claude_profile_oauth(profile_id: str):
     }
 
 
-@router.post("/claude-profiles/{profile_id}/complete-oauth")
+@router.post(
+    "/claude-profiles/{profile_id}/complete-oauth",
+    dependencies=[Depends(require_deployment_admin)],
+)
 async def complete_claude_profile_oauth(profile_id: str, body: dict):
     """
     Legacy endpoint — no longer needed since auth happens in the terminal.
@@ -1798,7 +1872,10 @@ class SetTokenRequest(BaseModel):
     email: str | None = None
 
 
-@router.post("/claude-profiles/{profile_id}/token")
+@router.post(
+    "/claude-profiles/{profile_id}/token",
+    dependencies=[Depends(require_deployment_admin)],
+)
 @honest_status
 async def set_claude_profile_token(profile_id: str, request: SetTokenRequest):
     """Set token for a Claude profile with validation and secure storage."""
@@ -1853,7 +1930,7 @@ async def set_claude_profile_token(profile_id: str, request: SetTokenRequest):
         }
 
 
-@router.get("/claude-profiles/best")
+@router.get("/claude-profiles/best", dependencies=[Depends(require_deployment_admin)])
 async def get_best_available_profile(exclude: str | None = None):
     """Get the best available Claude profile with a valid token.
 
@@ -1932,7 +2009,7 @@ async def get_auto_switch_settings():
     return {"success": True, "data": data}
 
 
-@router.patch("/auto-switch")
+@router.patch("/auto-switch", dependencies=[Depends(require_deployment_admin)])
 @honest_status
 async def update_auto_switch_settings(settings_update: AutoSwitchSettingsUpdate):
     """Update auto-switch settings with validation and secure storage.
@@ -1999,7 +2076,7 @@ class RetryWithProfileRequest(BaseModel):
     )
 
 
-@router.post("/retry-with-profile")
+@router.post("/retry-with-profile", dependencies=[Depends(require_deployment_admin)])
 @honest_status
 async def retry_with_profile(request: RetryWithProfileRequest):
     """Switch to a different Claude profile and prepare for operation retry.
@@ -2102,7 +2179,7 @@ async def retry_with_profile(request: RetryWithProfileRequest):
         }
 
 
-@router.post("/usage-update")
+@router.post("/usage-update", dependencies=[Depends(require_deployment_admin)])
 async def request_usage_update():
     """Request a usage update.
 
@@ -2211,13 +2288,13 @@ def save_api_profiles(data: dict) -> None:
     _write_json_store("api-profiles.json", data)
 
 
-@router.get("/api-profiles")
+@router.get("/api-profiles", dependencies=[Depends(require_deployment_admin)])
 async def get_api_profiles():
     """Get all API profiles."""
     return {"success": True, "data": load_api_profiles()}
 
 
-@router.post("/api-profiles")
+@router.post("/api-profiles", dependencies=[Depends(require_deployment_admin)])
 async def save_api_profile(profile: dict):
     """Save an API profile."""
     import uuid
@@ -2278,7 +2355,9 @@ class ApiProfileUpdate(BaseModel):
     models: ApiProfileModels | None = Field(None, description="Optional model mappings")
 
 
-@router.put("/api-profiles/{profile_id}")
+@router.put(
+    "/api-profiles/{profile_id}", dependencies=[Depends(require_deployment_admin)]
+)
 @honest_status
 async def update_api_profile(profile_id: str, profile_update: ApiProfileUpdate):
     """Update an API profile.
@@ -2399,7 +2478,9 @@ async def update_api_profile(profile_id: str, profile_update: ApiProfileUpdate):
         }
 
 
-@router.delete("/api-profiles/{profile_id}")
+@router.delete(
+    "/api-profiles/{profile_id}", dependencies=[Depends(require_deployment_admin)]
+)
 @honest_status
 async def delete_api_profile(profile_id: str):
     """
@@ -2472,7 +2553,7 @@ async def delete_api_profile(profile_id: str):
         }
 
 
-@router.post("/api-profiles/active")
+@router.post("/api-profiles/active", dependencies=[Depends(require_deployment_admin)])
 @honest_status
 async def set_active_api_profile(request: dict):
     """Set the active API profile."""
@@ -2509,7 +2590,7 @@ class TestConnectionRequest(BaseModel):
     apiKey: SecretStr
 
 
-@router.post("/api-profiles/test")
+@router.post("/api-profiles/test", dependencies=[Depends(require_deployment_admin)])
 @honest_status
 async def test_api_connection(request: TestConnectionRequest):
     """Test connection to an API endpoint."""
@@ -2536,7 +2617,9 @@ async def test_api_connection(request: TestConnectionRequest):
         }
 
 
-@router.post("/api-profiles/discover-models")
+@router.post(
+    "/api-profiles/discover-models", dependencies=[Depends(require_deployment_admin)]
+)
 @honest_status
 async def discover_api_models(request: TestConnectionRequest):
     """Discover available models from an API endpoint."""
@@ -2595,7 +2678,7 @@ async def get_source_env():
     return {"success": True, "data": {}}
 
 
-@router.patch("/source-env")
+@router.patch("/source-env", dependencies=[Depends(require_deployment_admin)])
 async def update_source_env(config: SourceEnvUpdate):
     """
     Update Magestic AI source environment configuration.
@@ -2747,7 +2830,9 @@ async def check_source_token():
 
 
 @router.get("/auth-status")
-async def get_auth_status():
+async def get_auth_status(
+    request: Request, db: Annotated[AsyncSession, Depends(get_db)]
+):
     """Check if any OAuth token is configured."""
     from ..paths import get_data_file
 
@@ -2796,11 +2881,16 @@ async def get_auth_status():
         "hasToken": (has_token or bool(env_token)) and claude_installed,
         "profileCount": profile_count,
         "source": "profile" if has_token else ("env" if env_token else None),
-        "email": email,
+        # The host account's identity is for administrators only.
+        "email": email
+        if await is_deployment_admin(getattr(request.state, "user", None), db)
+        else None,
     }
 
 
-@router.get("/claude-credentials-exist")
+@router.get(
+    "/claude-credentials-exist", dependencies=[Depends(require_deployment_admin)]
+)
 async def check_claude_credentials_exist():
     """Check if ~/.claude/.credentials.json exists with a valid token."""
     cred_path = Path.home() / ".claude" / ".credentials.json"
@@ -2817,7 +2907,9 @@ async def check_claude_credentials_exist():
     return {"exists": exists}
 
 
-@router.post("/import-claude-credentials")
+@router.post(
+    "/import-claude-credentials", dependencies=[Depends(require_deployment_admin)]
+)
 async def import_claude_credentials():
     """Import token from ~/.claude/.credentials.json into AIFactory profiles."""
     from ..paths import get_data_file

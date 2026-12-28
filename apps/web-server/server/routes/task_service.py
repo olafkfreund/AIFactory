@@ -35,7 +35,7 @@ from server.services.completion import (
 from server.services.task_branch import recorded_branch
 from server.services.task_status import PLAN_UNREADABLE, read_plan
 from server.services.tfactory_route import tfactory_route
-from server.specpath import safe_spec_component, spec_dir_for
+from server.specpath import leaves_project, safe_spec_component, spec_dir_for
 
 logger = logging.getLogger(__name__)
 
@@ -104,6 +104,20 @@ def get_spec_dirs(project_path: Path) -> list[Path]:
     if not specs_dir.exists():
         return []
     return sorted([d for d in specs_dir.iterdir() if d.is_dir()])
+
+
+def listable_spec_dirs(project_path: Path) -> list[Path]:
+    """``get_spec_dirs`` for task lists, without folders that link out.
+
+    ``LinkGuard`` would refuse the read, and one bad folder in one project must
+    not take the whole list down.
+    """
+    return [
+        d
+        for d in get_spec_dirs(project_path)
+        if not leaves_project(str(d))
+        and not any(p.is_symlink() and leaves_project(str(p)) for p in d.iterdir())
+    ]
 
 
 def get_next_spec_id(project_path: Path, title: str) -> str:

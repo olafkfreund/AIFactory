@@ -16,6 +16,7 @@ from fastapi.testclient import TestClient
 from server import project_store
 from server.database.models import Base, Organization, OrgMember, Team, User
 from server.routes import projects as projects_mod
+from server.routes.project_authz import require_admin_for_host_path
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 
@@ -95,6 +96,15 @@ def api(tmp_path, monkeypatch):
             yield s
 
     app.dependency_overrides[projects_mod.get_db] = _db
+    # Org scoping is under test here; who may name a host path is covered by
+    # tests/test_deployment_admin_routes.py.
+    app.dependency_overrides[require_admin_for_host_path] = lambda: None
+
+    async def allow(*_a):
+        return None
+
+    # ``add_project`` asks inside the handler too.
+    monkeypatch.setattr(projects_mod, "require_deployment_admin", allow)
     app.include_router(projects_mod.router, prefix="/api/projects")
     return TestClient(app), tmp_path
 

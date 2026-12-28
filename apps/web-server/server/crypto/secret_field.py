@@ -76,6 +76,11 @@ APP_SETTINGS_SECRET_KEYS = (
     "globalClaudeOAuthToken",
     "globalOpenAIApiKey",
     "globalAnthropicApiKey",
+    "globalGoogleApiKey",
+    "globalGroqApiKey",
+    "globalOpenRouterApiKey",
+    "memoryVoyageApiKey",
+    "memoryAzureApiKey",
     "emailMicrosoftClientSecret",
     "emailGoogleClientSecret",
 )

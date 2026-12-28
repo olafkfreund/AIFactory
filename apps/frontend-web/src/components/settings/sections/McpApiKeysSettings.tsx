@@ -56,6 +56,8 @@ const AVAILABLE_SCOPES: Array<{ id: string; description: string }> = [
   { id: 'project:write', description: 'Create new projects' },
   { id: 'task:write', description: 'Start / stop / recover / approve tasks' },
   { id: 'task:merge', description: 'Create PRs + merge worktrees (high blast radius)' },
+  // Deployment administrators only (the server refuses it for anyone else).
+  { id: 'admin', description: 'Deployment administration, with api (secrets, settings, host)' },
 ];
 
 export function McpApiKeysSettings() {

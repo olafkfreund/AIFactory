@@ -18,16 +18,15 @@ import httpx
 from fastapi import APIRouter, Depends, Query
 
 from ..config import get_settings
-from .auth_routes import get_current_user
+from .project_authz import require_deployment_admin
 
 router = APIRouter()
 
 
-@router.get("/api/search")
+@router.get("/api/search", dependencies=[Depends(require_deployment_admin)])
 async def federated_search(
     q: str = Query("", description="Search query"),
     limit: int = Query(20, ge=1, le=50),
-    _user=Depends(get_current_user),
 ) -> dict:
     settings = get_settings()
     base = (settings.CFACTORY_SEARCH_URL or "").rstrip("/")
@@ -50,8 +49,8 @@ async def federated_search(
         return {"query": q, "count": 0, "results": []}
 
 
-@router.get("/api/needs-you/count")
-async def needs_you_count(_user=Depends(get_current_user)) -> dict:
+@router.get("/api/needs-you/count", dependencies=[Depends(require_deployment_admin)])
+async def needs_you_count() -> dict:
     """Proxy the cockpit's fleet human-blocked count (#148/#149) for the shared
     top-bar badge. Degrades to zero when the cockpit is unreachable/unconfigured.
     """

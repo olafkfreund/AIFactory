@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import weakref
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, TypeVar
+from typing import Annotated, Any, TypeVar, cast
 
 from fastapi import Depends, HTTPException, Request
 from sqlalchemy import select
@@ -16,7 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from server import project_registry
 from server.config import get_settings
 from server.database.engine import get_db
-from server.database.models import OrgMember, Team, TeamMembership
+from server.database.models import OrgMember, Team, TeamMembership, User
 from server.tenancy import (
     current_request_tenant,
     multi_tenant_enabled,
@@ -319,6 +320,90 @@ async def _effective_role(
     return None, team_id
 
 
+# The scope an API key needs to act as deployment administrator. REST also
+# asks for ``api`` (``authenticate_rest``).
+ADMIN_SCOPE = "admin"
+
+
+async def is_deployment_admin(
+    principal: dict[str, object] | None, db: AsyncSession
+) -> bool:
+    """Who may read deployment secrets, change settings and run host actions.
+
+    Local mode; the full-access shared token; an active account whose own
+    ``users.role`` is admin or owner. Org roles do not count: every
+    self-registered user owns an org. That account's API key counts only with
+    the ``admin`` scope.
+    """
+    if _auth_disabled():
+        return True
+    principal = principal or {}
+    # The shared token names user "default"; never resolve it to that account.
+    if principal.get("is_legacy_shared_token"):
+        return bool(get_settings().LEGACY_SHARED_TOKEN_FULL_ACCESS)
+    user_id = principal.get("id")
+    if not user_id:
+        return False
+    scopes = cast("Any", principal.get("scopes") or ())
+    if "api_key_id" in principal and ADMIN_SCOPE not in scopes:
+        return False
+    # Read the row, not the token claim, so a demotion applies at once.
+    user = await db.get(User, user_id)
+    return bool(
+        user
+        and user.is_active
+        and ROLE_LEVELS.get(user.role, -1) >= ROLE_LEVELS["admin"]
+    )
+
+
+async def require_admin_principal(
+    principal: dict[str, object] | None, db: AsyncSession
+) -> None:
+    """``require_deployment_admin`` for a handler that already has the principal."""
+    if not await is_deployment_admin(principal, db):
+        raise HTTPException(status_code=403, detail="Administrator role required")
+
+
+async def require_deployment_admin(
+    request: Request, db: Annotated[AsyncSession, Depends(get_db)]
+) -> None:
+    """403 unless the caller is a deployment administrator."""
+    await require_admin_principal(getattr(request.state, "user", None), db)
+
+
+ADMIN_ONLY = [Depends(require_deployment_admin)]
+
+
+def refuse_low_key(request: Request) -> None:
+    """A personal key without ``admin`` changes no account, member, role or key."""
+    principal = getattr(request.state, "user", None) or {}
+    if principal.get("api_key_id") and ADMIN_SCOPE not in principal.get("scopes", ()):
+        raise HTTPException(
+            status_code=403,
+            detail="This API key needs the admin scope",
+        )
+
+
+ACCOUNT_CHANGE = [Depends(refuse_low_key)]
+
+
+def key_org_id(request: Request) -> str | None:
+    """The org an API-key caller is bound to; None for every other caller."""
+    principal = getattr(request.state, "user", None) or {}
+    return principal.get("org_id") if principal.get("api_key_id") else None
+
+
+@project_guard
+async def require_admin_for_host_path(
+    request: Request, db: Annotated[AsyncSession, Depends(get_db)]
+) -> None:
+    """A body naming a local ``path`` points a project at the host filesystem."""
+    with contextlib.suppress(ValueError, UnicodeDecodeError):
+        body = await request.json()
+        if isinstance(body, dict) and body.get("path"):
+            await require_deployment_admin(request, db)
+
+
 @project_guard
 async def require_project_role(
     principal: dict[str, object] | None,
@@ -420,6 +505,8 @@ async def authorize_host_path(
     pid = project_id_for_path(str(target))
     if pid:
         return (await require_project_role(principal, pid, role, db)).org_id
+    # A host folder outside every project.
+    await require_admin_principal(principal, db)
     org_id = await resolve_owner_org_id(request, db)
     team_id = None
     for child_id, project in (await project_registry.aload_projects()).items():
@@ -674,5 +761,8 @@ async def resolve_owner_org_id(request: Request, db: AsyncSession) -> str:
         query = query.where(OrgMember.org_id == user["org_id"])
     org_id = (await db.execute(query)).scalars().first()
     if not org_id:
+        # A deployment administrator needs no organisation membership.
+        if await is_deployment_admin(user, db):
+            return DEFAULT_ORG_ID
         raise HTTPException(status_code=403, detail="Forbidden")
     return str(org_id)
