@@ -115,6 +115,24 @@ def _unmark_task_queued(task_id: str) -> None:
 class QueueMixin:
     """Task queue draining + durable admission methods for AgentService."""
 
+    async def prior_build(self, task_id: str) -> str | None:
+        """``"live"`` (runs or waits), ``"ended"``, or None: never started (#2496).
+
+        A row whose start itself failed is None. A failed store read raises:
+        the caller must not guess.
+        """
+        if task_id in self.running_tasks or self.is_queued(task_id):
+            return "live"
+        if not self._store_enabled:
+            return None
+        row = await self._store().get_state(task_id)
+        if row is None or (
+            row["lifecycle_state"] == "failed"
+            and row["error"] == "spawn failed during admission"
+        ):
+            return None
+        return "live" if row["lifecycle_state"] in ("queued", "running") else "ended"
+
     async def claim_fixer(self, task_id: str) -> FixerClaim | None:
         """Claim the task for a fixer; None when a build or a fixer has it (#2489).
 
@@ -151,7 +169,14 @@ class QueueMixin:
         )
 
     async def fixer_works(self, task_id: str) -> bool:
-        """True while a fixer holds the task. A failed store read reads as True."""
+        """True while a fixer holds the task. A failed store read reads as True.
+
+        A spec this server writes holds the same claim but is not a fixer here once
+        its process is in ``running_tasks``: Recover must still work then. While
+        it is being spawned the claim is all there is, so it reads True (#2495).
+        """
+        if task_id in self._spec_claims and task_id in self.running_tasks:
+            return False
         if not self._store_enabled:
             return task_id in self._fixers
         try:
@@ -165,10 +190,12 @@ class QueueMixin:
         # sibling mixins; declared so mypy resolves the self.* refs (#703 pattern).
         _admission_lock: Any
         _fixers: set[str]
+        _spec_claims: dict[str, FixerClaim]
         running_tasks: dict[str, Any]
         _store_enabled: bool
         _task_queue: Any
         _concurrency_cap: Callable[..., Any]
+        is_queued: Callable[[str], bool]
         _spawn_task_execution: Callable[..., Any]
         _start_build_unit: Callable[..., Any]
         _store: Callable[..., Any]
@@ -264,6 +291,11 @@ class QueueMixin:
             ids.update(await self._store().get_queued_job_ids())
             ids.update(await self._store().get_running_job_ids())
         return ids
+
+    async def remove_finished_run(self, task_id: str) -> None:
+        """Forget how the last run ended (#2500). A store failure raises."""
+        if self._store_enabled:
+            await self._store().remove_finished(task_id)
 
     async def remove_queued(self, task_id: str) -> bool:
         """Take a task out of the admission queue so it never starts (#2434).
@@ -419,4 +451,6 @@ class QueueMixin:
                 # A planner that could not start counts as a failed one (#2422).
                 from .delegation_runner import continue_delegation  # noqa: PLC0415
 
-                await continue_delegation(task_id)
+                await continue_delegation(
+                    task_id, failed="the planner could not be started"
+                )

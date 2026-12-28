@@ -583,6 +583,7 @@
     "successDescription": "Vos identifiants API sont valides."
   },
   "mcp": {
+    "saveFailed": "Paramètres non enregistrés",
     "title": "Aperçu des serveurs MCP",
     "titleWithProject": "Aperçu des serveurs MCP pour {{projectName}}",
     "description": "Configurez quels serveurs MCP sont disponibles pour les agents dans ce projet",

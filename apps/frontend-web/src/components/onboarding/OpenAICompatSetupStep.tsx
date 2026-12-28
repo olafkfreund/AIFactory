@@ -5,6 +5,7 @@ import { Button } from '../ui/button';
 import { Input } from '../ui/input';
 import { Label } from '../ui/label';
 import { post } from '../../lib/api-client';
+import { toast } from '../../hooks/use-toast';
 
 interface OpenAICompatSetupStepProps {
   onNext: () => void;
@@ -84,13 +85,17 @@ export function OpenAICompatSetupStep({ onNext, onBack }: OpenAICompatSetupStepP
   const handleContinue = async () => {
     setIsSaving(true);
     try {
-      await window.API.saveSettings({
+      const result = await window.API.saveSettings({
         llmOpenaiBaseUrl: baseUrl.trim(),
         llmProvider: 'openai',
       });
+      if (result.success) {
+        onNext();
+        return;
+      }
+      toast({ variant: 'destructive', title: t('common:errors.requestRefused'), description: result.error });
     } finally {
       setIsSaving(false);
-      onNext();
     }
   };
 

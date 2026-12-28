@@ -346,8 +346,12 @@ def _handed_over_since(spec_dir: Path, claim: dict[str, Any]) -> bool:
         answer_id in carried for answer_id in claim.get("_launch_answer_ids", [])
     ):
         return False
+    # "Send to TFactory" writes the same file for coder specs.
+    return _routes_to_tfactory(spec_dir)
+
+
+def _routes_to_tfactory(spec_dir: Path) -> bool:
     try:
-        # "Send to TFactory" writes the same file for coder specs.
         return tfactory_route(spec_dir) is not None
     except (OSError, ValueError):
         return False
@@ -466,12 +470,16 @@ def _finish_delivery(
         ):
             _review_state(spec_dir, reason=None)
             if review_reason(spec_dir) == "needs_input":
+                # Handed over, not built: no AIFactory build to show (#2497).
+                handed = _routes_to_tfactory(spec_dir)
+                resumed = (
+                    "in_progress" if current.get("status") == "human_review" else None
+                )
                 task_control.write_control(
                     spec_dir,
-                    status="in_progress"
-                    if current.get("status") == "human_review"
-                    else None,
-                    clear_review_reason=True,
+                    status="human_review" if handed else resumed,
+                    review_reason="handed_to_tfactory" if handed else None,
+                    clear_review_reason=not handed,
                     updated_by=claim["answered_by"],
                 )
         # Keep the admission receipt retryable until the rest of its batch is written.
@@ -536,7 +544,7 @@ def _taken_with_answers(
     return not lost
 
 
-async def _admit_delivery(
+async def _admit_delivery(  # noqa: PLR0912 - one branch per start outcome
     spec_dir: Path,
     task_id: str,
     batch: list[dict[str, Any]],
@@ -591,10 +599,17 @@ async def _admit_delivery(
         claim["_launch_previous_handoff"] = _handoff_record(spec_dir).get("record_id")
         claim["_launch_answer_ids"] = [record["answer_id"] for record in batch]
         _save(directory, claim)
+    from server.services import delegation_runner  # noqa: PLC0415 - import cycle
+
     try:
         result = await _start(task_id, claim["answered_by"], raw_request, access)
     except task_control.ControlUnreadableError:
         raise
+    except delegation_runner.HandOverRefusedError as refused:
+        # #2557: a retry would assign again. The task log says why.
+        _finish_delivery(spec_dir, claim, batch)
+        await delegation_runner.park_refused(task_id, spec_dir, refused)
+        return
     except PausedAfterPlanningError:
         # The answers were used. Left claimed, they would block the next answer.
         result = {"success": True, "status": "delegated"}
@@ -642,6 +657,16 @@ def _restore_pause(spec_dir: Path) -> None:
         )
 
 
+async def _announce_hand_over(spec_dir: Path, task_id: str, before: Any) -> None:
+    """Tell open boards that an answer handed the task to TFactory (#2497)."""
+    control = task_control.read_control(spec_dir)
+    reason = control.get("reviewReason")
+    if before == "needs_input" and reason == "handed_to_tfactory":
+        from server.websockets.events import emit_task_status  # noqa: PLC0415
+
+        await emit_task_status(task_id, control["status"], reason)
+
+
 async def advance_delivery(
     spec_dir: Path,
     task_id: str,
@@ -659,7 +684,9 @@ async def advance_delivery(
             if acquired:
                 batch = _prepare_delivery(spec_dir, qid)
                 if batch:
+                    before = task_control.read_control(spec_dir).get("reviewReason")
                     await _admit_delivery(spec_dir, task_id, batch, raw_request, access)
+                    await _announce_hand_over(spec_dir, task_id, before)
     except task_control.ControlUnreadableError:
         raise
     except Exception:  # noqa: BLE001 - leave the last durable state for retry

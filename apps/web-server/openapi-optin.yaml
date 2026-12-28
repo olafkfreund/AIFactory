@@ -1102,6 +1102,31 @@ components:
           - type: 'null'
           title: Globalopenaiapikey
           description: Global OpenAI API key
+        globalGoogleApiKey:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Globalgoogleapikey
+        globalGroqApiKey:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Globalgroqapikey
+        globalOpenRouterApiKey:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Globalopenrouterapikey
+        memoryVoyageApiKey:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Memoryvoyageapikey
+        memoryAzureApiKey:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Memoryazureapikey
         globalAnthropicApiKey:
           anyOf:
           - type: string
@@ -4540,6 +4565,31 @@ components:
           - type: string
           - type: 'null'
           title: Globalopenaiapikey
+        globalGoogleApiKey:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Globalgoogleapikey
+        globalGroqApiKey:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Globalgroqapikey
+        globalOpenRouterApiKey:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Globalopenrouterapikey
+        memoryVoyageApiKey:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Memoryvoyageapikey
+        memoryAzureApiKey:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Memoryazureapikey
         globalAnthropicApiKey:
           anyOf:
           - type: string
@@ -5380,6 +5430,11 @@ components:
             type: array
           - type: 'null'
           title: Selectedskills
+        enableDelegation:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Enabledelegation
       type: object
       title: TaskMetadataUpdate
       description: 'Model for updating task metadata fields.

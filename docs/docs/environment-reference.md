@@ -51,6 +51,7 @@ Set via `APP_`-prefixed env (pydantic `Settings`). All read in
 | `APP_PORT` | `3101` | no | Listen port. |
 | `APP_DEBUG` | `false` | no (on=debug) | Debug mode. It does not relax the `APP_DISABLE_AUTH` or wildcard-CORS boot guards; those have their own opt-ins (`APP_ALLOW_INSECURE_AUTH`, `APP_ALLOW_WILDCARD_CORS`). |
 | `APP_API_TOKEN` | auto-generated | no | Admin bearer token. Auto-generated to `~/.aifactory/.token` (0600) on first run if unset. Also read directly as `APP_API_TOKEN` by intake/handoff clients. |
+| `APP_LEGACY_SHARED_TOKEN_FULL_ACCESS` | `true` | no | Whether the shared `APP_API_TOKEN` has full access. When `false` it is not a deployment administrator and cannot register users. |
 | `APP_DISABLE_AUTH` | `false` | no (on=bypass) | Bypass auth — every request treated as admin. Local dev only; the server refuses to bind a non-loopback host with this on unless `APP_ALLOW_INSECURE_AUTH`. |
 | `APP_ALLOW_INSECURE_AUTH` | `false` | no (on=insecure) | Explicit opt-in to run `APP_DISABLE_AUTH` on a non-loopback host. Never set in production. Same name as PFactory/TFactory. |
 | `APP_JWT_SECRET` | auto-generated | no | HMAC secret for JWTs. Persisted to `~/.aifactory/.jwt_secret` if unset so tokens survive restarts. |
@@ -74,16 +75,102 @@ Set via `APP_`-prefixed env (pydantic `Settings`). All read in
 | `APP_DEFAULT_SHELL` | `/bin/bash` | no | Shell for the built-in terminal. |
 | `APP_MAX_TERMINALS` | `20` | no | Max concurrent terminal sessions. |
 | `APP_MAX_CONCURRENT_TASKS` | `5` | no | Global cap on concurrently running builds (RFC-0016 admission control); `<= 0` = unlimited. |
+| `APP_AUTO_FIX_MAX_STARTS_PER_ROUND` | `3` | no | Most new issues one Auto-Fix poll, or one intake pass, starts per project; `0` starts none, a negative value stops startup. |
+| `APP_DELEGATION_FOLLOW_INTERVAL_MINUTES` | `5` | no | Minutes between the server's checks on tasks handed to Copilot or Duo; `0` turns them off (an Auto-Fix poll still checks), a negative value stops startup. |
 | `APP_AGENT_MONITOR_SYNC_INTERVAL` | `3.0` | no | Seconds between agent-monitor poll/sync ticks. |
 | `APP_AGENT_MAX_CONTINUATION_ROUNDS` | `10` | no | Max auto-continue rounds for a finished-but-incomplete build. |
 | `APP_REDIS_URL` | `""` | no | Redis for cross-replica WebSocket fan-out. Empty = in-process only (single replica). |
 | `APP_REDIS_CHANNEL` | `aifactory:events` | no | Redis pub/sub channel (override for shared Redis). |
-| `APP_WORKSPACE_S3_URI_BASE` | `""` | no | fsspec URI base (`s3://`, `gs://`, `azure://`) enabling workspace snapshot/restore. Empty = local PVC only. |
+| `APP_WORKSPACE_S3_URI_BASE` | `""` | no | fsspec URI base (`s3://`, `gs://`, `az://`) enabling workspace snapshot upload (partly wired: no automatic restore, see the storage guide). Empty = local PVC only. |
 | `APP_CFACTORY_SEARCH_URL` | `http://cfactory.factory.svc.cluster.local:3111` | no | Cockpit base for federated command-palette (Cmd-K) search proxy (#149). |
 | `APP_CFACTORY_READ_KEY` | `""` | no | Read-scoped cockpit key for federated search. Empty = feature off. |
 | `APP_SKILLS_PATH` | (built-in) | no | Override path to the agent skills directory. Read in `services/skills_service.py`. |
 | `APP_FILE_BROWSE_ROOTS` | `""` | no | Extra `os.pathsep`-separated roots the file browser may serve. Read in `routes/files.py`. |
 | `APP_PROJECTS_DATA_DIR` | (data dir) | no | Copilot-MCP project data root fallback (`routes/copilot_mcp.py`). |
+
+### Deployment administrators
+
+These need a deployment administrator: deployment secrets and settings, host
+installs and logins, server logs, cross-project search, terminals, typing into a
+live agent console, opening a worktree in an IDE or terminal on the host, using
+the host's GitHub account, and any host folder outside a registered project.
+
+A deployment administrator is the shared `APP_API_TOKEN` (while it has full
+access), or an active account whose own role is `admin` or `owner`.
+Organization roles do not count. An API key counts only when its owner is such
+an account and the key has the `admin` scope (REST calls also need `api`).
+`api` or `task:merge` alone is not enough, and only a deployment administrator
+can mint a key with `admin`. For SSO users the role
+comes from `APP_OIDC_GROUP_TO_ROLE` or `APP_OIDC_DEFAULT_ROLE` (default
+`member`, so map an admin group).
+
+`POST /api/auth/register` is closed: it needs
+`Authorization: Bearer <APP_API_TOKEN>`.
+
+Secret-named settings (`...key`, `...token`, `...secret`, `...password`) show
+administrators only their last four characters; saving that mask back keeps the
+stored value. Other users get the declared, non-secret settings only.
+
+Repositories are cloned with `core.symlinks=false`. A request also refuses a
+symbolic link that leads out of a registered project or into its `.git`, in
+older clones too.
+
+**What this does not close.** A project member who may start agent runs, clone a
+project or set its MCP commands can still have code run as the server user, and
+that code can read the server's files and secrets. Only give accounts to people
+you trust with the host. Closing this needs a separate sandbox.
+
+**API keys and accounts.** A personal `acw_` key without the `admin` scope
+cannot create or change organisations, members, roles, API keys, git
+credentials or LLM endpoints, and cannot erase its owner. A key bound to an
+organisation sees only that organisation in `GET /api/orgs` and
+`GET /api/keys`. No key creates an organisation.
+
+**Before you upgrade.** No existing API key has the administrator routes any
+more. List the automation that needs them; its new `api` plus `admin` keys are
+made after the restart below. Map an SSO admin group, or set `users.role` for
+local administrators. Read the KMS note below and have a new
+`KMS_FERNET_KEY` ready.
+
+**After you upgrade**, in this order:
+
+1. Stop the old pods and every running agent job, and suspend the audit anchor
+   and teardown cron jobs. Registration stays open until the old pods are gone.
+2. While nothing runs, with SQL: deactivate unknown accounts and check the known
+   ones (role, email).
+3. While nothing runs, on the volume: look through projects, settings, profiles,
+   base URLs, env files, terminal sessions, the host account, and the `.git`
+   config, hooks, attributes and symbolic links of existing clones for changes,
+   and undo them. The loops that start with the server act on these files.
+4. Still stopped: delete every API key
+   (`DELETE FROM api_keys;`, which includes ownerless service keys), set a new
+   `APP_API_TOKEN`, a new `APP_JWT_SECRET` and a new `KMS_FERNET_KEY`, run the
+   KMS statements below.
+5. Start the new version.
+6. Only then enter all other secrets again, newly issued: provider keys, Claude
+   and CLI logins, the GitHub token, git credentials, mail client secrets and
+   service tokens. Create the new API keys.
+
+**KMS note.** A new `KMS_FERNET_KEY` makes every stored secret unreadable.
+There is no command that rewraps them: `python -m server.crypto rotate-root`
+only rewraps the `kms_data_keys` table, which holds none of these. So, in
+step 4:
+
+```sql
+DELETE FROM git_credentials;
+DELETE FROM email_accounts;
+DELETE FROM oidc_refresh_sessions;
+UPDATE llm_endpoints SET api_key = NULL;
+DELETE FROM project_settings;
+UPDATE audit_signing_keys SET retired_at = CURRENT_TIMESTAMP
+  WHERE retired_at IS NULL;
+```
+
+Sealed values in `settings.json` and the profile files then read as empty;
+enter them again. Audit anchors signed before the change can no longer be
+verified, so verify them before step 1. You may keep the old KMS key, and skip
+these statements, only if `SELECT email, role, created_at FROM users;` shows no
+account you do not know. That does not show what a known account read.
 
 ## Authentication & provider credentials
 
@@ -280,7 +367,7 @@ How `run.py` executes and what lets a build schedule on any node. Read in
 | `AIFACTORY_SPEC_BACKEND` | `subprocess` | no | `subprocess` (spec creation runs in the web-server pod) or `kubejob` (spec creation runs as its own k8s Job, #1932). Any other value refuses spec creation; it never falls back to in-pod. `kubejob` needs `S3_*` object storage (the workspace is packed, no PVC is mounted). The Job gets no GitHub token, database URL, JWT secret or API token; it does get the model credentials a build Job gets (CLI logins, provider keys, and the GCP credential mount when `FACTORY_GCP_CREDS_SECRET` is set). Only an allowlist of spec files is fetched back. Set it in factory-gitops after a soak. |
 | `AIFACTORY_REVIEW_BACKEND` | `subprocess` | no | `subprocess` (PR review and task clarification run in the web-server pod) or `kubejob` (each runs as its own k8s Job, 1800 s deadline, #1932 slice A4). Any other value refuses the session; it never falls back to in-pod. Needs `DATABASE_URL` and `S3_*` object storage. A PR review Job gets the project packed as its workspace and returns only `review_{N}.json` (8 MiB cap, JSON object); a clarification Job has no workspace, no GitHub token and no object-store key, and its answer is the Job log (64 KiB cap). Set it in factory-gitops after the spec Job soak. |
 | `AIFACTORY_CORRECTION_BACKEND` | `subprocess` | no | `subprocess` (apply-correction runs the QA fixer in the web-server pod, refused with 409 under `AIFACTORY_FORBID_INPOD_AGENTS`) or `kubejob` (the fixer runs as its own k8s Job, 1800 s deadline, #2116). Any other value, or a failed dispatch, is a 503; it never falls back to in-pod. Needs `DATABASE_URL`, `S3_*` object storage and scoped Job S3 credentials (`AIFACTORY_SCOPED_JOB_S3`). The Job gets a clone of the project's committed state plus the spec's top-level files and no GitHub token; its changes return as a file set (500 entries, 8 MiB, no `.git`/`.aifactory` paths, no symlinks) that is applied all-or-nothing, and rejected when a local file changed since dispatch. The outcome is in `handback_job_result.json` in the spec dir. |
-| `AIFACTORY_FORBID_INPOD_AGENTS` | unset (off) | no | When truthy, in-pod agent spawns (spec creation, builds, PR review, clarification) are refused; only Jobs may run agents (#1932). Also refused (#2095 slice D): insights chat and generate-task, changelog generation, AI merge-conflict resolution, and `POST /tasks/{id}/apply-correction`. See [Refused in production](#refused-in-production-slice-d). The settings probe runs `--version` and `pgrep`, not an agent, so it is not covered. `AIFACTORY_LOCAL_DEV=1` re-allows them for local development. Turn it on in factory-gitops only after the spec, build, PR-review and clarification Jobs have soaked. |
+| `AIFACTORY_FORBID_INPOD_AGENTS` | unset (off) | no | When truthy, in-pod agent spawns (spec creation, builds, PR review, clarification) are refused; only Jobs may run agents (#1932). Also refused (#2095 slice D): insights chat and generate-task, changelog generation, AI merge-conflict resolution, and `POST /tasks/{id}/apply-correction` (also what the portal's Request Changes calls; it shows the 409). See [Refused in production](#refused-in-production-slice-d). The settings probe runs `--version` and `pgrep`, not an agent, so it is not covered. `AIFACTORY_LOCAL_DEV=1` re-allows them for local development. Turn it on in factory-gitops only after the spec, build, PR-review and clarification Jobs have soaked. |
 | `AIFACTORY_IMAGE` | (built-in) | no | Running image; fallback build-Job image when `AIFACTORY_BUILD_IMAGE` unset. |
 | `AIFACTORY_BUILD_IMAGE` | (unset) | no | Override the image for the `kubejob` build Job only. Point at a `:sha-<short>-nix` tag for in-image Nix. |
 | `AIFACTORY_PACK_WORKSPACE` | off | no | Pack `/work` to object storage and unpack in the Job (removes the workspace node-pin). |
@@ -356,6 +443,20 @@ Read in `apps/web-server/server/services/intake_poller.py`,
 | `PFACTORY_TOKEN` | (none) | no | PFactory token for ingest (falls back to `APP_API_TOKEN`). |
 | `PFACTORY_INGEST_URL` | `""` | no | PFactory ingest endpoint the poller posts to. |
 
+One pass starts at most `APP_AUTO_FIX_MAX_STARTS_PER_ROUND` issues per project
+(default 3, `0` starts none), oldest first; the rest wait for the next pass,
+`AIFACTORY_INTAKE_INTERVAL_S` later. A pass is skipped for a project while an
+Auto-Fix round holds its lock. While the repo Auto-Fix lists is watched,
+Auto-Fix polls leave its `factory:<tier>` issues to the poller; one the poller
+marked `factory:failed` needs a manual Start, or removal of its tier label. The
+limit is per pass in each replica. Each pass reads up to 1000 open issues per
+watched GitHub repo (about 10 API requests), so watch the token's rate limit
+when a repo has many open issues or the interval is short. On GitLab and Azure
+DevOps a pass sees only the newest 100 open issues, so older ones are not
+started. If the oldest issues, up to the limit, keep failing transiently, nothing
+newer starts: the log shows `intake transient failure on <repo>#<number>`. Fix
+the failure or remove their tier label.
+
 `POST /api/tasks/from-issue` takes an optional `agent`: `claude`, `codex` or
 `antigravity` (any other value is a 422). It runs that build's planning, coding
 and QA-fix phases on the agent; the tier still sets planning, review and
@@ -371,6 +472,33 @@ ignored, and a task with a requested agent gets no fallback model: it fails with
 the reason in its log. A redelivered issue returns the existing task unchanged.
 When the request carries `agent`, the response does too: the one the task was
 created with, or null. Compare it with what you sent.
+
+An issue has one task. From-issue, the intake label, GitHub import and Auto-Fix
+find the specs made by any of them or by `POST /api/tasks` with
+`githubIssueNumber`. A spec of another repository or provider does not count,
+except that a manual Auto-Fix start and the Auto-Fix round take a spec folder
+named for the issue unless its repository is one intake watches (it may be a
+renamed one). A spec whose Auto-Fix start failed before any build does not count
+for from-issue or the intake label.
+`POST /api/tasks` itself does not check and always creates a task, and so do the
+create-and-run and from-plan routes and a project's create-task route.
+
+An imported card that was never built is built in place. The request's tier sets
+the model and planning; a card that asks for plan review still waits for it. The
+build uses the card's title and description as saved at import (or edited
+since), not the issue's current text. A card with a saved status or a build
+record is returned as it is.
+
+A task that Auto-Fix or `POST /api/tasks` created but never built also counts:
+the intake label does not build it. Press Start on the task.
+
+A redelivery also starts the build when the first start failed and left no
+record of it (no job row past admission, log, plan or card status). It uses the
+stored agent, tier and base branch. It answers 503 while another request is
+starting the same build, and 409 when an earlier start ended without a record.
+A build that ran, runs, waits, was stopped or waits for plan approval is never
+started again; use Start. When a kubejob Job create gets no clear answer, the
+card waits in human review: check the cluster for the Job, then press Start.
 
 `GET /api/health` reports the poller as `intake`: `enabled`, `watched` (repos in
 the list) and `missing_projects` (watched repos whose project no longer exists).

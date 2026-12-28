@@ -14,6 +14,8 @@ import secrets
 
 import pytest
 
+from tests.secrets.helpers import restore_reimported_modules  # noqa: F401 (#2517)
+
 
 @pytest.fixture
 def fernet_key() -> str:

@@ -20,7 +20,7 @@ interface SectionRouterProps {
   envConfig: ProjectEnvConfig | null;
   isLoadingEnv: boolean;
   envError: string | null;
-  updateEnvConfig: (updates: Partial<ProjectEnvConfig>) => void;
+  updateEnvConfig: (updates: Partial<ProjectEnvConfig>, background?: boolean) => void;
   showOpenAIKey: boolean;
   setShowOpenAIKey: React.Dispatch<React.SetStateAction<boolean>>;
   showGitHubToken: boolean;

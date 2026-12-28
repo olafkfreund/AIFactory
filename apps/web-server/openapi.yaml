@@ -2,7 +2,7 @@ openapi: 3.1.0
 info:
   title: AIFactory Web API
   description: Web API for AIFactory — self-hosted AI task management + agent orchestration
-  version: 3.26.0
+  version: 3.27.0
 paths:
   /api/auth/register:
     post:
@@ -14,7 +14,10 @@ paths:
 
         Creates the user record, a default *Personal* organization, and adds
 
-        the user as its owner.  Returns JWT access and refresh tokens.'
+        the user as its owner.  Returns JWT access and refresh tokens.
+
+
+        Not open: the request must carry the deployment''s shared token.'
       operationId: register_api_auth_register_post
       requestBody:
         content:
@@ -1551,7 +1554,9 @@ paths:
 
         imported too (epic #327 / #338). Traversal is one level, deduped by issue
 
-        number, and idempotent — a child that already has a spec is left untouched.'
+        number, and idempotent — a child that already has a spec is left untouched.
+
+        A spec counts however it was made: import, from-issue, intake, Auto-Fix or POST /tasks.'
       operationId: import_github_issues_api_projects__projectId__github_import_post
       parameters:
       - name: projectId
@@ -4206,7 +4211,24 @@ paths:
 
         The task must already exist (have a spec directory).
 
-        This will run the planner, coder, and QA agents.'
+        This will run the planner, coder, and QA agents.
+
+
+        A spec that belongs to TFactory is handed over instead. When TFactory has
+
+        it, the task moves to Human Review. When it was not sent, the answer is 409
+
+        with the reason in ``message`` and the task is left as it was.
+
+
+        Answers 409 for 59 minutes after the task was sent or delegated to Copilot
+
+        (GitLab: Duo).
+
+
+        Answers 409 when the provider did not accept the delegation; nothing is
+
+        recorded as handed over.'
       operationId: start_task_api_tasks__task_id__start_post
       parameters:
       - name: task_id
@@ -4475,11 +4497,21 @@ paths:
 
         Part of the bidirectional AIFactory ↔ TFactory loop (#317).
 
-        With APP_REQUIRE_CORRECTION_TRIAGE on, a request without ``triage`` is a 422.
+        With APP_REQUIRE_CORRECTION_TRIAGE on, a request without ``triage`` is a 422,
+
+        except the portal''s Request Changes (``source="human_review"``, no
+
+        ``tfactory_task_id``).
 
         A confirmed correction is a 409 while the task runs, waits in the build
 
-        queue or has a fixer working.'
+        queue or has a fixer working, and when the task has no local worktree for the
+
+        fixer (a hand-back run as a Job needs none). It is also a 409 while the task
+
+        is paused, except to retry a rejected approval; a hand-back that was already
+
+        accepted still answers ``duplicate``.'
       operationId: apply_task_correction_api_tasks__task_id__apply_correction_post
       parameters:
       - name: task_id
@@ -4528,6 +4560,13 @@ paths:
         is left unchanged so the caller can start the normal pipeline instead.
 
 
+        Answers 409 while a build of the task is queued or running, or a fixer
+
+        works on it; stop the task first. For 59 minutes after a hand-over or a
+
+        delegation, this and Start on the task answer 409.
+
+
         On success the task status is set to ``copilot_running`` and the
 
         ``copilot_dispatch`` block is written into ``task_metadata.json``.'
@@ -4562,7 +4601,12 @@ paths:
       tags:
       - Intake
       summary: Create From Issue
-      description: Ingest a labelled issue and start a tier-driven governed build.
+      description: 'Ingest a labelled issue and start a tier-driven governed build.
+
+
+        One spec per issue: an issue that already has one is answered with it. An
+
+        imported card that was never built is built in place.'
       operationId: create_from_issue_api_tasks_from_issue_post
       requestBody:
         content:
@@ -5629,7 +5673,11 @@ paths:
 
         (``existing: true``) without pushing, so calling this again is safe and
 
-        works after the worktree was cleaned up (CFactory#457).'
+        works after the worktree was cleaned up (CFactory#457). A merged PR that
+
+        lacks newer commits on the branch is not returned: a new one is opened
+
+        (#2502).'
       operationId: create_pr_from_task_api_tasks__task_id__worktree_create_pr_post
       parameters:
       - name: task_id
@@ -9783,7 +9831,10 @@ paths:
       tags:
       - Auto-Fix
       summary: Check New Issues
-      description: 'Manually trigger a poll: find new issues + start each one.
+      description: 'Manually trigger a poll: find new issues + start the oldest few.
+
+
+        With Auto-Fix switched off nothing is listed or started (#2551).
 
 
         This is what the frontend''s "Poll now" / refresh button calls,
@@ -9828,7 +9879,10 @@ paths:
       tags:
       - Auto-Fix
       summary: Start Auto Fix One
-      description: Import + start the agent on a single issue.
+      description: 'Import + start the agent on a single issue.
+
+
+        503 while the same issue is being taken in by ``from-issue`` or another start.'
       operationId: start_auto_fix_one_api_projects__project_id__auto_fix__issueNumber__start_post
       parameters:
       - name: project_id
@@ -11136,6 +11190,31 @@ components:
           - type: 'null'
           title: Globalopenaiapikey
           description: Global OpenAI API key
+        globalGoogleApiKey:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Globalgoogleapikey
+        globalGroqApiKey:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Globalgroqapikey
+        globalOpenRouterApiKey:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Globalopenrouterapikey
+        memoryVoyageApiKey:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Memoryvoyageapikey
+        memoryAzureApiKey:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Memoryazureapikey
         globalAnthropicApiKey:
           anyOf:
           - type: string
@@ -14295,6 +14374,31 @@ components:
           - type: string
           - type: 'null'
           title: Globalopenaiapikey
+        globalGoogleApiKey:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Globalgoogleapikey
+        globalGroqApiKey:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Globalgroqapikey
+        globalOpenRouterApiKey:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Globalopenrouterapikey
+        memoryVoyageApiKey:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Memoryvoyageapikey
+        memoryAzureApiKey:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Memoryazureapikey
         globalAnthropicApiKey:
           anyOf:
           - type: string
@@ -15135,6 +15239,11 @@ components:
             type: array
           - type: 'null'
           title: Selectedskills
+        enableDelegation:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Enabledelegation
       type: object
       title: TaskMetadataUpdate
       description: 'Model for updating task metadata fields.

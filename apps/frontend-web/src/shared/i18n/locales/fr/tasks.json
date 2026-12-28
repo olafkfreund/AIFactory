@@ -26,6 +26,7 @@
     "view": "Voir les détails"
   },
   "labels": {
+    "changesRequested": "Modifications demandées. Le correcteur QA y travaille.",
     "error": "Échec de l'action sur la tâche",
     "running": "En cours",
     "aiReview": "Révision IA",
@@ -49,6 +50,7 @@
     "prClosed": "PR fermée",
     "noWork": "Aucun travail produit",
     "handbackRefused": "Refusé par TFactory",
+    "handedToTfactory": "Envoyé à TFactory",
     "reviewStalled": "Revue bloquée"
   },
   "needsInput": {

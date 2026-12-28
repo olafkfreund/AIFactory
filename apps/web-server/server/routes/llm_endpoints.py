@@ -27,12 +27,13 @@ from factory_common.url_safety import (
     assert_safe_outbound_url,
     build_no_redirect_opener,
 )
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel, Field, HttpUrl, SecretStr
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from server.error_ref import client_error
+from server.routes.project_authz import ACCOUNT_CHANGE, require_deployment_admin
 
 from ..database import LLMEndpoint, User
 from ..database.engine import get_db
@@ -306,6 +307,7 @@ async def list_endpoints(
     "",
     response_model=EndpointResponse,
     status_code=status.HTTP_201_CREATED,
+    dependencies=ACCOUNT_CHANGE,
 )
 async def create_endpoint(
     body: EndpointCreate,
@@ -344,7 +346,9 @@ async def get_endpoint(
     return _to_response(endpoint)
 
 
-@router.put("/{endpoint_id}", response_model=EndpointResponse)
+@router.put(
+    "/{endpoint_id}", response_model=EndpointResponse, dependencies=ACCOUNT_CHANGE
+)
 async def update_endpoint(
     endpoint_id: str,
     body: EndpointUpdate,
@@ -378,7 +382,11 @@ async def update_endpoint(
     return _to_response(endpoint)
 
 
-@router.delete("/{endpoint_id}", status_code=status.HTTP_204_NO_CONTENT)
+@router.delete(
+    "/{endpoint_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    dependencies=ACCOUNT_CHANGE,
+)
 async def delete_endpoint(
     endpoint_id: str,
     user: User = Depends(get_current_user),
@@ -389,10 +397,13 @@ async def delete_endpoint(
     await db.commit()
 
 
-@router.post("/test", response_model=EndpointTestResponse)
+@router.post(
+    "/test",
+    dependencies=[Depends(require_deployment_admin)],
+    response_model=EndpointTestResponse,
+)
 async def test_arbitrary(
     body: EndpointTestRequest,
-    user: User = Depends(get_current_user),
 ) -> EndpointTestResponse:
     """Test arbitrary credentials before saving (used by the 'Test' button)."""
     import asyncio
@@ -405,16 +416,27 @@ async def test_arbitrary(
     )
 
 
-@router.post("/{endpoint_id}/test", response_model=EndpointTestResponse)
+@router.post(
+    "/{endpoint_id}/test",
+    dependencies=[Depends(require_deployment_admin)],
+    response_model=EndpointTestResponse,
+)
 async def test_stored(
     endpoint_id: str,
-    user: User = Depends(get_current_user),
+    request: Request,
     db: AsyncSession = Depends(get_db),
 ) -> EndpointTestResponse:
     """Test the credentials of a stored endpoint."""
     import asyncio
 
-    endpoint = await _get_owned_endpoint(endpoint_id, user, db)
+    # The shared token has no user row and owns no endpoint: it may test any.
+    if (getattr(request.state, "user", None) or {}).get("is_legacy_shared_token"):
+        endpoint = await db.get(LLMEndpoint, endpoint_id)
+        if endpoint is None:
+            raise HTTPException(status_code=404, detail="Endpoint not found")
+    else:
+        user = await get_current_user(request, db)
+        endpoint = await _get_owned_endpoint(endpoint_id, user, db)
     headers: dict[str, str] | None = None
     if endpoint.headers_json:
         try:

@@ -583,6 +583,7 @@
     "successDescription": "Your API credentials are valid."
   },
   "mcp": {
+    "saveFailed": "Settings not saved",
     "title": "MCP Server Overview",
     "titleWithProject": "MCP Server Overview for {{projectName}}",
     "description": "Configure which MCP servers are available for agents in this project",

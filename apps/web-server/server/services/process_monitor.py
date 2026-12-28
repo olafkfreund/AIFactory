@@ -20,19 +20,22 @@ import asyncio
 import json
 import logging
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from factory_common.logsafe import sanitize_log
 
 from server.background import spawn
+from server.services.task_phase import is_qa_incomplete
 from server.specpath import spec_dir_for
 
 from . import question_pause, task_control
 from .agent_service import (
+    HANDOFF_RUN,
     TaskPhase,
     TaskProgress,
     _control_or_none,
     is_failed_build,
+    run_stopped,
 )
 from .question_guards import scan_held
 from .task_log_writer import TaskLogWriter
@@ -98,6 +101,31 @@ def resolve_created_spec_dir(
     return candidates[0]
 
 
+async def _start_next(
+    service: AgentService, task_id: str, run: Any, start: Any, /, **kwargs: Any
+) -> bool:
+    """Start what follows ``run``, unless a Stop ends it (#2523). False: stopped."""
+    token = HANDOFF_RUN.set(run)  # the start and a delegation read its mark
+    try:
+        if not run_stopped():
+            await start(**kwargs)
+    except Exception:
+        if not run_stopped():
+            raise
+    finally:
+        stopped = run_stopped()
+        HANDOFF_RUN.reset(token)
+        # What comes next is registered: the hand-off is over.
+        if not stopped and getattr(service, "_handoffs", {}).get(task_id) is run:
+            del service._handoffs[task_id]
+    if stopped:
+        logger.info(
+            "[AgentService] Nothing more started for %s: stopped by user",
+            sanitize_log(task_id),
+        )
+    return not stopped
+
+
 async def monitor_process(
     service: AgentService,
     task_id: str,
@@ -113,6 +141,17 @@ async def monitor_process(
     and spec_id are provided. Supports profile failover on early failures when
     cmd and env are provided.
     """
+    # stop_task has no cmd: it reads this to know the run's plan is partial (#2555).
+    planner_only = "--stop-after-planning" in (cmd or ())
+    proc.planner_only = planner_only  # type: ignore[attr-defined]
+
+    def overtaken() -> bool:
+        """Stopped, or a newer run holds the id: touch nothing more (#2523)."""
+        return (
+            getattr(proc, "stopped_by_user", False) is True
+            or service.running_tasks.get(task_id, proc) is not proc
+        )
+
     try:
         # Periodic sync loop while process is running. The interval and the
         # auto-continuation cap come from the pydantic-settings boundary (#651);
@@ -180,6 +219,8 @@ async def monitor_process(
                                     "human_review",
                                     task_id,
                                 )
+                                if overtaken():
+                                    break
 
                                 # Emit PLAN_REVIEW phase (maps to "human_review" status) — plan_review always scales to 20%
                                 if written:
@@ -192,6 +233,8 @@ async def monitor_process(
                                         ),
                                         previous_phase=TaskPhase.SPEC_CREATION,  # Enable status event emission
                                     )
+                                if overtaken():
+                                    break
 
                                 # Mark phase as emitted
                                 service._task_current_phases[task_id] = (
@@ -218,17 +261,12 @@ async def monitor_process(
                             sanitize_log(task_id),
                         )
                         rate_limit_forced_restart = True
-                        try:
-                            proc.terminate()
-                        except Exception as terminate_exc:  # noqa: BLE001
+                        try:  # bounded: a child may keep the pipes open (#2494)
+                            await service._stop_process(proc)
+                            return_code = proc.returncode
+                        except Exception as stop_exc:  # noqa: BLE001
                             logger.debug(
-                                f"[AgentService] terminate() raised (ignored): {terminate_exc}"
-                            )
-                        try:
-                            return_code = await proc.wait()
-                        except Exception as wait_exc:  # noqa: BLE001
-                            logger.debug(
-                                f"[AgentService] proc.wait() after terminate raised (ignored): {wait_exc}"
+                                f"[AgentService] stop after rate limit raised (ignored): {stop_exc}"
                             )
                             return_code = 1
                         break
@@ -242,6 +280,21 @@ async def monitor_process(
         # Process exited - do final sync
         if project_path and spec_id:
             await service._sync_worktree_files(project_path, spec_id, task_id)
+
+        # A failed or stopped planner's plan must go before anything reuses it (#2555).
+        stopped = getattr(proc, "stopped_by_user", False) is True
+        failed = return_code != 0 or stopped
+        # A newer run's plan is not this run's to discard (#2523).
+        newer = service.running_tasks.get(task_id, proc) is not proc
+        if failed and planner_only and not newer and project_path and spec_id:
+            from .delegation_runner import discard_failed_plan  # noqa: PLC0415
+
+            discard_failed_plan(project_path, spec_id)
+
+        # #2494: a stopped run takes no further step: no model fallback, no
+        # profile failover, no next stage. stop_task has done the clean-up.
+        if stopped:
+            return
 
         exit_model = service._task_profiles.get(task_id, {}).get("model", "unknown")
         logger.info(
@@ -267,8 +320,11 @@ async def monitor_process(
             )
             if _fb_is_non_claude and _fb_attempt <= 1:
                 new_proc = await service._retry_task_with_fallback_model(
-                    task_id, project_path, spec_id, cmd, env
+                    task_id, project_path, spec_id, cmd, env, run=proc
                 )
+                # #2514: stopped while the retry was starting.
+                if getattr(proc, "stopped_by_user", False) is True:
+                    return
                 if new_proc:
                     service._task_rate_limits.pop(task_id, None)
                     service.running_tasks[task_id] = new_proc
@@ -345,6 +401,8 @@ async def monitor_process(
                                     task_id,
                                 )
 
+                                if overtaken():
+                                    return
                                 # Clean up tracking data
                                 if task_id in service.running_tasks:
                                     del service.running_tasks[task_id]
@@ -381,6 +439,7 @@ async def monitor_process(
                         )
 
                         # Clean up tracking data from spec creation
+                        service._handoffs[task_id] = proc
                         if task_id in service.running_tasks:
                             del service.running_tasks[task_id]
                         service._task_sequence_numbers.pop(task_id, None)
@@ -392,6 +451,10 @@ async def monitor_process(
                         )  # #670: return pooled credential + pop profile
                         service._task_rate_limits.pop(task_id, None)
                         service._task_subtask_states.pop(task_id, None)
+                        # #2495: the delegation and the build both refuse a claimed task.
+                        await service.end_spec_claim(task_id)
+                        if getattr(proc, "stopped_by_user", False) is True:
+                            return
 
                         # A delegated task is delegated, not built (#2399).
                         from server.project_registry import (  # noqa: PLC0415
@@ -399,22 +462,31 @@ async def monitor_process(
                         )
 
                         from .delegation_runner import (  # noqa: PLC0415
+                            DelegationImpossibleError,
                             delegation_issue,
                             park_and_announce,
+                            park_impossible,
                             run_delegation,
                         )
 
                         project_id = task_id.split(":", 1)[0]
-                        issue = delegation_issue(
-                            project_id,
-                            load_projects().get(project_id, {}),
-                            detected_spec_dir,
-                        )
                         # What this process did was fixed when it started. A
                         # job (no cmd) and --no-build stop after the spec;
                         # anything else has built it already, so never both.
                         stopped = cmd is None or "--no-build" in cmd
-                        if issue is None:
+                        issue, refused = None, None
+                        try:
+                            issue = delegation_issue(
+                                project_id,
+                                load_projects().get(project_id, {}),
+                                detected_spec_dir,
+                            )
+                        except DelegationImpossibleError as exc:  # #2589
+                            refused = exc
+                        if refused is not None and stopped:
+                            await park_impossible(task_id, detected_spec_dir, refused)
+                            return
+                        if issue is None and refused is None:
                             note = "Not delegated: the task is built here."
                         elif not stopped:
                             note = (
@@ -438,7 +510,11 @@ async def monitor_process(
                                 )
 
                                 try:
-                                    await run_delegation(
+                                    await _start_next(
+                                        service,
+                                        task_id,
+                                        proc,
+                                        run_delegation,
                                         project_id=project_id,
                                         project_path=project_path,
                                         spec_id=detected_spec_id,
@@ -451,14 +527,19 @@ async def monitor_process(
                                         "[AgentService] Delegation failed for %s",
                                         sanitize_log(detected_spec_id),
                                     )
-                            await park_and_announce(task_id, detected_spec_dir)
+                            if getattr(proc, "stopped_by_user", False) is not True:
+                                await park_and_announce(task_id, detected_spec_dir)
                             return
                         # Auto-start task execution
                         try:
                             _par, _wrk = service._read_parallel_opts(
                                 project_path, detected_spec_id
                             )
-                            await service.start_task_execution(
+                            started = await _start_next(
+                                service,
+                                task_id,
+                                proc,
+                                service.start_task_execution,
                                 task_id=task_id,
                                 project_path=project_path,
                                 spec_id=detected_spec_id,
@@ -466,9 +547,11 @@ async def monitor_process(
                                 parallel=_par,
                                 workers=_wrk,
                             )
-                            logger.info(
-                                f"[AgentService] Task execution auto-started for {detected_spec_id}"
-                            )
+                            if started:
+                                logger.info(
+                                    "[AgentService] Task execution auto-started "
+                                    f"for {detected_spec_id}"
+                                )
                         except Exception as exec_err:
                             logger.error(
                                 f"[AgentService] Failed to auto-start execution for {detected_spec_id}: {exec_err}"
@@ -499,11 +582,11 @@ async def monitor_process(
 
             # A content-scan hold exits 0 and may have no review_state.json: park it
             # like a question, never record it as completed (#2447). The reason must
-            # not be plan_review: that write drops the approval record that keeps an
-            # older approval from covering this warning. A person's stop still wins.
+            # not be plan_review: that write removes the plan approval, and this is
+            # not a plan pause. A person's stop still wins.
             control = _control_or_none(spec_dir)
             held = (
-                task_id not in service._task_stopped
+                getattr(proc, "stopped_by_user", False) is not True
                 and control is not None
                 and scan_held(spec_dir, control)
             )
@@ -558,13 +641,15 @@ async def monitor_process(
                                 await service._safe_emit_task_status(
                                     task_id, "human_review", pause
                                 )
-                                if needs_input:
+                                if needs_input and not overtaken():
                                     question_pause.on_question_open(task_id)
                         else:
                             written = await service._update_plan_status(
                                 project_path, spec_id, "human_review", task_id
                             )
 
+                        if overtaken():
+                            return
                         # Clean up tracking data
                         if task_id in service.running_tasks:
                             del service.running_tasks[task_id]
@@ -666,7 +751,12 @@ async def monitor_process(
                         env,
                         failed_profile_id,
                         reason,
+                        run=proc,
                     )
+
+                # #2514: stopped while the retry was starting.
+                if getattr(proc, "stopped_by_user", False) is True:
+                    return
 
                 if new_proc:
                     # Clear the flag for the new attempt so it can detect rate limits again.
@@ -725,8 +815,7 @@ async def monitor_process(
                     )
 
         # If stop_task() already handled cleanup, skip duplicate processing
-        if task_id in service._task_stopped:
-            service._task_stopped.discard(task_id)
+        if getattr(proc, "stopped_by_user", False) is True:
             logger.info(
                 "[AgentService] Task %s was stopped by user, skipping _monitor_process cleanup",
                 sanitize_log(task_id),
@@ -745,11 +834,16 @@ async def monitor_process(
         # "completed". Builds with at least one completed subtask keep the
         # genuine success / partial-review path untouched.
         build_succeeded = return_code == 0
+        qa_incomplete = False  # #2499: QA did not approve, and the CLI exits 0
         if build_succeeded and spec_id and project_path:
             plan_file = spec_dir_for(project_path, spec_id) / "implementation_plan.json"
             if plan_file.exists():
                 try:
-                    if is_failed_build(json.loads(plan_file.read_text())):
+                    plan = json.loads(plan_file.read_text())
+                    qa_incomplete = is_qa_incomplete(plan)
+                    if qa_incomplete:
+                        build_succeeded = False
+                    if is_failed_build(plan):
                         build_succeeded = False
                         logger.warning(
                             f"[AgentService] Build {sanitize_log(spec_id)} exited cleanly but no "
@@ -827,6 +921,7 @@ async def monitor_process(
                         )
 
                         # Clean up current run tracking
+                        service._handoffs[task_id] = proc
                         if task_id in service.running_tasks:
                             del service.running_tasks[task_id]
                         service._task_sequence_numbers.pop(task_id, None)
@@ -855,7 +950,11 @@ async def monitor_process(
                             _par, _wrk = service._read_parallel_opts(
                                 project_path, spec_id
                             )
-                            await service.start_task_execution(
+                            started = await _start_next(
+                                service,
+                                task_id,
+                                proc,
+                                service.start_task_execution,
                                 task_id=task_id,
                                 project_path=project_path,
                                 spec_id=spec_id,
@@ -863,11 +962,12 @@ async def monitor_process(
                                 parallel=_par,
                                 workers=_wrk,
                             )
-                            logger.info(
-                                "[AgentService] Auto-continuation started for %s (round %s)",
-                                sanitize_log(spec_id),
-                                sanitize_log(round_num),
-                            )
+                            if started:
+                                logger.info(
+                                    "[AgentService] Auto-continuation started for %s (round %s)",
+                                    sanitize_log(spec_id),
+                                    sanitize_log(round_num),
+                                )
                             return  # Exit this monitor — new monitor will take over
                         except Exception as e:
                             logger.error(
@@ -931,6 +1031,10 @@ async def monitor_process(
                 "[AgentService._monitor_process] _update_plan_status call completed"
             )
 
+        # Before anything by task id: a Stop may have come during the write (#2523).
+        if overtaken():
+            return
+
         # Send email/in-app notifications on task completion or failure
         _notif_user_id = service._task_user_ids.pop(task_id, "")
 
@@ -953,7 +1057,8 @@ async def monitor_process(
                     ),
                     previous_phase=actual_phase,  # Enable status event emission
                 )
-            if _notif_user_id and written:  # a refused completion is no success
+            # A refused completion is no success; a run stopped just now sends nothing.
+            if _notif_user_id and written and not overtaken():
                 try:
                     from .notification_service import notification_service
 
@@ -971,7 +1076,13 @@ async def monitor_process(
                         "Failed to send task completion notification", exc_info=True
                     )
         else:
-            if return_code == 0:
+            if qa_incomplete:
+                fail_message = "QA did not approve the build — needs attention"
+                logger.warning(
+                    "[AgentService] Task %s ended without QA approval (#2499)",
+                    sanitize_log(task_id),
+                )
+            elif return_code == 0:
                 fail_message = (
                     "Build finished but no subtask completed — needs attention"
                 )
@@ -992,11 +1103,12 @@ async def monitor_process(
                         task_id=task_id,
                         phase=TaskPhase.FAILED,
                         message=fail_message,
+                        data={"review_reason": "qa_rejected"} if qa_incomplete else {},
                     ),
                     previous_phase=actual_phase,  # Enable status event emission
                 )
             # A planner-only exit 0 is not a build, so not a failed one.
-            if _notif_user_id and not planned_only:
+            if _notif_user_id and not planned_only and not overtaken():
                 try:
                     from .notification_service import notification_service
 
@@ -1019,6 +1131,8 @@ async def monitor_process(
         from ..rmux.integration import reap_if_enabled as _rmux_reap
 
         _reap_spec_id = task_id.split(":", 1)[1] if ":" in task_id else task_id
+        if overtaken():  # the session may be the next run's
+            return
         try:
             await _rmux_reap(_reap_spec_id)
         except Exception:
@@ -1027,6 +1141,8 @@ async def monitor_process(
                 sanitize_log(_reap_spec_id),
             )
 
+        if overtaken():
+            return
         # Clean up tracking data AFTER all emissions are complete
         # This must happen after _emit_progress so it can still read
         # _spec_dirs, _task_sequence_numbers, and _task_start_times
@@ -1059,6 +1175,8 @@ async def monitor_process(
                     "[AgentService] could not record terminal status for %s",
                     sanitize_log(task_id),
                 )
+        if overtaken():
+            return
         # Unexpected error, ensure cleanup
         if task_id in service.running_tasks:
             del service.running_tasks[task_id]

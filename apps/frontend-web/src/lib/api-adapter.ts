@@ -224,19 +224,18 @@ const githubAPI: API['github'] = {
   },
   checkAutoFixLabels: async () => [],
   checkNewIssues: async (projectId: string) => {
-    // Backend's check-new endpoint imports + starts each new issue and
-    // returns the list of started items. The hook expects an array of
-    // ``{number, ...}``-shaped issues so it can also fire ``startAutoFix``
-    // per-issue — that's redundant after this call (the agent is
-    // already running) but harmless: startAutoFix is idempotent on the
-    // spec side and ``agent_service`` rejects double-starts with a
-    // "already running" ValueError that we swallow.
+    // Backend's check-new endpoint imports + starts new issues (up to its
+    // per-round limit) and returns the ones it started. The caller must not
+    // start them again (#2538).
     const result = await post(`/projects/${projectId}/auto-fix/check-new`, {});
     const data = (result.success ? result.data : null) as { started?: Array<{ number: number }> } | null;
     return (data?.started ?? []);
   },
-  startAutoFix: (projectId: string, issueNumber: number) => {
-    post(`/projects/${projectId}/auto-fix/${issueNumber}/start`, {});
+  startAutoFix: async (projectId: string, issueNumber: number) => {
+    // Only the Auto-Fix button calls this; it also shows the refusal itself.
+    const result = await post(`/projects/${projectId}/auto-fix/${issueNumber}/start`, {});
+    if (!result.success) log.warn(`Auto-fix start refused for issue #${issueNumber}`, { error: result.error });
+    return result;
   },
   onAutoFixProgress: (callback) =>
     registerCallback('auto_fix:progress',
@@ -259,9 +258,8 @@ const githubAPI: API['github'] = {
     const result = await get(`/projects/${projectId}/github/prs`);
     return (result.success ? result.data : []) as never;
   },
-  runPRReview: (projectId, prNumber) => {
-    post(`/projects/${projectId}/github/prs/${prNumber}/review`, {});
-  },
+  runPRReview: (projectId, prNumber) =>
+    post(`/projects/${projectId}/github/prs/${prNumber}/review`, {}),
   cancelPRReview: async (projectId, prNumber) => {
     const result = await post(`/projects/${projectId}/github/prs/${prNumber}/cancel`, {});
     return result.success;
@@ -303,9 +301,8 @@ const githubAPI: API['github'] = {
     const result = await get(`/projects/${projectId}/github/prs/${prNumber}/new-commits`);
     return (result.success && result.data ? result.data : { hasNewCommits: false, newCommitCount: 0 }) as never;
   },
-  runFollowupReview: (projectId, prNumber) => {
-    post(`/projects/${projectId}/github/prs/${prNumber}/review`, { followup: true });
-  },
+  runFollowupReview: (projectId, prNumber) =>
+    post(`/projects/${projectId}/github/prs/${prNumber}/review`, { followup: true }),
   getPRLogs: async (projectId, prNumber) => {
     const result = await get(`/projects/${projectId}/github/prs/${prNumber}/logs`);
     return (result.success ? result.data ?? null : null) as never;
@@ -441,8 +438,12 @@ export const webAPI: API & { _isWebMode: boolean } = {
     log.info(`Stopping task: ${taskId}`);
     return post(`/tasks/${taskId}/stop`);
   },
-  submitReview: (taskId: string, approved: boolean, feedback?: string) =>
-    post(`/tasks/${taskId}/review`, { approved, feedback }),
+  submitReview: (taskId: string, feedback: string) =>
+    post(`/tasks/${taskId}/apply-correction`, {
+      fix_request_md: feedback,
+      source: 'human_review',
+      confirm: true,
+    }),
   updateTaskStatus: (taskId: string, status: TaskStatus, options?: { force?: boolean }) =>
     patch(`/tasks/${taskId}/status`, { status, ...(options?.force && { force: true }) }),
   recoverStuckTask: (taskId: string, options?: TaskRecoveryOptions) =>
@@ -870,9 +871,8 @@ export const webAPI: API & { _isWebMode: boolean } = {
     post(`/projects/${projectId}/changelog/done-tasks`, { tasks }),
   loadTaskSpecs: (projectId: string, taskIds: string[]) =>
     post(`/projects/${projectId}/changelog/specs`, { taskIds }),
-  generateChangelog: (request: ChangelogGenerationRequest) => {
-    post(`/projects/${request.projectId}/changelog/generate`, request);
-  },
+  generateChangelog: (request: ChangelogGenerationRequest) =>
+    post(`/projects/${request.projectId}/changelog/generate`, request),
   saveChangelog: (request: ChangelogSaveRequest) =>
     post(`/projects/${request.projectId}/changelog/save`, request),
   readExistingChangelog: (projectId: string) => get(`/projects/${projectId}/changelog`),
@@ -910,9 +910,8 @@ export const webAPI: API & { _isWebMode: boolean } = {
   // ========== Insights Operations ==========
   getInsightsSession: (projectId: string) => get(`/projects/${projectId}/insights`),
   detectInsightsProviders: (projectId: string) => get(`/projects/${projectId}/insights/providers`),
-  sendInsightsMessage: (projectId: string, message: string, modelConfig?: InsightsModelConfig) => {
-    post(`/projects/${projectId}/insights/message`, { message, modelConfig });
-  },
+  sendInsightsMessage: (projectId: string, message: string, modelConfig?: InsightsModelConfig) =>
+    post(`/projects/${projectId}/insights/message`, { message, modelConfig }),
   stopInsightsMessage: (projectId: string) =>
     post(`/projects/${projectId}/insights/stop`),
   clearInsightsSession: (projectId: string) => del(`/projects/${projectId}/insights`),
@@ -976,8 +975,9 @@ export const webAPI: API & { _isWebMode: boolean } = {
   // ========== File Explorer ==========
   listDirectory: (dirPath: string) => get(`/files/list?path=${encodeURIComponent(dirPath)}`),
   readFile: (filePath: string) => get(`/files/read?path=${encodeURIComponent(filePath)}`),
-  writeFile: (filePath: string, content: string) =>
-    post(`/files/write?path=${encodeURIComponent(filePath)}`, { content }),
+  // The route takes an absolute path too, and confines it to the project.
+  writeFile: (projectId: string, filePath: string, content: string) =>
+    put(`/files/${encodeURIComponent(projectId)}/write?path=${encodeURIComponent(filePath)}`, { content }),
 
   // ========== Project Discovery ==========
   discoverProjects: (basePath: string, maxDepth?: number) =>

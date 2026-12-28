@@ -677,6 +677,10 @@ async def get_project_env(
                 )
             safe["customMcpServers"].append(entry)
         config = safe
+    # The portal reads githubTokenSet, not the token. Omit the key rather than
+    # blank it: the settings form sends this object back, and "" deletes.
+    config.pop("gitToken", None)
+
     return {"success": True, "data": config}
 
 

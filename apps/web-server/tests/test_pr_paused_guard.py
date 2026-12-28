@@ -73,8 +73,11 @@ def test_unpaused_task_can_find_existing_pr(
         pr, "resolve_task_branch_fetching", lambda **_kw: ("aifactory/001-task", None)
     )
     monkeypatch.setattr(github, "_use_provider_api", lambda _project: False)
-    lookup = Mock(return_value=(5, "MERGED", "https://example.test/o/r/pull/5"))
+    lookup = Mock(
+        return_value=(5, "MERGED", "https://example.test/o/r/pull/5", "head-sha")
+    )
     monkeypatch.setattr(pr, "find_pr", lookup)
+    monkeypatch.setattr(pr, "merged_pr_gap", lambda *_args: None)
 
     response = client.post(URL, json={"baseBranch": "main"})
 

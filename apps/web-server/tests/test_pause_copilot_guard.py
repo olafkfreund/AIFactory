@@ -22,7 +22,15 @@ from server.services import (
     task_control,
 )
 from test_questions_api import app  # noqa: F401 - fixture
-from test_unreadable_control import SPEC, URL, _client, _delegated, _quiet, _spec
+from test_unreadable_control import (
+    SPEC,
+    URL,
+    _client,
+    _delegated,
+    _planner_writes,
+    _quiet,
+    _spec,
+)
 
 REAL_START = execution.start_task  # the app fixture replaces it
 PAUSES = ["needs_input", "plan_review", "approval_rejected", "injection_scan"]
@@ -89,10 +97,11 @@ async def _run(
     """Run delegation with ``planner()`` as the planning run."""
     spawned = Mock()
 
-    async def plan(**_kw):
+    async def plan(**kw):
         spawned()
+        _planner_writes(kw)
         planner()
-        return MagicMock(wait=AsyncMock(return_value=0))
+        return MagicMock(wait=AsyncMock(return_value=0), returncode=0)
 
     service = MagicMock(
         start_task_execution=plan,
@@ -224,7 +233,8 @@ async def test_auto_fix_records_no_admission_for_a_paused_spec(tmp_path, monkeyp
     )
 
     # A regression must fail on the assertions below, not in a real agent start.
-    monkeypatch.setattr(agent_service, "get_agent_service", MagicMock)
+    svc = MagicMock(claim_fixer=AsyncMock(return_value=AsyncMock()))
+    monkeypatch.setattr(agent_service, "get_agent_service", lambda: svc)
 
     with pytest.raises(HTTPException) as caught:
         await auto_fix_service.start_auto_fix("p", 1)
@@ -251,8 +261,12 @@ def test_an_answer_resumes_a_delegated_task(app, tmp_path, monkeypatch, asks_aga
         runs.append(f"{len(runs) + 1:032x}")
         (app.spec / ".question_attempt").write_text(runs[-1])  # stamped before spawn
         if asks_again and not second:
-            second.append(app.ask())
-        return MagicMock(wait=AsyncMock(return_value=0))
+            second.append(app.ask())  # a planner that asks writes no plan
+        else:
+            task = {"id": "1.1", "status": "pending"}
+            plan_json = json.dumps({"phases": [{"subtasks": [task]}]})
+            (app.spec / "implementation_plan.json").write_text(plan_json)
+        return MagicMock(wait=AsyncMock(return_value=0), returncode=0)
 
     service = MagicMock(
         is_running=lambda _t: False,

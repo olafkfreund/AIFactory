@@ -1,5 +1,167 @@
 ## [Unreleased]
 
+## 3.27.0 - 2026-12-28
+
+### Security
+
+- Deployment secrets, settings changes, host installs/logins, server logs, cross-project search and the host's GitHub identity now need a deployment administrator (the shared token, or an account whose own role is admin or owner). Other signed-in users get 403; `GET /api/settings` gives them declared non-secret fields only, administrators see secret-named values masked, and `GET /api/settings/token` returns a masked value.
+- Opening a terminal, registering or repointing a project to a local folder, creating a GitHub repository and copying the host's GitHub token into a project also need a deployment administrator. `GET /api/projects/{id}/env` no longer returns the stored git token.
+- Also limited to deployment administrators: driving a terminal or a live agent console, opening a worktree in an IDE or terminal, listing the host account's repositories and branches, and any host folder outside a registered project (`git init`, adding a remote, scanning and listing). An API key counts only with an administrator owner AND the new `admin` scope (mintable by deployment administrators only); `api` or `task:merge` is no longer enough, so **every existing API key loses these routes**: mint new ones with `api` and `admin` after the upgrade. The shared token can now erase a user, search and test LLM endpoints.
+- A personal API key without the `admin` scope can no longer create or change organisations, members, roles, API keys, git credentials or LLM endpoints, or erase its owner. A key sees only its own organisation in `GET /api/orgs` and `GET /api/keys`, and no key creates an organisation.
+- Reading the host GitHub token and model list, the Claude credential check and MCP service detection also need a deployment administrator. A refused link answers 403.
+- Let only people you trust start agent runs, clone projects or set a project's MCP commands: agents run commands as the server user.
+- Repositories are cloned with `core.symlinks=false`, and a request refuses a symbolic link that leads out of a registered project or into its `.git`.
+- After upgrading, follow the order in "Deployment administrators" in the environment reference before replacing any credential.
+- Other users now get 403 when the portal saves their preferences or tab state, and the setup wizard cannot save for them.
+- `POST /api/users/{user_id}/gdpr-erasure` is limited to that user or a deployment administrator.
+- `POST /api/auth/register` is no longer open: send the deployment API token as `Authorization: Bearer`.
+- An approval that named a content-scan warning releases that warning only: a new or changed finding pauses the build again, in-server or Kubernetes Job, and a Job's own warning can be shown and approved, after any warning the portal itself holds. A Job that finishes while its task holds a warning is parked for approval instead of being recorded as completed (#2547)
+
+### Added
+
+- GitLab co-mounted builds (#2173): a branch that only exists in the worktree is pushed with the project's GitLab token before the draft merge request is opened. Never forced; the token never meets the worktree's git configuration.
+
+### Fixed
+
+- A task with "Delegate coding to the project's autonomous agent" ticked is no longer built locally (a paid run) when it cannot be handed over, because it has no linked issue or the project's git provider has no coding agent. Start, plan approval and recover with restart and `POST /api/tasks/from-issue` answer 409 with the reason; Auto-Fix, for a provider with no coding agent, records it on its queue item as `failed`; automatic steps write it on the task log and park the task. To build it here, set `metadata.enableDelegation` to `false` with `PUT /api/tasks/{task_id}` (#2589).
+- A task handed to Copilot or GitLab Duo is now followed by the server itself, also with no page
+  open and with Auto-Fix off (#2585). Every 5 minutes
+  (`APP_DELEGATION_FOLLOW_INTERVAL_MINUTES`, `0` turns it off) the agent's pull request is noticed,
+  open, merged or closed without merging, and a hand-over with none after 24 hours is marked
+  declined. Nothing is started. After the upgrade, old hand-overs with no pull request are marked
+  declined on the first check. A Copilot pull request is now also recognised with the `gh`
+  provider, and `#12` no longer matches `#123`.
+- One issue gets one task (#2546). Import, `POST /api/tasks/from-issue`, the
+  intake label and Auto-Fix now find each other's specs. An imported card that
+  was never built is built in place, from its saved title and description,
+  instead of getting a second task. A task that asks for plan review is no
+  longer started past it.
+- The pull request watcher no longer pushes a fix that removed or weakened tests. The before-and-after test check now stops its fixer like a failed fix: nothing is pushed and a person decides. After a rebase conflict, a conflicted test file is compared with what both the base branch and the pull request hold (#2580)
+- A paused task no longer starts a correction: a TFactory hand-back or other
+  correction is answered with `409 task is paused`, as a person's note already
+  was (a retry after a rejected approval is still accepted). A task paused while
+  the fixer works is no longer pushed to; the fix is taken off the task branch,
+  kept under `refs/aifactory/failed-fix/<task>/` and the task log says so (#2579).
+- Stop now also works in the moment between two steps of a task: after the spec is written, between two coding rounds and while the task is being delegated to Copilot. Nothing of the task keeps running or starts afterwards, and a stopped run no longer disturbs a later one. While a Stop or such a change of step is under way, another start of the same task is refused. A build start or spec creation no longer leaves a terminal file open in the web server (#2523).
+- A `gh` call that may write (a comment, a new issue, a merge) is no longer repeated after a
+  time-out; it may have reached GitHub the first time (Factory#4072).
+- A hand-over to Copilot or GitLab Duo that the provider ignored or refused no longer
+  counts (#2557). The task log says why, nothing is blocked, and Start hands it over
+  again. `PUT /api/tasks/{id}` accepts `metadata.enableDelegation`; `false` builds
+  the task here.
+- Importing a GitHub issue no longer skips it because another task has `gh` and
+  the same number in its title. Only the marker right after the spec number
+  counts, as in Auto-Fix (#2542).
+- Auto-Fix likewise no longer skips issue 2 because the title of another task
+  holds `gh2` (#2542).
+- The server now checks the Auto-Fix switch (#2551). A `check-new` call for a
+  project with Auto-Fix New off lists and starts no issue, also from a page that
+  was opened before it was switched off, and a poll that is running stops before
+  its next start (`waiting` counts the issues left). A `check-new` call still
+  advances delegated tasks; a page loaded with Auto-Fix off does not poll, as
+  before, so their status does not move until Auto-Fix is on again or
+  `check-new` is called. A script that calls `check-new` on a project that never
+  had Auto-Fix switched on now starts nothing; the one-issue start still works.
+- An agent is no longer assigned to an issue when planning failed (#2555). When the planner session errors, the run exits with an error or is stopped at its 5 minute limit (now with its child processes), writes no plan or an empty one, or a planning Job fails (before, its plan was posted anyway), nothing is posted or assigned. The task log says why, `/start`, `/approve-plan` and the Auto-Fix start answer 502, and an Auto-Fix queue item becomes `failed`. The failed plan is kept as `implementation_plan.failed.json` and Start runs a new planner. A second Start while the planner runs waits for it. A planner waiting for a free build slot hands nothing over; it still runs later, so press Start after that.
+- A correction that the QA fixer committed itself is now pushed and reported to
+  TFactory. Unpushed commits that touch bookkeeping files, add an env file, or
+  (for a correction Job) touch a file the Job did not change are not pushed (#2568).
+- A theme or language that could not be saved no longer stays on the screen (#2556). When the server refuses the save or does not answer, the page goes back to the saved value and says so. Other unsaved edits on Preferences are kept. Leaving Preferences with an unsaved theme preview puts the saved theme back.
+- A correction never runs its fixer in the project's main checkout (#2535). Every source, a TFactory hand-back included, runs in the task's worktree; without one `POST /api/tasks/{id}/apply-correction` answers 409 (a hand-back run as a Job uses its own clone). A correction from another source is committed and pushed by the server after the assertion guard passed, like Request Changes. A hand-back whose fixer fails, or whose guard refuses or cannot run, leaves nothing of the fix on the task branch. Before an in-pod hand-back fixer starts, uncommitted work already in the worktree is moved off too, so it is never published unchecked. Both are kept under `refs/aifactory/failed-fix/<task>/`. A passing hand-back whose fixer committed everything itself is still not pushed, as before.
+- A Stop that arrives while a failed run is being retried (with a fallback model or another profile) now ends the retry too: no new process is started, and one that had just started is ended. A retry with another profile no longer leaves a terminal file descriptor open in the web server (#2514).
+- A `gh` call that runs out of time now ends in time, also when something it started
+  still holds its output (Factory#4068).
+- The workspace snapshot upload (`workspaces.storage`) no longer stops the web server from answering other requests while it runs. Uploads run one at a time on their own thread, and a build's status change does not wait for them. Today an upload starts only when a build's plan is found missing or invalid: normal phase changes do not reach it, and nothing restores a snapshot. That is not fixed here; the storage guide and the chart comment now say so (#2534; trigger and restore: #2540)
+- The automatic hand-over to TFactory no longer sends a build commit that
+  TFactory already took. The re-test after an automatic merge sent it again:
+  TFactory normally refused it, the recorded hand-over changed to "not sent", and a
+  branch deleted on merge was pushed back. A TFactory attempt that was stopped is
+  no longer restarted by that re-test; "Send to TFactory" still sends on request
+  (#2537).
+- Stop on a task now ends within a known time when a process the agent started keeps the build's output open. A stopped or recovered build is no longer restarted with a fallback model, a process in the build's group that ignores SIGTERM is killed, and a queued build starts once Stop has freed the slot. A process that started its own session can survive Stop; Stop only stops waiting for it. A start that is cancelled half way no longer leaves its build slot taken (#2494).
+- Helm chart (#2528): `redis.enabled=true` now reaches the app. The chart set `REDIS_URL` and `REDIS_CHANNEL`; the app reads `APP_REDIS_URL` and `APP_REDIS_CHANNEL`. The Secret key stays `REDIS_URL`. **Before upgrading an install that has `redis.enabled=true`:** it starts using Redis for the first time. The URL needs a `redis://`, `rediss://` or `unix://` scheme, and with `networkPolicy.enabled` (the default) you must allow egress to Redis in `networkPolicy.egress.extraRules` before you upgrade. While Redis is blocked, events do not reach the other replicas (see #2543 below). Run an image that contains this fix, upgraded before or with the chart: an older image passes `APP_REDIS_URL` to agent processes. See `docs/docs/concepts/multi-replica.md`. `APP_REDIS_URL` is not passed to agent or build processes (the web terminal shell keeps the server's environment), and a URL without a scheme no longer raises into the code that publishes an event.
+- With Redis configured but unreachable, events no longer wait about five seconds each (#2543). Publishes already waiting when Redis stops answering still do; after one has failed, events reach this replica's pages at once, Redis is tried again in the background, and the log says once when sending or receiving fails and once when it works again.
+- A plan sent back for review keeps which content-scan result was approved (#2536). Approving the
+  new plan does not ask again about a warning you already approved from its findings, while the
+  spec and the scan result are unchanged. A changed one needs a new approval on the task page, even
+  when the older review approval of the plan is still valid. A build still stops until the new plan
+  is approved. You may be asked again if a run ends before that approval, and you are if the warning was a
+  scanner crash. Tasks sent back before this release have no record and behave as before until they
+  are approved again.
+- While a task's spec is being written, every control-plane replica now treats the task as busy: a second spec creation, a correction, a build, merge, discard and delete are refused, and the watchdog no longer marks it failed. Before, only the replica writing the spec knew. The claim expires two minutes after its server dies. Stopping the task still only works on the replica that writes the spec. After a restart of that server, also with one replica, the task stays busy for up to two minutes. A kubejob spec Job that outlives its server is not protected after those two minutes (#2495).
+- GitLab lists apply the label and branch filter on the server and read every page up to the limit, so labelled issues behind the first page are found. Azure DevOps work items count as closed in every process, custom states included (the hub's fix, Factory#4062).
+- A task that hands over to TFactory, or opens a new GitHub pull request, now pushes its build branch before the completion event, and the event names the `branch` and `source_sha` in `correlation` (and `source_sha` at top level) when that push landed, and `correlation.pr_number` for an adopted pull request (#2518). A failed or refused push still sends the event, without `branch` and `source_sha`. The event can arrive later by the time the push takes, and a web-server restart during the push can lose the event of a local build.
+- A task moved back to Backlog (Recover, a board move or a status edit) now stays there. With the durable job store on, the next list read the finished run's record and put the task back in Human Review, with errors or as completed. That record is now removed by the move; if it cannot be, the request answers 503; try again. A task already stuck this way needs one more Recover or move after the upgrade. The finished run's Kubernetes Job log is no longer shown after the move (#2500).
+- Request Changes in the task review works again (#2503). It called a route that did not exist and cleared the typed text. It now calls `POST /api/tasks/{id}/apply-correction` with `source: human_review` (no triage report needed), keeps the text and shows the error when the server refuses, and the QA fixer (in the pod or as a Job) works on the task's worktree, not the main checkout. Its fix is committed there after the assertion guard passes, and pushed when `origin` already has the task branch and the task is not paused. When the guard refuses, the changes stay uncommitted in the worktree and later notes are refused too, until a person restores or commits them. The pull request watcher's fixers and hand-backs behave as before. A task without a local worktree (for example one built by the kubejob build backend) is refused with a 409 and the text is kept.
+- A card handed over to TFactory can be moved to Done although its subtasks are open (#2516). AIFactory built nothing for it, so those subtasks never close. No build is started. A build that is really unfinished is still refused. Check the TFactory verdict first; dragging the card to Done also closes the linked GitHub issue. For a card handed over before this release, move it to Backlog, press Start, then move it to Done.
+- The Helm chart now has the `extraEnv` value its documentation describes. Entries are added to the app container as written, so secrets can come from `valueFrom`. Before, the value was ignored. If your values already hold `extraEnv`, it takes effect now: it must be a list and must not repeat a variable the chart sets. The guides now use `az://` for Azure storage and say that Azure MCP does not start with managed identity (#2507).
+- Chart-configured workspace storage now works. The chart set `WORKSPACE_S3_URI_BASE`, which the app does not read; it now sets `APP_WORKSPACE_S3_URI_BASE`. An install with `workspaces.storage.enabled: true` starts uploading workspace snapshots to `uriBase` after the upgrade. Before the upgrade, check the bucket cost, and restrict who can read it: a snapshot holds every project file, including `.env` files and `.git`. The default NetworkPolicy allows only public addresses on port 443, so an in-cluster or private endpoint (MinIO on 9000), or an identity served by a metadata address (GKE Workload Identity, EC2 instance role), needs a `networkPolicy.egress.extraRules` entry first; an endpoint the app cannot reach stalls the server during uploads. If you added `APP_WORKSPACE_S3_URI_BASE` to the pod by other means, remove it (#2507).
+- A merged pull request no longer marks a task done when the task branch has newer
+  commits that are not in it. Approve says so, and creating a pull request opens a
+  new one (#2502).
+- The auto-merge watch retries a temporary merge error. It rebases and pushes the
+  branch only when GitHub reports a conflict or an out-of-date branch (#2502).
+- A retried issue whose build never started now starts it, once. Before, `POST /api/tasks/from-issue` answered `deduplicated: true` and started nothing after a failed start, and the intake poller labelled the issue `factory:queued`. A retry whose earlier start ended and left no record answers 409 instead. When a kubejob Job create gets no clear answer, the card now waits in human review and no retry starts another. A start that is refused for good (no build backend, or a refused Job create) is now tried again on every poll, with no label or comment; check the log. After the release, the first poll re-queues low and medium issues already stuck this way that the poller itself routed, and each starts one build; close the issue or remove its tier label before the release to prevent that (#2496).
+- Start on a TFactory spec now says whether the hand-over was sent (#2497). When it was not (TFactory not configured, unreachable or refusing), or TFactory gave no confirmation (timeout or 5xx, so it may have the spec), Start answers 409 with the reason and the card goes back instead of staying In progress. When it was sent, or TFactory already has the spec, the card moves to Human Review with "Sent to TFactory", and a sent hand-over writes a `task.handoff` audit row, also from MCP `task_start` and the background answer retry. A refused MCP start writes no row.
+- A build that QA did not approve (rejected at the last iteration, recurring issues, repeated errors, or QA stopped) is no longer reported as completed. It goes to Human Review as "QA Issues" (`reviewReason: qa_rejected`), sends a `failed` completion event (and, for local builds, a failure notification), and gets no TFactory handoff, PR endgame or merger pull request at build end. The server no longer pushes such a branch or opens a "not verified" pull request for it (Factory#2586); a cluster Job with a packed workspace still pushes its branch to origin, and on the local path the commits stay in the task worktree until you create the pull request yourself. The label clears when the task is started again, not after a manual `run.py --qa`. A later run that ends differently from a rejection now sends its own completion event, and so does a rejection after an earlier run's event. The build process still exits 0, so nothing retries it; it exits 1 only if the verdict cannot be written to the plan (#2499).
+- Sending a task to Copilot (`POST /api/tasks/{id}/dispatch-to-copilot`) now answers 409 while a build of it is queued or running, on every backend, so the two no longer open a pull request each (not yet seen: a spec-creation run on another replica). A queued task is no longer taken out of the queue by this request (#2442 did that): stop it first. For 59 minutes after the hand-over no local build of the task starts: Start and Recover with auto-restart answer 409, and plan approval and auto-fix start nothing (#2533).
+- A task handed to Copilot (GitLab: Duo) by the delegation setting now counts as that same hand-over: for 59 minutes after the assignment no local build starts, also when Copilot's pull request is already seen or delegation is turned off, Start answers 409 instead of delegating again, "send to Copilot" answers 409, and plan approval and auto-fix assign nobody a second time. Recover with auto-restart on an open delegation still resets the card and starts nothing. An assignment the provider reports as failed blocks nothing; one it ignores silently (Copilot not enabled or the issue not accessible; GitLab Duo with no token or any error answer; see #2557) still blocks for the 59 minutes. Start does not retry a plan comment that failed to post within that time (#2545).
+- Saving a file in the Files view works (#2504). It posted to a route that did not exist, so every save failed with
+  "Not Found". A tab saves to the project it was opened in, text typed during a save stays marked unsaved, and reading
+  and saving a file keeps its CRLF line endings and byte order mark. Each open file has its own editor, so undo and line
+  endings do not carry from one tab to another. Save asks before overwriting a file that changed on disk, and is refused
+  for a file that is not UTF-8.
+- Auto-Fix no longer starts a run for every new issue at once (#2538). One poll of
+  a project starts at most 3, oldest first; the rest wait for a later poll and the
+  log and the `check-new` answer (`waiting`) say how many. Change the limit with
+  `APP_AUTO_FIX_MAX_STARTS_PER_ROUND` (0 starts none). Overlapping polls of one
+  project no longer start an issue twice, and the page no longer sends a second
+  start for each issue the server had just started. Waiting issues start only on a
+  later poll while Auto-Fix New is on: every 5 minutes or on Refresh with the
+  project's GitHub Issues page open, or on a direct `check-new` call. On GitHub a poll now reads the newest
+  1000 open issues (was 100), so older backlog issues are started too, a few per
+  poll. GitLab and Azure DevOps still read only the newest 100, so an older
+  waiting issue can stay unstarted there. A poll also skips issues already built
+  through the intake label, `from-issue` or a task made from one issue. Reload open portal tabs after
+  upgrading: an old tab still sends the second start.
+- The intake poller no longer starts a run for every labelled issue at once, and
+  no longer starts an issue Auto-Fix has (#2541). One intake pass starts at most
+  `APP_AUTO_FIX_MAX_STARTS_PER_ROUND` issues per project (default 3, `0` starts
+  none), oldest first, counted apart from Auto-Fix's rounds. If that many of
+  the oldest issues keep failing transiently (log: `intake transient failure`),
+  nothing newer starts until they stop failing or lose their tier label. On
+  GitLab and Azure DevOps a pass sees only the newest 100 open issues. Before
+  upgrading: a setting of `0` now stops the intake poller too, and on GitHub
+  older open `factory:<tier>` or `factory:queued` issues past the newest 100 can
+  now start, so check those labels. Passes still run
+  every `AIFACTORY_INTAKE_INTERVAL_S`, so a backlog drains at that rate. Intake
+  and Auto-Fix rounds of one project now share one lock. `from-issue` answers
+  `deduplicated` for an issue Auto-Fix started under the same repository name,
+  with the key that spec's events carry (`af-<project>:<spec>`). After a
+  repository rename or transfer it does not recognise the older spec and can
+  build the issue again; a manual Start still reuses it. An imported card nothing has
+  started, and an Auto-Fix start that failed, do not count. While the poller
+  watches the repo Auto-Fix lists, Auto-Fix polls leave `factory:low`, `factory:medium` and `factory:hard` issues
+  to it, and always leave `factory:queued` ones. On GitHub the poller now reads
+  the newest 1000 open issues (was 100). Starting one Auto-Fix issue answers 503
+  while the same issue is being taken in.
+- `docker compose up` now passes `.env` to the app, and a data folder that uid 65532
+  cannot write (the first start on Linux) now stops the app with the one `chown`
+  command to run, instead of a traceback (#2506). No file is re-owned for you. Values in
+  `.env` that were ignored before now apply, except `HOME`, `APP_HOST`, `APP_PORT`,
+  `APP_DEBUG`, `APP_PROJECTS_DATA_DIR` and `APP_BACKEND_PATH`. Check `.env` before
+  upgrading: `APP_API_TOKEN` replaces the generated token, and `APP_DISABLE_AUTH=true`
+  makes the server refuse to start unless `APP_ALLOW_INSECURE_AUTH=true` is set. A
+  wildcard `APP_CORS_ORIGINS` or an incomplete KMS setting also stops the server, and
+  `DATABASE_URL` switches to that database. `./data` is no longer part of the image
+  build context. Needs Docker Compose 2.24.0 or newer, or podman-compose 1.2.0 or newer.
+- A refused save on the MCP servers page (toggles, agent servers, custom servers) no longer looks saved: an error is shown and the page shows the server's settings again (#2505).
+- A refused changelog generation now shows the error instead of spinning at 0% (#2505).
+- The pull request watcher's fixers now run and commit in the task's worktree, not in the project's main checkout, so a fix reaches the pushed branch. Without a worktree no fixer starts, nothing is rebased and the log says why; tasks built as Kubernetes Jobs get no automatic fix, the watch ends and a person has to fix the pull request.
+- The stale-task sweep no longer lists or cancels a task that a build or a fixer still works on, on this replica, or on another when the job store records it (spec creation and the build it chains into on the subprocess backend are seen there only through their file writes), and it leaves a task alone when the job store cannot be read. Idle time is now counted from the last write to any file of the task, including its worktree copy, not from the task folder. `python -m server.services.stale_reaper` without `DATABASE_URL` now exits 1 and sweeps nothing (#2501).
+- A refused settings save, PR review, Insights message or stop, Auto Fix start, or onboarding LLM endpoint step now shows the server's reason, and the page no longer shows a refused switch or branch as saved, or a review or reply that never started. A token can still be typed; refused background saves are only logged (#2512).
+- The Helm chart can keep the app data directory on a volume: `persistence.data.enabled=true` (off by default, so an upgrade changes nothing). Without it portal settings, saved profiles and credentials, `.jwt_secret`, `.token` and, with `workspaces.enabled=false`, cloned repositories and their task specs are lost whenever the pod is replaced. Copy the folder out before turning it on: see the chart README (#2513).
+
 ## 3.26.0 - 2026-12-25
 
 ### Security

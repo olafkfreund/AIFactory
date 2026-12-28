@@ -21,6 +21,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from fastapi import HTTPException
 
 _ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(_ROOT / "apps" / "web-server"))
@@ -51,6 +52,10 @@ class _FakeProvider:
         return self._issues[number]
 
 
+async def _released():
+    return None
+
+
 class _StubAgent:
     def __init__(self):
         self.started = []
@@ -60,6 +65,9 @@ class _StubAgent:
 
     async def start_task_execution(self, **kw):
         self.started.append(kw)
+
+    async def claim_fixer(self, task_id):
+        return SimpleNamespace(release=_released)
 
 
 def _setup(tmp_path, monkeypatch, *, issues, settings=None):
@@ -173,7 +181,7 @@ async def test_start_auto_fix_delegates_when_enabled(tmp_path, monkeypatch):
 
 
 async def test_no_delegation_for_non_github(tmp_path, monkeypatch):
-    # Same enableDelegation flag, but a non-GitHub/GitLab provider → no delegation.
+    # Same enableDelegation flag, but a non-GitHub/GitLab provider → refused.
     project, stub = _setup(
         tmp_path,
         monkeypatch,
@@ -187,9 +195,10 @@ async def test_no_delegation_for_non_github(tmp_path, monkeypatch):
             {"title": "x", "description": "y", "metadata": {"enableDelegation": True}}
         )
     )
-    result = await afs.start_auto_fix("p", 10)
-    assert result["status"] == "started"
-    assert len(stub.started) == 1  # ran locally, no delegation path
+    with pytest.raises(HTTPException) as refused:  # #2589
+        await afs.start_auto_fix("p", 10)
+    assert refused.value.status_code == 409
+    assert stub.started == []  # no coding agent: never built here instead
 
 
 if __name__ == "__main__":

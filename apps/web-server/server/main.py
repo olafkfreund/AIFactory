@@ -13,9 +13,10 @@ import sys
 from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.openapi.utils import get_openapi
+from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.types import Receive, Scope, Send
@@ -80,6 +81,7 @@ from .routes import (
 from .services import github_app, project_settings_store
 from .services.build_backend import BuildBackendUnavailableError
 from .services.skills_service import init_skills_service
+from .specpath import LinkGuard, LinkRefusedError
 from .tenancy import RequestTenantMiddleware
 from .websockets import (
     events as events_ws,
@@ -187,7 +189,7 @@ async def lifespan(app: FastAPI):  # noqa: PLR0912, PLR0915 - app lifecycle wiri
         )
     else:
         logger.info(
-            "Redis pub/sub disabled (REDIS_URL unset) — in-process broadcasts only"
+            "Redis pub/sub disabled (APP_REDIS_URL unset) — in-process broadcasts only"
         )
 
     # Start the completion-event outbox relay when enabled (#465). Off by
@@ -308,14 +310,28 @@ async def lifespan(app: FastAPI):  # noqa: PLR0912, PLR0915 - app lifecycle wiri
     question_stop = _asyncio.Event()
     question_task = _asyncio.create_task(question_checker.run(stop=question_stop))
 
+    # #2585: follow delegated tasks with no page open. In-process: the queue's
+    # project lock is on the data volume.
+    from .services import delegation_tracker  # noqa: PLC0415
+
+    follow_stop = _asyncio.Event()
+    app.state.delegation_follow_task = _asyncio.create_task(
+        delegation_tracker.follow_loop(stop=follow_stop)
+    )
+
     try:
         yield
     finally:
         question_stop.set()
+        follow_stop.set()
         try:
             await _asyncio.wait_for(question_task, timeout=5.0)
         except (TimeoutError, _asyncio.CancelledError):
             question_task.cancel()
+        try:
+            await _asyncio.wait_for(app.state.delegation_follow_task, timeout=5.0)
+        except (TimeoutError, _asyncio.CancelledError):
+            app.state.delegation_follow_task.cancel()
 
     # Shutdown
     if app.state.investigations_on:
@@ -451,6 +467,11 @@ class SPAStaticFiles(StaticFiles):
         return response
 
 
+async def _link_refused(request: Request, exc: Exception) -> JSONResponse:  # noqa: ARG001
+    """The fixed 403 for a refused link; the path is never sent back."""
+    return JSONResponse({"detail": "A link leads out of the project"}, status_code=403)
+
+
 def create_app() -> FastAPI:  # noqa: PLR0915 - router and middleware wiring
     """Create and configure the FastAPI application."""
     settings = get_settings()
@@ -503,6 +524,7 @@ def create_app() -> FastAPI:  # noqa: PLR0915 - router and middleware wiring
             )
         )
     app.add_exception_handler(BuildBackendUnavailableError, build_backend_unavailable)
+    app.add_exception_handler(LinkRefusedError, _link_refused)
 
     # OTel FastAPI instrumentation (Epic #35 #42 PR-1). Installs at
     # the ASGI layer so the request span is opened BEFORE any user
@@ -524,6 +546,9 @@ def create_app() -> FastAPI:  # noqa: PLR0915 - router and middleware wiring
         allow_methods=["*"],
         allow_headers=["*"],
     )
+
+    # A link in a cloned repository must not lead a request out of its project.
+    app.add_middleware(LinkGuard)
 
     # Add token auth middleware
     app.add_middleware(TokenAuthMiddleware)

@@ -132,11 +132,12 @@ async def test_a_queued_start_waits_and_gets_no_time_limit(env) -> None:
     _posted(env, 1)
 
 
-async def test_a_failed_job_posts_like_a_failed_local_planner(env) -> None:
+async def test_a_failed_job_posts_nothing(env) -> None:
     await env.delegate()
-    _posted(env, 0)
+    env.plan()  # even a plan it left behind is not posted
     await env.svc._on_kubejob_build_failed(TASK, "boom")
-    _posted(env, 1)
+    _posted(env, 0)
+    assert "delegation" not in task_control.read_control(env.k.spec_dir)
 
 
 def _cluster(
@@ -187,7 +188,7 @@ def _dispatched(env, seconds_ago: int) -> None:
     path.write_text(json.dumps(control))
 
 
-async def test_a_job_over_the_time_limit_is_ended_and_posted(
+async def test_a_job_over_the_time_limit_is_ended_and_not_posted(
     env, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     await env.delegate()
@@ -200,7 +201,7 @@ async def test_a_job_over_the_time_limit_is_ended_and_posted(
     call = backend.batch.delete_namespaced_job.await_args
     assert call.args == ("job-1", "ns")
     assert call.kwargs["body"].preconditions.uid == "uid-1"
-    _posted(env, 1)
+    _posted(env, 0)
 
 
 @pytest.mark.parametrize(
@@ -402,7 +403,7 @@ async def test_an_unreadable_planning_flag_still_posts(
     _posted(env, 1)
 
 
-async def test_a_queued_planner_that_cannot_start_still_posts(
+async def test_a_queued_planner_that_cannot_start_posts_nothing(
     env, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     env.queued.append(True)
@@ -429,11 +430,12 @@ async def test_a_queued_planner_that_cannot_start_still_posts(
         env.svc, "_start_build_unit", AsyncMock(side_effect=RuntimeError("no"))
     )
     await env.svc._drain_queue_durable()
-    _posted(env, 1)
+    _posted(env, 0)
 
 
 async def test_a_start_during_a_post_without_a_plan_starts_no_planner(env) -> None:
-    await env.delegate()  # the planner fails and writes no plan
+    await env.delegate()
+    env.plan()
     posting = asyncio.Event()
     go = asyncio.Event()
 
@@ -442,8 +444,9 @@ async def test_a_start_during_a_post_without_a_plan_starts_no_planner(env) -> No
         await go.wait()
 
     env.p.add_comment.side_effect = add
-    first = asyncio.create_task(env.svc._on_kubejob_build_failed(TASK, "boom"))
+    first = asyncio.create_task(env.svc._on_kubejob_build_done(TASK))
     await asyncio.wait_for(posting.wait(), 5)
+    (env.k.spec_dir / "implementation_plan.json").unlink()  # being rewritten
     second = asyncio.create_task(env.delegate())
     await asyncio.sleep(0.05)
     go.set()
@@ -503,6 +506,8 @@ async def test_reject_archive_and_manual_dispatch_drop_it(
         )
         monkeypatch.setattr(execution, "load_projects", lambda: found)
         monkeypatch.setattr(execution, "get_agent_service", lambda: env.svc)
+        # The fake store has no claim rows; the build here is not running.
+        env.svc.claim_fixer = AsyncMock(return_value=AsyncMock())
         monkeypatch.setattr(execution, "_bound_github_repo", lambda _p: "o/r")
         monkeypatch.setattr(execution, "_github_repo_identity", lambda r: r)
         monkeypatch.setattr(
@@ -560,6 +565,7 @@ async def test_start_and_auto_fix_answer_what_the_runner_says(
             number=7, title="x", body="b", state="open", labels=[], url="u"
         )
     )
+    env.svc.claim_fixer = AsyncMock(return_value=AsyncMock())
     assert (await auto_fix_service.start_auto_fix(PROJECT, 7))["status"] == "planning"
 
 

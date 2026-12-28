@@ -12,7 +12,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, HTTPException, Query, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, ConfigDict, Field
 
 from server.database import engine
@@ -22,6 +22,7 @@ from server.pty.access import (
     may_use,
     path_in_project,
     project_id_for_path,
+    signed_in_admin,
 )
 from server.pty.manager import DuplicateSessionError, get_pty_manager
 from server.pty.session import PTYSession
@@ -29,6 +30,7 @@ from server.routes.project_authz import (
     guarded_by,
     is_service_principal,
     project_guard,
+    require_deployment_admin,
     require_project_role,
 )
 from server.services.http_verdict import honest_status
@@ -160,16 +162,10 @@ def _user(http_request: Request) -> dict[str, Any] | None:
 
 
 @project_guard
-def _service_only(http_request: Request) -> None:
+async def _service_only(http_request: Request) -> None:
+    """The service principal or a deployment administrator."""
     user = _user(http_request)
-    if not (
-        is_service_principal(user)
-        or (
-            user
-            and user.get("is_legacy_shared_token")
-            and get_settings().LEGACY_SHARED_TOKEN_FULL_ACCESS
-        )
-    ):
+    if not (is_service_principal(user) or await signed_in_admin(user)):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="This operation is limited to the service principal",
@@ -246,7 +242,12 @@ async def list_terminals(http_request: Request):
     )
 
 
-@router.post("", response_model=TerminalInfo, status_code=status.HTTP_201_CREATED)
+@router.post(
+    "",
+    response_model=TerminalInfo,
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[Depends(require_deployment_admin)],
+)
 @guarded_by(require_project_role, may_use)
 async def create_terminal(request: CreateTerminalRequest, http_request: Request):  # noqa: PLR0912
     """Create a new terminal session.
@@ -278,15 +279,11 @@ async def create_terminal(request: CreateTerminalRequest, http_request: Request)
         cwd = str(Path.home())
 
     project_id = project_id_for_path(cwd)
-    legacy_access = (
-        isinstance(user, dict)
-        and user.get("is_legacy_shared_token")
-        and settings.LEGACY_SHARED_TOKEN_FULL_ACCESS
-    )
+    administers = await signed_in_admin(user)
     if (
         not project_id
         and not request.project_id
-        and not (settings.DISABLE_AUTH or legacy_access)
+        and not (settings.DISABLE_AUTH or administers)
     ):
         raise HTTPException(status_code=404, detail="Project not found")
     if request.project_id and project_id and project_id != request.project_id:
@@ -320,12 +317,7 @@ async def create_terminal(request: CreateTerminalRequest, http_request: Request)
     # Bind the session (#3740). Non-service callers must land inside a
     # registered project they are authorized for.
     project_id = request.project_id or project_id
-    legacy = (
-        isinstance(user, dict)
-        and user.get("is_legacy_shared_token")
-        and settings.LEGACY_SHARED_TOKEN_FULL_ACCESS
-    )
-    if not (is_service_principal(user) or legacy) and not path_in_project(
+    if not (is_service_principal(user) or administers) and not path_in_project(
         cwd, project_id or ""
     ):
         raise HTTPException(
@@ -382,20 +374,20 @@ async def get_sessions(http_request: Request, project: str | None = None):
 @guarded_by(_service_only)
 async def cleanup_terminals(http_request: Request):
     """Clean up dead terminal sessions."""
-    _service_only(http_request)
+    await _service_only(http_request)
     manager = get_pty_manager()
     cleaned = manager.cleanup_dead_sessions()
     return {"cleaned": cleaned}
 
 
-@router.post("/restore")
+@router.post("/restore", dependencies=[Depends(require_deployment_admin)])
 @honest_status
 async def restore_session(session: dict):
     """Restore a terminal session."""
     return {"success": False, "error": "Session restoration not yet implemented"}
 
 
-@router.post("/restore-date")
+@router.post("/restore-date", dependencies=[Depends(require_deployment_admin)])
 @honest_status
 async def restore_sessions_from_date(request: dict):
     """Restore terminal sessions from a date."""
@@ -421,7 +413,7 @@ async def clear_terminal_sessions(http_request: Request, project: str | None = N
     if project:
         await _authorize_path(_user(http_request), project, "member")
     else:
-        _service_only(http_request)
+        await _service_only(http_request)
 
     cleared_count = 0
     errors = []
@@ -784,14 +776,18 @@ async def check_terminal_alive(terminal_id: str, http_request: Request):
     return {"success": True, "data": session.is_alive()}
 
 
-@router.post("/{terminal_id}/invoke-claude")
+@router.post(
+    "/{terminal_id}/invoke-claude", dependencies=[Depends(require_deployment_admin)]
+)
 @honest_status
 async def invoke_claude_in_terminal(terminal_id: str, request: dict = None):
     """Invoke Claude CLI in terminal."""
     return {"success": False, "error": "Claude invocation not yet implemented"}
 
 
-@router.post("/{terminal_id}/resume-claude")
+@router.post(
+    "/{terminal_id}/resume-claude", dependencies=[Depends(require_deployment_admin)]
+)
 @honest_status
 async def resume_claude_in_terminal(terminal_id: str, request: dict = None):
     """Resume Claude session in terminal."""

@@ -79,7 +79,7 @@ def test_project_clone_uses_owner_org(
     async def owner(_request: object, _db: AsyncSession) -> str:
         return org
 
-    async def credential(_id: str) -> tuple[str, str]:
+    async def credential(_id: str, _user: Any) -> tuple[str, str]:
         return "user", "stored-token-1700"
 
     seen: list[tuple[str, tuple[str, str] | None]] = []

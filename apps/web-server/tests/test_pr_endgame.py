@@ -1322,6 +1322,9 @@ class _SeqRunner:
     def __call__(self, argv, cwd=None):
         j = " ".join(argv)
         self.calls.append(j)
+        if "pr view" in j:
+            state = "BEHIND" if self.update_ok else "DIRTY"
+            return CmdResult(0, f'{{"mergeStateStatus": "{state}"}}', "")
         if "update-branch" in j:
             return CmdResult(
                 0 if self.update_ok else 1, "", "" if self.update_ok else "conflicts"
@@ -1340,7 +1343,12 @@ class _SeqRunner:
 
 
 def test_merge_pr_body_on_every_gh_merge_call():
-    r = FakeRunner({"pr merge": CmdResult(1, "", "head is behind")})
+    r = FakeRunner(
+        {
+            "pr merge": CmdResult(1, "", "head is behind"),
+            "pr view": CmdResult(0, '{"mergeStateStatus": "BEHIND"}', ""),
+        }
+    )
     pe.merge_pr("o", "r", 5, body="Agent-Identity: x", runner=r)
     merges = [c for c in r.calls if c[1:3] == ["pr", "merge"]]
     assert len(merges) == 2

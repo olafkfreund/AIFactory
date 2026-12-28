@@ -18,15 +18,17 @@ back to the normal AIFactory coder pipeline and log a warning.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import os
 import subprocess
 from collections.abc import Callable
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from factory_common.logsafe import sanitize_log
 
+from server.services.tfactory_route import SpecRoutingError
 from server.utils.subprocess_env import child_env, github_env
 
 logger = logging.getLogger(__name__)
@@ -43,6 +45,47 @@ AGENT_HANDLE = "copilot-swe-agent[bot]"
 DISPATCH_LABEL = "copilot:delegate"
 
 
+def copilot_refusal(spec_dir: Path) -> str | None:
+    """Why no local build may start while Copilot may still be working (#2533).
+
+    Nothing reports that a session ended, so it counts as working for GitHub's
+    session limit, with or without a pull request.
+    """
+    try:
+        meta = json.loads((spec_dir / "task_metadata.json").read_text())
+        sent = datetime.fromisoformat(meta["copilot_dispatch"]["dispatched_at"])
+        until = sent + timedelta(minutes=_MAX_POLL_MINUTES)
+        if datetime.now(UTC) >= until:
+            return None
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    return (
+        "This task was handed to Copilot (or GitLab Duo), which may still be working "
+        "on it; "
+        f"nothing was changed. Try again after {until.astimezone(UTC):%H:%M} UTC."
+    )
+
+
+def refuse_while_copilot_works(spec_dir: Path) -> None:
+    """Raise ``copilot_refusal`` as the 409 that every start path passes on."""
+    if problem := copilot_refusal(spec_dir):
+        raise SpecRoutingError(problem)
+
+
+def record_hand_over(spec_dir: Path, at: str) -> None:
+    """Record a delegation (#2545) where ``copilot_refusal`` reads a dispatch."""
+    path = spec_dir / "task_metadata.json"
+    try:
+        if not path.exists():  # the flags may be in requirements.json only
+            path.write_text("{}")
+    except OSError as exc:  # the agent is assigned already; the caller must go on
+        logger.warning(
+            "Hand-over not recorded in %s: %s", sanitize_log(path), sanitize_log(exc)
+        )
+        return
+    _update_task_metadata(path, {"dispatched_at": at})
+
+
 def is_dispatch_enabled() -> bool:
     """Return True when Copilot dispatch is opted in via env var."""
     return os.environ.get("AIFACTORY_COPILOT_DISPATCH_ENABLED", "").lower() in (
@@ -50,6 +93,10 @@ def is_dispatch_enabled() -> bool:
         "true",
         "yes",
     )
+
+
+class AssignmentIgnoredError(RuntimeError):
+    """GitHub accepted the call and assigned nobody (#2557)."""
 
 
 class CopilotDispatchService:
@@ -72,6 +119,8 @@ class CopilotDispatchService:
                     f"/repos/{repo_full_name}/issues/{issue_number}",
                     "-f",
                     f"assignees[]={AGENT_HANDLE}",
+                    "--jq",
+                    ".assignees[].login",
                 ],
                 capture_output=True,
                 text=True,
@@ -81,6 +130,12 @@ class CopilotDispatchService:
         if result.returncode != 0:
             raise RuntimeError(
                 f"[copilot-dispatch] gh api PATCH failed: {result.stderr.strip()}"
+            )
+        logins = {line.removesuffix("[bot]").lower() for line in result.stdout.split()}
+        if not logins & {"copilot", "copilot-swe-agent"}:
+            raise AssignmentIgnoredError(
+                "GitHub accepted the call but did not assign Copilot. Check that the "
+                "Copilot cloud agent is switched on for this repository."
             )
         dispatched_at = datetime.now(UTC).isoformat()
         logger.info(
@@ -252,7 +307,9 @@ def _update_task_metadata(path: Path, updates: dict) -> None:
         import json
 
         meta = json.loads(path.read_text())
-        dispatch = meta.setdefault("copilot_dispatch", {})
+        dispatch = meta.get("copilot_dispatch")
+        if not isinstance(dispatch, dict):
+            dispatch = meta["copilot_dispatch"] = {}
         dispatch.update(updates)
         path.write_text(json.dumps(meta, indent=2))
     except Exception as exc:

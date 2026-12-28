@@ -20,7 +20,7 @@ from typing import TYPE_CHECKING, Any
 
 from factory_common.logsafe import sanitize_log
 
-from server.background import spawn
+from server.background import close_when_ended, spawn
 from server.specpath import spec_dir_for
 from server.utils.subprocess_env import dotenv_key_blocked, make_subprocess_env
 
@@ -41,7 +41,9 @@ from .spec_job_backend import (
 from .task_phase import TaskPhase
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Awaitable, Callable
+
+    from .fixer_claim import FixerClaim
 
 
 def _load_spec_env(path: Path, env: dict[str, str]) -> None:
@@ -91,8 +93,10 @@ class SpecCreationMixin:
         # sibling mixins; declared so mypy resolves the self.* refs (#703 pattern).
         backend_path: Any
         running_tasks: dict[str, Any]
+        between_runs: Any  # AgentService (#2523)
         _store_enabled: bool
         _spec_creation_procs: dict[str, Any]
+        _spec_claims: dict[str, FixerClaim]
         _spec_dirs: dict[str, Any]
         _task_profiles: dict[str, Any]
         _task_sequence_numbers: dict[str, Any]
@@ -105,8 +109,55 @@ class SpecCreationMixin:
         _resolve_claude_token_pooled: Callable[..., Any]
         _kubejob_backend_enabled: Callable[..., bool]
         _release_task_credential: Callable[[str], None]
+        claim_fixer: Callable[[str], Awaitable[FixerClaim | None]]
 
-    async def start_spec_creation(
+    async def end_spec_claim(self, task_id: str) -> None:
+        """Give up the claim held while this server writes the spec (#2495)."""
+        if claim := self._spec_claims.pop(task_id, None):
+            await claim.release()
+
+    async def start_spec_creation(  # noqa: PLR0913 - the spawn's arguments plus claim
+        self,
+        task_id: str,
+        project_path: Path,
+        title: str,
+        description: str,
+        complexity: str | None = None,
+        auto_continue: bool = True,
+        user_id: str = "",
+        claim: FixerClaim | None = None,
+    ) -> asyncio.subprocess.Process | SpecJobProcess:
+        """Start spec creation, holding the task's claim while it runs (#2495).
+
+        So every replica sees the task as busy. ``claim`` is one the caller
+        already holds and hands over.
+        """
+        held = claim or await self.claim_fixer(task_id)
+        if held is None:
+            raise ValueError(f"Task {task_id} is busy: a build, a spec or a fixer")
+        # Before the spawn: the exit monitor releases it, however soon it ends.
+        self._spec_claims[task_id] = held
+        try:
+            return await self._spawn_spec_creation(
+                task_id,
+                project_path,
+                title,
+                description,
+                complexity,
+                auto_continue,
+                user_id,
+            )
+        finally:
+            # running_tasks is set in the step that spawns the exit monitor, which
+            # releases from then on, also when the start fails or is cancelled.
+            if task_id in self.running_tasks:
+                held.followed = True
+            else:
+                self._spec_claims.pop(task_id, None)
+                if claim is None:  # else the caller releases it
+                    await held.release()
+
+    async def _spawn_spec_creation(
         self,
         task_id: str,
         project_path: Path,
@@ -119,7 +170,7 @@ class SpecCreationMixin:
         """Start spec creation for a task."""
 
         logger = logging.getLogger(__name__)
-        if task_id in self.running_tasks:
+        if task_id in self.running_tasks or self.between_runs(task_id):
             raise ValueError(f"Task {task_id} is already running")
         # #1932: kubejob without a store drops --no-build, so refuse before the spawn.
         if problem := backend_config_error(self._store_enabled):
@@ -358,29 +409,32 @@ class SpecCreationMixin:
             import pty
 
             master_fd, slave_fd = pty.openpty()
+            try:
+                # #363: optional OS sandbox — passthrough unless AIFACTORY_AGENT_SANDBOX
+                # is set and bwrap is installed (zero behaviour change by default).
+                from .sandbox import build_sandboxed_command
 
-            # #363: optional OS sandbox — passthrough unless AIFACTORY_AGENT_SANDBOX
-            # is set and bwrap is installed (zero behaviour change by default).
-            from .sandbox import build_sandboxed_command
+                cmd = build_sandboxed_command(cmd, project_path)
 
-            cmd = build_sandboxed_command(cmd, project_path)
-
-            proc = await asyncio.create_subprocess_exec(
-                *cmd,
-                stdin=slave_fd,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-                cwd=str(project_path),
-                env=env,
-                # Own session/process group so stop_task can kill the WHOLE tree —
-                # run.py spawns coder subprocesses (Claude SDK, git); without this,
-                # proc.terminate() only signals run.py and the children orphan and
-                # keep running (the stop-resistance bug).
-                start_new_session=True,
-            )
-
-            # Close slave fd in parent process
-            os.close(slave_fd)
+                proc = await asyncio.create_subprocess_exec(
+                    *cmd,
+                    stdin=slave_fd,
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.PIPE,
+                    cwd=str(project_path),
+                    env=env,
+                    # Own session/process group so stop_task can kill the WHOLE tree —
+                    # run.py spawns coder subprocesses (Claude SDK, git); without this,
+                    # proc.terminate() only signals run.py and the children orphan and
+                    # keep running (the stop-resistance bug).
+                    start_new_session=True,
+                )
+            except BaseException:
+                os.close(master_fd)
+                raise
+            finally:
+                os.close(slave_fd)  # the child has its own
+            close_when_ended(proc, master_fd)
 
         self.running_tasks[task_id] = proc
         self._spec_creation_procs[task_id] = proc
@@ -392,16 +446,6 @@ class SpecCreationMixin:
             self._task_user_ids[task_id] = user_id
         # Store spec directory for reading implementation plans during progress updates
         self._spec_dirs[task_id] = spec_dir
-
-        # Emit initial progress (50% within spec_creation phase → 10% overall)
-        await self._emit_progress(
-            TaskProgress(
-                task_id=task_id,
-                phase=TaskPhase.SPEC_CREATION,
-                message="Starting spec creation...",
-                percentage=50,
-            )
-        )
 
         # Start output processing in background
         spawn(self._process_output(task_id, proc.stdout, is_stderr=False))
@@ -417,6 +461,16 @@ class SpecCreationMixin:
                 project_path=project_path,
                 cmd=None if use_job else cmd,
                 env=None if use_job else env,
+            )
+        )
+
+        # Emit initial progress (50% within spec_creation phase → 10% overall)
+        await self._emit_progress(
+            TaskProgress(
+                task_id=task_id,
+                phase=TaskPhase.SPEC_CREATION,
+                message="Starting spec creation...",
+                percentage=50,
             )
         )
 

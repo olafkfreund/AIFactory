@@ -79,7 +79,7 @@ FROM docker.io/node:24-bookworm-slim@sha256:2fe369e969550cde8e867afc3fe370b26014
 # py-build: compiles the Python venv (#1842). Compilers and -dev headers stay
 # here; only the finished venv is copied into `runtime`.
 # ---------------------------------------------------------------------------
-FROM ghcr.io/olafkfreund/aifactory-base:py-build-20261220-d442d94-50585970756-1@sha256:5e66d4cb58308b43a1e5d94fce2646fa3b576d7750e7a3830d96c0ff3ea1fdab AS py-build
+FROM ghcr.io/olafkfreund/aifactory-base:py-build-20261227-8ee8a86-52062689602-1@sha256:b3ba2978cfc9bca24d9ced6e441a816522bf01dbea4a9ab5ce6e71b5feac6efe AS py-build
 
 USER root
 
@@ -136,7 +136,7 @@ RUN set -e; pip=/home/projects/MagesticAI/.venv/bin/pip; cd /tmp; \
     grep -vxFf run.names build.names | xargs -r $pip uninstall -y; \
     $pip uninstall -y pip
 
-FROM ghcr.io/olafkfreund/aifactory-base:runtime-20261220-d442d94-50585970756-1@sha256:15cad63ff954c05adc50371b0dee0a15c0481f0d8bd2771987cf7eb14401e275 AS runtime
+FROM ghcr.io/olafkfreund/aifactory-base:runtime-20261227-8ee8a86-52062689602-1@sha256:ef169aaf83ed18bd2f3ff1a103ebaf0fd2bc7a3afebdaf062ca4b7a75cd26778 AS runtime
 
 USER root
 
@@ -310,8 +310,8 @@ RUN mkdir -p /home/nonroot/.npm-global \
 # that needs it. The `antigravity` symlink is asserted through gemini, which it
 # points at.
 RUN npm install -g \
-        @anthropic-ai/claude-code@2.1.353 \
-        @openai/codex@0.179.0 \
+        @anthropic-ai/claude-code@2.1.358 \
+        @openai/codex@0.180.0 \
         @google/gemini-cli@0.74.1 \
  && node /home/nonroot/.npm-global/lib/node_modules/@anthropic-ai/claude-code/install.cjs \
  && /home/nonroot/.npm-global/bin/claude --version \
@@ -470,7 +470,7 @@ CMD ["/home/projects/MagesticAI/.venv/bin/python", "-m", "server.main"]
 # ---------------------------------------------------------------------------
 # Stdlib-only model gateway: one file, no venv, no app code. Built with
 # ``--target gateway``; its base is refreshed by the weekly base workflow.
-FROM ghcr.io/olafkfreund/aifactory-base:gateway-20261220-d442d94-50585970756-1@sha256:40b7516195fcfcadbdf1625644760f9e087b55cb5055c71895cad7293ba86ba0 AS gateway
+FROM ghcr.io/olafkfreund/aifactory-base:gateway-20261227-8ee8a86-52062689602-1@sha256:26e43bf2bfb91ed5fdfa31c75e632691408f9d452ab023120f9264c82bd1ad41 AS gateway
 
 USER root
 
@@ -500,7 +500,7 @@ ENTRYPOINT ["python", "/app/gateway.py"]
 # Only the ``:vX-nix`` tag is built from this stage (CI passes target=runtime
 # for the default + rmux images, target=build-runtime here). The default
 # bank-pilot / rmux images are byte-for-byte unchanged — no nix, no size bump.
-FROM ghcr.io/olafkfreund/aifactory-base:build-runtime-20261220-d442d94-50585970756-1@sha256:3afa100e49e6cee2d8c4ca23f7e6cb2d5623a6e1d34944bd6883bdcd26449bc7 AS build-runtime
+FROM ghcr.io/olafkfreund/aifactory-base:build-runtime-20261227-8ee8a86-52062689602-1@sha256:c78cd49bd7cfc87a200edb39c73d38578fee5d574a449337450498d0589ac940 AS build-runtime
 
 USER root
 

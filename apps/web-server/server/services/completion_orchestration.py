@@ -23,7 +23,9 @@ import asyncio
 import json
 import os
 import sys
+from contextlib import nullcontext
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -39,6 +41,7 @@ from server.services.review_redrive_service import (
 from . import project_settings_store
 from .fixer_claim import MAX_FIXER_SECONDS
 from .task_control import ControlUnreadableError, write_control
+from .task_phase import is_qa_incomplete
 from .trusted_contract import handoff_contract
 from .trusted_contract_store import lookup
 
@@ -56,14 +59,118 @@ async def _task_has_build(task_id: str) -> bool:
     )
 
 
-async def _run_fixer_limited(spec_dir: Path) -> None:
+async def _run_fixer_limited(spec_dir: Path, tree: Path) -> bool:
     """Run the watcher's QA fixer, cancelled when it hangs (#2491).
 
     Its caller's thread and claim end only after the cancelled agent has closed.
     """
     from qa.correction import _run_fixer_bg  # noqa: PLC0415
 
-    await asyncio.wait_for(_run_fixer_bg(spec_dir), MAX_FIXER_SECONDS)
+    return bool(
+        await asyncio.wait_for(_run_fixer_bg(spec_dir, tree=tree), MAX_FIXER_SECONDS)
+    )
+
+
+def _own_worktree(
+    spec_dir: Path,
+    cwd: str,
+    branch: str,
+    logger: Any,
+    *,
+    rebasing: bool = False,
+) -> Path | None:
+    """``cwd`` when the watcher's fixer may run in it, else None and why (#2515).
+
+    Only the task's own worktree, never the main checkout or a build clone.
+    ``rebasing``: HEAD is detached, so the branch is the one being rebased.
+    """
+    from qa.correction import _git_run, _head  # noqa: PLC0415 - backend path shim
+
+    def on_branch() -> str:
+        name = str(_head(tree)[0])
+        if name or not rebasing:
+            return name
+        for state in ("rebase-merge", "rebase-apply"):
+            where = _git_run(tree, "rev-parse", "--git-path", f"{state}/head-name")
+            head = tree / where.stdout.strip()
+            if head.is_file():
+                return str(head.read_text()).strip().removeprefix("refs/heads/")
+        return ""
+
+    spec_id = spec_dir.name
+    tree = spec_dir.parents[1] / "worktrees/tasks" / spec_id
+    # Without its own .git, git would answer for the project around it, and a
+    # link may lead to the main checkout.
+    own = Path(cwd) == tree and not tree.is_symlink() and (tree / ".git").exists()
+    if own and on_branch() == branch:
+        return tree
+    logger.warning(
+        "[pr-endgame] no fixer for %s: %s is not the task's worktree on its branch",
+        sanitize_log(spec_id),
+        sanitize_log(str(cwd)),
+    )
+    return None
+
+
+async def _run_watcher_fixer(
+    spec_dir: Path,
+    tree: Path,
+    branch: str,
+    logger: Any,
+    *,
+    rebasing: bool = False,
+) -> None:
+    """Run the fixer in ``tree``; raise unless it fixed and stayed on the branch."""
+    from qa.correction import _git_run, _head, _set_aside  # noqa: PLC0415 - path shim
+
+    def stopped_at() -> str:
+        ref = ("rev-parse", "-q", "--verify", "REBASE_HEAD")
+        return str(_git_run(tree, *ref).stdout).strip() if rebasing else ""
+
+    def untracked() -> set[str]:
+        ls = ("ls-files", "-z", "-o", "--exclude-standard", "--", ".")
+        out = str(_git_run(tree, *ls, ":(exclude,glob)**/.env*").stdout)
+        return {name for name in out.split("\0") if name}
+
+    spec_id = spec_dir.name
+    before, step = _head(tree)[1], stopped_at()
+    had = untracked() if rebasing else set()
+    try:
+        if not await _run_fixer_limited(spec_dir, tree):
+            logger.warning(
+                "[pr-endgame] the fixer for %s reported no fix; nothing is pushed, see %s",
+                sanitize_log(spec_id),
+                sanitize_log(str(tree)),
+            )
+            raise RuntimeError("fixer failed")
+        if not _own_worktree(spec_dir, str(tree), branch, logger, rebasing=rebasing):
+            raise RuntimeError("fixer left the branch")
+        # A fixer that moved the rebase on: a reset would drop replayed commits.
+        if stopped_at() != step:
+            logger.warning(
+                "[pr-endgame] the fixer for %s continued the rebase; nothing is pushed",
+                sanitize_log(spec_id),
+            )
+            raise RuntimeError("fixer continued the rebase")
+        # A commit the fixer made in a stopped rebase would replace the replayed one,
+        # with its message and author. Keep the changes, let the rebase commit them.
+        name, head = _head(tree)
+        if (
+            rebasing
+            and not name
+            and head != before
+            and _git_run(tree, "reset", "-q", "--soft", before).returncode
+        ):
+            raise RuntimeError("could not undo the fixer's commit")
+    except BaseException:
+        if not rebasing:
+            _set_aside(spec_dir, tree, spec_id, branch, before)
+        raise
+    finally:
+        # Known to git, so an abort of the rebase drops new files like the other
+        # edits, also when the caller refuses a reported fix.
+        if rebasing and (added := sorted(untracked() - had)):
+            _git_run(tree, "--literal-pathspecs", "add", "-N", "--", *added)
 
 
 async def _claim_fixer(task_id: str) -> Any:
@@ -111,6 +218,161 @@ def _build_wrote_nothing(
     except Exception:  # noqa: BLE001 — unmeasurable is not empty
         logger.debug("build-evidence check unavailable", exc_info=True)
         return False
+
+
+def _qa_did_not_approve(spec_dir: Path) -> bool:
+    """True when the plan records a QA run without approval; else False."""
+    try:
+        plan = json.loads((spec_dir / "implementation_plan.json").read_text())
+    except (OSError, ValueError):
+        return False
+    return is_qa_incomplete(plan)
+
+
+async def _publish_build(  # noqa: PLR0913 - run_terminal_completion's own inputs
+    spec_dir: Path,
+    project_path: Path,
+    spec_id: str,
+    backend_path: Path | None,
+    trusted: object,
+    logger: Any,
+) -> dict[str, Any]:
+    """#2518: push the build before its completion event, and name it there.
+
+    Only a task that pushes anyway pushes here: a TFactory hand-over, or a new
+    GitHub pull request the QA gate lets through, and only the head it checked.
+    A paused
+    or held task does not, nor one whose hand-over or endgame already ran.
+    Best-effort: the hand-over and the PR endgame push again and report failures.
+    """
+    adopted: dict[str, Any] | None = None
+    named: dict[str, Any] = {}
+    try:
+        if backend_path and str(backend_path) not in sys.path:
+            sys.path.insert(0, str(backend_path))
+        # Imported late: the backend is only on the path now, and to avoid cycles.
+        from pfactory import (  # type: ignore[import-not-found,unused-ignore] # noqa: PLC0415
+            tfactory_client as tf,
+        )
+
+        from server.project_registry import org_id_for_path  # noqa: PLC0415
+
+        from . import github_app, qa_gate  # noqa: PLC0415
+        from .merger import resolve_task_head  # noqa: PLC0415
+        from .pr_endgame import (  # noqa: PLC0415
+            _default_runner,
+            _is_github,
+            _split_repo,
+            gather_pr_context,
+            is_auto_pr_enabled,
+            pause_checked,
+            push_branch,
+        )
+        from .question_guards import held_reason  # noqa: PLC0415
+        from .task_control import read_control  # noqa: PLC0415
+        from .trusted_contract import (  # noqa: PLC0415
+            adopted_handoff,
+            handoff_contract,
+        )
+
+        adopted = adopted_handoff(spec_dir, trusted)
+        free = not held_reason(spec_dir, read_control(spec_dir))
+        # An empty build never gets here: it is no longer is_completed (#1070).
+        handoff = (
+            free
+            and not (spec_dir / ".terminal_side_effects_done").exists()
+            and tf.wants_auto_handoff(spec_dir)
+        )
+        # The endgame pushes only for a pull request it opens itself.
+        if (
+            free
+            and not handoff
+            and not adopted
+            and not (spec_dir / ".pr_endgame_done").exists()
+            and is_auto_pr_enabled(project_path)
+        ):
+            try:
+                org = org_id_for_path(project_path)
+                with github_app.org_github_token(org):
+                    await github_app.warm_org_token(org)
+                    ctx = await asyncio.to_thread(
+                        gather_pr_context,
+                        project_path,
+                        spec_dir,
+                        spec_id,
+                        trusted=trusted,
+                    )
+                    # The endgame pushes only on GitHub, and only with a repo.
+                    if (
+                        ctx
+                        and not ctx.get("adopted_pr")
+                        and _is_github(ctx.get("provider", "github"))
+                        and _split_repo(ctx["repo"])
+                    ):
+                        head = await asyncio.to_thread(
+                            resolve_task_head,
+                            Path(ctx["worktree"]),
+                            ctx["branch"],
+                            _default_runner,
+                        )
+                        # The endgame's own push: never forced, and each of its
+                        # commands asks again for a pause or hold.
+                        if (
+                            head
+                            and qa_gate.check(spec_dir, head) is None
+                            and await asyncio.to_thread(
+                                partial(
+                                    push_branch,
+                                    worktree=ctx["worktree"],
+                                    branch=ctx["branch"],
+                                    base=ctx["base"],
+                                    expected_head=head,
+                                    runner=pause_checked(spec_dir),
+                                )
+                            )
+                        ):
+                            named = {"branch": ctx["branch"], "source_sha": head}
+            except Exception:  # noqa: BLE001 - a Job's push is still named below
+                logger.warning(
+                    "auto PR push before the completion event failed for %s",
+                    sanitize_log(spec_id),
+                    exc_info=True,
+                )
+        if not named:  # the hand-over's push, or what a build Job already pushed
+            # The hand-over keeps the token it pushes with today. Reading a Job's
+            # push needs the project's, which may be another installation's.
+            with (
+                nullcontext()
+                if handoff
+                else github_app.project_github_token(project_path)
+            ):
+                named = await asyncio.to_thread(
+                    tf.publish_build,
+                    spec_dir,
+                    spec_id,
+                    handoff_contract(spec_dir, trusted),
+                    push=handoff,
+                    # A pause or hold can land during the upload.
+                    held=lambda: held_reason(spec_dir, read_control(spec_dir)),
+                )
+    except Exception:  # noqa: BLE001 - the event goes out either way
+        logger.warning(
+            "build not published before the completion event for %s",
+            sanitize_log(spec_id),
+            exc_info=True,
+        )
+    if adopted and adopted.get("pr_number"):  # known even if nothing was pushed
+        named["pr_number"] = adopted["pr_number"]
+    return named
+
+
+def _event_due(spec_dir: Path) -> bool:
+    """True while this build's "completed" event has not gone out."""
+    try:
+        sent = (spec_dir / ".terminal_completion_emitted").read_text().split()[:1]
+    except OSError:
+        return True
+    return "".join(sent).endswith(":qa")
 
 
 async def run_terminal_completion(
@@ -210,9 +472,56 @@ async def run_terminal_completion(
         except Exception:  # noqa: BLE001 — never break the completion path
             logger.debug("evidence-gate control write failed", exc_info=True)
 
+    # QA gate (#2499): the CLI exits 0 when QA does not approve. Same downgrade
+    # as above, so the Job path cannot announce or ship a rejected build.
+    if is_completed and _qa_did_not_approve(spec_dir):
+        is_completed = False
+        terminal_status = "failed"
+        try:
+            write_control(
+                spec_dir,
+                status="human_review",
+                review_reason="qa_rejected",
+                updated_by="qa_gate",
+            )
+        except Exception:  # noqa: BLE001 — never break the completion path
+            logger.debug("qa-gate control write failed", exc_info=True)
+
+    _trusted_cache: list[object] = []
+
+    async def _get_trusted() -> object:
+        if not _trusted_cache:
+            _trusted_cache.append(await lookup(spec_dir))
+        return _trusted_cache[0]
+
+    # #2518: the branch is on the remote before the event names it. This awaits,
+    # so it stays ahead of the marker check below (two callers, one event).
+    published: dict[str, Any] = {}
+    if is_terminal and is_completed and _event_due(spec_dir):
+        published = await _publish_build(
+            spec_dir,
+            project_path,
+            spec_id,
+            backend_path,
+            await _get_trusted(),
+            logger,
+        )
+
     if is_terminal:
         _completion_marker = spec_dir / ".terminal_completion_emitted"
-        if not _completion_marker.exists():
+        # #2499: fire once, except around a QA rejection: the marker tags that
+        # event, so a different end before or after it still reaches CFactory.
+        _rejected = _qa_did_not_approve(spec_dir)
+        try:
+            _sent = _completion_marker.read_text().split()[:1]
+        except OSError:
+            _sent = None
+        _after_rejection = "".join(_sent or []).endswith(":qa")
+        # The tag stays until "completed" has gone out: an errored run in between
+        # must not stop that later approval from being announced.
+        _tag = _rejected or (_after_rejection and terminal_status != "completed")
+        _mark = f"{terminal_status}:qa" if _tag else terminal_status
+        if _sent is None or (_sent != [_mark] and (_rejected or _after_rejection)):
             # The marker is written AFTER a confirmed delivery, never before
             # (#1407). Writing it first made it a tombstone: the first failure
             # -- transient or not -- permanently suppressed every later attempt,
@@ -232,10 +541,13 @@ async def run_terminal_completion(
                     project_id=project_id,
                     spec_id=spec_id,
                     status=terminal_status,
+                    **({"published": published} if published else {}),
                 )
                 if _event.get("_delivered", True):
                     try:
-                        _completion_marker.write_text(datetime.now(UTC).isoformat())
+                        _completion_marker.write_text(
+                            f"{_mark} {datetime.now(UTC).isoformat()}"
+                        )
                     except OSError as e:
                         logger.warning(
                             "terminal-completion marker write failed for %s; the "
@@ -269,12 +581,6 @@ async def run_terminal_completion(
     if is_completed:
         _seffx_marker = spec_dir / ".terminal_side_effects_done"
         _endgame_marker = spec_dir / ".pr_endgame_done"
-        _trusted_cache: list[object] = []
-
-        async def _get_trusted() -> object:
-            if not _trusted_cache:
-                _trusted_cache.append(await lookup(spec_dir))
-            return _trusted_cache[0]
 
         if not _seffx_marker.exists():
             try:
@@ -334,6 +640,7 @@ async def run_terminal_completion(
                     None,
                     "not_requested",
                     "not_configured",
+                    "already_sent",
                 ):
                     logger.warning(
                         "[AgentService] TFactory auto-handoff for %s did not send: %s",
@@ -484,6 +791,7 @@ async def run_terminal_completion(
                             _on_pr_opened = None
                             _fix_fn = None
                             _conflict_fixer = None
+                            _conflict_ready = None
                             if _reviewer == "aifactory":
                                 from . import pr_endgame  # noqa: PLC0415
                                 from .pr_data_service import get_pr_data_service
@@ -539,7 +847,17 @@ async def run_terminal_completion(
 
                                         from qa.correction import (
                                             apply_correction,
+                                            land_correction,
                                         )
+
+                                        tree = _own_worktree(
+                                            spec_dir,
+                                            _wt,
+                                            ctx["branch"],
+                                            logger,
+                                        )
+                                        if tree is None:
+                                            return False
 
                                         md = (
                                             "## Pre-merge review findings (auto-fix)\n\n"
@@ -556,7 +874,12 @@ async def run_terminal_completion(
                                         # re-review — otherwise we'd re-review the
                                         # un-fixed code and waste the cycle budget.
                                         async def _fixer_to_completion(_spec):
-                                            await _run_fixer_limited(_spec)
+                                            await _run_watcher_fixer(
+                                                _spec,
+                                                tree,
+                                                ctx["branch"],
+                                                logger,
+                                            )
                                             return {
                                                 "status": "qa_fixed",
                                                 "completed": True,
@@ -573,6 +896,11 @@ async def run_terminal_completion(
                                                     correlation_key=f"pr-{prn}",
                                                 )
                                             )
+                                            # What the fixer left uncommitted.
+                                            if not land_correction(
+                                                spec_dir, tree, push=False
+                                            ):
+                                                return False
                                         _pr_box["unpushed"] = True
                                         push = pr_endgame.push_with_lfs(
                                             ["git", "push", "origin", "HEAD"],
@@ -629,6 +957,16 @@ async def run_terminal_completion(
                                         )
                                         return False
 
+                                # The rebase runs before the fixer (#2515).
+                                def _conflict_ready() -> bool:
+                                    tree = _own_worktree(
+                                        spec_dir,
+                                        str(_wt),
+                                        ctx["branch"],
+                                        logger,
+                                    )
+                                    return tree is not None
+
                                 def _conflict_fixer(conflicted_files, wt) -> bool:
                                     # #543: resolve git conflict markers in-place via
                                     # the QA-fixer. resolve_pr_conflicts owns the
@@ -647,20 +985,38 @@ async def run_terminal_completion(
                                             apply_correction,
                                         )
 
+                                        tree = _own_worktree(
+                                            spec_dir,
+                                            wt,
+                                            ctx["branch"],
+                                            logger,
+                                            rebasing=True,
+                                        )
+                                        if tree is None:
+                                            return False
+
                                         md = (
                                             "## Auto-resolve merge conflicts\n\n"
                                             "Resolve the git conflict markers "
                                             "(<<<<<<<, =======, >>>>>>>) in these "
                                             "files, keeping BOTH sides' intent where "
                                             "possible. The result must contain NO "
-                                            "conflict markers:\n"
+                                            "conflict markers. Do not run "
+                                            "git rebase --continue or --abort; "
+                                            "the server does that:\n"
                                             + "\n".join(
                                                 f"- {f}" for f in conflicted_files
                                             )
                                         )
 
                                         async def _fixer_to_completion(_spec):
-                                            await _run_fixer_limited(_spec)
+                                            await _run_watcher_fixer(
+                                                _spec,
+                                                tree,
+                                                ctx["branch"],
+                                                logger,
+                                                rebasing=True,
+                                            )
                                             return {
                                                 "status": "qa_fixed",
                                                 "completed": True,
@@ -721,6 +1077,7 @@ async def run_terminal_completion(
                                 review_fn=_review_fn,
                                 fix_fn=_fix_fn,
                                 conflict_fixer=_conflict_fixer,
+                                conflict_ready=_conflict_ready,
                                 busy=lambda: _task_has_build(task_id),
                                 claim=lambda: _claim_fixer(task_id),
                                 on_pr_opened=_on_pr_opened,
@@ -744,7 +1101,8 @@ async def run_terminal_completion(
                 logger.debug("PR endgame failed (best-effort)", exc_info=True)
 
         # Factory#2586: land the work even when the endgame did not run
-        # (QA refused, no clean-build context). The merger is idempotent,
+        # (no clean-build context). A build QA did not approve is not completed
+        # and so does not get here (#2499). The merger is idempotent,
         # so after an endgame PR it only sees `already_open` and records
         # `awaiting_merge`; otherwise it pushes the branch and opens the
         # PR. Runs after the endgame on purpose, never instead of it.

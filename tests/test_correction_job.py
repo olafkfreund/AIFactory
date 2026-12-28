@@ -48,6 +48,7 @@ async def test_run_fixer_bg_true_only_when_fixed(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, result: object, expected: bool
 ) -> None:
     _fake_fixer_modules(monkeypatch, result)
+    monkeypatch.setattr(correction, "has_task_worktree", lambda _s: True)  # #2535
     assert await correction._run_fixer_bg(tmp_path) is expected
 
 

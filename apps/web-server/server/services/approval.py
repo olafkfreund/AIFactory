@@ -10,16 +10,20 @@ belong in a route module was making an unrelated security gate noisy.
 from __future__ import annotations
 
 import json
+import subprocess
 from pathlib import Path
 from typing import Any
 
+from server.services.build_backend import task_repo_dir
 from server.services.gh import run_gh_command
 from server.services.question_guards import require_unpaused
 from server.services.task_status import write_status
 from server.specpath import spec_dir_for
+from server.utils.subprocess_env import project_github_env
 
 # server.services.gh (via subprocess_env) puts apps/backend on sys.path first.
 # isort: split
+from core.child_env import child_env
 from core.commit_trailers import trailer_block
 
 
@@ -147,6 +151,94 @@ def _stale_head(project_path: Path, spec_dir: Path, head: str) -> dict[str, str]
         return None
 
 
+def _git(root: Path, *args: str) -> tuple[int, str]:
+    """``(returncode, stdout)`` of a git command in *root*; 128 when it cannot run."""
+    try:
+        with project_github_env(root, child_env()) as env:
+            done = subprocess.run(  # noqa: S603, PLW1510
+                ["git", *args],  # noqa: S607
+                cwd=root,
+                capture_output=True,
+                text=True,
+                timeout=60,
+                env=env,
+            )
+    except (OSError, subprocess.SubprocessError):
+        return 128, ""
+    return done.returncode, done.stdout.strip()
+
+
+def _branch_heads(
+    project_path: Path, spec_id: str, ref: str
+) -> list[tuple[Path, str]] | None:
+    """Where *ref* stands locally and on origin; None if that cannot be read."""
+    heads = []
+    for root in dict.fromkeys((project_path, task_repo_dir(project_path, spec_id))):
+        if root is not None:
+            code, sha = _git(root, "rev-parse", "--verify", "--quiet", ref)
+            if code not in (0, 1):  # 1 is "no such branch"
+                return None
+            if sha:
+                heads.append((root, sha))
+    code, listed = _git(project_path, "ls-remote", "origin", ref)
+    if code != 0:
+        return None
+    if listed:
+        heads.append((project_path, listed.split()[0]))
+    return heads
+
+
+def merged_pr_gap(
+    project_path: Path, spec_id: str, branch: str, number: int, pr_head: str | None
+) -> tuple[bool, str] | None:
+    """Why merged PR *number* does not cover *branch* as it is now; None if it does.
+
+    Looks at the local branch (project checkout and task clone) and at the live
+    branch on origin, so a deleted remote branch adds nothing. Compares with the
+    PR head, not the merge commit, so a squash merge counts (#2502).
+    Returns ``(newer, detail)``; ``newer`` is False when it cannot be told.
+    """
+    unknown = (
+        False,
+        f"could not confirm that merged pull request #{number} contains all of "
+        f"{branch}; try again",
+    )
+    ref = f"refs/heads/{branch}"
+    heads = _branch_heads(project_path, spec_id, ref)
+    if heads is None:
+        return unknown
+    for root, sha in heads:
+        if sha == pr_head:
+            continue
+        if not pr_head:
+            return unknown
+        # GitHub keeps a PR's head here after the branch is deleted.
+        if _git(root, "cat-file", "-e", f"{pr_head}^{{commit}}")[0] != 0:
+            _git(root, "fetch", "origin", f"refs/pull/{number}/head")
+        if _git(root, "cat-file", "-e", f"{sha}^{{commit}}")[0] != 0:
+            _git(root, "fetch", "origin", ref)
+        code = _git(root, "merge-base", "--is-ancestor", sha, pr_head)[0]
+        if code == 1:
+            return (
+                True,
+                f"pull request #{number} was merged, but newer commits on {branch} "
+                "are not merged; create a new pull request for them",
+            )
+        if code != 0:
+            return unknown
+    return None
+
+
+def _settled_pr(
+    project_path: Path, spec_id: str, branch: str, number: int, head: str | None
+) -> tuple[bool, str]:
+    """The answer for a pull request that is already merged."""
+    gap = merged_pr_gap(project_path, spec_id, branch, number, head)
+    if gap:
+        return False, gap[1]
+    return True, f"pull request #{number} was already merged"
+
+
 def merge_pull_request(
     project_path: Path,
     branch: str,
@@ -159,7 +251,8 @@ def merge_pull_request(
     ``(True, detail)``  -- merged now, or ALREADY merged. Idempotent on
                            purpose: Approve must not fail because someone
                            merged it first, or because it is clicked twice.
-    ``(False, detail)`` -- a PR exists and could not be merged; detail says why.
+    ``(False, detail)`` -- a PR exists and could not be merged, or it was merged
+                           without the branch's newest commits; detail says why.
     ``(False, "")``     -- no PR for this branch; the caller may fall back.
 
     ``spec_dir`` is the canonical spec dir; its agent trailers become the squash body.
@@ -176,7 +269,7 @@ def merge_pull_request(
     require_unpaused(spec_dir)
 
     if state == "MERGED":
-        return True, f"pull request #{number} was already merged"
+        return _settled_pr(project_path, spec_dir.name, branch, number, head)
     if state == "CLOSED":
         return False, f"pull request #{number} is closed; reopen it to merge"
 

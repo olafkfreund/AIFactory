@@ -14,6 +14,7 @@ import asyncio
 import json
 import logging
 import secrets
+from contextvars import ContextVar
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -77,6 +78,15 @@ def _dedup_signature(payload: dict) -> tuple:
         payload.get("subtasksTotal"),
         tuple((s.get("id"), s.get("status")) for s in subtasks),
     )
+
+
+# The run whose monitor is executing; set by ``AgentService._monitor_process``.
+MONITORED_RUN: ContextVar[Any] = ContextVar("monitored_run", default=None)
+
+
+def _monitor_stopped() -> bool:
+    """True in the monitor of a stopped run: its late events are dropped (#2523)."""
+    return getattr(MONITORED_RUN.get(), "stopped_by_user", False) is True
 
 
 class EmitMixin:
@@ -152,6 +162,8 @@ class EmitMixin:
         ``asyncio.Lock``.
         """
 
+        if _monitor_stopped():
+            return
         _logger = logging.getLogger(__name__)
         sig = _dedup_signature(payload)
         if not force and self._last_emitted_task_update.get(task_id) == sig:
@@ -184,6 +196,8 @@ class EmitMixin:
         """
         from ..observability.tracing import task_phase_span
 
+        if _monitor_stopped():
+            return
         await emit_task_status(task_id, status, review_reason)
         if status in ("coding", "review_pending", "completed", "failed"):
             with task_phase_span(task_id, status):
@@ -229,7 +243,8 @@ class EmitMixin:
             # cleanly without a migration.
             org_id = proj.get("org_id") or "default"
 
-            await store.upload_project(
+            # Not awaited: a hung store must not hold up the caller (#2534).
+            store.start_upload(
                 org_id=org_id,
                 project_id=project_id,
                 local_path=local_path,
@@ -322,7 +337,9 @@ class EmitMixin:
             # If phase changed, also emit status change for kanban column movement
             if previous_phase is not None and progress.phase != previous_phase:
                 new_status = phase_to_status(progress.phase)
-                review_reason = phase_to_review_reason(progress.phase)
+                review_reason = progress.data.get(
+                    "review_reason"
+                ) or phase_to_review_reason(progress.phase)
                 await self._safe_emit_task_status(
                     progress.task_id, new_status, review_reason
                 )
@@ -333,6 +350,8 @@ class EmitMixin:
             )
 
         # Also emit to local callbacks
+        if _monitor_stopped():
+            return
         callbacks = self._progress_callbacks.get(progress.task_id, [])
         for callback in callbacks:
             try:
@@ -381,6 +400,8 @@ class EmitMixin:
         # Map 'progress' to 'percentage' for consistency
         if "progress" in event:
             event["percentage"] = event.pop("progress")
+        # #2499: only the server names a review reason, never a marker.
+        event.pop("review_reason", None)
         return event
 
     async def _process_output(

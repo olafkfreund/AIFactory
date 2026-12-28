@@ -178,8 +178,8 @@ class Settings(BaseSettings):
 
     # S3-compatible workspace storage (Epic #35 #40 half-B).
     # Empty = local-only (no snapshotting). Setting a non-empty fsspec
-    # URI (s3://, gs://, azure://) enables snapshot-at-task-phase-
-    # transition upload and lazy on-demand restore. Default preserves
+    # URI (s3://, gs://, az://) enables the snapshot upload (partly wired:
+    # only a missing or invalid plan starts one; no restore). Default preserves
     # v1.0 PVC-only behavior exactly. See docs/plans/2026-05-28-s3-workspaces-design.md.
     WORKSPACE_S3_URI_BASE: str = ""
 
@@ -258,6 +258,15 @@ class Settings(BaseSettings):
     # APP_MAX_CONCURRENT_TASKS; a value <= 0 means unlimited (pre-cap behaviour).
     MAX_CONCURRENT_TASKS: int = 5
 
+    # The most new issues one Auto-Fix poll (#2538) or intake pass (#2541) starts
+    # per project. The rest wait for a later one, oldest first; 0 starts none.
+    # Env override APP_AUTO_FIX_MAX_STARTS_PER_ROUND.
+    AUTO_FIX_MAX_STARTS_PER_ROUND: int = Field(default=3, ge=0)
+
+    # Minutes between the server's own checks on delegated tasks (#2585); 0 = off.
+    # Env override APP_DELEGATION_FOLLOW_INTERVAL_MINUTES.
+    DELEGATION_FOLLOW_INTERVAL_MINUTES: int = Field(default=5, ge=0)
+
     # Subprocess monitor tunables (#651) — surfaced on the pydantic-settings
     # boundary so the agent monitor loop has no bare magic constants. Defaults
     # preserve the previously hardcoded behaviour: poll/sync every 3s while a
@@ -276,6 +285,7 @@ class Settings(BaseSettings):
     # #1858: when true, apply-correction refuses a hand-back with no `triage`
     # block (422). On by default since TFactory#1436 sends triage on every
     # path (TFactory#1431). Opt out: APP_REQUIRE_CORRECTION_TRIAGE=false.
+    # The portal's Request Changes (source=human_review) is exempt (#2503).
     REQUIRE_CORRECTION_TRIAGE: bool = True
 
     # extra="ignore" (#384): the web-server's environment/.env legitimately

@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 from collections.abc import Coroutine
 from typing import Any, TypeVar
 
@@ -66,3 +67,16 @@ def spawn(
 def pending_count() -> int:
     """Number of anchored tasks still running (used by the regression tests)."""
     return len(_BACKGROUND_TASKS)
+
+
+def close_when_ended(proc: Any, fd: int) -> None:
+    """Close the terminal's master end once ``proc`` has exited (#2523).
+
+    Not at once: a child reading its stdin would then see it end.
+    """
+
+    async def _close() -> None:
+        await proc.wait()  # if this is cancelled, the portal is going away
+        os.close(fd)
+
+    spawn(_close())

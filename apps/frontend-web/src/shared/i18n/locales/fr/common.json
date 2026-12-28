@@ -61,7 +61,8 @@
     "unknownError": "Une erreur inconnue s'est produite",
     "networkError": "Erreur réseau",
     "notFound": "Non trouvé",
-    "unauthorized": "Non autorisé"
+    "unauthorized": "Non autorisé",
+    "requestRefused": "Le serveur a refusé la demande"
   },
   "notification": {
     "accountSwitched": "Compte changé",

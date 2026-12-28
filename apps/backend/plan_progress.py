@@ -23,6 +23,7 @@ PLAN_PROGRESS_KEYS = frozenset(
         "qa_signoff",
         "qa_iteration_history",
         "qa_stats",
+        "qa_incomplete",
         "last_updated",
         "created_at",
         "updated_at",

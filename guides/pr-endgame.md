@@ -51,16 +51,109 @@ human-stop. (The AIFactory reviewer's verdict vocabulary is `MergeVerdict`:
 `ready_to_merge` ⇒ approve; `merge_with_changes`/`needs_revision`/`blocked` ⇒
 changes; a non-empty `blockers` list also forces changes.)
 
+Both watcher fixers (review findings and merge conflicts) run only in the task's
+worktree, `.aifactory/worktrees/tasks/<task>`, never in the project's main
+checkout. Changes the review fixer leaves uncommitted are committed there before
+the push; new untracked `.env*` files, example files too, are left out. A fixer
+that does not report a fix, leaves the branch or continues the rebase itself gets
+nothing pushed. The assertion guard runs before anything is landed or pushed: a
+fix that removes or weakens assertions counts as failed. In a stopped rebase a
+conflicted test file must hold the changes of both the base branch and the pull
+request; if that cannot be told, a person decides. What a failed review fixer
+committed or left in the worktree is taken off the branch and kept under
+`refs/aifactory/failed-fix/<task>/`; a refused conflict resolution is dropped with
+the aborted rebase. Without
+that worktree on the pull request's branch (for example a
+task built as a Kubernetes Job), no fixer starts and nothing is rebased: the log
+says why, a review finding ends the watch with `fix_failed` and a conflict ends
+it with `merge_conflict_unresolved`.
+
+A correction sent to `apply-correction` follows the same rule: its fixer runs in
+the task's worktree or the call answers 409 (a TFactory hand-back run as a Job
+uses its own clone). The server commits and pushes only after the assertion guard
+passed. A hand-back fixer may commit on its own; a fix it committed in full stays
+local and unpushed.
+
+A paused task takes no correction: the call answers `409 task is paused`, except
+to retry a rejected approval (another hold, such as a content scan, still
+refuses). A redelivery of an accepted hand-back still answers `duplicate`. When
+the pause is set while a correction fixer works, nothing is pushed and TFactory
+is not told; the fix is taken off the task branch, kept under
+`refs/aifactory/failed-fix/<task>/` and the task log says so. Uncommitted work in
+the worktree, also a person's own edits, goes with it. After the pause is lifted,
+send the correction again or take the fix from that ref.
+
+An in-pod hand-back first moves uncommitted work already in the worktree, also a
+person's own edits, off the task branch. A refused or failed fix is moved off the
+same way. Both are kept under `refs/aifactory/failed-fix/<task>/`. List them with
+`git for-each-ref refs/aifactory/failed-fix`, and restore one file with
+`git checkout <ref> -- <path>`.
+
+### When the merge does not go through
+
+Only a pull request that GitHub reports as conflicting or behind its base is
+rebased and pushed. Any other failed merge, such as a rate limit, is tried again
+on the next poll. The branch is not touched, and a merge that keeps failing ends
+the watch with `merge_failed`.
+
+### A pull request that is already merged
+
+A merged pull request counts for the task only when its head contains every
+commit on the task branch, locally and on origin. If newer commits exist, Approve
+says they are not merged, and the merger leaves the task's status unchanged.
+Create pull request opens a new one for them. Without a worktree, push the branch
+if needed and open it on GitHub. It can also fail to push when origin has
+commits that the local branch lacks; update the local branch first. A deleted
+remote branch or a squash merge does not change this.
+
+If the pull request branch was rewritten elsewhere before the merge (Update
+branch with rebase, or a force-push), the old local commits count as newer
+although nothing is new. Do not create a new pull request then. Move the local
+task branch to the pull request's head (`refs/pull/<number>/head`), in the
+project checkout and in the task's clone, then Approve again.
+
 One agent works in a task's worktree at a time. The endgame's fixer and conflict
 fixer wait while a build or a correction fixer works; while they work, a
 correction, Start, Recover and a plan approval that restarts the task answer
 409. A claim whose control-plane replica died expires after two minutes.
 
 While a build is queued or running or a fixer works, merge, discard, delete,
-conflict resolution and the start of spec creation answer 409 too. While a fixer
-works, abort-merge, the hand-over to TFactory and the Copilot dispatch answer
-409, and archive skips the task with a reason. A merge or discard also answers
-409 when the job store cannot be read.
+conflict resolution, the start of spec creation and the Copilot dispatch answer
+409 too. Stop a queued task before you send it to Copilot. While a fixer works,
+abort-merge and the hand-over to TFactory answer 409, and archive skips the task
+with a reason. A merge, discard or Copilot dispatch also answers 409 when the job
+store cannot be read. A spec that is being written holds the same claim until its
+process ends, so other replicas treat it like a working fixer and refuse all of
+the above. Stop works only on the replica that writes it.
+
+For 59 minutes after a Copilot hand-over, no local build of the task starts:
+Start and Recover with auto-restart answer 409 and change nothing, and plan
+approval and auto-fix start nothing.
+
+A delegation (the task or project setting) that assigns the issue counts as the
+same hand-over, for Duo on GitLab too. Within those 59 minutes no second
+assignment is made: Start and "send to Copilot" answer 409, and plan approval and
+auto-fix report the task delegated without assigning again. So pressing Start does not retry a plan
+comment that failed to post. Recover on an open delegation still resets the card;
+it starts no build there anyway. Apply-correction with confirm is not refused: it
+still starts a QA fixer, after a delegation as after a Copilot send.
+
+A hand-over counts only when the provider's answer shows it. When GitHub answers
+without Copilot among the assignees, or GitLab Duo has no token or answers 3xx or
+4xx, nothing is recorded: the task stays in the backlog, its log says why, and
+a Start or plan approval that hands over itself answers 409 (`dispatch-to-copilot` answers 502, or
+`fallback: true`). Fix the cause and press Start to hand over again. To build it
+here instead, set `metadata.enableDelegation` to `false`
+(`PUT /api/tasks/{task_id}`); the portal has no control for this yet. A Duo 5xx
+answer does not say whether a workflow started, so it still counts and the 59
+minutes apply.
+
+A resume after answered questions that is refused is not retried either: the
+task goes to the backlog.
+
+Where planning runs as its own Job, the refusal comes after Start has answered:
+only the task log shows it. Auto-fix does not take up a refused issue again on a
+later scan; it waits in the backlog until someone presses Start.
 
 A fixer still running after two hours is cancelled. A watcher fixer that is
 cancelled ends the watch with `fix_failed`. A fixer blocked in synchronous code
@@ -100,6 +193,18 @@ same rule for every merge, not only the endgame's.
 With `AIFACTORY_AUTO_PR` on, a GitLab task gets a shorter endgame. It uses the
 project's GitLab connection, never `gh`:
 
+- A branch that exists only in the worktree (a co-mounted build) is first pushed
+  with the project's GitLab token. Only the task's own `aifactory/<spec>` branch
+  is pushed, only to the project's configured `gitRepo`, and never forced. It is
+  skipped, and the log says why, when no token or `gitRepo` is configured, the
+  checkout's `origin` is not an https URL of the same project, the branch uses
+  LFS or has nothing new, the checkout's git configuration changed during the
+  build, or its `shallow` file is not a plain list of commit ids. A failed push
+  logs only git's exit code, not its message. A handed-over merge request's branch is never pushed.
+- A skipped or failed push is not retried, and tasks already stopped at
+  `create_pr_error` stay there. Push the branch and open the merge request by
+  hand. The token needs the `api` scope (it also opens the merge request) and
+  at least the Developer role.
 - A draft merge request is opened (or the handed-over one is used).
 - The verify evidence is posted as a merge request note. The pipeline result is
   recorded there and does not decide.
@@ -108,9 +213,9 @@ project's GitLab connection, never `gh`:
   changes while it is marked ready, it goes back to draft.
 - It is never merged automatically, whatever `AIFACTORY_AUTO_MERGE` says, and
   approvals by comment are not read. A person merges it.
-- A paused task opens no merge request and marks none ready.
+- A paused task pushes nothing, opens no merge request and marks none ready.
 
-Limits: the branch must already be on the remote, and TFactory cannot verify a
+Limits: LFS and SSH remotes are not pushed, and TFactory cannot verify a
 GitLab project yet, so the issue currently ends at `factory:needs-human`.
 
 ## Flow
@@ -161,7 +266,8 @@ else. For each task it:
 | PR state | Task becomes |
 |---|---|
 | open (new or existing) | `human_review` / `awaiting_merge` ("PR Open") |
-| merged | `done` |
+| merged, and it contains the branch head | `done` |
+| merged, newer commits on the branch or not confirmed | unchanged |
 | closed without merging | `human_review` / `pr_closed` ("PR Closed") |
 | no work to land | `human_review` / `no_work` ("No Work Produced") |
 | could not measure | unchanged |

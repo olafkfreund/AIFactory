@@ -22,6 +22,7 @@ import logging
 import os
 import sys
 from collections.abc import Sequence
+from contextlib import AbstractContextManager
 from pathlib import Path
 
 # Backend seams (intake.poller, providers) — mirror execution.py's path shim.
@@ -39,11 +40,12 @@ from intake.poller import (  # noqa: E402
     TerminalIntakeError,
     poll_once,
 )
-from pfactory.tiers import Tier  # noqa: E402
-from repo_ref import parse_repo_ref, qualify_repo  # noqa: E402
+from pfactory.tiers import Tier, classify_tier  # noqa: E402
 from runners.github.providers.protocol import as_issue_int  # noqa: E402
 
+from server.config import get_settings  # noqa: E402
 from server.project_registry import ProjectNotFoundError  # noqa: E402
+from server.services.issue_specs import qualified_repo, same_repo  # noqa: E402
 
 logger = logging.getLogger(__name__)
 
@@ -102,6 +104,25 @@ def intake_health() -> dict[str, bool | int]:
 def is_watched(project_id: str) -> bool:
     """Whether the running poller watches a repo for this project."""
     return any(cfg.project_id == project_id for cfg in _watch_state.repos)
+
+
+def watched_repos(project_id: str) -> list[str]:
+    """The repos the running poller watches for this project."""
+    return [c.repo for c in _watch_state.repos if c.project_id == project_id]
+
+
+def owns_issue(project_id: str, repo: str, labels: list[str]) -> bool:
+    """Whether intake starts this issue, so Auto-Fix must not (#2541)."""
+    # A queued hard-tier issue is in PFactory, with no spec here to show it.
+    if any(label.lower() == "factory:queued" for label in labels):
+        return True
+    if classify_tier(labels) is None or not is_watched(project_id):
+        return False
+    # An unknown repo counts as watched: a waiting issue beats a double start.
+    return not repo or any(
+        cfg.project_id == project_id and same_repo(cfg.repo, repo, bare="")
+        for cfg in _watch_state.repos
+    )
 
 
 def poller_enabled() -> bool:
@@ -198,10 +219,7 @@ def _provider_for(cfg: RepoConfig):
 
 def _declared_ref(cfg: RepoConfig) -> str:
     """``cfg``'s repo reference, qualified from ``cfg.provider`` if it is not."""
-    provider, project = parse_repo_ref(cfg.repo) or ("github", "")
-    if provider == "github" and ":" not in (cfg.repo or ""):
-        provider = (cfg.provider or "github").strip().lower()
-    return qualify_repo(provider, project)
+    return qualified_repo(cfg.repo, cfg.provider)
 
 
 def _run_async(coro):
@@ -222,11 +240,15 @@ def _fetch_issues(cfg: RepoConfig) -> list[IntakeIssue]:
     """
     from runners.github.providers.protocol import IssueFilters
 
+    from .auto_fix_service import open_issue_limit  # noqa: PLC0415 - cycle
+
     async def _go() -> list[IntakeIssue]:
         provider = _provider_for(cfg)
         # The provider OR-matches labels; we post-filter to factory:* (queued
         # issues are kept so the self-heal can re-open a build-less one).
-        raw = await provider.fetch_issues(IssueFilters(state="open"))
+        # Past the newest 100, or an old waiting issue drops out of view (#2541).
+        limit = open_issue_limit(_declared_ref(cfg).partition(":")[0])
+        raw = await provider.fetch_issues(IssueFilters(state="open", limit=limit))
         out: list[IntakeIssue] = []
         for iss in raw:
             labels = list(getattr(iss, "labels", []) or [])
@@ -393,6 +415,24 @@ def _route_hard(cfg: RepoConfig, issue: IntakeIssue, tier: Tier) -> None:
     via the terminal path) rather than silently dropping the issue — an
     unconfigured deployment must degrade honestly, not quietly.
     """
+    from server.routes.from_issue import (  # noqa: PLC0415 - cycle
+        _find_existing_spec,
+        _resolve_project_path,
+        _start_was_lost,
+    )
+
+    # Planning is paid too: Auto-Fix or an earlier build may have the issue (#2541).
+    path = _resolve_project_path(cfg.project_id)
+    if path is not None:
+        spec_id = _find_existing_spec(path, issue.number, _declared_ref(cfg))
+        if spec_id is not None and not _start_was_lost(path, spec_id):
+            logger.info(
+                "intake: %s#%s has spec %s, not sent to PFactory",
+                sanitize_log(cfg.repo),
+                issue.number,
+                sanitize_log(spec_id),
+            )
+            return
     url = (os.environ.get("PFACTORY_INGEST_URL") or "").rstrip("/")
     if not url:
         raise TerminalIntakeError(
@@ -425,16 +465,42 @@ def _build_exists(cfg: RepoConfig, issue_number: int) -> bool:
 
     The reliable, conservative signal is the spec dir ``/api/tasks/from-issue``
     writes synchronously (stamped with ``provenance.issue_number``) before it
-    dispatches — so its ABSENCE means no build was created. Reuses the exact
+    dispatches — so its absence, or no record of a start on it (#2496), means no
+    build was created. Reuses the exact
     idempotency lookup from-issue itself uses (#878). An unresolvable project is
     treated as "exists" so a lookup failure never triggers a re-dispatch.
     """
-    from ..routes.from_issue import _find_existing_spec, _resolve_project_path
+    from server.routes.from_issue import (
+        _check_declared_repo,
+        _find_existing_spec,
+        _resolve_project_path,
+        _start_was_lost,
+    )
 
     project_path = _resolve_project_path(cfg.project_id)
     if project_path is None:
         return True
-    return _find_existing_spec(project_path, issue_number) is not None
+    try:
+        spec_id = _find_existing_spec(
+            project_path,
+            issue_number,
+            # The same spelling from-issue stores, or another repo's #N answers.
+            _check_declared_repo(cfg.project_id, project_path, _declared_ref(cfg)),
+        )
+        if spec_id is None:
+            # A renamed repo's spec keeps the old name: any #N of intake's own
+            # counts then. Auto-Fix's and imports would be another repo's (#2541).
+            spec_id = _find_existing_spec(project_path, issue_number, intake_only=True)
+        # #2496: a spec whose build never started is not a build.
+        return spec_id is not None and not _start_was_lost(project_path, spec_id)
+    except Exception:  # noqa: BLE001 - unknown is "exists": never re-dispatch on a guess
+        logger.warning(
+            "intake: cannot tell whether %s#%s has a build",
+            sanitize_log(cfg.repo),
+            issue_number,
+            exc_info=True,
+        )
+        return True
 
 
 def _requeue(cfg: RepoConfig, issue_number: int) -> None:
@@ -452,6 +518,18 @@ def _requeue(cfg: RepoConfig, issue_number: int) -> None:
     processed_store.unmark_processed(cfg.repo, issue_number)
 
 
+def _round_lock(cfg: RepoConfig) -> AbstractContextManager[object]:
+    """Auto-Fix's round lock for this repo's project."""
+    from server.routes.from_issue import _resolve_project_path  # noqa: PLC0415 - cycle
+
+    from .auto_fix_service import round_lock  # noqa: PLC0415 - cycle
+
+    path = _resolve_project_path(cfg.project_id)
+    if path is None:
+        raise ProjectMissingError(f"project {cfg.project_id} does not exist")
+    return round_lock(path)
+
+
 def build_deps() -> PollerDeps:
     """Assemble PollerDeps wired to the real provider + HTTP collaborators."""
     return PollerDeps(
@@ -467,6 +545,8 @@ def build_deps() -> PollerDeps:
         claimed_at=processed_store.claimed_at,
         requeue=_requeue,
         requeue_after_s=requeue_after_s(),
+        max_starts=get_settings().AUTO_FIX_MAX_STARTS_PER_ROUND,
+        round_lock=_round_lock,
     )
 
 

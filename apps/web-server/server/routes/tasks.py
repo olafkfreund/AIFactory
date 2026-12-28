@@ -109,6 +109,7 @@ from .task_service import (  # noqa: F401
     _pfactory_priority_rank,
     _resolve_task,
     _summarize_mapping,
+    drop_finished_run,
     get_execution_progress,
     get_next_spec_id,
     get_plan_with_worktree_sync,
@@ -116,6 +117,7 @@ from .task_service import (  # noqa: F401
     get_worktree_spec_dir,
     hold_worktree,
     keeps_queued_place,
+    listable_spec_dirs,
     load_spec_metadata,
     map_backend_status_to_frontend,
     overlay_durable_status,
@@ -168,7 +170,7 @@ async def list_tasks(
     tenant = resolve_tenant(request) if multi_tenant_enabled() else None
     for pid in project_ids:
         project_path = Path(projects[pid]["path"])
-        spec_dirs = get_spec_dirs(project_path)
+        spec_dirs = listable_spec_dirs(project_path)
         if tenant is not None:
             spec_dirs = [d for d in spec_dirs if spec_tenant(d) == tenant]
         for spec_dir in spec_dirs:
@@ -470,7 +472,7 @@ async def update_task_status(
     # Validate "done" status - ensure all subtasks are completed
     # Skip validation when force=True (e.g., after successful merge)
     if update.status == "done" and not update.force:
-        is_valid, error_msg = validate_done_status(plan)
+        is_valid, error_msg = validate_done_status(plan, spec_dir)
         if not is_valid:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
@@ -479,6 +481,7 @@ async def update_task_status(
 
     if await keeps_queued_place(f"{project_id}:{spec_id}", update.status):
         return spec_to_task(project_id, spec_dir)
+    await drop_finished_run(f"{project_id}:{spec_id}", update.status)
 
     plan["status"] = update.status
     plan_file.write_text(json.dumps(plan, indent=2))
@@ -574,7 +577,7 @@ async def update_task(
 
         # Validate "done" status - ensure all subtasks are completed
         if update.status == "done":
-            is_valid, error_msg = validate_done_status(plan)
+            is_valid, error_msg = validate_done_status(plan, spec_dir)
             if not is_valid:
                 raise HTTPException(
                     status_code=status.HTTP_400_BAD_REQUEST,
@@ -583,6 +586,8 @@ async def update_task(
 
         if await keeps_queued_place(f"{project_id}:{spec_id}", update.status):
             new_status = None
+        else:
+            await drop_finished_run(f"{project_id}:{spec_id}", update.status)
 
     # Update spec.md if title/description changed
     if update.title or update.description:
@@ -685,6 +690,7 @@ async def update_task(
                 "mode",
                 "requireReviewBeforeCoding",
                 "selectedSkills",
+                "enableDelegation",  # delegation reads it from here too
             ]
             for field in model_fields:
                 if field in metadata_dict:

@@ -42,7 +42,11 @@ def spec_dir(tmp_path, monkeypatch):
 
 
 def _start(
-    spec_dir: Path, send: AsyncMock, admission: AsyncMock | None = None
+    spec_dir: Path,
+    send: AsyncMock,
+    admission: AsyncMock | None = None,
+    raw_request: Any = None,
+    **access: Any,
 ) -> tuple[Any, MagicMock]:
     """Run Start. Returns (response or raised exception, agent service mock)."""
     svc = MagicMock()
@@ -53,11 +57,12 @@ def _start(
     svc.start_task_execution = admission or AsyncMock(
         return_value=SimpleNamespace(pid=1)
     )
+    svc.emit_task_status = AsyncMock()
     projects = {"p": {"path": str(spec_dir.parents[2])}}
     with (
         patch.object(execution, "load_projects", return_value=projects),
         patch.object(execution, "get_agent_service", return_value=svc),
-        patch.object(execution, "emit_task_status", new=AsyncMock()),
+        patch.object(execution, "emit_task_status", new=svc.emit_task_status),
         patch("pfactory.tfactory_client.send_handoff", new=send),
     ):
         try:
@@ -65,7 +70,8 @@ def _start(
                 execution.start_task(
                     "p:001-x",
                     execution.StartTaskRequest(),
-                    SimpleNamespace(state=SimpleNamespace()),
+                    raw_request or SimpleNamespace(state=SimpleNamespace()),
+                    **access,
                 )
             )
         except Exception as e:  # noqa: BLE001 - the tests assert on it
@@ -93,7 +99,7 @@ def test_failed_send_is_recorded_and_keeps_the_last_project(spec_dir):
 
     result, svc = _start(spec_dir, AsyncMock(return_value=failed))
 
-    assert result["routed_to"] == "tfactory"
+    assert result.status_code == 409
     assert _record(spec_dir) == {**failed, "last_sent_project_id": "tf-proj"}
     svc.start_task_execution.assert_not_awaited()
 

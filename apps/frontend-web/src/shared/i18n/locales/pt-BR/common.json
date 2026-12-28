@@ -57,7 +57,8 @@
     "unknownError": "Ocorreu um erro desconhecido",
     "networkError": "Erro de rede",
     "notFound": "Não encontrado",
-    "unauthorized": "Não autorizado"
+    "unauthorized": "Não autorizado",
+    "requestRefused": "O servidor recusou a solicitação"
   },
   "notification": {
     "accountSwitched": "Conta Alternada",

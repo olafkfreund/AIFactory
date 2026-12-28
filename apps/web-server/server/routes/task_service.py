@@ -20,7 +20,7 @@ import re
 from collections.abc import AsyncIterator, Awaitable, Callable
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from factory_common.logsafe import sanitize_log
 from fastapi import HTTPException
@@ -34,7 +34,8 @@ from server.services.completion import (
 )
 from server.services.task_branch import recorded_branch
 from server.services.task_status import PLAN_UNREADABLE, read_plan
-from server.specpath import safe_spec_component, spec_dir_for
+from server.services.tfactory_route import tfactory_route
+from server.specpath import leaves_project, safe_spec_component, spec_dir_for
 
 logger = logging.getLogger(__name__)
 
@@ -49,6 +50,9 @@ from .task_models import (
     TaskMetadata,
     TaskStatus,
 )
+
+if TYPE_CHECKING:
+    from server.services.fixer_claim import FixerClaim
 
 
 def _resolve_task(task_id: str) -> tuple[str, str, Path, Path]:
@@ -100,6 +104,20 @@ def get_spec_dirs(project_path: Path) -> list[Path]:
     if not specs_dir.exists():
         return []
     return sorted([d for d in specs_dir.iterdir() if d.is_dir()])
+
+
+def listable_spec_dirs(project_path: Path) -> list[Path]:
+    """``get_spec_dirs`` for task lists, without folders that link out.
+
+    ``LinkGuard`` would refuse the read, and one bad folder in one project must
+    not take the whole list down.
+    """
+    return [
+        d
+        for d in get_spec_dirs(project_path)
+        if not leaves_project(str(d))
+        and not any(p.is_symlink() and leaves_project(str(p)) for p in d.iterdir())
+    ]
 
 
 def get_next_spec_id(project_path: Path, title: str) -> str:
@@ -262,11 +280,36 @@ def sync_worktree_to_main_spec(
         return False
 
 
-def validate_done_status(plan: dict) -> tuple[bool, str]:
+def _handed_to_tfactory(spec_dir: Path) -> bool:
+    """Whether Start gave this spec to TFactory and it still belongs there.
+
+    A coder Start keeps the old reason until the build ends, so the labels are
+    asked too; unreadable labels are a no. ``read_control`` falls back to the
+    plan, which a build agent writes: that never counts.
+    """
+    control = task_control.read_control(spec_dir)
+    if (
+        control.get("status") != "human_review"
+        or control.get("reviewReason") != "handed_to_tfactory"
+        or "_migratedFromPlan" in control
+    ):
+        return False
+    try:
+        return tfactory_route(spec_dir) is not None
+    except (OSError, ValueError):
+        return False
+
+
+def validate_done_status(plan: dict, spec_dir: Path | None = None) -> tuple[bool, str]:
     """Validate that all subtasks are completed before allowing 'done' status.
 
     Returns (is_valid, error_message).
     """
+    # AIFactory built nothing for a handed-over card, so its subtasks stay open
+    # and TFactory sends no verdict back: the person closes it (#2516).
+    if spec_dir is not None and _handed_to_tfactory(spec_dir):
+        return True, ""
+
     phases = plan.get("phases", [])
     if not phases:
         # No phases means no subtasks to validate
@@ -1521,7 +1564,8 @@ async def refuse_while_fixing(
         unchanged = "" if late else "; nothing was changed"
         raise HTTPException(
             status_code=409,
-            detail=f"A fixer is working on this task{unchanged}. "
+            detail="A fixer is working on this task or its spec is being "
+            f"written{unchanged}. "
             "Try again after it ends.",
         )
 
@@ -1529,7 +1573,7 @@ async def refuse_while_fixing(
 @contextlib.asynccontextmanager
 async def hold_worktree(
     task_id: str, agent_service: Any = None, *, late: bool = False
-) -> AsyncIterator[None]:
+) -> AsyncIterator[FixerClaim]:
     """Hold the fixer claim while a route changes or removes the task (#2491).
 
     409 while a build is queued or running, a fixer works, or the claim cannot
@@ -1542,13 +1586,15 @@ async def hold_worktree(
         unchanged = "" if late else "; nothing was changed"
         raise HTTPException(
             status_code=409,
-            detail=f"A build or a fixer is working on this task{unchanged}. "
+            detail="A build or a fixer is working on this task, or its spec is "
+            f"being written{unchanged}. "
             "Try again after it ends.",
         )
     try:
-        yield
+        yield claim
     finally:
-        await claim.release()
+        if not claim.followed:  # else spec creation took it over (#2495)
+            await claim.release()
 
 
 def holds_worktree(
@@ -1562,6 +1608,27 @@ def holds_worktree(
             return await route(task_id, *args, **kwargs)
 
     return held
+
+
+async def drop_finished_run(task_id: str, new_status: str, service: Any = None) -> None:
+    """A move to Backlog ends the finished run (#2500). 503 if it cannot.
+
+    ``overlay_durable_status`` reads a ``done``/``failed`` row over a Backlog
+    task, so the row has to go or the move is undone on the next list. Call it
+    after every refusal and before the first write.
+    """
+    if new_status != "backlog":
+        return
+    from server.services.agent_service import get_agent_service  # noqa: PLC0415
+
+    try:
+        await (service or get_agent_service()).remove_finished_run(task_id)
+    except Exception as e:
+        logger.warning("Could not remove a finished run's record", exc_info=True)
+        raise HTTPException(
+            status_code=503,
+            detail="Could not update the build record; try again",
+        ) from e
 
 
 async def keeps_queued_place(

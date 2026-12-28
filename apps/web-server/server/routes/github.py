@@ -15,12 +15,13 @@ import subprocess
 import sys
 from functools import partial
 from pathlib import Path as FilePath
-from typing import Any
+from typing import Annotated, Any
 
 from factory_common.logsafe import sanitize_log
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from server.background import spawn
 from server.database.engine import get_db
@@ -32,6 +33,7 @@ from server.routes.project_authz import (
     guarded_by,
     project_guard,
     project_guard_for,
+    require_deployment_admin,
     require_project_access,
     resolve_owner_org_id,
 )
@@ -40,6 +42,7 @@ from server.services.build_backend import task_repo_dir
 from server.services.gh import run_gh_command  # re-exported: see services/gh.py
 from server.services.git_base_url import safe_git_base_url  # #1360
 from server.services.http_verdict import honest_status
+from server.services.issue_specs import issue_specs, specs_of
 from server.services.originator import issue_originator
 from server.services.question_guards import require_unpaused
 from server.services.task_branch import current_branch, recorded_branch
@@ -138,10 +141,14 @@ def _bound_github_repo(project: dict) -> str:
 
 
 @project_guard
-async def _github_auto_detect_admin(request: Request) -> None:
-    await _authorize_github_project_id(
-        request, request.query_params.get("projectId"), "admin"
-    )
+async def _github_auto_detect_admin(
+    request: Request, db: Annotated[AsyncSession, Depends(get_db)]
+) -> None:
+    # The answer is the host's own login, and with projectId its token is stored.
+    await require_deployment_admin(request, db)
+    project_id = request.query_params.get("projectId")
+    if project_id:
+        await _authorize_github_project_id(request, project_id, "admin")
 
 
 @project_guard
@@ -497,7 +504,7 @@ async def check_github_cli():
     }
 
 
-@router.post("/cli/install")
+@router.post("/cli/install", dependencies=[Depends(require_deployment_admin)])
 @honest_status
 def install_github_cli():
     """Install GitHub CLI (gh) from the official GitHub repository.
@@ -615,7 +622,7 @@ def install_github_cli():
     }
 
 
-@router.get("/auth/check")
+@router.get("/auth/check", dependencies=[Depends(require_deployment_admin)])
 async def check_github_auth():
     """Check if user is authenticated with GitHub CLI."""
     result = run_gh_command(["auth", "status"])
@@ -731,7 +738,7 @@ async def _monitor_gh_auth(proc: asyncio.subprocess.Process, principal: object =
         )
 
 
-@router.post("/auth/start")
+@router.post("/auth/start", dependencies=[Depends(require_deployment_admin)])
 async def start_github_auth(request: Request):
     """Start GitHub CLI authentication flow using device code.
 
@@ -866,7 +873,7 @@ async def start_github_auth(request: Request):
         }
 
 
-@router.get("/auth/status")
+@router.get("/auth/status", dependencies=[Depends(require_deployment_admin)])
 async def check_github_auth_status():
     """Poll for GitHub auth flow completion.
 
@@ -882,7 +889,7 @@ async def check_github_auth_status():
     return {"success": True, "data": {"complete": False}}
 
 
-@router.get("/token")
+@router.get("/token", dependencies=[Depends(require_deployment_admin)])
 async def get_github_token():
     """Check if a GitHub auth token is available from CLI.
 
@@ -893,7 +900,13 @@ async def get_github_token():
     return {"success": True, "data": {"hasToken": has_token}}
 
 
-@router.post("/persist-token", dependencies=[Depends(_github_persist_token_admin)])
+@router.post(
+    "/persist-token",
+    dependencies=[
+        Depends(require_deployment_admin),
+        Depends(_github_persist_token_admin),
+    ],
+)
 @guarded_by(_github_persist_token_admin)
 @honest_status
 async def persist_github_token(request: PersistTokenRequest):
@@ -907,7 +920,7 @@ async def persist_github_token(request: PersistTokenRequest):
     return {"success": False, "error": "Failed to persist token"}
 
 
-@router.get("/user")
+@router.get("/user", dependencies=[Depends(require_deployment_admin)])
 async def get_github_user():
     """Get authenticated GitHub username."""
     result = run_gh_command(["api", "user", "-q", ".login"])
@@ -936,7 +949,7 @@ async def _registered_github_repos() -> set[str]:
     return repos
 
 
-@router.get("/repos")
+@router.get("/repos", dependencies=[Depends(require_deployment_admin)])
 @guarded_by(accessible_project_ids)
 async def list_github_user_repos(request: Request) -> dict[str, Any]:
     """List repositories for authenticated user."""
@@ -976,7 +989,7 @@ async def list_github_user_repos(request: Request) -> dict[str, Any]:
     return {"success": True, "data": {"repos": []}}
 
 
-@router.get("/orgs")
+@router.get("/orgs", dependencies=[Depends(require_deployment_admin)])
 async def list_github_orgs():
     """List organizations for authenticated user."""
     result = run_gh_command(["api", "user/orgs", "-q", ".[].login"])
@@ -1000,7 +1013,7 @@ async def detect_github_repo(path: str = Query(...)):
     return {"success": True, "data": ""}
 
 
-@router.get("/branches")
+@router.get("/branches", dependencies=[Depends(require_deployment_admin)])
 @guarded_by(accessible_project_ids)
 async def get_github_branches(
     request: Request,
@@ -1025,7 +1038,7 @@ async def get_github_branches(
     return {"success": True, "data": []}
 
 
-@router.post("/repos")
+@router.post("/repos", dependencies=[Depends(require_deployment_admin)])
 @guarded_by(authorize_host_path)
 @honest_status
 async def create_github_repo(request: CreateRepoRequest, http_request: Request):
@@ -1904,6 +1917,7 @@ async def import_github_issues(projectId: str, request: ImportIssuesRequest):
     issues (the `- [ ] #NNN` task-list in the body) are auto-enumerated and
     imported too (epic #327 / #338). Traversal is one level, deduped by issue
     number, and idempotent — a child that already has a spec is left untouched.
+    A spec counts however it was made: import, from-issue, intake, Auto-Fix or POST /tasks.
     """
     project_path = _resolve_project_path(projectId)
     if not project_path:
@@ -1924,12 +1938,10 @@ async def import_github_issues(projectId: str, request: ImportIssuesRequest):
         classify_labels = None
         extract_child_issue_numbers = None
 
-    def _existing_spec_for_issue(number: int) -> str | None:
+    def _existing_spec_for_issue(number: int, url: str) -> str | None:
         """An existing spec dir for this issue, if any (idempotency guard)."""
-        for d in specs_dir.iterdir():
-            if d.is_dir() and f"-gh{number}-" in d.name:
-                return d.name
-        return None
+        matches = specs_of(issue_specs(project_path), number, url)
+        return matches[0] if matches else None
 
     def _import_one(issue_number: int):
         """Import one issue → spec. Returns (summary, classification, body) or None.
@@ -1962,7 +1974,7 @@ async def import_github_issues(projectId: str, request: ImportIssuesRequest):
         ]
         classification = classify_labels(label_names) if classify_labels else None
 
-        existing = _existing_spec_for_issue(issue_number)
+        existing = _existing_spec_for_issue(issue_number, issue_data.get("url", ""))
         if existing:
             return (
                 {
@@ -2770,7 +2782,7 @@ async def get_github_features():
     }
 
 
-@router.get("/models")
+@router.get("/models", dependencies=[Depends(require_deployment_admin)])
 async def list_github_models():
     """Return the GitHub Models catalog.
 

@@ -45,9 +45,9 @@ from ..config import get_settings
 from .project_authz import (
     accessible_project_ids,
     guarded_by,
+    require_deployment_admin,
     require_project_access,
     require_project_role,
-    resolve_owner_org_id,
 )
 
 logger = logging.getLogger(__name__)
@@ -56,7 +56,8 @@ router = APIRouter()
 
 
 def _reject_secret_file(path: Path) -> None:
-    if path.name == ".env" or path.name.startswith(".env."):
+    # .git/config can hold a remote's token
+    if ".git" in path.parts or path.name == ".env" or path.name.startswith(".env."):
         raise HTTPException(status_code=404, detail="File not found")
 
 
@@ -295,7 +296,7 @@ async def _invisible_project_filter(
             getattr(request.state, "user", None), pid, "viewer", db
         )
     else:
-        await resolve_owner_org_id(request, db)
+        await require_deployment_admin(request, db)
     from server.project_registry import aload_projects  # noqa: PLC0415
 
     projects = await aload_projects()
@@ -496,15 +497,15 @@ async def read_file_direct(
     if is_binary_file(full_path):
         return {"success": False, "error": "Cannot read binary file", "data": None}
 
+    # Bytes, not read_text: the editor saves what it got, so CRLF must survive.
     try:
-        content = full_path.read_text(encoding="utf-8")
-    except UnicodeDecodeError:
-        try:
-            content = full_path.read_text(encoding="latin-1")
-        except Exception:
-            return {"success": False, "error": "Unable to decode file", "data": None}
+        raw = full_path.read_bytes()
     except PermissionError:
         return {"success": False, "error": "Permission denied", "data": None}
+    try:
+        content = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        content = raw.decode("latin-1")
 
     stat = full_path.stat()
 
@@ -819,8 +820,6 @@ async def write_file(
 ):
     """Write content to a file."""
     full_path = resolve_path(project_id, path)
-    _reject_secret_file(full_path)
-
     # Containment (#320): never let writes land in .git/ (hooks/config → RCE
     # on the next git operation).
     if ".git" in full_path.parts:
@@ -828,12 +827,21 @@ async def write_file(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Writing into .git/ is not allowed",
         )
+    _reject_secret_file(full_path)
 
     # Ensure parent directory exists
     full_path.parent.mkdir(parents=True, exist_ok=True)
 
     try:
-        full_path.write_text(file_data.content, encoding="utf-8")
+        # Writing is always UTF-8, so it would re-encode any other file.
+        if full_path.is_file():
+            full_path.read_bytes().decode("utf-8")
+        full_path.write_text(file_data.content, encoding="utf-8", newline="")
+    except UnicodeDecodeError as e:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="File is not UTF-8; saving would change its encoding",
+        ) from e
     except Exception as e:
         # An OSError here renders the ABSOLUTE server path it failed on, and
         # this route is reachable by any project member (Factory#718).
@@ -961,6 +969,8 @@ async def search_files(
             file_pattern,
             "--glob",
             "!.env*",
+            "--glob",
+            "!**/.git/**",
             "--",  # no flags past here — query/path are positional (#323 H5)
             query,
             search_root,
@@ -983,6 +993,7 @@ async def search_files(
                     and not Path(data["data"]["path"]["text"])
                     .resolve()
                     .name.startswith(".env")
+                    and ".git" not in Path(data["data"]["path"]["text"]).resolve().parts
                 ):
                     match_data = data["data"]
                     results.append(
@@ -1014,6 +1025,7 @@ async def search_files(
             if (
                 file_path.resolve().name == ".env"
                 or file_path.resolve().name.startswith(".env.")
+                or ".git" in file_path.resolve().parts
                 or project_id_for_path(str(file_path.resolve())) != project_id
                 or not file_path.is_file()
                 or is_binary_file(file_path)

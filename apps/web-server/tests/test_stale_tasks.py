@@ -302,11 +302,17 @@ def test_cron_exits_nonzero_when_a_reap_failed(
 ) -> None:
     """A CronJob that goes green while orphans pile up is the original bug."""
     cron = pytest.importorskip("server.services.stale_reaper")
-    monkeypatch.setattr(
-        cron, "sweep", lambda **_: {"stale_count": 1, "failed_to_reap": ["x: EACCES"]}
-    )
+    monkeypatch.setenv("DATABASE_URL", "postgresql://unused")
+
+    async def _failed(**_: object) -> dict[str, object]:
+        return {"stale_count": 1, "failed_to_reap": ["x: EACCES"]}
+
+    async def _clean(**_: object) -> dict[str, object]:
+        return {"stale_count": 0}
+
+    monkeypatch.setattr(cron, "sweep", _failed)
     assert cron.main() == 1
-    monkeypatch.setattr(cron, "sweep", lambda **_: {"stale_count": 0})
+    monkeypatch.setattr(cron, "sweep", _clean)
     assert cron.main() == 0
 
 
@@ -352,7 +358,7 @@ def test_the_loop_actually_sweeps_and_actually_stops(
     reaper = pytest.importorskip("server.services.stale_reaper")
     ticks = 0
 
-    def _count() -> dict:
+    async def _count() -> dict:
         nonlocal ticks
         ticks += 1
         return {"stale_count": 0}
@@ -382,7 +388,7 @@ def test_a_failing_sweep_does_not_kill_the_loop(
     reaper = pytest.importorskip("server.services.stale_reaper")
     calls = 0
 
-    def _explode() -> dict:
+    async def _explode() -> dict:
         nonlocal calls
         calls += 1
         if calls == 1:

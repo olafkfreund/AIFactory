@@ -28,11 +28,11 @@ import json
 import logging
 import os
 import sys
+from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Annotated, Any, Literal
-from urllib.parse import urlparse
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel, Field
@@ -43,10 +43,20 @@ from server.database.engine import get_db
 from server.error_ref import client_error
 from server.routes.git import run_git_command
 from server.routes.project_authz import authorize_project_for_user, guarded_by
+from server.services import task_control
 from server.services.audit_service import ACTION_TASK_CREATE, audit_task_action
 from server.services.build_backend import BuildBackendUnavailableError
 from server.services.completion import correlation_key, read_issue_repo
+from server.services.issue_specs import (
+    HOST_PROVIDER,
+    issue_specs,
+    qualified_repo,
+    repo_id,
+    same_repo,
+    specs_of,
+)
 from server.services.originator import issue_originator, principal_attribution
+from server.specpath import safe_spec_component
 
 from ..tenancy import resolve_tenant, stamp_spec_tenant
 
@@ -212,52 +222,10 @@ def _declared_repo(request: FromIssueRequest) -> str:
     other order would let ``provider``'s default silently override an explicit
     ``gitlab:`` reference, which is the bug Factory#366 closes.
     """
-    provider, project = parse_repo_ref(request.repo) or ("github", "")
-    if not project:
-        return ""
-    if provider == "github" and ":" not in (request.repo or ""):
-        provider = (request.provider or "github").strip().lower()
-    return qualify_repo(provider, project)
+    return qualified_repo(request.repo, request.provider)
 
 
-# Hosts whose provider is unambiguous; self-hosted hosts derive nothing.
-_HOST_PROVIDER = {
-    "github.com": "github",
-    "gitlab.com": "gitlab",
-    "dev.azure.com": "azure_devops",
-}
-_PROVIDER_HOST = {v: k for k, v in _HOST_PROVIDER.items()}
-
-
-def _repo_id(
-    value: str | None, base: tuple[str, str] = ("", ""), *, fold: bool = True
-) -> tuple[str, str]:
-    """``(host, path)`` of a repo path or git URL; host is "" for a bare path.
-
-    Lowercased path without ``.git`` or edge slashes. Azure forms collapse to
-    ``dev.azure.com`` + ``org/project/repo``. ``base`` is the project's own
-    ``(host, subpath)``: a self-hosted instance under a subpath drops it.
-    """
-    raw = (value or "").strip()
-    host = ""
-    if "://" in raw:
-        url = urlparse(raw)
-        host, raw = url.hostname or "", url.path
-    elif "@" in raw.partition(":")[0]:  # scp-like git@host:owner/repo.git
-        user_host, _, raw = raw.partition(":")
-        host = user_host.rpartition("@")[2]
-    host = host.lower()
-    path = raw.strip("/").removesuffix(".git")
-    path = path.lower() if fold else path  # fold to compare; keep case to store
-    if host in {"ssh.dev.azure.com", "vs-ssh.visualstudio.com"}:
-        host, path = "dev.azure.com", path.removeprefix("v3/")
-    elif host.endswith(".visualstudio.com"):  # org.visualstudio.com/proj/_git/repo
-        host, path = "dev.azure.com", f"{host.split('.')[0]}/{path}"
-    path = path.replace("/_git/", "/")
-    base_host, base_path = base
-    if base_path and host == base_host:
-        path = path.removeprefix(f"{base_path}/")
-    return host, path
+_PROVIDER_HOST = {v: k for k, v in HOST_PROVIDER.items()}
 
 
 def _origin_url(project_path: Path) -> str:
@@ -280,16 +248,16 @@ def _project_repos(project_id: str, project_path: Path) -> _OwnRepo:
     """The project's own repo: ``gitRepo``, ``clonedFrom``, then checkout origin."""
     project = project_registry.load_projects().get(project_id) or {}
     settings = project.get("settings") or {}
-    base = _repo_id(settings.get("gitBaseUrl"))
+    base = repo_id(settings.get("gitBaseUrl"))
     candidates = (
         settings.get("gitRepo"),
         project.get("clonedFrom"),
         _origin_url(project_path),
     )
-    own = [_repo_id(c, base) for c in candidates if c]
+    own = [repo_id(c, base) for c in candidates if c]
     hosts = [h for h, _ in own if h] + ([base[0]] if base[0] else [])
     provider = (settings.get("gitProvider") or "").strip().lower() or next(
-        (_HOST_PROVIDER[h] for h in hosts if h in _HOST_PROVIDER),
+        (HOST_PROVIDER[h] for h in hosts if h in HOST_PROVIDER),
         None if hosts else "github",  # nothing hosted: what the provider defaults to
     )
     if not hosts and provider in _PROVIDER_HOST:
@@ -316,7 +284,7 @@ def _check_declared_repo(project_id: str, project_path: Path, repo_ref: str) -> 
         return ""
     prefix, project = declared
     own = _project_repos(project_id, project_path)
-    host, path = _repo_id(project, own.base)
+    host, path = repo_id(project, own.base)
     provider_ok = (
         prefix == own.provider
         if own.provider
@@ -327,7 +295,7 @@ def _check_declared_repo(project_id: str, project_path: Path, repo_ref: str) -> 
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=f"repo {repo_ref!r} is not this project's repository",
         )
-    normalised: str = qualify_repo(prefix, _repo_id(project, own.base, fold=False)[1])
+    normalised: str = qualify_repo(prefix, repo_id(project, own.base, fold=False)[1])
     return normalised
 
 
@@ -416,6 +384,15 @@ def _write_spec(
     if provenance:
         requirements["provenance"] = provenance
 
+    card = _read_requirements(spec_dir)
+    if _is_imported_card(card):
+        # #2546: the build takes over the card: keep its text and markers.
+        kept = {k: card[k] for k in ("title", "description") if card.get(k)}
+        link = {k: v for k, v in requirements["githubIssue"].items() if v}
+        requirements = {**card, **requirements, **kept}
+        requirements["githubIssue"] = {**card["githubIssue"], **link}
+        requirements["originator"] = originator or card.get("originator")
+
     (spec_dir / "requirements.json").write_text(json.dumps(requirements, indent=2))
 
     # #806: run.py's find_spec only recognizes a spec dir that contains
@@ -445,37 +422,133 @@ def _write_spec(
     return spec_dir
 
 
-def _find_existing_spec(
-    project_path: Path, issue_number: int, repo_ref: str | None = None
-) -> str | None:
-    """Return the spec id already recorded for this issue number, if any (#878).
+def _url_names_other_repo(url: str, repo_ref: str | None) -> bool:
+    """Whether an issue URL belongs to another repo than ``repo_ref``."""
+    return bool(repo_ref and "://" in url) and not same_repo(
+        url, repo_ref or "", bare=""
+    )
 
-    Keys on ``requirements.provenance.issue_number``, which ``_write_spec``
-    stamps on first write — so a redelivered issue adopts the existing spec
-    instead of minting a duplicate build. When both the stored and the requested
-    repo are known and differ, it is another repo's issue and does not match (#1775).
+
+def _spec_is_of_another(
+    spec_dir: Path, issue_number: int, repo_ref: str | None, watched: list[str]
+) -> bool:
+    """Whether a spec records another issue, or another ``watched`` repo (#2541).
+
+    A URL cannot tell a renamed repo from a different one, so a repo intake does
+    not watch is taken for this one: building the issue twice costs a paid run.
     """
+    try:
+        requirements = json.loads((spec_dir / "requirements.json").read_text())
+    except (OSError, ValueError):
+        return False
+    for key in ("issue", "githubIssue"):
+        record = requirements.get(key)
+        if isinstance(record, dict):
+            if str(record.get("number")) != str(issue_number):
+                return True
+            if url := str(record.get("url") or ""):
+                return _url_names_other_repo(url, repo_ref) and any(
+                    not _url_names_other_repo(url, w) for w in watched
+                )
+            break  # a webhook without a URL: the provenance names the repo
+    provenance = requirements.get("provenance")
+    if not isinstance(provenance, dict) or not provenance.get("issue_number"):
+        return False
+    stored = provenance.get("repo")
+    return str(provenance["issue_number"]) != str(issue_number) or bool(
+        repo_ref
+        and stored
+        and not same_repo(str(stored), repo_ref, bare="")
+        and any(same_repo(str(stored), w, bare="") for w in watched)
+    )
+
+
+def _find_existing_spec(
+    project_path: Path,
+    issue_number: int,
+    repo_ref: str | None = None,
+    *,
+    intake_only: bool = False,
+) -> str | None:
+    """Return the spec id this issue already has, if any (#878, #2546).
+
+    So a redelivered, imported or Auto-Fixed issue keeps its one spec. A spec of
+    another repo than ``repo_ref`` (a reference or the issue's URL) does not
+    match (#1775), nor does one whose Auto-Fix start failed before any build.
+    Of several matches, a built one wins, then a started one (#2496).
+    ``intake_only`` counts from-issue's own record alone (#2541).
+    """
+    found = issue_specs(project_path)
+    in_repo = specs_of(found, issue_number, repo_ref)
     specs_dir = project_path / ".aifactory" / "specs"
-    if not specs_dir.is_dir():
-        return None
-    for spec_dir in sorted(specs_dir.iterdir()):
-        req_file = spec_dir / "requirements.json"
-        if not req_file.is_file():
-            continue
-        try:
-            requirements = json.loads(req_file.read_text())
-        except (OSError, json.JSONDecodeError):
-            continue
+    matches: list[str] = []
+    for spec_id, _ in found.get(issue_number, []):
+        spec_dir = specs_dir / spec_id
+        requirements = _read_requirements(spec_dir)
         provenance = requirements.get("provenance")
-        if (
-            isinstance(provenance, dict)
-            and provenance.get("issue_number") == issue_number
-        ):
-            stored = provenance.get("repo")
-            if repo_ref and stored and stored != repo_ref:
-                continue
-            return spec_dir.name
-    return None
+        provenance = provenance if isinstance(provenance, dict) else {}
+        # int or digit string, as issue_specs takes them; True is neither.
+        own = str(provenance.get("issue_number")) == str(issue_number)
+        if intake_only and not own:
+            continue
+        if requirements.get("startFailed") and not _has_build_records(spec_dir):
+            continue
+        if spec_id not in in_repo:
+            continue
+        matches.append(spec_id)
+    if len(matches) > 1:
+        for spec_id in matches:
+            if _has_build_records(specs_dir / spec_id):
+                return spec_id
+        for spec_id in matches:
+            if not _start_was_lost(project_path, spec_id):
+                return spec_id
+    return matches[0] if matches else None
+
+
+def _has_build_records(spec_dir: Path, *, worktree: bool = True) -> bool:
+    """A build was spawned, planned, queued or stopped for this spec (#2496).
+
+    The bare task worktree proves nothing: a kubejob dispatch makes it before
+    the Job create. ``worktree=False`` for a new spec, whose id may be reused.
+    """
+    dirs = [spec_dir]
+    if worktree:
+        tree = spec_dir.parents[1] / "worktrees" / "tasks" / spec_dir.name
+        dirs.append(tree / ".aifactory" / "specs" / spec_dir.name)
+    return any(
+        (d / name).exists()
+        for d in dirs
+        for name in ("task_logs.json", "implementation_plan.json")
+        # Unreadable control raises: refuse rather than guess.
+    ) or bool(task_control.read_control(spec_dir).get("status"))
+
+
+def _is_imported_card(requirements: object) -> bool:
+    """A backlog card written by GitHub import: nothing has started it yet."""
+    return (
+        isinstance(requirements, dict)
+        and requirements.get("source") == "github"
+        and isinstance(requirements.get("githubIssue"), dict)
+    )
+
+
+def _read_requirements(spec_dir: Path) -> dict[str, Any]:
+    try:
+        requirements = json.loads((spec_dir / "requirements.json").read_text())
+    except (OSError, ValueError):
+        return {}
+    return requirements if isinstance(requirements, dict) else {}
+
+
+def _start_was_lost(project_path: Path, spec_id: str) -> bool:
+    """True for a from-issue or imported spec with no record of a build (#2496)."""
+    spec_dir = project_path / ".aifactory" / "specs" / safe_spec_component(spec_id)
+    requirements = _read_requirements(spec_dir)
+    return (
+        requirements.get("source") == "rfc0011-intake"
+        or _is_imported_card(requirements)
+    ) and not _has_build_records(spec_dir)
 
 
 def _intake_auto_handoff_enabled() -> bool:
@@ -498,6 +571,32 @@ def _set_task_metadata_flag(spec_dir: Path, key: str, value: object) -> None:
             tm_file.write_text(json.dumps(tm, indent=2))
 
 
+@contextlib.asynccontextmanager
+async def _one_delivery(project_id: str, issue_number: object) -> AsyncIterator[None]:
+    """One from-issue delivery of an issue at a time, also across replicas (#2496).
+
+    The repo is not in the key: it is optional in a request, so two deliveries of
+    one issue could miss each other.
+    """
+    if not isinstance(issue_number, int):  # no dedup either: every call is new
+        yield
+        return
+    # Lazy, like _start_build: tests patch it on the agent_service module.
+    from server.services.agent_service import get_agent_service  # noqa: PLC0415 - above
+
+    claim = await get_agent_service().claim_fixer(f"{project_id}#issue-{issue_number}")
+    if claim is None:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Another request is taking in this issue, or the build store "
+            "cannot be read; retry.",
+        )
+    try:
+        yield
+    finally:
+        await claim.release()
+
+
 @router.post("/from-issue")
 @guarded_by(authorize_project_for_user)
 async def create_from_issue(
@@ -505,9 +604,11 @@ async def create_from_issue(
     raw_request: Request = None,  # FastAPI injects; None lets direct callers omit
     db: Annotated[AsyncSession | None, Depends(get_db)] = None,
 ):
-    """Ingest a labelled issue and start a tier-driven governed build."""
-    from .tasks import get_next_spec_id
+    """Ingest a labelled issue and start a tier-driven governed build.
 
+    One spec per issue: an issue that already has one is answered with it. An
+    imported card that was never built is built in place.
+    """
     # #1898: project_id is in the body, so require_project_access (path/query)
     # cannot see it; apply its shared rule here. Service token and auth-disabled
     # pass; raw_request is None only for in-process callers (#1466).
@@ -554,20 +655,65 @@ async def create_from_issue(
             detail="Provide either payload or issue_number",
         )
 
+    async with _one_delivery(request.project_id, issue.get("number")):
+        return await _ingest_issue(
+            request, raw_request, projects_path, repo_ref, issue, originator
+        )
+
+
+async def _ingest_issue(  # noqa: PLR0913 - what create_from_issue already resolved
+    request: FromIssueRequest,
+    raw_request: Request | None,
+    projects_path: Path,
+    repo_ref: str,
+    issue: dict[str, Any],
+    originator: str | None,
+) -> dict[str, Any]:
+    """Answer for the existing spec, or write one and start its build."""
+    from .tasks import get_next_spec_id
+
     # Idempotency by issue number (#878): a redelivered issue (e.g. reclaim
     # after a crash between task creation and claim confirmation) must not
     # mint a duplicate spec/build — no-op onto the existing one.
     issue_number = issue.get("number")
+    existing_spec_id, card = None, False
     if isinstance(issue_number, int):
         existing_spec_id = _find_existing_spec(
             projects_path, issue_number, repo_ref or None
         )
         if existing_spec_id is not None:
+            existing_dir = projects_path / ".aifactory" / "specs" / existing_spec_id
+            # #2546: an unstarted imported card is built below, in place. A card
+            # with a job row, live or ended, goes the lost-start way: no rewrite.
+            if _is_imported_card(_read_requirements(existing_dir)) and _start_was_lost(
+                projects_path, existing_spec_id
+            ):
+                # Lazy, like _start_build: tests patch it on agent_service.
+                from server.services.agent_service import (  # noqa: PLC0415
+                    get_agent_service,
+                )
+
+                card = not await get_agent_service().prior_build(
+                    f"{request.project_id}:{existing_spec_id}"
+                )
+        if existing_spec_id is not None and not card:
             from phase_config import load_task_metadata  # noqa: PLC0415
 
-            existing_dir = projects_path / ".aifactory" / "specs" / existing_spec_id
+            metadata = load_task_metadata(existing_dir) or {}
             # The existing task's agent, not this request's; only when asked.
-            stored = (load_task_metadata(existing_dir) or {}).get("requestedAgent")
+            stored = metadata.get("requestedAgent")
+            # #2496: the first start failed, so this retry is the start.
+            if _start_was_lost(projects_path, existing_spec_id):
+                _require_agent_available(stored)
+                await _start_build(
+                    task_id=f"{request.project_id}:{existing_spec_id}",
+                    project_path=projects_path,
+                    spec_id=existing_spec_id,
+                    execution={"skip_planning": metadata.get("skipPlanning")},
+                    auto_continue=request.auto_continue,
+                    base_branch=metadata.get("base_branch"),
+                    retry=True,
+                )
             return {
                 **({"agent": stored} if request.agent else {}),
                 "success": True,
@@ -619,7 +765,9 @@ async def create_from_issue(
 
     # 4. Create the spec + apply the profile + start the build.
     project_path = projects_path
-    spec_id = get_next_spec_id(project_path, issue["title"] or "intake-task")
+    spec_id = existing_spec_id or get_next_spec_id(
+        project_path, issue["title"] or "intake-task"
+    )
     spec_dir = _write_spec(
         project_path,
         spec_id,
@@ -684,15 +832,37 @@ async def _start_build(
     execution: dict,
     auto_continue: bool,
     base_branch: str | None,
+    retry: bool = False,
 ) -> None:
-    """Start the build via the agent service (lazy import; heavy SDK deps)."""
+    """Start the build via the agent service, unless it already started (#2496).
+
+    The caller holds the issue's ``_one_delivery`` claim.
+    """
+    from server.project_registry import load_projects  # noqa: PLC0415 - test seam
+
     from ..services.agent_service import get_agent_service
+    from ..services.delegation_runner import delegation_issue  # noqa: PLC0415, TID252
+    from ..services.task_phase import should_pass_force  # noqa: PLC0415, TID252
     from ..websockets.events import emit_task_status
 
     agent_service = get_agent_service()
     # skip_planning fast path => force past the plan-review gate; hard keeps it.
     skip_planning = bool(execution.get("skip_planning"))
     try:
+        spec_dir = project_path / ".aifactory" / "specs" / safe_spec_component(spec_id)
+        prior = await agent_service.prior_build(task_id)
+        if prior == "live" or _has_build_records(spec_dir, worktree=retry):
+            return
+        # An old job row only counts on a retry: a new spec may reuse an id.
+        if retry and prior == "ended":
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="An earlier start of this build ended and left no record; "
+                "nothing is running. Check it and press Start.",
+            )
+        # #2589: a ticked task that cannot be handed over is not built here.
+        project_id = task_id.partition(":")[0]
+        delegation_issue(project_id, load_projects().get(project_id, {}), spec_dir)
         await agent_service.start_task_execution(
             task_id=task_id,
             project_path=project_path,
@@ -700,7 +870,8 @@ async def _start_build(
             auto_continue=auto_continue,
             base_branch=base_branch,
             mode="full",
-            force=skip_planning,
+            # A card or an edited task may ask for plan review: keep it (#2546).
+            force=skip_planning and should_pass_force(spec_dir, False),
         )
         await emit_task_status(task_id, "in_progress")
     except (BuildBackendUnavailableError, HTTPException):
