@@ -122,3 +122,10 @@ None yet.
 ## Evidence
 
 ## Review triage
+
+- agy-plan r1: 5 findings
+- agy-plan r1 F1 The chart test does not run in CI => fixed (tests/helm/test_workspace_storage_removed.py)
+- agy-plan r1 F2 The threat model still names the S3 storage => fixed (guides/security/threat-model.md)
+- agy-plan r1 F3 The SOC 2 guide still asks for S3 replication => fixed (guides/compliance/soc2-evidence.md)
+- agy-plan r1 F4 The environment reference still names the workspace store => fixed (docs/docs/environment-reference.md)
+- agy-plan r1 F5 The start test covers one of the old settings => fixed (tests/test_workspace_snapshot_removed.py)
