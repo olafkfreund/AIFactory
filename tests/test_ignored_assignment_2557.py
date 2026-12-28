@@ -17,6 +17,7 @@ for _p in (_ROOT / "apps" / "web-server", _ROOT / "apps" / "backend", _ROOT / "t
         sys.path.insert(0, str(_p))
 
 import test_delegation_records_hand_over_2545 as _handover  # noqa: E402
+from agents.questions import write_question  # noqa: E402
 from server.routes import tasks  # noqa: E402
 from server.routes.task_models import TaskUpdate  # noqa: E402
 from server.services import (  # noqa: E402
@@ -27,7 +28,6 @@ from server.services import (  # noqa: E402
     task_control,
 )
 from server.services.delegation_runner import delegation_issue  # noqa: E402
-from agents.questions import write_question  # noqa: E402
 
 # Shared fixtures; pytest finds them by these names.
 factory, spec, _project = _handover.factory, _handover.spec, _handover._project
