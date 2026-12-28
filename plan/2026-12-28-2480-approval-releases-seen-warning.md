@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 2480
 spec: spec/2026-12-28-2480-approval-releases-seen-warning.md
 tiers:
