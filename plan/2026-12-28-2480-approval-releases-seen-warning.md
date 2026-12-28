@@ -97,3 +97,9 @@ None yet.
 ## Evidence
 
 ## Review triage
+
+- agy-plan r1: 4 findings
+- agy-plan r1 F1 The texts name a `review.py` that does not exist => fixed (apps/backend/agents/coder.py)
+- agy-plan r1 F2 A rejected approval leaves its release behind => fixed (apps/backend/review/state.py)
+- agy-plan r1 F3 `run.py --review-status` says ready for a held task => fixed (apps/backend/cli/qa_commands.py)
+- agy-plan r1 F4 Nothing proves that the shown warning is the released one => fixed (tests/test_scan_release_2480.py)
