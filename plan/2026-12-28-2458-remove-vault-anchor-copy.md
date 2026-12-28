@@ -96,3 +96,10 @@ None yet.
 - O3: diff of the guide, runbook and chart
 
 ## Review triage
+
+- agy-plan r1: 5 findings
+- agy-plan r1 F1 [blocker] `ensure_vault_key_written` was left behind and calls a deleted function => fixed (apps/web-server/server/services/per_tenant_anchor_key.py)
+- agy-plan r1 F2 The guide names the check for the shared chain => fixed (docs/docs/concepts/audit-anchor.md)
+- agy-plan r1 F3 The chart's changed failure text has no check in the plan => fixed (plan/2026-12-28-2458-remove-vault-anchor-copy.md)
+- agy-plan r1 F4 The ISO 27001 guide names a command and a runbook that do not exist => fixed (guides/compliance/iso27001-evidence.md)
+- agy-plan r1 F5 The test checks a removed log text => fixed (tests/audit/test_anchor_key_no_vault_2458.py)
