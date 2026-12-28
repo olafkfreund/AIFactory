@@ -42,7 +42,6 @@ apps/frontend-web/.env
 
 # Documentation & AI instruction files
 *.md
-!apps/**/*.md
 guides/
 shared_docs/
 LICENSE
