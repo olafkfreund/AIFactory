@@ -106,6 +106,7 @@ Risks:
 Revert the commit. No data or stored format changes; kept refs stay.
 
 ## Deviations
+- `apps/web-server/openapi.yaml` was generated again: the description of the correction route changed.
 
 ## Evidence
 

@@ -456,7 +456,7 @@ def _hold_paused(spec_dir: Path, tree: Path, branch: str, base: str | None) -> N
 
     With ``base`` the fix also leaves the branch; a Job's clone has none to keep.
     """
-    from task_logger import (  # type: ignore[import-not-found]  # noqa: PLC0415
+    from task_logger import (  # noqa: PLC0415
         LogPhase,
         TaskLogger,
     )
