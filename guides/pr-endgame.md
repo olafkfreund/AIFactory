@@ -124,10 +124,22 @@ comment that failed to post. Recover on an open delegation still resets the card
 it starts no build there anyway. Apply-correction with confirm is not refused: it
 still starts a QA fixer, after a delegation as after a Copilot send.
 
-Only an assignment the provider reports as failed records nothing. GitHub with
-Copilot not enabled or an issue that is deleted or not accessible, and GitLab Duo
-with no token or any error answer, ignore the assignment silently (#2557): the task is then blocked for the 59 minutes although no
-agent works on it.
+A hand-over counts only when the provider's answer shows it. When GitHub answers
+without Copilot among the assignees, or GitLab Duo has no token or answers 3xx or
+4xx, nothing is recorded: the task stays in the backlog, its log says why, and
+a Start or plan approval that hands over itself answers 409 (`dispatch-to-copilot` answers 502, or
+`fallback: true`). Fix the cause and press Start to hand over again. To build it
+here instead, set `metadata.enableDelegation` to `false`
+(`PUT /api/tasks/{task_id}`); the portal has no control for this yet. A Duo 5xx
+answer does not say whether a workflow started, so it still counts and the 59
+minutes apply.
+
+A resume after answered questions that is refused is not retried either: the
+task goes to the backlog.
+
+Where planning runs as its own Job, the refusal comes after Start has answered:
+only the task log shows it. Auto-fix does not take up a refused issue again on a
+later scan; it waits in the backlog until someone presses Start.
 
 A fixer still running after two hours is cancelled. A watcher fixer that is
 cancelled ends the watch with `fix_failed`. A fixer blocked in synchronous code
