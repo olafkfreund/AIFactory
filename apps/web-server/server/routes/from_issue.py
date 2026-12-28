@@ -838,7 +838,10 @@ async def _start_build(
 
     The caller holds the issue's ``_one_delivery`` claim.
     """
+    from server.project_registry import load_projects  # noqa: PLC0415 - test seam
+
     from ..services.agent_service import get_agent_service
+    from ..services.delegation_runner import delegation_issue  # noqa: PLC0415, TID252
     from ..services.task_phase import should_pass_force  # noqa: PLC0415, TID252
     from ..websockets.events import emit_task_status
 
@@ -857,6 +860,9 @@ async def _start_build(
                 detail="An earlier start of this build ended and left no record; "
                 "nothing is running. Check it and press Start.",
             )
+        # #2589: a ticked task that cannot be handed over is not built here.
+        project_id = task_id.partition(":")[0]
+        delegation_issue(project_id, load_projects().get(project_id, {}), spec_dir)
         await agent_service.start_task_execution(
             task_id=task_id,
             project_path=project_path,

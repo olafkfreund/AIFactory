@@ -605,10 +605,10 @@ async def _admit_delivery(  # noqa: PLR0912 - one branch per start outcome
         result = await _start(task_id, claim["answered_by"], raw_request, access)
     except task_control.ControlUnreadableError:
         raise
-    except delegation_runner.HandOverRefusedError:
+    except delegation_runner.HandOverRefusedError as refused:
         # #2557: a retry would assign again. The task log says why.
         _finish_delivery(spec_dir, claim, batch)
-        await delegation_runner.park_and_announce(task_id, spec_dir)
+        await delegation_runner.park_refused(task_id, spec_dir, refused)
         return
     except PausedAfterPlanningError:
         # The answers were used. Left claimed, they would block the next answer.

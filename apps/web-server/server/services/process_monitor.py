@@ -462,22 +462,31 @@ async def monitor_process(
                         )
 
                         from .delegation_runner import (  # noqa: PLC0415
+                            DelegationImpossibleError,
                             delegation_issue,
                             park_and_announce,
+                            park_impossible,
                             run_delegation,
                         )
 
                         project_id = task_id.split(":", 1)[0]
-                        issue = delegation_issue(
-                            project_id,
-                            load_projects().get(project_id, {}),
-                            detected_spec_dir,
-                        )
                         # What this process did was fixed when it started. A
                         # job (no cmd) and --no-build stop after the spec;
                         # anything else has built it already, so never both.
                         stopped = cmd is None or "--no-build" in cmd
-                        if issue is None:
+                        issue, refused = None, None
+                        try:
+                            issue = delegation_issue(
+                                project_id,
+                                load_projects().get(project_id, {}),
+                                detected_spec_dir,
+                            )
+                        except DelegationImpossibleError as exc:  # #2589
+                            refused = exc
+                        if refused is not None and stopped:
+                            await park_impossible(task_id, detected_spec_dir, refused)
+                            return
+                        if issue is None and refused is None:
                             note = "Not delegated: the task is built here."
                         elif not stopped:
                             note = (

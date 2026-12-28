@@ -172,7 +172,8 @@ def delegation_issue(
     """The issue number when this task is delegated, else None: build locally.
 
     The one rule for Start, Approve, Recover and spec creation. A declined or
-    answered delegation is not handed over again (#2400).
+    answered delegation is not handed over again (#2400). A ticked task that
+    cannot be handed over raises: it is never built here instead (#2589).
     """
     from .auto_fix_service import (  # noqa: PLC0415 - import cycle
         _read_task_metadata,
@@ -180,23 +181,41 @@ def delegation_issue(
     )
 
     flags = _read_task_metadata(spec_dir)
+    if not flags.get("enableDelegation") or delegation_closed(
+        project_id, spec_dir.name
+    ):
+        return None
     settings = project.get("settings") or {}
-    provider_type = (settings.get("gitProvider") or "github").lower()
-    if not flags.get("enableDelegation") or provider_type not in ("github", "gitlab"):
-        return None
-    if delegation_closed(project_id, spec_dir.name):
-        return None
+    if (settings.get("gitProvider") or "github").lower() not in ("github", "gitlab"):
+        raise DelegationImpossibleError(_NO_AGENT)
     issue = flags.get("githubIssueNumber")
     if isinstance(issue, str) and issue.isascii() and issue.isdigit():
         return int(issue)
     if isinstance(issue, int) and not isinstance(issue, bool):
         return issue
-    logger.warning(
-        "[delegation_runner] %s has enableDelegation=true but no "
-        "githubIssueNumber; building locally",
-        sanitize_log(spec_dir.name),
-    )
-    return None
+    raise DelegationImpossibleError(_NO_ISSUE)
+
+
+async def park_impossible(
+    task_id: str, spec_dir: Path, refused: DelegationImpossibleError
+) -> None:
+    """An automatic path cannot answer 409: say it on the task and park (#2589)."""
+    project_id, _, spec_id = task_id.partition(":")
+    writer = TaskLogWriter(spec_dir, project_id)
+    writer.add_entry(spec_id, TaskPhase.PLANNING, "info", refused.detail)
+    # The entry opens a phase, and the board shows an open phase as in progress.
+    writer.set_phase_status(spec_id, TaskPhase.PLANNING, "completed")
+    await park_and_announce(task_id, spec_dir)
+
+
+async def park_refused(
+    task_id: str, spec_dir: Path, refused: HandOverRefusedError
+) -> None:
+    """Park after a refused hand-over; only the impossible one is not yet logged."""
+    if isinstance(refused, DelegationImpossibleError):
+        await park_impossible(task_id, spec_dir, refused)
+    else:
+        await park_and_announce(task_id, spec_dir)
 
 
 def _has_subtasks(spec_dir: Path) -> bool:
@@ -350,7 +369,12 @@ async def continue_delegation(
         from .auto_fix_service import _provider_for  # noqa: PLC0415 - import cycle
 
         project = load_projects()[project_id]
-        if delegation_issue(project_id, project, spec_dir) != marker.get("issue"):
+        try:
+            issue = delegation_issue(project_id, project, spec_dir)
+        except DelegationImpossibleError as refused:
+            await park_impossible(job_id, spec_dir, refused)
+            return
+        if issue != marker.get("issue"):
             return  # turned off, declined or changed meanwhile
         if failed:
             _log_planner_failure(spec_dir, project_id, "the planner run failed", failed)
@@ -387,11 +411,26 @@ class HandOverRefusedError(SpecRoutingError):
     """The provider did not accept the assignment (409, #2557)."""
 
 
+class DelegationImpossibleError(HandOverRefusedError):
+    """Ticked, but there is nothing to hand over to (409, #2589)."""
+
+
+_BUILD_HERE = (
+    "To build it here instead, set metadata.enableDelegation to false with "
+    "PUT /api/tasks/{task_id}; the portal has no control for this yet."
+)
 _REFUSED = (
     "Not handed over: the provider did not accept the assignment. Check that Copilot "
     "(GitLab: Duo) is switched on and that the token may start it, then press Start. "
-    "To build it here instead, set metadata.enableDelegation to false with "
-    "PUT /api/tasks/{task_id}; the portal has no control for this yet."
+    + _BUILD_HERE
+)
+_NO_ISSUE = (
+    "Not started: this task is set to be delegated, but no issue is linked to it. "
+    + _BUILD_HERE
+)
+_NO_AGENT = (
+    "Not started: this task is set to be delegated, but the project's git provider "
+    "has no coding agent (only GitHub and GitLab have one). " + _BUILD_HERE
 )
 
 

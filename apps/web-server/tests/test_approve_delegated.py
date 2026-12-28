@@ -216,22 +216,29 @@ def test_recover_does_not_build_a_delegated_task(tmp_path, monkeypatch):
     assert _status(spec_dir) == "backlog"
 
 
+REFUSED = "refused"  # ticked, but nothing can be handed over (#2589)
+
+
 @pytest.mark.parametrize(
     ("provider", "meta", "expected"),
     [
         ("github", {"enableDelegation": True, "githubIssueNumber": "7"}, 7),
         ("gitlab", {"enableDelegation": True, "githubIssueNumber": 7}, 7),
-        ("github", {"enableDelegation": True, "githubIssueNumber": "x"}, None),
-        ("github", {"enableDelegation": True, "githubIssueNumber": "²"}, None),
-        ("github", {"enableDelegation": True, "githubIssueNumber": True}, None),
+        ("github", {"enableDelegation": True, "githubIssueNumber": "x"}, REFUSED),
+        ("github", {"enableDelegation": True, "githubIssueNumber": "²"}, REFUSED),
+        ("github", {"enableDelegation": True, "githubIssueNumber": True}, REFUSED),
         ("github", {"githubIssueNumber": 7}, None),
-        ("azure_devops", {"enableDelegation": True, "githubIssueNumber": 7}, None),
+        ("azure_devops", {"enableDelegation": True, "githubIssueNumber": 7}, REFUSED),
     ],
 )
 def test_delegation_issue(tmp_path, monkeypatch, provider, meta, expected):
     monkeypatch.setattr(auto_fix_service, "get_queue", lambda _p: [])
     (tmp_path / "task_metadata.json").write_text(json.dumps(meta))
     project = {"settings": {"gitProvider": provider}}
+    if expected is REFUSED:
+        with pytest.raises(delegation_runner.DelegationImpossibleError):
+            delegation_runner.delegation_issue("p", project, tmp_path)
+        return
     assert delegation_runner.delegation_issue("p", project, tmp_path) == expected
 
 

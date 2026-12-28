@@ -645,6 +645,44 @@ async def _delegate_queued(
         raise
 
 
+def _refuse_without_agent(
+    project_id: str,
+    settings: dict[str, Any],
+    spec_id: str,
+    issue_number: int,
+    claimed: list[str],
+) -> None:
+    """Ticked and no coding agent: refused, and said on the queue item (#2589)."""
+    from server.project_registry import load_projects  # noqa: PLC0415 - test seam
+
+    from .delegation_runner import (  # noqa: PLC0415 - import cycle
+        DelegationImpossibleError,
+        delegation_issue,
+    )
+
+    project = load_projects()[project_id]
+    try:
+        delegation_issue(
+            project_id, project, spec_dir_for(Path(project["path"]), spec_id)
+        )
+    except DelegationImpossibleError as refused:
+        claimed.clear()  # not a lost start: intake must not build it
+        now_iso = datetime.now(UTC).isoformat()
+        _upsert_queue_item(
+            project_id,
+            {
+                "issueNumber": issue_number,
+                "repo": settings.get("gitRepo", ""),
+                "status": "failed",
+                "error": refused.detail,
+                "specId": spec_id,
+                "createdAt": now_iso,
+                "updatedAt": now_iso,
+            },
+        )
+        raise
+
+
 async def _start_auto_fix(
     project_id: str, issue_number: int, claimed: list[str]
 ) -> dict[str, Any]:
@@ -723,6 +761,8 @@ async def _start_auto_fix(
         "github",
         "gitlab",
     )
+    if task_metadata.get("enableDelegation") and not delegate:
+        _refuse_without_agent(project_id, settings, spec_id, issue_number, claimed)
     initial_status = "planning" if delegate else "building"
     # Refuse (409) before the queue records an admission that cannot happen.
     if delegate:

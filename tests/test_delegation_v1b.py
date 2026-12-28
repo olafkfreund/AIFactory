@@ -21,6 +21,7 @@ from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from fastapi import HTTPException
 
 _WEB_SERVER = Path(__file__).parent.parent / "apps" / "web-server"
 if str(_WEB_SERVER) not in sys.path:
@@ -413,9 +414,9 @@ async def test_start_auto_fix_default_branch_when_delegation_off(tmp_path: Path)
 async def test_start_auto_fix_delegation_skipped_for_ado_provider(
     tmp_path: Path,
 ):
-    """Azure DevOps has no autonomous coding agent. Even with
-    enableDelegation=True, ADO projects must fall through to the local
-    pipeline. GitHub + GitLab both take the delegation branch
+    """Azure DevOps has no autonomous coding agent. With
+    enableDelegation=True, an ADO start is refused, not built here (#2589).
+    GitHub + GitLab both take the delegation branch
     (V1 + V1.5)."""
     project_path = _make_project_layout(tmp_path, enable_delegation=True)
     # Rename the spec dir so the ado provider_type ("wi" prefix) finds it.
@@ -456,7 +457,9 @@ async def test_start_auto_fix_delegation_skipped_for_ado_provider(
     ):
         from server.services.auto_fix_service import start_auto_fix
 
-        result = await start_auto_fix("proj-1", 42)
+        with pytest.raises(HTTPException) as refused:  # #2589
+            await start_auto_fix("proj-1", 42)
 
-    assert result["status"] == "started"
+    assert refused.value.status_code == 409
+    mock_agent_service.start_task_execution.assert_not_awaited()
     mock_provider.assign_to_user.assert_not_awaited()
