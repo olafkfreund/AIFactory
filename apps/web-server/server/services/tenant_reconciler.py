@@ -665,11 +665,7 @@ async def _apply_create_or_update(
 
         if per_tenant_enabled():
             try:
-                issued = await issue_tenant_anchor_key(
-                    db,
-                    vault_client,
-                    org.id,
-                )
+                issued = await issue_tenant_anchor_key(db, org.id)
                 if issued:
                     logger.info(
                         "tenant reconciler: per-tenant anchor key issued for org=%s",

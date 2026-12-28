@@ -141,7 +141,7 @@ This document covers AIFactory as a self-hosted Kubernetes deployment using the 
   - `audit_anchors` daily HMAC sign of the chain head detects tampering even when DB admin re-computes the chain (Epic #35 #43).
   - The export interleaves anchors with rows; `verify_anchored_export()` provides an offline verifier helper.
   - **v1.2+** (`audit.anchor.perTenant=true` + `tenant.isolationEnabled=true`): each isolated tenant gets an independent per-tenant chain anchored by a per-tenant HMAC key. Tenant A's auditor can verify tenant A's chain without seeing tenant B's data. Log integrity is now evidenced at *tenant granularity*, satisfying the control for MSP / multi-client deployments where the "log information" in scope is per-tenant. Available in v1.2+; v1.1 deployments evidence deployment-wide chain only.
-- **Operator responsibility**: Run the access-review export + audit-anchor verification quarterly as part of your audit-log integrity SOP. Keep the KMS-wrapped audit-signing key (shared or per-tenant) separate from DB admin access. For per-tenant mode, follow the auditor handover runbook in `guides/compliance/per-tenant-audit-handover.md`.
+- **Operator responsibility**: Run the access-review export + audit-anchor verification quarterly as part of your audit-log integrity SOP. Keep the KMS-wrapped audit-signing key (shared or per-tenant) separate from DB admin access. For per-tenant mode, see [where the per-tenant keys are](../../docs/docs/concepts/audit-anchor.md#where-the-per-tenant-keys-are): no command hands a key to an auditor.
 
 ### A.12.4.3 Administrator and operator logs
 
@@ -239,7 +239,7 @@ This document covers AIFactory as a self-hosted Kubernetes deployment using the 
 
 - **AIFactory contribution**:
   - **v1.2+**: per-tenant verification path lets the tenant's auditor independently attest to the operator's policy compliance, satisfying the "independent review" expectation of A.18.2.2. The operator cannot silently rewrite tenant A's chain without tenant A's specific HMAC key; any KMS unwrap is audited and traceable. Available in v1.2+; v1.1 deployments have no per-tenant independent review capability.
-- **Operator responsibility**: Schedule annual per-tenant compliance attestation sessions where tenant auditors run the `aifactory audit verify-anchor --org-id` check. Document the attestation outcomes in your ISMS records.
+- **Operator responsibility**: Schedule annual per-tenant compliance attestation sessions where the tenant's export is checked with `verify_tenant_anchored_export()`. Document the attestation outcomes in your ISMS records.
 
 ### A.18.1.4 Privacy and protection of personally identifiable information
 
