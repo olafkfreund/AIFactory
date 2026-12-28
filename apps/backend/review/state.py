@@ -100,6 +100,8 @@ class ReviewState:
         spec_hash: Hash of spec files at time of approval (for change detection)
         saved_spec_hash: The same hash after an ImplementationPlan save (#1924)
         review_count: Number of review sessions conducted
+        scan_seen: Digest of the content-scan warning a person named when
+            approving (#2547); "" when none was ever named
     """
 
     approved: bool = False
@@ -109,6 +111,7 @@ class ReviewState:
     spec_hash: str = ""
     saved_spec_hash: str = ""
     review_count: int = 0
+    scan_seen: str = ""
 
     def to_dict(self) -> dict:
         """Convert to dictionary for JSON serialization."""
@@ -120,6 +123,7 @@ class ReviewState:
             "spec_hash": self.spec_hash,
             "saved_spec_hash": self.saved_spec_hash,
             "review_count": self.review_count,
+            "scan_seen": self.scan_seen,
         }
 
     @classmethod
@@ -133,6 +137,7 @@ class ReviewState:
             spec_hash=data.get("spec_hash", ""),
             saved_spec_hash=data.get("saved_spec_hash", ""),
             review_count=data.get("review_count", 0),
+            scan_seen=data.get("scan_seen", ""),
         )
 
     def save(self, spec_dir: Path) -> None:
@@ -181,11 +186,20 @@ class ReviewState:
         current_hash = _compute_spec_hash(spec_dir)
         return current_hash in (self.spec_hash, self.saved_spec_hash)
 
+    def releases_scan(self, digest: str) -> bool:
+        """Whether this approval may release the scan verdict ``digest`` (#2547).
+
+        A person who named a warning released that one only. An approval that
+        named none is left as before (#2480).
+        """
+        return self.scan_seen in ("", digest)
+
     def approve(
         self,
         spec_dir: Path,
         approved_by: str = "user",
         auto_save: bool = True,
+        scan_seen: str | None = None,
     ) -> None:
         """
         Mark the spec as approved and compute the current hash.
@@ -194,7 +208,10 @@ class ReviewState:
             spec_dir: Spec directory path
             approved_by: Who is approving ('user', 'auto', or username)
             auto_save: Whether to automatically save after approval
+            scan_seen: Digest of the scan warning the person named; None keeps
+                the one recorded before
         """
+        self.scan_seen = scan_seen or self.scan_seen
         self.approved = True
         self.approved_by = approved_by
         self.approved_at = datetime.now(UTC).isoformat()

@@ -16,7 +16,6 @@ vi.mock('./hooks/useSettings', () => ({
     error: null,
     saveSettings: vi.fn(),
     revertTheme: vi.fn(),
-    commitTheme: vi.fn(),
   }),
 }));
 vi.mock('./GeneralSettings', () => ({ GeneralSettings: () => null }));
