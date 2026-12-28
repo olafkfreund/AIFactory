@@ -120,6 +120,18 @@ Revert the commit. No data or stored format changes.
 
 ## Evidence
 
+- 1 red: `pytest tests/test_publish_committed_fix.py` with the new test on dev's code → 15 failed, 10 passed
+- 1: `pytest tests/test_publish_committed_fix.py` → 25 passed
+- 1: `pytest` on the tests/ files that name correction → 441 passed
+- 1: `pytest` on the apps/web-server/tests files that name correction → 207 passed, 1 skipped
+- 1: `python scripts/cq_ratchet.py` with ruff and mypy → 0 regressed
+- 2: CHANGELOG.md
+- O1: `pytest tests/test_publish_committed_fix.py` → 25 passed
+- O2: `pytest tests/test_publish_committed_fix.py` → 25 passed
+- O3: `pytest tests/test_publish_committed_fix.py` → 25 passed
+- O4: `pytest tests/test_publish_committed_fix.py` → 25 passed
+- O5: `pytest tests/test_publish_committed_fix.py` → 25 passed
+
 ## Review triage
 
 - agy-plan r1: 5 findings
