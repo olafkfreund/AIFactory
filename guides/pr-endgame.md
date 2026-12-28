@@ -51,6 +51,30 @@ human-stop. (The AIFactory reviewer's verdict vocabulary is `MergeVerdict`:
 `ready_to_merge` ⇒ approve; `merge_with_changes`/`needs_revision`/`blocked` ⇒
 changes; a non-empty `blockers` list also forces changes.)
 
+Both watcher fixers (review findings and merge conflicts) run only in the task's
+worktree, `.aifactory/worktrees/tasks/<task>`, never in the project's main
+checkout. Changes the review fixer leaves uncommitted are committed there before
+the push; new untracked `.env*` files, example files too, are left out. A fixer
+that does not report a fix, leaves the branch or continues the rebase itself gets
+nothing pushed. What a failed review fixer committed or left in the worktree is
+taken off the branch and kept under `refs/aifactory/failed-fix/<task>/`. Without
+that worktree on the pull request's branch (for example a
+task built as a Kubernetes Job), no fixer starts and nothing is rebased: the log
+says why, a review finding ends the watch with `fix_failed` and a conflict ends
+it with `merge_conflict_unresolved`.
+
+A correction sent to `apply-correction` follows the same rule: its fixer runs in
+the task's worktree or the call answers 409 (a TFactory hand-back run as a Job
+uses its own clone). The server commits and pushes only after the assertion guard
+passed. A hand-back fixer may commit on its own; a fix it committed in full stays
+local and unpushed.
+
+An in-pod hand-back first moves uncommitted work already in the worktree, also a
+person's own edits, off the task branch. A refused or failed fix is moved off the
+same way. Both are kept under `refs/aifactory/failed-fix/<task>/`. List them with
+`git for-each-ref refs/aifactory/failed-fix`, and restore one file with
+`git checkout <ref> -- <path>`.
+
 ### When the merge does not go through
 
 Only a pull request that GitHub reports as conflicting or behind its base is
@@ -80,10 +104,30 @@ correction, Start, Recover and a plan approval that restarts the task answer
 409. A claim whose control-plane replica died expires after two minutes.
 
 While a build is queued or running or a fixer works, merge, discard, delete,
-conflict resolution and the start of spec creation answer 409 too. While a fixer
-works, abort-merge, the hand-over to TFactory and the Copilot dispatch answer
-409, and archive skips the task with a reason. A merge or discard also answers
-409 when the job store cannot be read.
+conflict resolution, the start of spec creation and the Copilot dispatch answer
+409 too. Stop a queued task before you send it to Copilot. While a fixer works,
+abort-merge and the hand-over to TFactory answer 409, and archive skips the task
+with a reason. A merge, discard or Copilot dispatch also answers 409 when the job
+store cannot be read. A spec that is being written holds the same claim until its
+process ends, so other replicas treat it like a working fixer and refuse all of
+the above. Stop works only on the replica that writes it.
+
+For 59 minutes after a Copilot hand-over, no local build of the task starts:
+Start and Recover with auto-restart answer 409 and change nothing, and plan
+approval and auto-fix start nothing.
+
+A delegation (the task or project setting) that assigns the issue counts as the
+same hand-over, for Duo on GitLab too. Within those 59 minutes no second
+assignment is made: Start and "send to Copilot" answer 409, and plan approval and
+auto-fix report the task delegated without assigning again. So pressing Start does not retry a plan
+comment that failed to post. Recover on an open delegation still resets the card;
+it starts no build there anyway. Apply-correction with confirm is not refused: it
+still starts a QA fixer, after a delegation as after a Copilot send.
+
+Only an assignment the provider reports as failed records nothing. GitHub with
+Copilot not enabled or an issue that is deleted or not accessible, and GitLab Duo
+with no token or any error answer, ignore the assignment silently (#2557): the task is then blocked for the 59 minutes although no
+agent works on it.
 
 A fixer still running after two hours is cancelled. A watcher fixer that is
 cancelled ends the watch with `fix_failed`. A fixer blocked in synchronous code

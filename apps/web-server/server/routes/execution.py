@@ -43,6 +43,7 @@ from server.services.build_backend import (
     BuildBackendUnavailableError,
     inpod_agent_refusal,
 )
+from server.services.copilot_dispatch_service import refuse_while_copilot_works
 from server.services.github_app import project_github_token
 from server.services.handback_receipt_store import record as record_handback_receipt
 from server.services.http_verdict import honest_status
@@ -536,6 +537,9 @@ async def start_task(  # noqa: PLR0911 - refusals precede the writes they guard
     A spec that belongs to TFactory is handed over instead. When TFactory has
     it, the task moves to Human Review. When it was not sent, the answer is 409
     with the reason in ``message`` and the task is left as it was.
+
+    Answers 409 for 59 minutes after the task was sent or delegated to Copilot
+    (GitLab: Duo).
     """
 
     logger = logging.getLogger(__name__)
@@ -579,6 +583,9 @@ async def start_task(  # noqa: PLR0911 - refusals precede the writes they guard
         )
 
     require_approval_clear(spec_dir)
+
+    # #2533: Copilot may still be working; a local build would open a second PR.
+    refuse_while_copilot_works(spec_dir)
 
     # A queued task keeps its place; nothing below may write over it (#2442).
     if await keeps_queued_place(task_id, "in_progress", get_agent_service()):
@@ -795,6 +802,7 @@ async def start_task(  # noqa: PLR0911 - refusals precede the writes they guard
         # === FAST PATH: Simple tasks skip spec creation entirely ===
         if complexity == "simple":
             await refuse_while_fixing(task_id, get_agent_service(), late=True)
+            refuse_while_copilot_works(spec_dir)  # #2533: again, before the writes
             logger.info(
                 "[StartTask] Simple task fast path: generating spec + plan programmatically for %s",
                 sanitize_log(task_id),
@@ -868,8 +876,11 @@ async def start_task(  # noqa: PLR0911 - refusals precede the writes they guard
             agent_service = get_agent_service()
 
             try:
-                async with hold_worktree(task_id, agent_service, late=True):
+                async with hold_worktree(task_id, agent_service, late=True) as claim:
+                    # #2533: again, under the claim: spec creation runs the build itself.
+                    refuse_while_copilot_works(spec_dir)
                     await agent_service.start_spec_creation(
+                        claim=claim,
                         task_id=task_id,
                         project_path=project_path,
                         title=title,
@@ -1135,6 +1146,7 @@ async def start_task(  # noqa: PLR0911 - refusals precede the writes they guard
                     detail="Task is already running",
                 ) from e
             await refuse_while_fixing(task_id, agent_service, late=True)
+            refuse_while_copilot_works(spec_dir)  # it held the folder just now
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=client_error(logger, "Failed to start task", e),
@@ -1388,6 +1400,16 @@ async def recover_task(  # noqa: PLR0912 - refusals precede the writes they guar
         )
 
     require_recover_clear(spec_dir)
+    # A delegated task is never built here (#2399); Start delegates it again.
+    from server.services.delegation_runner import delegation_issue  # noqa: PLC0415
+
+    auto_restart = (
+        request.autoRestart
+        and delegation_issue(project_id, projects[project_id], spec_dir) is None
+    )
+    # #2533: refuse a restart before any write, not after the reset.
+    if auto_restart:
+        refuse_while_copilot_works(spec_dir)
 
     # Clean up from running_tasks if present
     agent_service = get_agent_service()
@@ -1421,9 +1443,8 @@ async def recover_task(  # noqa: PLR0912 - refusals precede the writes they guar
     )
     if task_id in agent_service.running_tasks:
         try:
-            proc = agent_service.running_tasks[task_id]
-            proc.terminate()
-            await proc.wait()
+            # The one stop path: bounded, and its monitor starts nothing (#2494).
+            await agent_service.stop_task(task_id)
         except Exception as e:
             logger.warning(
                 "[RecoverTask] Failed to terminate stale process for %s: %s",
@@ -1433,6 +1454,7 @@ async def recover_task(  # noqa: PLR0912 - refusals precede the writes they guar
         # Only delete if still present (might have been cleaned up by monitor)
         if task_id in agent_service.running_tasks:
             del agent_service.running_tasks[task_id]
+        await agent_service.end_spec_claim(task_id)  # #2495: before a restart
 
     # Sync from worktree to main spec first to preserve progress
     sync_worktree_to_main_spec(project_path, spec_id, replace_damaged=True)
@@ -1443,13 +1465,6 @@ async def recover_task(  # noqa: PLR0912 - refusals precede the writes they guar
 
     # Reset status from request body or default to backlog
     reset_status = request.targetStatus or "backlog"
-    # A delegated task is never built here (#2399); Start delegates it again.
-    from server.services.delegation_runner import delegation_issue  # noqa: PLC0415
-
-    auto_restart = (
-        request.autoRestart
-        and delegation_issue(project_id, projects[project_id], spec_dir) is None
-    )
     auto_restarted = False
     auto_restart_error = None
     reset_to = reset_status
@@ -2132,24 +2147,24 @@ def _correction_busy() -> HTTPException:
     # TFactory retries a 409 only when it says "waits in the build queue".
     return HTTPException(
         status_code=status.HTTP_409_CONFLICT,
-        detail="The task is running or waits in the build queue; nothing was "
-        "changed. Stop it, or send the correction after its build.",
+        detail="The task is running, its spec is being written, or it waits in the "
+        "build queue; nothing was changed. Stop it, or send the correction "
+        "after its build.",
     )
 
 
-def _require_note_target(spec_dir: Path, human: bool) -> None:
-    """Refuse a person's Request Changes before anything is written (#2503)."""
-    if not human:
-        return
+def _require_correction_target(spec_dir: Path, human: bool, local: bool) -> None:
+    """Refuse a correction before anything is written (#2503, #2535)."""
     # A paused task keeps the note with the person. A rejected approval is not
     # refused here: apply-correction is how it is retried.
-    if not approval_rejected(spec_dir):
+    if human and not approval_rejected(spec_dir):
         require_unpaused(spec_dir)
-    # Without it the fixer would edit the main checkout's branch.
-    if not has_task_worktree(spec_dir):
+    # Without it the fixer would edit the main checkout's branch. A hand-back
+    # run as a Job works in its own clone (``local`` is False).
+    if local and not has_task_worktree(spec_dir):
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail="This task has no local worktree, so requested changes "
+            detail="This task has no local worktree, so the correction "
             "cannot be applied here. Make the change on the task's branch.",
         )
 
@@ -2169,7 +2184,8 @@ async def apply_task_correction(
     except the portal's Request Changes (``source="human_review"``, no
     ``tfactory_task_id``).
     A confirmed correction is a 409 while the task runs, waits in the build
-    queue or has a fixer working.
+    queue or has a fixer working, and when the task has no local worktree for the
+    fixer (a hand-back run as a Job needs none).
     """
     *_, spec_dir = _resolve_task(task_id)
     if request.confirm:
@@ -2203,7 +2219,9 @@ async def apply_task_correction(
         use_job = correction_kubejob_enabled()
         if not use_job and (problem := inpod_agent_refusal()):
             raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=problem)
-        _require_note_target(spec_dir, human)
+        _require_correction_target(
+            spec_dir, human, not (use_job and request.tfactory_task_id)
+        )
 
     fixer: Callable[[Path], Awaitable[dict[str, Any]]] | None = (
         dispatch_correction_fixer if use_job else None
@@ -2239,7 +2257,8 @@ async def apply_task_correction(
             tfactory_task_id=request.tfactory_task_id,
             tested_sha=request.tested_sha,
             retry=retry,
-            human_note=human,
+            # #2535: every correction but a hand-back is landed like a note.
+            human_note=not request.tfactory_task_id,
         )
     finally:
         if claim is not None:
@@ -2275,6 +2294,10 @@ async def dispatch_task_to_copilot(
     Requires ``AIFACTORY_COPILOT_DISPATCH_ENABLED=true``.  If disabled or
     the gh CLI call fails and ``fallback_to_local=true``, the task's status
     is left unchanged so the caller can start the normal pipeline instead.
+
+    Answers 409 while a build of the task is queued or running, or a fixer
+    works on it; stop the task first. For 59 minutes after a hand-over or a
+    delegation, this and Start on the task answer 409.
 
     On success the task status is set to ``copilot_running`` and the
     ``copilot_dispatch`` block is written into ``task_metadata.json``.
@@ -2318,36 +2341,39 @@ async def dispatch_task_to_copilot(
 
     from server.services.delegation_runner import drop_delegation  # noqa: PLC0415
 
-    # Copilot takes over: a queued local build must not start later (#2442).
-    await refuse_while_fixing(task_id, get_agent_service())
-    await keeps_queued_place(task_id, "copilot_running", get_agent_service())
-    drop_delegation(task_id)  # handed over by hand: nothing else is posted (#2422)
-    service = CopilotDispatchService()
-    try:
-        with project_github_token(project_path):
-            dispatch_meta = await asyncio.to_thread(
-                service.dispatch, bound_repo, request.issue_number
+    # #2533: no hand-over next to a queued or running build or a fixer. The claim
+    # also keeps one from starting until the dispatch is recorded.
+    async with hold_worktree(task_id, get_agent_service()):
+        refuse_while_copilot_works(spec_dir)  # #2545: no second paid agent
+        drop_delegation(task_id)  # handed over by hand: nothing else is posted (#2422)
+        service = CopilotDispatchService()
+        try:
+            with project_github_token(project_path):
+                dispatch_meta = await asyncio.to_thread(
+                    service.dispatch, bound_repo, request.issue_number
+                )
+        except RuntimeError as exc:
+            logger.warning(
+                "[copilot-dispatch] dispatch failed task=%s: %s",
+                sanitize_log(task_id),
+                sanitize_log(exc),
             )
-    except RuntimeError as exc:
-        logger.warning(
-            "[copilot-dispatch] dispatch failed task=%s: %s",
-            sanitize_log(task_id),
-            sanitize_log(exc),
-        )
-        if request.fallback_to_local:
-            return {
-                "task_id": task_id,
-                "dispatched": False,
-                "reason": client_error(logger, "dispatch task to copilot failed", exc),
-                "fallback": True,
-            }
-        raise HTTPException(
-            status_code=status.HTTP_502_BAD_GATEWAY,
-            detail=client_error(logger, "dispatch task to copilot failed", exc),
-        ) from exc
+            if request.fallback_to_local:
+                return {
+                    "task_id": task_id,
+                    "dispatched": False,
+                    "reason": client_error(
+                        logger, "dispatch task to copilot failed", exc
+                    ),
+                    "fallback": True,
+                }
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail=client_error(logger, "dispatch task to copilot failed", exc),
+            ) from exc
 
-    # Persist dispatch metadata.
-    _patch_task_metadata(task_metadata_path, {"copilot_dispatch": dispatch_meta})
+        # Persist dispatch metadata.
+        _patch_task_metadata(task_metadata_path, {"copilot_dispatch": dispatch_meta})
 
     # Emit status transition.
     await emit_task_status(task_id, "copilot_running")

@@ -23,7 +23,8 @@ Recover, which rebuilds the plan.
    Exception: if a file in `questions/` has `"status": "rejected"` and no
    `closed_at`, write `"approval_rejected"` as the reason instead, answer any
    other open question, and clear it with apply-correction (`confirm: true`,
-   through MCP or the API; the portal has no button for it).
+   through MCP or the API; the portal has no button for it). The fixer needs
+   the task's local worktree; without one the call answers 409.
 4. With `needs_input`, answer every open or expired question in the portal; the
    last answer clears the pause.
 5. If there is no such question, nothing in the portal clears `needs_input`.

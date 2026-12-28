@@ -44,6 +44,7 @@ def _nothing_queued(monkeypatch):
         ),
     )
     monkeypatch.setattr(execution, "get_agent_service", lambda: idle)  # #2488
+    monkeypatch.setattr(execution, "has_task_worktree", lambda _s: True)  # #2535
 
 
 @pytest.fixture
@@ -155,7 +156,7 @@ def test_rest_delete_writes_one_task_row(rows, monkeypatch, tmp_path):
     spec.mkdir(parents=True)
     monkeypatch.setattr(tasks, "load_projects", lambda: {"p": {"path": str(tmp_path)}})
     no = AsyncMock(return_value=False)
-    claim = AsyncMock(return_value=SimpleNamespace(release=AsyncMock()))
+    claim = AsyncMock(return_value=SimpleNamespace(release=AsyncMock(), followed=False))
     service = SimpleNamespace(
         remove_queued=no, is_running_anywhere=no, claim_fixer=claim
     )

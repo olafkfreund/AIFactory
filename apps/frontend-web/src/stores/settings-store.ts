@@ -7,6 +7,7 @@ import i18n from '../shared/i18n';
 
 interface SettingsState {
   settings: AppSettings;
+  savedSettings: AppSettings; // what the server has; `settings` may run ahead as a preview
   isLoading: boolean;
   error: string | null;
 
@@ -45,6 +46,7 @@ interface SettingsState {
 
 export const useSettingsStore = create<SettingsState>((set) => ({
   settings: DEFAULT_APP_SETTINGS,
+  savedSettings: DEFAULT_APP_SETTINGS,
   isLoading: true,  // Start as true since we load settings on app init
   error: null,
 
@@ -63,7 +65,7 @@ export const useSettingsStore = create<SettingsState>((set) => ({
   modelsError: null,
   discoveredModels: new Map<string, ModelInfo[]>(),
 
-  setSettings: (settings) => { set({ settings }); },
+  setSettings: (settings) => { set({ settings, savedSettings: settings }); },
 
   updateSettings: (updates) =>
     { set((state) => ({
@@ -356,6 +358,17 @@ async function fetchSettings(): Promise<void> {
   }
 }
 
+// These are on the screen before they are saved (#2556).
+const PREVIEWED = ['theme', 'colorTheme', 'uiScale', 'language'] as const;
+
+function showSaved(updates: Partial<AppSettings>): void {
+  const { settings, savedSettings, updateSettings } = useSettingsStore.getState();
+  // Only where the refused value is still shown.
+  const back = PREVIEWED.filter((key) => key in updates && settings[key] === updates[key]);
+  if (back.length === 0) return;
+  updateSettings(Object.fromEntries(back.map((key) => [key, savedSettings[key] ?? DEFAULT_APP_SETTINGS[key]])));
+}
+
 /**
  * Save settings to main process
  */
@@ -366,11 +379,14 @@ export async function saveSettings(updates: Partial<AppSettings>): Promise<boole
     const result = await window.API.saveSettings(updates);
     if (result.success) {
       store.updateSettings(updates);
+      useSettingsStore.setState((state) => ({ savedSettings: { ...state.savedSettings, ...updates } }));
       return true;
     }
+    showSaved(updates);
     toast({ variant: 'destructive', title: i18n.t('common:errors.requestRefused'), description: result.error });
     return false;
   } catch {
+    showSaved(updates);
     return false;
   }
 }

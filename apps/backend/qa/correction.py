@@ -36,6 +36,7 @@ from typing import Any
 
 from core.child_env import child_env, lfs_upload
 from core.git_credentials import authed_push_url
+from factory_common.logsafe import sanitize_log
 from trusted_plan import _safe_branch
 
 from .assertion_guard import snapshot_test_assertions
@@ -130,7 +131,7 @@ async def publish_correction(  # noqa: PLR0911, PLR0912 - distinct refusal and r
     try:
         if git("symbolic-ref", "--short", "HEAD").stdout.strip() != branch:
             return False
-        git("add", "-A", "--", *(paths if paths is not None else ["."]))
+        _stage(lambda *a: git(*a).stdout, paths)
         diff = git(
             "diff", "--no-ext-diff", "--no-textconv", "--cached", "--quiet", check=False
         ).returncode
@@ -185,6 +186,43 @@ async def publish_correction(  # noqa: PLR0911, PLR0912 - distinct refusal and r
         return False
 
 
+def _stage(git: Callable[..., str], paths: list[str] | None) -> None:
+    """Stage ``paths``, or everything a correction may commit."""
+    git("add", "-A", "--", *(paths if paths is not None else ["."]))
+    if paths is None:
+        _unstage_extras(git)
+
+
+def _unstage_extras(git: Callable[..., str]) -> None:
+    """Keep bookkeeping and new env files out of a ``git add -A``."""
+    from agents.utils import _BOOKKEEPING_PATHS  # noqa: PLC0415 - heavy import
+
+    # Env files are copied into the worktree (#2515): never add one.
+    # --no-renames: git would hide an env file behind a similar deletion.
+    new = git(
+        "diff",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--no-renames",
+        "--cached",
+        "--name-only",
+        "--diff-filter=A",
+        "-z",
+    )
+    env_files = [p for p in new.split("\0") if Path(p).name.startswith(".env")]
+    if env_files:
+        _log.warning("new env files are not committed: %s", ", ".join(env_files))
+    git(
+        "--literal-pathspecs",
+        "reset",
+        "-q",
+        "HEAD",
+        "--",
+        *_BOOKKEEPING_PATHS,
+        *env_files,
+    )
+
+
 def has_task_worktree(spec_dir: Path | str) -> bool:
     """Whether the task has a local worktree on a branch of its own (#2503)."""
     spec = Path(spec_dir)
@@ -225,12 +263,17 @@ def _paused(spec_dir: Path) -> bool:
     return False
 
 
-def land_correction(spec_dir: Path, tree: Path, paths: list[str] | None = None) -> bool:
+def land_correction(
+    spec_dir: Path,
+    tree: Path,
+    paths: list[str] | None = None,
+    *,
+    push: bool = True,
+) -> bool:
     """Commit a fix on the task branch and push it if origin has that branch (#2503).
 
     A local merge takes commits only, and a PR merge takes what origin has.
     """
-    from agents.utils import _BOOKKEEPING_PATHS  # noqa: PLC0415 - heavy import
 
     def git(*args: str, env: dict[str, str] | None = None) -> str:
         return subprocess.run(  # noqa: S603
@@ -262,7 +305,7 @@ def land_correction(spec_dir: Path, tree: Path, paths: list[str] | None = None) 
             return False
         git("add", "-A", *spec)
         if paths is None:
-            git("reset", "--quiet", "HEAD", "--", *_BOOKKEEPING_PATHS)
+            _unstage_extras(git)
         if git(
             "diff", "--no-ext-diff", "--no-textconv", "--cached", "--name-only", *spec
         ):
@@ -276,10 +319,11 @@ def land_correction(spec_dir: Path, tree: Path, paths: list[str] | None = None) 
                 "fix: apply requested changes",
                 *(spec if paths is not None else []),
             )
-        if _paused(spec_dir):
+        # #2515: without ``push`` the PR watcher pushes itself.
+        if push and _paused(spec_dir):
             _log.warning("task is paused; the fix stays unpushed in %s", tree)
             return False
-        if "origin" in git("remote").split():
+        if push and "origin" in git("remote").split():
             with authed_push_url(git("remote", "get-url", "origin")) as (url, env):
                 if git("ls-remote", url, f"refs/heads/{branch}", env=env):
 
@@ -476,13 +520,18 @@ def snapshot_correction_workspace(spec_dir: Path, workspace: Path) -> None:
         held.write_text(json.dumps(record["assertion_baseline"]))
 
 
+def guard_passes(spec_dir: Path, tree: Path) -> bool:
+    """The assertion guard ran and found nothing: nothing else may be committed."""
+    report = check_fix_cycle_assertions(spec_dir, tree)
+    return bool(report["ok"]) and "skipped" not in report
+
+
 def check_note_assertions(spec_dir: Path, tree: Path) -> bool:
     """The guard for a person's note; a refusal keeps the baseline (#2503).
 
     A guard that could not do its check refuses too.
     """
-    report = check_fix_cycle_assertions(spec_dir, tree)
-    passed = bool(report["ok"]) and "skipped" not in report
+    passed = guard_passes(spec_dir, tree)
     if passed:
         (spec_dir / _NOTE_BASELINE).unlink(missing_ok=True)
     return passed
@@ -517,13 +566,37 @@ def _head(tree: Path) -> tuple[str, str]:
     )
 
 
+def _set_aside(spec_dir: Path, tree: Path, spec_id: str, branch: str, to: str) -> None:
+    """Take a failed fix off the task branch, so no later push carries it (#2515, #2535).
+
+    What the fixer committed or left is kept under ``refs/aifactory/failed-fix/``.
+    """
+    on = _head(tree)[0] == branch
+    if on and not land_correction(spec_dir, tree, push=False):
+        raise RuntimeError("could not set the failed fix aside")
+    ref = f"refs/heads/{branch}"
+    tip = str(_git_run(tree, "rev-parse", ref).stdout).strip()
+    if tip == to:
+        return
+    keep = f"refs/aifactory/failed-fix/{spec_id}/{tip[:12]}"
+    undo = ("reset", "-q", "--keep", to) if on else ("update-ref", ref, to, tip)
+    if (
+        _git_run(tree, "update-ref", keep, tip).returncode
+        or _git_run(tree, *undo).returncode
+    ):
+        raise RuntimeError("could not set the failed fix aside")
+    _log.warning("unpublished work of %s kept under %s", sanitize_log(spec_id), keep)
+
+
 def _drop_commits(tree: Path, branch: str, sha: str) -> None:
     """Undo the fixer's own commits after a refusal; the files stay (#2503)."""
     if _head(tree)[0] != branch or _git_run(tree, "reset", "-q", sha).returncode:
         _log.warning("refused fix may still be committed in %s", tree)
 
 
-async def _run_fixer_bg(spec_dir: Path, *, human: bool = False) -> bool:  # noqa: PLR0912, PLR0915
+async def _run_fixer_bg(  # noqa: PLR0912, PLR0915
+    spec_dir: Path, *, human: bool = False, tree: Path | None = None
+) -> bool:
     """Run a real QA-fixer session to completion (detached background task).
 
     Mirrors ``qa/loop.py``'s human-feedback fixer path (model + provider
@@ -535,7 +608,7 @@ async def _run_fixer_bg(spec_dir: Path, *, human: bool = False) -> bool:  # noqa
     handback = False
     receipt_key = None
     job_fixer = False
-    before = None  # a note's branch and commit, taken before its fixer runs
+    before = None  # the worktree's branch and commit, taken before the fixer runs
     project_dir = spec_dir.parent.parent.parent
     try:
         from core.client import create_client
@@ -554,29 +627,33 @@ async def _run_fixer_bg(spec_dir: Path, *, human: bool = False) -> bool:  # noqa
             handback = bool(received.get("tfactory_task_id"))
             receipt_key = received.get("receipt_key")
         job_fixer = bool(os.environ.get("AIFACTORY_CORRECTION_FETCH_ID"))
-        adopted = False
-        if handback:
-            from core.contract_trust import trusted_contract
-
-            state, contract, _ = trusted_contract(spec_dir)
-            adopted = state == "verified" and bool(
-                (contract or {}).get("provenance", {}).get("source_branch")
-            )
-        if (handback or human) and not job_fixer:
-            # #2503: a person's note works on the task's code too.
-            task_worktree = project_dir / ".aifactory/worktrees/tasks" / spec_dir.name
-            # A note needs a real worktree; a hand-back is as before.
-            if has_task_worktree(spec_dir) if human else task_worktree.is_dir():
-                project_dir = task_worktree
-            elif adopted or human:
+        if tree is not None:
+            project_dir = tree  # #2515: the PR watcher checked it
+            # The assertion guard compares the tree the fixer edits with itself.
+            with contextlib.suppress(OSError, ValueError):
+                snapshot_correction_workspace(spec_dir, tree)
+        elif not job_fixer:
+            # #2535: never the main checkout. The route says why before this.
+            if not has_task_worktree(spec_dir):
+                _log.warning("no task worktree for %s; no fixer", spec_dir.name)
                 return False
+            project_dir = project_dir / ".aifactory/worktrees/tasks" / spec_dir.name
             if handback:
                 await asyncio.to_thread(
                     _checkout_handback_branch, spec_dir, project_dir
                 )
-            # The receipt baseline must come from the tree the fixer edits.
-            snapshot_correction_workspace(spec_dir, project_dir)
-            if human:
+                # #2535: publishing stages everything, so what earlier work left
+                # here is moved away first. No check has passed it.
+                await asyncio.to_thread(
+                    _set_aside,
+                    spec_dir,
+                    project_dir,
+                    spec_dir.name,
+                    *_head(project_dir),
+                )
+            if handback or human:
+                # The receipt baseline must come from the tree the fixer edits.
+                snapshot_correction_workspace(spec_dir, project_dir)
                 before = _head(project_dir)
         qa_model = get_phase_model(spec_dir, "qa_fixer", None)
         budget = get_phase_thinking_budget(spec_dir, "qa_fixer")
@@ -599,6 +676,7 @@ async def _run_fixer_bg(spec_dir: Path, *, human: bool = False) -> bool:  # noqa
                 **get_provider_extra_kwargs(provider, qa_model),
             )
         passed = True
+        status = None
         try:
             async with client:
                 status, _ = await run_qa_fixer_session(
@@ -606,7 +684,16 @@ async def _run_fixer_bg(spec_dir: Path, *, human: bool = False) -> bool:  # noqa
                 )
         finally:
             # The fixer commits on its own, also when it then fails.
-            if before and not await asyncio.to_thread(
+            if before and handback:
+                # #2535: the guard runs before the server commits or pushes.
+                # Also after a failed fixer: the report must be about its tree.
+                guarded = await asyncio.to_thread(guard_passes, spec_dir, project_dir)
+                passed = guarded and status == "fixed"
+                if not passed:
+                    await asyncio.to_thread(
+                        _set_aside, spec_dir, project_dir, spec_dir.name, *before
+                    )
+            elif before and not await asyncio.to_thread(
                 check_note_assertions, spec_dir, project_dir
             ):
                 passed = False
@@ -615,12 +702,9 @@ async def _run_fixer_bg(spec_dir: Path, *, human: bool = False) -> bool:  # noqa
         if fixed and handback and not job_fixer:
             from pfactory.tfactory_client import _build_branch  # noqa: PLC0415
 
-            # The guard runs before anything is pushed.
-            fixed = check_fix_cycle_assertions(spec_dir, project_dir)["ok"]
-            if fixed:
-                fixed = await publish_correction(
-                    spec_dir, project_dir, _build_branch(spec_dir.name, spec_dir)
-                )
+            fixed = await publish_correction(
+                spec_dir, project_dir, _build_branch(spec_dir.name, spec_dir)
+            )
         elif fixed and before:
             fixed = await asyncio.to_thread(land_correction, spec_dir, project_dir)
     except Exception:  # noqa: BLE001 — background best-effort
@@ -632,7 +716,10 @@ async def _run_fixer_bg(spec_dir: Path, *, human: bool = False) -> bool:  # noqa
         # didn't weaken AIFactory's own test assertions to force a pass. Runs
         # even on fixer failure so a crashed-after-editing cycle is still
         # checked. Best-effort; only flags when a baseline was recorded.
-        if not (handback or human) or job_fixer or not fixed:
+        # An in-pod hand-back was checked above, before its tree was put back.
+        if not (handback and before) and (
+            not (handback or human) or job_fixer or not fixed
+        ):
             await asyncio.to_thread(check_fix_cycle_assertions, spec_dir, project_dir)
     return fixed
 
@@ -661,7 +748,7 @@ async def _default_fixer(spec_dir: Path) -> dict:
     # garbage-collected mid-run -- with no exception and no log -- after this
     # function has already answered ``scheduled: True``.
     # #2503: only here. The PR watcher's fixer must not inherit an old note.
-    note = {"human": True} if is_human_note(spec_dir) else {}
+    note: dict[str, Any] = {"human": True} if is_human_note(spec_dir) else {}
     task = asyncio.create_task(_run_fixer_bg(spec_dir, **note))
     _BACKGROUND_FIXERS.add(task)
     task.add_done_callback(_BACKGROUND_FIXERS.discard)
@@ -717,8 +804,9 @@ async def apply_correction(  # noqa: PLR0912, PLR0915 - receipt reservation and 
         manifest_hash: optional assertion-manifest hash from TFactory (#283),
             recorded against the work item for audit. Falls back to a hash
             embedded in ``triage`` when not passed explicitly.
-        human_note: the portal's Request Changes. Only then does the fix run in
-            the task worktree and get committed and pushed (#2503).
+        human_note: a correction that is not a TFactory hand-back, such as the
+            portal's Request Changes. The server commits and pushes its fix from
+            the task worktree (#2503, #2535).
         correlation_key: RFC-0001 key for keyed logging/observability.
         retry: ``True`` skips the stale ``tested_sha`` check (#2178); only the
             rejected-approval retry passes it.

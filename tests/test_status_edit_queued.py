@@ -271,9 +271,8 @@ async def _put_with_title(status: str) -> None:
         lambda: _recover("backlog"),
         _reject,
         _merge,
-        _dispatch,
     ],
-    ids=["patch", "put", "recover", "reject", "merge", "dispatch"],
+    ids=["patch", "put", "recover", "reject", "merge"],
 )
 async def test_unreadable_queue_refuses_the_edit(monkeypatch, spec, factory, edit):
     service, _ = _service(monkeypatch, factory)
@@ -354,30 +353,35 @@ async def test_merge_dequeues(monkeypatch, spec, pr_merged):
 
 
 @pytest.mark.parametrize("durable", [False, True])
-async def test_dispatch_to_copilot_dequeues(monkeypatch, spec, factory, durable):
+async def test_dispatch_to_copilot_refuses_a_queued_task(
+    monkeypatch, spec, factory, durable
+):
+    """#2533: the queued build keeps its place; nothing is handed over."""
     service, spawned = _service(monkeypatch, factory if durable else None)
     await _queue_second(service, spec)
     handed = _copilot(monkeypatch)
-
-    await _dispatch()
-    await _finish_first(service)
-
-    assert handed == [7]
-    assert TASK not in spawned
-
-
-async def test_a_failed_dispatch_leaves_the_card_in_backlog(monkeypatch, spec):
-    service, spawned = _service(monkeypatch)
-    await _queue_second(service, spec)
-    _copilot(monkeypatch, fails=True)
 
     with pytest.raises(HTTPException) as err:
         await _dispatch()
     await _finish_first(service)
 
+    assert err.value.status_code == 409
+    assert handed == []
+    assert TASK in spawned
+
+
+async def test_a_failed_dispatch_leaves_the_card_in_backlog(monkeypatch, spec):
+    service, spawned = _service(monkeypatch)
+    task_control.write_control(spec, status="backlog")
+    _copilot(monkeypatch, fails=True)
+
+    with pytest.raises(HTTPException) as err:
+        await _dispatch()
+
     assert err.value.status_code == 502
     assert task_control.read_control(spec)["status"] == "backlog"
-    assert TASK not in spawned
+    assert spawned == []
+    assert not await service.fixer_works(TASK)
 
 
 # -- real ordering with the queue drain ---------------------------------------

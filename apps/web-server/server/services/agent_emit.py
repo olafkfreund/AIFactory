@@ -229,7 +229,8 @@ class EmitMixin:
             # cleanly without a migration.
             org_id = proj.get("org_id") or "default"
 
-            await store.upload_project(
+            # Not awaited: a hung store must not hold up the caller (#2534).
+            store.start_upload(
                 org_id=org_id,
                 project_id=project_id,
                 local_path=local_path,
