@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 2585
 spec: spec/2026-12-28-2585-follow-delegated.md
 tiers:
