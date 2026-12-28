@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 2458
 spec: spec/2026-12-28-2458-remove-vault-anchor-copy.md
 tiers:
