@@ -15,6 +15,11 @@
 
 ### Fixed
 
+- One issue gets one task (#2546). Import, `POST /api/tasks/from-issue`, the
+  intake label and Auto-Fix now find each other's specs. An imported card that
+  was never built is built in place, from its saved title and description,
+  instead of getting a second task. A task that asks for plan review is no
+  longer started past it.
 - The pull request watcher no longer pushes a fix that removed or weakened tests. The before-and-after test check now stops its fixer like a failed fix: nothing is pushed and a person decides. After a rebase conflict, a conflicted test file is compared with what both the base branch and the pull request hold (#2580)
 - A paused task no longer starts a correction: a TFactory hand-back or other
   correction is answered with `409 task is paused`, as a person's note already

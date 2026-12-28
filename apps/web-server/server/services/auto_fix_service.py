@@ -28,7 +28,6 @@ from __future__ import annotations
 import contextlib
 import json
 import logging
-import re
 import sys
 from collections.abc import Iterator
 from contextlib import AbstractContextManager
@@ -41,6 +40,13 @@ from factory_common.logsafe import sanitize_log
 from server.error_ref import InputRejectedError
 from server.services import task_control
 from server.services.git_base_url import safe_git_base_url  # #1360
+from server.services.issue_specs import (
+    issue_repo,
+    issue_specs,
+    repo_id,
+    spec_marker,
+    specs_of,
+)
 from server.services.question_guards import require_unpaused
 from server.services.tfactory_route import SpecRoutingError
 from server.specpath import spec_dir_for
@@ -201,38 +207,6 @@ def _queued(project_id: str, item: dict[str, Any]) -> Iterator[None]:
         raise
 
 
-def _existing_issue_numbers(project_path: Path) -> set[int]:
-    """Scan ``.aifactory/specs/`` for already-imported issue numbers.
-
-    Spec dirs follow the pattern ``NNN-gh{ISSUE}-{slug}`` where ISSUE
-    is the integer issue/MR/work-item number from the source provider.
-    Other specs have no such marker; their number is in ``requirements.json``
-    (``provenance``, ``metadata`` or ``githubIssue``).
-    """
-    specs_dir = project_path / ".aifactory" / "specs"
-    if not specs_dir.exists():
-        return set()
-    out: set[int] = set()
-    for d in specs_dir.iterdir():
-        if not d.is_dir():
-            continue
-        # Missed here, an issue already built that way is paid for twice (#2538).
-        req: Any = {}
-        with contextlib.suppress(OSError, ValueError):
-            req = json.loads((d / "requirements.json").read_text())
-        for block, key in (
-            ("provenance", "issue_number"),  # from-issue, intake
-            ("metadata", "githubIssueNumber"),  # POST /tasks
-            ("githubIssue", "number"),  # import
-        ):
-            with contextlib.suppress(ValueError, KeyError, TypeError):
-                out.add(as_issue_int(req[block][key]))
-        # Anchored: a slug may hold "-gh2-" too. gh=github, mr=gitlab, wi=ado.
-        if marker := re.match(r"\d+-(?:gh|mr|wi)(\d+)", d.name):
-            out.add(int(marker[1]))
-    return out
-
-
 def _next_spec_id(project_path: Path) -> int:
     """Return the next NNN to use for a new spec dir."""
     specs_dir = project_path / ".aifactory" / "specs"
@@ -256,7 +230,9 @@ def _slug(title: str) -> str:
 def _listed_repo(settings: dict[str, Any], project_path: str) -> str:
     """The repo a poll lists: ``gitRepo``, else the checkout's; "" if unknown."""
     if repo_name := settings.get("gitRepo"):
-        return str(repo_name)
+        # #2546: an address is read as its path, before any provider prefix.
+        base = repo_id(settings.get("gitBaseUrl"))
+        return repo_id(str(repo_name), base, fold=False)[1]
     # Best-effort repo auto-detection — match the existing routes/github.py logic
     try:
         from ..routes.github import _get_repo_full_name
@@ -442,7 +418,7 @@ async def check_new_issues(project_id: str) -> list[dict[str, Any]]:
     provider_type = (settings.get("gitProvider") or "github").lower()
 
     # Existing issue numbers already on disk
-    existing = _existing_issue_numbers(project_path)
+    existing = issue_specs(project_path)
 
     # Fetch open issues from the provider
     from runners.github.providers.protocol import IssueFilters
@@ -460,7 +436,14 @@ async def check_new_issues(project_id: str) -> list[dict[str, Any]]:
 
     new: list[dict[str, Any]] = []
     for iss in issues:
-        if as_issue_int(iss.number) in existing:
+        number = as_issue_int(iss.number)
+        if specs_of(existing, number, iss.url) or _marker_spec(
+            project_id,
+            project_path,
+            number,
+            provider_type,
+            repo or issue_repo(iss.url),
+        ):
             continue
         if owns_issue(project_id, repo, list(iss.labels or [])):
             continue
@@ -564,7 +547,15 @@ async def start_auto_fix(
         if (
             only_new
             and project
-            and issue_number in _existing_issue_numbers(Path(project["path"]))
+            and await _spec_to_start(
+                project_id,
+                project.get("settings") or {},
+                Path(project["path"]),
+                issue_number,
+                (
+                    (project.get("settings") or {}).get("gitProvider") or "github"
+                ).lower(),
+            )
         ):
             return {"specId": None, "taskId": None, "status": "already-started"}
         # The spec this call starts for the first time, if any.
@@ -579,7 +570,31 @@ async def start_auto_fix(
             raise
 
 
-def _spec_to_start(
+def _marker_spec(
+    project_id: str,
+    project_path: Path,
+    issue_number: int,
+    provider_type: str,
+    listed: str | None,
+) -> str | None:
+    """A spec folder named for this issue, unless it is of another watched repo."""
+    from server.routes.from_issue import _spec_is_of_another  # noqa: PLC0415 - cycle
+
+    from .intake_poller import watched_repos  # noqa: PLC0415 - cycle
+
+    watched = watched_repos(project_id)
+    wanted = (_issue_prefix_for(provider_type), issue_number)
+    for d in sorted((project_path / ".aifactory" / "specs").glob("*")):
+        if (
+            spec_marker(d.name) == wanted
+            and d.is_dir()
+            and not _spec_is_of_another(d, issue_number, listed, watched)
+        ):
+            return d.name
+    return None
+
+
+async def _spec_to_start(
     project_id: str,
     settings: dict[str, Any],
     project_path: Path,
@@ -587,30 +602,22 @@ def _spec_to_start(
     provider_type: str,
 ) -> str | None:
     """The existing spec of this issue, or None. A built one wins over a name match."""
-    from server.routes.from_issue import (  # noqa: PLC0415 - cycle
-        _find_existing_spec,
-        _spec_is_of_another,
-    )
-
-    from .intake_poller import watched_repos  # noqa: PLC0415 - cycle
+    from server.routes.from_issue import _find_existing_spec  # noqa: PLC0415 - cycle
 
     listed = _listed_repo(settings, str(project_path)) or None
-    watched = watched_repos(project_id)
-    spec_id: str | None = _find_existing_spec(project_path, issue_number, listed)
-    specs_dir = project_path / ".aifactory" / "specs"
-    if spec_id is None and specs_dir.exists():
-        prefix = _issue_prefix_for(provider_type)
-        for d in specs_dir.iterdir():
-            marker = re.match(r"\d+-(gh|mr|wi)(\d+)-", d.name)
-            if (
-                marker
-                and (marker[1], int(marker[2])) == (prefix, issue_number)
-                and d.is_dir()
-                and not _spec_is_of_another(d, issue_number, listed, watched)
-            ):
-                spec_id = d.name
-                break
-    return spec_id
+    repo = listed
+    if repo and provider_type != "github" and ":" not in repo:
+        repo = f"{provider_type}:{repo}"  # a bare reference means GitHub
+    # #2546: with no listed repo, only the issue's URL says which one is meant.
+    if not repo and any(r for _, r in issue_specs(project_path).get(issue_number, [])):
+        repo = (await _provider_for(project_id).fetch_issue(issue_number)).url
+    return _find_existing_spec(project_path, issue_number, repo) or _marker_spec(
+        project_id,
+        project_path,
+        issue_number,
+        provider_type,
+        listed or issue_repo(repo or ""),
+    )
 
 
 async def _delegate_queued(
@@ -664,7 +671,7 @@ async def _start_auto_fix(
     provider_type = (settings.get("gitProvider") or "github").lower()
 
     # Find or create the spec dir.
-    spec_id = _spec_to_start(
+    spec_id = await _spec_to_start(
         project_id, settings, project_path, issue_number, provider_type
     )
     # Only the spec being started counts again. Clearing before the lookup

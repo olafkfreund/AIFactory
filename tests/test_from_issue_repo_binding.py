@@ -255,17 +255,17 @@ async def test_self_hosted_gitlab_under_a_subpath(registry, fetched, repo, ok):
     ],
 )
 def test_repo_id_normalises_url_forms(value, expected):
-    assert from_issue._repo_id(value) == expected
+    assert from_issue.repo_id(value) == expected
 
 
 def test_repo_id_strips_the_projects_own_base_path():
     base = ("git.example.com", "gitlab")
-    assert from_issue._repo_id("https://git.example.com/gitlab/g/p.git", base) == (
+    assert from_issue.repo_id("https://git.example.com/gitlab/g/p.git", base) == (
         "git.example.com",
         "g/p",
     )
     # another host keeps its full path
-    assert from_issue._repo_id("https://other.example/gitlab/g/p", base) == (
+    assert from_issue.repo_id("https://other.example/gitlab/g/p", base) == (
         "other.example",
         "gitlab/g/p",
     )
@@ -305,11 +305,11 @@ async def test_vs_ssh_lookalike_host_is_not_azure(registry, fetched):
 
 
 def test_repo_id_only_collapses_the_real_vs_ssh_host():
-    assert from_issue._repo_id("git@vs-ssh.visualstudio.com:v3/o/p/r") == (
+    assert from_issue.repo_id("git@vs-ssh.visualstudio.com:v3/o/p/r") == (
         "dev.azure.com",
         "o/p/r",
     )
-    assert from_issue._repo_id("git@vs-ssh.evil.example:v3/o/p/r") == (
+    assert from_issue.repo_id("git@vs-ssh.evil.example:v3/o/p/r") == (
         "vs-ssh.evil.example",
         "v3/o/p/r",
     )
