@@ -1551,7 +1551,9 @@ paths:
 
         imported too (epic #327 / #338). Traversal is one level, deduped by issue
 
-        number, and idempotent — a child that already has a spec is left untouched.'
+        number, and idempotent — a child that already has a spec is left untouched.
+
+        A spec counts however it was made: import, from-issue, intake, Auto-Fix or POST /tasks.'
       operationId: import_github_issues_api_projects__projectId__github_import_post
       parameters:
       - name: projectId
@@ -4587,7 +4589,12 @@ paths:
       tags:
       - Intake
       summary: Create From Issue
-      description: Ingest a labelled issue and start a tier-driven governed build.
+      description: 'Ingest a labelled issue and start a tier-driven governed build.
+
+
+        One spec per issue: an issue that already has one is answered with it. An
+
+        imported card that was never built is built in place.'
       operationId: create_from_issue_api_tasks_from_issue_post
       requestBody:
         content:

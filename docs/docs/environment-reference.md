@@ -387,6 +387,25 @@ the reason in its log. A redelivered issue returns the existing task unchanged.
 When the request carries `agent`, the response does too: the one the task was
 created with, or null. Compare it with what you sent.
 
+An issue has one task. From-issue, the intake label, GitHub import and Auto-Fix
+find the specs made by any of them or by `POST /api/tasks` with
+`githubIssueNumber`. A spec of another repository or provider does not count,
+except that a manual Auto-Fix start and the Auto-Fix round take a spec folder
+named for the issue unless its repository is one intake watches (it may be a
+renamed one). A spec whose Auto-Fix start failed before any build does not count
+for from-issue or the intake label.
+`POST /api/tasks` itself does not check and always creates a task, and so do the
+create-and-run and from-plan routes and a project's create-task route.
+
+An imported card that was never built is built in place. The request's tier sets
+the model and planning; a card that asks for plan review still waits for it. The
+build uses the card's title and description as saved at import (or edited
+since), not the issue's current text. A card with a saved status or a build
+record is returned as it is.
+
+A task that Auto-Fix or `POST /api/tasks` created but never built also counts:
+the intake label does not build it. Press Start on the task.
+
 A redelivery also starts the build when the first start failed and left no
 record of it (no job row past admission, log, plan or card status). It uses the
 stored agent, tier and base branch. It answers 503 while another request is

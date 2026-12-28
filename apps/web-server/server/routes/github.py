@@ -40,6 +40,7 @@ from server.services.build_backend import task_repo_dir
 from server.services.gh import run_gh_command  # re-exported: see services/gh.py
 from server.services.git_base_url import safe_git_base_url  # #1360
 from server.services.http_verdict import honest_status
+from server.services.issue_specs import issue_specs, specs_of
 from server.services.originator import issue_originator
 from server.services.question_guards import require_unpaused
 from server.services.task_branch import current_branch, recorded_branch
@@ -1904,6 +1905,7 @@ async def import_github_issues(projectId: str, request: ImportIssuesRequest):
     issues (the `- [ ] #NNN` task-list in the body) are auto-enumerated and
     imported too (epic #327 / #338). Traversal is one level, deduped by issue
     number, and idempotent — a child that already has a spec is left untouched.
+    A spec counts however it was made: import, from-issue, intake, Auto-Fix or POST /tasks.
     """
     project_path = _resolve_project_path(projectId)
     if not project_path:
@@ -1924,13 +1926,10 @@ async def import_github_issues(projectId: str, request: ImportIssuesRequest):
         classify_labels = None
         extract_child_issue_numbers = None
 
-    def _existing_spec_for_issue(number: int) -> str | None:
+    def _existing_spec_for_issue(number: int, url: str) -> str | None:
         """An existing spec dir for this issue, if any (idempotency guard)."""
-        for d in specs_dir.iterdir():
-            serial, _, rest = d.name.partition("-")
-            if serial.isdigit() and rest.startswith(f"gh{number}-") and d.is_dir():
-                return d.name
-        return None
+        matches = specs_of(issue_specs(project_path), number, url)
+        return matches[0] if matches else None
 
     def _import_one(issue_number: int):
         """Import one issue → spec. Returns (summary, classification, body) or None.
@@ -1963,7 +1962,7 @@ async def import_github_issues(projectId: str, request: ImportIssuesRequest):
         ]
         classification = classify_labels(label_names) if classify_labels else None
 
-        existing = _existing_spec_for_issue(issue_number)
+        existing = _existing_spec_for_issue(issue_number, issue_data.get("url", ""))
         if existing:
             return (
                 {

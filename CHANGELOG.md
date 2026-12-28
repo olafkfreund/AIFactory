@@ -15,6 +15,11 @@
 
 ### Fixed
 
+- One issue gets one task (#2546). Import, `POST /api/tasks/from-issue`, the
+  intake label and Auto-Fix now find each other's specs. An imported card that
+  was never built is built in place, from its saved title and description,
+  instead of getting a second task. A task that asks for plan review is no
+  longer started past it.
 - Importing a GitHub issue no longer skips it because another task has `gh` and
   the same number in its title. Only the marker right after the spec number
   counts, as in Auto-Fix (#2542).
