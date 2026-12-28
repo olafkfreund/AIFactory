@@ -129,7 +129,7 @@ The per-task Claude Agent SDK subprocess that executes the task plan.
 | --------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------- | ---------------------------------- |
 | Agent loop consumes infinite tokens.                                              | LiteLLM enforces per-org token budget cap; budget-exceeded → fast-fail.                       | Epic #35 #38                       |
 | Agent fork-bombs the pod.                                                         | Pod-level CPU + memory limits; gVisor opt-in additionally bounds syscall surface.             | Pod spec + Epic #35 #37            |
-| Agent fills the workspace disk.                                                   | `emptyDir` size-limit; S3 backend has bucket quotas.                                          | Pod spec + Epic #35 #40            |
+| Agent fills the workspace disk.                                                   | `emptyDir` size-limit.                                                                        | Pod spec                           |
 
 ### E — Elevation of privilege
 

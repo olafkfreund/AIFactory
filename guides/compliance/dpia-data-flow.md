@@ -24,7 +24,7 @@ GDPR Art. 30 requires a record of processing activities. Use the rows below as a
 | User authentication (OIDC/SAML SSO)          | Employees, contractors       | Email, display name, IdP `sub`, login timestamps   | IdP (corporate Okta / Azure AD / etc)           | Until offboarding + 13 mo audit-log retention              | Contract / legitimate interest    |
 | Task / spec authoring                        | Employees                    | Free-form prompt text — may include PII pasted by user | LLM provider, AIFactory cluster, audit log     | Spec retained per project policy; audit row 13 months     | Legitimate interest               |
 | LLM call (Claude / OpenAI / Bedrock / etc)   | Indirect (data subjects whose data the user pastes) | Prompt body, response body, tokens, cost          | LLM provider, `audit_hooks` table              | LLM-vendor-determined; audit row 13 months                | Legitimate interest + DPA terms   |
-| Workspace artifact storage                   | Indirect                     | Files written by agent (may contain PII)          | S3 (Epic #35 #40) or PVC                       | Per task workspace; deleted on tenant tear-down            | Legitimate interest               |
+| Workspace artifact storage                   | Indirect                     | Files written by agent (may contain PII)          | PVC; S3 for Kubernetes Job handoff             | Per task workspace; deleted on tenant tear-down            | Legitimate interest               |
 | Audit logging                                | Employees                    | User ID, action, request body fingerprint, IP, UA | Audit-log DB (Postgres)                        | 13 months (configurable; SOC2 ⩾ 12 mo)                    | Legal obligation / legitimate interest |
 | Tenant-level usage metrics                   | Aggregated                   | Anonymised counts (calls, tokens, latency)        | Prometheus + Grafana                           | Per Prometheus retention (default 15 days)                | Legitimate interest               |
 
@@ -57,7 +57,7 @@ Per-row + per-store enumeration of every place a PII byte can exist in an AIFact
 | Postgres                     | `audit_logs`                                              | `user_id`, `details_json` (may include PII), IP, UA               | KMS-wrapped; chained + signed                                 | 13 months               |
 | Postgres                     | `audit_hooks` (LiteLLM Epic #35 #38)                      | `prompt`, `response` — PII-redacted before write                  | KMS-wrapped; SSN/email/phone/CC redacted to `[REDACTED_*]`    | 13 months               |
 | Postgres                     | `tenant_states` (Tenant Isolation Epic #35 #36)           | `org_id`, deletion windows — no individual PII                    | KMS-wrapped                                                   | Per org lifecycle       |
-| Object store (S3 / GCS / Azure Blob — opt-in Epic #35 #40) | `s3://<bucket>/orgs/<org_id>/workspaces/<task>/...` | Files the agent wrote — may contain PII the user pasted in        | Bucket-side SSE (KMS or AES256)                               | Per task workspace      |
+| Object store (S3-compatible, opt-in) | Kubernetes Job workspace handoff; `<uriBase>/<org_id>/<project_id>/` for snapshots written before #2540 | Files the agent wrote — may contain PII the user pasted in; old snapshots hold the whole project folder, `.env` and `.git` included | Bucket-side SSE (KMS or AES256) | Until the operator deletes them |
 | Vault                        | `aifactory/data/orgs/<org_id>/...` (Tenant Isolation)     | Per-org secrets — typically API keys, not PII                     | Vault Transit                                                 | Per tenant lifecycle    |
 
 ### Transient stores
@@ -87,7 +87,7 @@ flowchart LR
     LLM([LLM provider<br/>Anthropic / OpenAI / etc]):::trust
     LiteLLM[LiteLLM gateway<br/>opt-in #38]:::trust
     PG[(Postgres<br/>KMS-wrapped):::wrap]:::pii
-    S3[(S3 / GCS / Azure Blob<br/>workspaces #40):::wrap]:::pii
+    S3[(S3 / GCS / Azure Blob<br/>Job workspaces):::wrap]:::pii
     Vault[(Vault<br/>per-org secrets):::wrap]:::wrap
     Logs[(structlog stdout)]:::trust
     Prom[(Prometheus):::trust]
