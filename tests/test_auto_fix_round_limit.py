@@ -52,6 +52,7 @@ def board(tmp_path, monkeypatch):
     svc = MagicMock()
     svc.is_queued_anywhere = AsyncMock(return_value=False)
     svc.start_task_execution = start
+    svc.claim_fixer = AsyncMock(return_value=AsyncMock())
     monkeypatch.setattr("server.project_registry.load_projects", lambda: projects)
     monkeypatch.setattr("server.project_registry.save_projects", lambda _p: None)
     monkeypatch.setattr("server.services.agent_service.get_agent_service", lambda: svc)

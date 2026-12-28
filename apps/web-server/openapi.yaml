@@ -9865,7 +9865,10 @@ paths:
       tags:
       - Auto-Fix
       summary: Start Auto Fix One
-      description: Import + start the agent on a single issue.
+      description: 'Import + start the agent on a single issue.
+
+
+        503 while the same issue is being taken in by ``from-issue`` or another start.'
       operationId: start_auto_fix_one_api_projects__project_id__auto_fix__issueNumber__start_post
       parameters:
       - name: project_id

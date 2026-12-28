@@ -33,7 +33,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Annotated, Any, Literal
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel, Field
@@ -60,7 +60,7 @@ if str(_BACKEND_DIR) not in sys.path:
 
 from intake import build_execution_block  # noqa: E402 — needs sys.path above
 from pfactory.tiers import classify_parallel, classify_tier, tier_for  # noqa: E402
-from repo_ref import parse_repo_ref, qualify_repo  # noqa: E402
+from repo_ref import parse_repo_ref, project_of, qualify_repo  # noqa: E402
 from runners.github.providers.protocol import as_issue_int  # noqa: E402
 from trusted_plan import apply_execution_profile  # noqa: E402
 
@@ -448,8 +448,87 @@ def _write_spec(
     return spec_dir
 
 
+def _same_repo(one: str, other: str) -> bool:
+    """Whether two references name one repo; a bare name matches its full path."""
+    a, b = (_repo_id(project_of(ref))[1] for ref in (one, other))
+    return a == b or a.endswith(f"/{b}") or b.endswith(f"/{a}")
+
+
+def _url_names_other_repo(url: str, repo_ref: str | None) -> bool:
+    """Whether an issue URL belongs to another repo than ``repo_ref``."""
+    parsed = parse_repo_ref(repo_ref)
+    link = unquote(url).lower()
+    # Azure work items belong to the ADO project, so their URL names no repo.
+    if parsed is None or "://" not in link or "workitems" in link:
+        return False
+    return f"/{_repo_id(parsed[1])[1]}/" not in link
+
+
+def _poller_spec_counts(
+    spec_dir: Path,
+    requirements: dict[str, Any],
+    issue_number: int,
+    repo_ref: str | None,
+) -> bool:
+    """Whether an Auto-Fix or imported spec already has this issue (#2541).
+
+    Auto-Fix's (``issue``) counts unless its start failed. An import
+    (``githubIssue``) is only a backlog card until something starts it.
+    """
+    own = requirements.get("issue")
+    record = own if isinstance(own, dict) else requirements.get("githubIssue")
+    if not isinstance(record, dict):
+        return False
+    number = record.get("number")
+    if number != issue_number or isinstance(number, bool):
+        return False
+    if _url_names_other_repo(str(record.get("url") or ""), repo_ref):
+        return False
+    if record is own and not requirements.get("startFailed"):
+        return True
+    return _has_build_records(spec_dir)
+
+
+def _spec_is_of_another(
+    spec_dir: Path, issue_number: int, repo_ref: str | None, watched: list[str]
+) -> bool:
+    """Whether a spec records another issue, or another ``watched`` repo (#2541).
+
+    A URL cannot tell a renamed repo from a different one, so a repo intake does
+    not watch is taken for this one: building the issue twice costs a paid run.
+    """
+    try:
+        requirements = json.loads((spec_dir / "requirements.json").read_text())
+    except (OSError, ValueError):
+        return False
+    for key in ("issue", "githubIssue"):
+        record = requirements.get(key)
+        if isinstance(record, dict):
+            if record.get("number") != issue_number:
+                return True
+            if url := str(record.get("url") or ""):
+                return _url_names_other_repo(url, repo_ref) and any(
+                    not _url_names_other_repo(url, w) for w in watched
+                )
+            break  # a webhook without a URL: the provenance names the repo
+    provenance = requirements.get("provenance")
+    if not isinstance(provenance, dict) or not provenance.get("issue_number"):
+        return False
+    stored = provenance.get("repo")
+    return provenance["issue_number"] != issue_number or bool(
+        repo_ref
+        and stored
+        and not _same_repo(str(stored), repo_ref)
+        and any(_same_repo(str(stored), w) for w in watched)
+    )
+
+
 def _find_existing_spec(
-    project_path: Path, issue_number: int, repo_ref: str | None = None
+    project_path: Path,
+    issue_number: int,
+    repo_ref: str | None = None,
+    *,
+    intake_only: bool = False,
 ) -> str | None:
     """Return the spec id already recorded for this issue number, if any (#878).
 
@@ -458,6 +537,7 @@ def _find_existing_spec(
     instead of minting a duplicate build. When both the stored and the requested
     repo are known and differ (ignoring case), it is another repo's issue and does
     not match (#1775). Of several matches, one that was started wins (#2496).
+    ``intake_only`` leaves Auto-Fix's and imported specs out (#2541).
     """
     specs_dir = project_path / ".aifactory" / "specs"
     if not specs_dir.is_dir():
@@ -475,10 +555,15 @@ def _find_existing_spec(
         if (
             isinstance(provenance, dict)
             and provenance.get("issue_number") == issue_number
+            and not isinstance(provenance["issue_number"], bool)  # True == 1
         ):
             stored = provenance.get("repo")
-            if repo_ref and stored and str(stored).lower() != repo_ref.lower():
+            if repo_ref and stored and not _same_repo(str(stored), repo_ref):
                 continue
+            matches.append(spec_dir.name)
+        elif not intake_only and _poller_spec_counts(
+            spec_dir, requirements, issue_number, repo_ref
+        ):
             matches.append(spec_dir.name)
     if len(matches) > 1:
         for spec_id in matches:
