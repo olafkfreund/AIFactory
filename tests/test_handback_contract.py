@@ -481,6 +481,7 @@ async def test_other_fixer_runs_are_not_moved_or_committed(
     (spec / "handback_received.json").write_text('{"human_note":true}')
     tree = tmp_path / ".aifactory/worktrees/tasks/001"
     tree.mkdir(parents=True)
+    subprocess.run(["git", "init", "-q", str(tree)], check=True)
     selected: list[Path] = []
     landed: list[object] = []
 

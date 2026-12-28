@@ -20,7 +20,7 @@ _ROOT = Path(__file__).parent.parent
 sys.path.insert(0, str(_ROOT / "apps" / "web-server"))
 sys.path.insert(0, str(_ROOT / "apps" / "backend"))
 
-from qa.correction import _GUARD_REPORT  # noqa: E402
+from qa.correction import _GUARD_REPORT, _run_fixer_bg  # noqa: E402
 from server.services import pr_endgame  # noqa: E402
 from server.services.completion_orchestration import (  # noqa: E402
     run_terminal_completion,
@@ -348,28 +348,119 @@ def test_an_env_file_is_not_committed(
     assert ".env.local" not in pushed
 
 
+def checks(*numbers: int) -> str:
+    return "def test_a():\n" + "".join(f"    assert {n}\n" for n in numbers)
+
+
+@pytest.mark.parametrize("commits", [False, True])
 @pytest.mark.parametrize("weakens", [False, True])
-def test_the_assertion_guard_reads_the_worktree_twice(
-    project: Path, weakens: bool
+def test_a_fix_that_weakens_a_test_is_not_pushed(
+    project: Path, weakens: bool, commits: bool
 ) -> None:
-    test = "def test_a():\n    assert 1\n"
     (project / "tests").mkdir()
-    commit(project, "tests/test_a.py", test + "    assert 2\n")
+    commit(project, "tests/test_a.py", checks(1, 2))
     git(project, "push", "-q", "origin", "main")
     tree = task_tree(project)
-    commit(tree, "tests/test_a.py", test)  # the branch differs from main
+    # The pull request's own earlier change does not count against the fixer.
+    commit(tree, "tests/test_a.py", checks(1))
     git(tree, "push", "-q", "origin", "HEAD")
+    head = git(tree, "rev-parse", "HEAD")
     fix_fn = fixers(project, tree)["fix_fn"]
+    after = checks() + "    pass\n" if weakens else checks(3)
 
-    def edit(_cwd: Path) -> None:
-        if weakens:
-            (tree / "tests/test_a.py").write_text("def test_a():\n    pass\n")
-        else:
-            (tree / "fix.txt").write_text("fix\n")
+    def edit(cwd: Path) -> None:
+        (cwd / "tests/test_a.py").write_text(after)
+        if commits:
+            git(cwd, "commit", "-qam", "fix")
 
-    assert run_with(fake_agent(edit), fix_fn, []) is True  # the guard only logs
+    assert run_with(fake_agent(edit), fix_fn, []) is not weakens
     report = project / ".aifactory/specs" / SPEC / _GUARD_REPORT
     assert json.loads(report.read_text())["ok"] is not weakens
+    origin = project.parent / "origin.git"
+    if weakens:
+        assert git(origin, "rev-parse", BRANCH) == head
+        assert git(tree, "rev-parse", "HEAD") == head
+        kept = git(tree, "for-each-ref", "--format=%(refname)", "refs/aifactory/")
+        assert git(tree, "show", f"{kept}:tests/test_a.py") == after.strip()
+    else:
+        assert git(origin, "show", f"{BRANCH}:tests/test_a.py") == after.strip()
+
+
+# What main and the pull request did to a test file that held asserts 1, 2, 3,
+# and what the fixer leaves.
+REBASES = {
+    "keeps_both_sides": (checks(11, 2, 3, 4), checks(10, 2), checks(11, 2, 4), True),
+    "drops_the_bases_test": (checks(11, 2, 3, 4), checks(10, 2), checks(10, 2), False),
+    "drops_the_prs_new_test": (
+        checks(11, 2, 3),
+        checks(10, 2, 3, 5),
+        checks(11, 2, 3),
+        False,
+    ),
+}
+
+
+@pytest.mark.parametrize("case", list(REBASES))
+def test_a_rebase_is_compared_with_both_sides(project: Path, case: str) -> None:
+    base, pr, result_text, ok = REBASES[case]
+    (project / "tests").mkdir()
+    commit(project, "tests/test_a.py", checks(1, 2, 3))
+    git(project, "push", "-q", "origin", "main")
+    tree = task_tree(project)
+    # One commit each, so the rebase stops once.
+    for where, text, how in ((tree, pr, "--amend"), (project, base, "--no-amend")):
+        (where / "tests/test_a.py").write_text(text)
+        git(where, "add", "tests/test_a.py")
+        git(where, "commit", how, "-qm", "test")
+    head = git(tree, "rev-parse", "HEAD")
+    move_main(project)
+
+    def edit(cwd: Path) -> None:
+        (cwd / "a.txt").write_text("both\n")
+        (cwd / "tests/test_a.py").write_text(result_text)
+
+    result = run_with(
+        fake_agent(edit),
+        lambda: pr_endgame.resolve_pr_conflicts(
+            str(tree), "main", fixer=fixers(project, tree)["conflict_fixer"]
+        ),
+    )
+    assert result.resolved is ok, result.reason
+    if not ok:
+        assert result.reason == "fixer did not resolve the conflicts"
+        assert git(tree, "rev-parse", "HEAD") == head
+        assert git(tree, "status", "--porcelain") == ""
+
+
+def test_a_rebase_fixer_may_not_delete_a_test_the_base_brought(project: Path) -> None:
+    tree = task_tree(project)
+    head = git(tree, "rev-parse", "HEAD")
+    (project / "tests").mkdir()
+    commit(project, "tests/test_new.py", checks(1))
+    move_main(project)
+
+    def edit(cwd: Path) -> None:
+        (cwd / "a.txt").write_text("both\n")
+        (cwd / "tests/test_new.py").unlink()
+
+    result = run_with(
+        fake_agent(edit),
+        lambda: pr_endgame.resolve_pr_conflicts(
+            str(tree), "main", fixer=fixers(project, tree)["conflict_fixer"]
+        ),
+    )
+    assert result.reason == "fixer did not resolve the conflicts"
+    assert git(tree, "rev-parse", "HEAD") == head
+
+
+def test_no_watcher_fixer_runs_without_a_baseline(project: Path) -> None:
+    tree = task_tree(project)
+    spec = project / ".aifactory/specs" / SPEC
+    spec.mkdir(parents=True)
+    ran: list[Path] = []
+    agent = fake_agent(lambda _d: None, ran=ran)
+    assert run_with(agent, lambda: asyncio.run(_run_fixer_bg(spec, tree=tree))) is False
+    assert ran == []
 
 
 @pytest.mark.parametrize("commits", [False, True])

@@ -41,11 +41,11 @@ from intake.poller import (  # noqa: E402
     poll_once,
 )
 from pfactory.tiers import Tier, classify_tier  # noqa: E402
-from repo_ref import parse_repo_ref, qualify_repo  # noqa: E402
 from runners.github.providers.protocol import as_issue_int  # noqa: E402
 
 from server.config import get_settings  # noqa: E402
 from server.project_registry import ProjectNotFoundError  # noqa: E402
+from server.services.issue_specs import qualified_repo, same_repo  # noqa: E402
 
 logger = logging.getLogger(__name__)
 
@@ -118,11 +118,9 @@ def owns_issue(project_id: str, repo: str, labels: list[str]) -> bool:
         return True
     if classify_tier(labels) is None or not is_watched(project_id):
         return False
-    from server.routes.from_issue import _same_repo  # noqa: PLC0415 - cycle
-
     # An unknown repo counts as watched: a waiting issue beats a double start.
     return not repo or any(
-        cfg.project_id == project_id and _same_repo(cfg.repo, repo)
+        cfg.project_id == project_id and same_repo(cfg.repo, repo, bare="")
         for cfg in _watch_state.repos
     )
 
@@ -221,10 +219,7 @@ def _provider_for(cfg: RepoConfig):
 
 def _declared_ref(cfg: RepoConfig) -> str:
     """``cfg``'s repo reference, qualified from ``cfg.provider`` if it is not."""
-    provider, project = parse_repo_ref(cfg.repo) or ("github", "")
-    if provider == "github" and ":" not in (cfg.repo or ""):
-        provider = (cfg.provider or "github").strip().lower()
-    return qualify_repo(provider, project)
+    return qualified_repo(cfg.repo, cfg.provider)
 
 
 def _run_async(coro):
