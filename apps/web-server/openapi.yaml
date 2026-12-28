@@ -4216,7 +4216,9 @@ paths:
         with the reason in ``message`` and the task is left as it was.
 
 
-        Answers 409 for 59 minutes after the task was sent to Copilot.'
+        Answers 409 for 59 minutes after the task was sent or delegated to Copilot
+
+        (GitLab: Duo).'
       operationId: start_task_api_tasks__task_id__start_post
       parameters:
       - name: task_id
@@ -4493,7 +4495,9 @@ paths:
 
         A confirmed correction is a 409 while the task runs, waits in the build
 
-        queue or has a fixer working.'
+        queue or has a fixer working, and when the task has no local worktree for the
+
+        fixer (a hand-back run as a Job needs none).'
       operationId: apply_task_correction_api_tasks__task_id__apply_correction_post
       parameters:
       - name: task_id
@@ -4544,9 +4548,9 @@ paths:
 
         Answers 409 while a build of the task is queued or running, or a fixer
 
-        works on it; stop the task first. For 59 minutes after the hand-over, Start
+        works on it; stop the task first. For 59 minutes after a hand-over or a
 
-        on the task answers 409.
+        delegation, this and Start on the task answer 409.
 
 
         On success the task status is set to ``copilot_running`` and the
@@ -9811,6 +9815,9 @@ paths:
       description: 'Manually trigger a poll: find new issues + start the oldest few.
 
 
+        With Auto-Fix switched off nothing is listed or started (#2551).
+
+
         This is what the frontend''s "Poll now" / refresh button calls,
 
         and also what the 5-min auto-poll loop in ``useAutoFix.ts`` calls
@@ -9853,7 +9860,10 @@ paths:
       tags:
       - Auto-Fix
       summary: Start Auto Fix One
-      description: Import + start the agent on a single issue.
+      description: 'Import + start the agent on a single issue.
+
+
+        503 while the same issue is being taken in by ``from-issue`` or another start.'
       operationId: start_auto_fix_one_api_projects__project_id__auto_fix__issueNumber__start_post
       parameters:
       - name: project_id

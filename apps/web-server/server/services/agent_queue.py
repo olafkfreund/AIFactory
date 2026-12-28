@@ -451,4 +451,6 @@ class QueueMixin:
                 # A planner that could not start counts as a failed one (#2422).
                 from .delegation_runner import continue_delegation  # noqa: PLC0415
 
-                await continue_delegation(task_id)
+                await continue_delegation(
+                    task_id, failed="the planner could not be started"
+                )
