@@ -739,6 +739,11 @@ async def start_task(  # noqa: PLR0911 - refusals precede the writes they guard
     # A valid plan MUST have "phases" array - minimal plans with just {"status": "..."} are invalid
 
     logger = logging.getLogger(__name__)
+    # #2589: a ticked task that cannot be handed over is refused before any write.
+    from server.services.delegation_runner import delegation_issue  # noqa: PLC0415
+
+    delegation_issue(project_id, projects[project_id], spec_dir)
+
     implementation_plan = spec_dir / "implementation_plan.json"
     logger.info(
         f"[StartTask] Checking for implementation_plan.json at {sanitize_log(implementation_plan)}"
@@ -1087,8 +1092,6 @@ async def start_task(  # noqa: PLR0911 - refusals precede the writes they guard
     # Copilot delegation AND the project's git provider is GitHub AND we
     # know which issue this task came from, hand off to the shared
     # delegation runner instead of running the local coder/QA pipeline.
-    from server.services.delegation_runner import delegation_issue  # noqa: PLC0415
-
     issue_number = delegation_issue(project_id, projects[project_id], spec_dir)
 
     if issue_number is not None:

@@ -15,6 +15,7 @@
 
 ### Fixed
 
+- A task with "Delegate coding to the project's autonomous agent" ticked is no longer built locally (a paid run) when it cannot be handed over, because it has no linked issue or the project's git provider has no coding agent. Start, plan approval and recover with restart and `POST /api/tasks/from-issue` answer 409 with the reason; Auto-Fix, for a provider with no coding agent, records it on its queue item as `failed`; automatic steps write it on the task log and park the task. To build it here, set `metadata.enableDelegation` to `false` with `PUT /api/tasks/{task_id}` (#2589).
 - A task handed to Copilot or GitLab Duo is now followed by the server itself, also with no page
   open and with Auto-Fix off (#2585). Every 5 minutes
   (`APP_DELEGATION_FOLLOW_INTERVAL_MINUTES`, `0` turns it off) the agent's pull request is noticed,
