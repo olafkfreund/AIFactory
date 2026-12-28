@@ -1,5 +1,7 @@
 ## [Unreleased]
 
+## 3.28.1 - 2026-12-28
+
 ### Fixed
 
 - `docker compose up -d --build` over an existing installation no longer stops with `permission denied`
@@ -2489,7 +2491,6 @@ apply-correction now requires a triage block by default.
 - **The merged tree is now verified against the service's real entrypoint, once, at the end of every build (#1123).** #1111 closed the per-subtask hole, but it judges the worktree a subtask is working in, which in a parallel wave is not the merged tree — so a worker that breaks a sibling's route when it merges later, and wiring that can only exist after the merge (the planner rightly splits "write the module" from "register it"), both stayed invisible. Measured on the final merged `aifactory/101-vat-quote-endpoint-with-half-u` tree with its own 91 tests: the suite passes **91/91 both with and without** `app.include_router(vat_quote_router)`, because every test naming `/api/quote` builds a throwaway `FastAPI()`. Deleting the one line that makes the endpoint reachable changed nothing; the feature shipped with zero coverage of the endpoint a user can call. The trailing-gate step — the only point in a build where every wave has merged and nothing is pending — now emits one more gate that imports the application entrypoint the repo's own tests name (`from app.main import app` and friends) and asserts every HTTP path the plan promised resolves on it, reading the OpenAPI schema and recursing into included routers so FastAPI 0.141's lazy `include_router` is still seen. It runs through the existing gate runner, so it inherits the host / factory-sandbox / k8s-Job / Nix-devshell backends and executes in the same environment the project's own `pytest` gate does; a failure lands in `GATE_FAILURES.md` for the QA/fix loop exactly as the #601 layout and #611f dependency guards do. Kept off correct work: no gate at all when the plan promises no HTTP path or no test names an entrypoint, only loopback URLs are treated as promises (a link to somebody's documentation is not a route this build must serve), and an app that cannot be imported is reported **skipped, never passed** — a lane that never ran must not read quieter than one that failed. Shares the single escape hatch `AIFACTORY_TEST_EVIDENCE_GATE=off` with #851/#1111; no second flag. Coder-path code that runs inside the build Job, so it ships via the `-nix` build image.
 - **The test-evidence gate now checks the test touched the deliverable, not just that a test ran (#1111).** #851 proves a test *executed*; it cannot prove the test exercised what was *built*. Observed live on `101-vat-quote-endpoint`: wave worker C2 wrote a correct `APIRouter`, never registered it in `app.main` (deliberately, to avoid a file another wave worker might edit), and tested it through a `FastAPI()` instance constructed inside its own test file. 45/45 genuinely green, #851 satisfied, `POST /api/quote` a 404 on the shipped service — the tests passed against an application that existed only inside the test file. A later wiring subtask happened to catch it, which was luck of the plan shape, not a control. `update_subtask_status` now also refuses to complete a subtask that names an HTTP path (description, acceptance criteria, or the planner's `verification.url`) when every Python test mentioning that path fails to reach the shipped app — a file counts as reaching it by importing an application entrypoint (`app.main` and friends, `conftest.py` included so the ordinary `client` fixture pattern passes) without constructing a rival app, or by calling a live server over HTTP. Deliberately narrow so it never fires on correct work, because a gate that does gets switched off: no HTTP path in the subtask means no check at all (pure-function unit tests are untouched), no Python test mentioning the path means no check (a Go service is never judged by a Python heuristic), and one honest file frees the hollow ones. ON by default with the existing escape hatch `AIFACTORY_TEST_EVIDENCE_GATE=off`. Coder-path code that runs inside the build Job, so it ships via the `-nix` build image.
 
-
 ## 3.6.74 - 2026-08-18
 
 ### Fixed
@@ -2504,13 +2505,11 @@ apply-correction now requires a triage block by default.
 
 - **Provider coder CLIs baked into the image (#791).** The `install-clis` init container npm-installed claude-code/codex/gemini into an emptyDir at pod boot; on a slow/hung npm registry it ran 8+ min and stalled the whole rollout, stranding in-flight specs. The image now bakes the pinned CLIs into `.npm-global` (already on PATH) at build time so the control-plane boot never touches npm. Mirrors the TFactory/PFactory fix; the gitops init-container removal follows once this image is live.
 
-
 ## 3.6.72 - 2026-07-23
 
 ### Fixed
 
 - **Abandoned `in_progress` tasks are reaped so the cockpit stops showing them as running (#1001).** A build's Job can die without a terminal event (killed pod, node drain, control-plane roll, or a cleared job-state row); `reap_kubejob_builds` only touches tasks that still have a durable job-state row, so a task whose row is gone lists as `in_progress` forever. New `reap_abandoned_tasks` (task-level complement, run on a ~60s cadence in the kubejob reconcile loop) marks a task `failed` when its status is `in_progress`, it is not running in this pod's subprocess table, it has no `running` durable job-state row, and its spec dir has been untouched past a generous deadline (600s). The staleness grace prevents false-reaping a just-dispatched or genuinely-live build. Producer-side mirror of TFactory's #95 liveness sweep; downstream CFactory (#186/#187) then reflects reality.
-
 
 ## 3.6.71 - 2026-07-22
 
