@@ -36,6 +36,10 @@ class CredentialMixin:
         _token_pool: Any
         _token_pool_build_lock: Any
 
+        async def _kill_process_group(
+            self, proc: asyncio.subprocess.Process
+        ) -> None: ...
+
     def _resolve_profiles_file(self) -> Path:
         """Resolve claude-profiles.json, preferring the primary data dir and
         falling back to the legacy data-dir location when only that exists."""
@@ -433,13 +437,52 @@ class CredentialMixin:
         except Exception as e:
             logger.error(f"[AgentService] Failed to update active profile: {e}")
 
-    async def _retry_task_with_fallback_model(
+    async def _spawn_retry(
+        self,
+        cmd: list[str],
+        project_path: Path,
+        env: dict[str, str],
+        run: asyncio.subprocess.Process | None,
+    ) -> asyncio.subprocess.Process | None:
+        """Start the retry of ``run``, unless a Stop has ended that run (#2514)."""
+        if getattr(run, "stopped_by_user", False) is True:
+            _log.info(
+                "[AgentService] Retry not started: a Stop ended pid %s",
+                getattr(run, "pid", None),
+            )
+            return None
+        import pty  # Unix only, so not at module level (as in agent_service)
+
+        master_fd, slave_fd = pty.openpty()
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                *cmd,
+                stdin=slave_fd,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+                cwd=str(project_path),
+                env=env,
+                start_new_session=True,  # its own group: Stop signals it (#2494)
+            )
+        finally:
+            os.close(slave_fd)
+            os.close(master_fd)
+
+        # Stop may have arrived while it started: it could not see this process.
+        if getattr(run, "stopped_by_user", False) is True:
+            _log.info("[AgentService] Ending retry pid %s after a Stop", proc.pid)
+            await self._kill_process_group(proc)
+            return None
+        return proc
+
+    async def _retry_task_with_fallback_model(  # noqa: PLR0913 - what to run, and the run it replaces
         self,
         task_id: str,
         project_path: Path,
         spec_id: str,
         cmd: list[str],
         env: dict,
+        run: asyncio.subprocess.Process | None = None,
     ) -> asyncio.subprocess.Process | None:
         """Retry task execution with Claude Sonnet as fallback model.
 
@@ -526,8 +569,9 @@ class CredentialMixin:
             },
         )
 
-        # Update tracking
-        if task_id in self._task_profiles:
+        # Update tracking. After a Stop it may already be a newer run's (#2514).
+        stopped = getattr(run, "stopped_by_user", False) is True
+        if task_id in self._task_profiles and not stopped:
             self._task_profiles[task_id]["model"] = "sonnet"
             self._task_profiles[task_id]["attempt"] = 2
             self._task_profiles[task_id]["fallbackFrom"] = failed_model
@@ -545,25 +589,7 @@ class CredentialMixin:
             "AIFACTORY_FALLBACK_FROM": failed_model,
         }
 
-        # Relaunch subprocess
-        import pty
-
-        master_fd, slave_fd = pty.openpty()
-
-        proc = await asyncio.create_subprocess_exec(
-            *new_cmd,
-            stdin=slave_fd,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-            cwd=str(project_path),
-            env=env,
-            start_new_session=True,  # its own group: Stop signals it (#2494)
-        )
-
-        os.close(slave_fd)
-        os.close(master_fd)
-
-        return proc
+        return await self._spawn_retry(new_cmd, project_path, env, run)
 
     async def _retry_task_with_profile(
         self,
@@ -574,6 +600,7 @@ class CredentialMixin:
         env: dict,
         failed_profile_id: str,
         reason: str,
+        run: asyncio.subprocess.Process | None = None,
     ) -> asyncio.subprocess.Process | None:
         """Retry task execution with a different Claude profile.
 
@@ -637,8 +664,9 @@ class CredentialMixin:
                 profile_id, profile_name, reason="reactive_failover"
             )
 
-        # Update tracking
-        if task_id in self._task_profiles:
+        # Update tracking. After a Stop it may already be a newer run's (#2514).
+        stopped = getattr(run, "stopped_by_user", False) is True
+        if task_id in self._task_profiles and not stopped:
             self._task_profiles[task_id] = {
                 "profileId": profile_id,
                 "profileName": profile_name,
@@ -647,20 +675,4 @@ class CredentialMixin:
             }
 
         # Relaunch subprocess with new token
-        import pty
-
-        master_fd, slave_fd = pty.openpty()
-
-        proc = await asyncio.create_subprocess_exec(
-            *cmd,
-            stdin=slave_fd,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-            cwd=str(project_path),
-            env=env,
-            start_new_session=True,  # its own group: Stop signals it (#2494)
-        )
-
-        os.close(slave_fd)
-
-        return proc
+        return await self._spawn_retry(cmd, project_path, env, run)
