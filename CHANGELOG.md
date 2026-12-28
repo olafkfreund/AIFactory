@@ -15,6 +15,19 @@
 
 ### Fixed
 
+- Importing a GitHub issue no longer skips it because another task has `gh` and
+  the same number in its title. Only the marker right after the spec number
+  counts, as in Auto-Fix (#2542).
+- Auto-Fix likewise no longer skips issue 2 because the title of another task
+  holds `gh2` (#2542).
+- The server now checks the Auto-Fix switch (#2551). A `check-new` call for a
+  project with Auto-Fix New off lists and starts no issue, also from a page that
+  was opened before it was switched off, and a poll that is running stops before
+  its next start (`waiting` counts the issues left). A `check-new` call still
+  advances delegated tasks; a page loaded with Auto-Fix off does not poll, as
+  before, so their status does not move until Auto-Fix is on again or
+  `check-new` is called. A script that calls `check-new` on a project that never
+  had Auto-Fix switched on now starts nothing; the one-issue start still works.
 - An agent is no longer assigned to an issue when planning failed (#2555). When the planner session errors, the run exits with an error or is stopped at its 5 minute limit (now with its child processes), writes no plan or an empty one, or a planning Job fails (before, its plan was posted anyway), nothing is posted or assigned. The task log says why, `/start`, `/approve-plan` and the Auto-Fix start answer 502, and an Auto-Fix queue item becomes `failed`. The failed plan is kept as `implementation_plan.failed.json` and Start runs a new planner. A second Start while the planner runs waits for it. A planner waiting for a free build slot hands nothing over; it still runs later, so press Start after that.
 - A correction that the QA fixer committed itself is now pushed and reported to
   TFactory. Unpushed commits that touch bookkeeping files, add an env file, or
@@ -70,13 +83,34 @@
   `APP_AUTO_FIX_MAX_STARTS_PER_ROUND` (0 starts none). Overlapping polls of one
   project no longer start an issue twice, and the page no longer sends a second
   start for each issue the server had just started. Waiting issues start only on a
-  later poll: every 5 minutes while the project's GitHub Issues page is open, on
-  Refresh, or on a direct `check-new` call. On GitHub a poll now reads the newest
+  later poll while Auto-Fix New is on: every 5 minutes or on Refresh with the
+  project's GitHub Issues page open, or on a direct `check-new` call. On GitHub a poll now reads the newest
   1000 open issues (was 100), so older backlog issues are started too, a few per
   poll. GitLab and Azure DevOps still read only the newest 100, so an older
   waiting issue can stay unstarted there. A poll also skips issues already built
   through the intake label, `from-issue` or a task made from one issue. Reload open portal tabs after
   upgrading: an old tab still sends the second start.
+- The intake poller no longer starts a run for every labelled issue at once, and
+  no longer starts an issue Auto-Fix has (#2541). One intake pass starts at most
+  `APP_AUTO_FIX_MAX_STARTS_PER_ROUND` issues per project (default 3, `0` starts
+  none), oldest first, counted apart from Auto-Fix's rounds. If that many of
+  the oldest issues keep failing transiently (log: `intake transient failure`),
+  nothing newer starts until they stop failing or lose their tier label. On
+  GitLab and Azure DevOps a pass sees only the newest 100 open issues. Before
+  upgrading: a setting of `0` now stops the intake poller too, and on GitHub
+  older open `factory:<tier>` or `factory:queued` issues past the newest 100 can
+  now start, so check those labels. Passes still run
+  every `AIFACTORY_INTAKE_INTERVAL_S`, so a backlog drains at that rate. Intake
+  and Auto-Fix rounds of one project now share one lock. `from-issue` answers
+  `deduplicated` for an issue Auto-Fix started under the same repository name,
+  with the key that spec's events carry (`af-<project>:<spec>`). After a
+  repository rename or transfer it does not recognise the older spec and can
+  build the issue again; a manual Start still reuses it. An imported card nothing has
+  started, and an Auto-Fix start that failed, do not count. While the poller
+  watches the repo Auto-Fix lists, Auto-Fix polls leave `factory:low`, `factory:medium` and `factory:hard` issues
+  to it, and always leave `factory:queued` ones. On GitHub the poller now reads
+  the newest 1000 open issues (was 100). Starting one Auto-Fix issue answers 503
+  while the same issue is being taken in.
 - `docker compose up` now passes `.env` to the app, and a data folder that uid 65532
   cannot write (the first start on Linux) now stops the app with the one `chown`
   command to run, instead of a traceback (#2506). No file is re-owned for you. Values in

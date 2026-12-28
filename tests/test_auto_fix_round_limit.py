@@ -27,7 +27,12 @@ def board(tmp_path, monkeypatch):
     """Five open issues listed newest first, and an agent service that records starts."""
     from server.services import auto_fix_service
 
-    projects = {"p1": {"path": str(tmp_path), "settings": {"gitProvider": "github"}}}
+    projects = {
+        "p1": {
+            "path": str(tmp_path),
+            "settings": {"gitProvider": "github", "autoFix": {"enabled": True}},
+        }
+    }
     started: list[str] = []
 
     async def fetch_issue(n):
@@ -47,6 +52,7 @@ def board(tmp_path, monkeypatch):
     svc = MagicMock()
     svc.is_queued_anywhere = AsyncMock(return_value=False)
     svc.start_task_execution = start
+    svc.claim_fixer = AsyncMock(return_value=AsyncMock())
     monkeypatch.setattr("server.project_registry.load_projects", lambda: projects)
     monkeypatch.setattr("server.project_registry.save_projects", lambda _p: None)
     monkeypatch.setattr("server.services.agent_service.get_agent_service", lambda: svc)
@@ -192,3 +198,44 @@ async def test_only_github_reads_past_100_issues(board, kind, limit):
     project_registry.load_projects()["p1"]["settings"]["gitProvider"] = kind
     await service.check_new_issues("p1")
     assert provider.fetch_issues.call_args.args[0].limit == limit
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("never_set", [False, True])
+async def test_a_poll_with_auto_fix_off_starts_none(board, monkeypatch, never_set):
+    from server.project_registry import load_projects
+
+    service, started, provider = board
+    settings = load_projects()["p1"]["settings"]
+    if never_set:
+        del settings["autoFix"]
+    else:
+        settings["autoFix"]["enabled"] = False
+    scan, pull = AsyncMock(return_value={}), AsyncMock()
+    monkeypatch.setattr("server.services.auto_fix_service._pull_clone_if_any", pull)
+    monkeypatch.setattr("server.services.delegation_tracker.scan_delegated_tasks", scan)
+    result = await service.check_new_and_start_all("p1")
+    assert started == []
+    assert (result["checked"], result["waiting"]) == (0, 0)
+    provider.fetch_issues.assert_not_called()
+    scan.assert_awaited_once_with("p1")  # runs already handed over still advance
+    pull.assert_awaited_once_with("p1")
+
+
+@pytest.mark.asyncio
+async def test_switching_auto_fix_off_stops_the_rest_of_a_round(board):
+    from server.project_registry import load_projects
+    from server.services.agent_service import get_agent_service
+
+    service, started, _ = board
+    svc = get_agent_service()
+    start = svc.start_task_execution
+
+    async def start_then_switch_off(**kwargs):
+        await start(**kwargs)
+        load_projects()["p1"]["settings"]["autoFix"]["enabled"] = False
+
+    svc.start_task_execution = start_then_switch_off
+    result = await service.check_new_and_start_all("p1")
+    assert started == ["gh1"]
+    assert result["waiting"] == 4

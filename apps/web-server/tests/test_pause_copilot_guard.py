@@ -233,7 +233,8 @@ async def test_auto_fix_records_no_admission_for_a_paused_spec(tmp_path, monkeyp
     )
 
     # A regression must fail on the assertions below, not in a real agent start.
-    monkeypatch.setattr(agent_service, "get_agent_service", MagicMock)
+    svc = MagicMock(claim_fixer=AsyncMock(return_value=AsyncMock()))
+    monkeypatch.setattr(agent_service, "get_agent_service", lambda: svc)
 
     with pytest.raises(HTTPException) as caught:
         await auto_fix_service.start_auto_fix("p", 1)

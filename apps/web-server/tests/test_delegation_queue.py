@@ -55,6 +55,7 @@ def _setup(
         fixer_works=AsyncMock(return_value=False),
         is_queued_anywhere=AsyncMock(return_value=False),
         stop_stale_spec_creation=AsyncMock(),
+        claim_fixer=AsyncMock(return_value=AsyncMock()),  # start_auto_fix (#2541)
     )
     issue = MagicMock(**ISSUE, state="open", url="u")
     provider = MagicMock(
