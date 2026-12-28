@@ -110,6 +110,17 @@ Revert the commit. No data or stored format changes; kept refs stay.
 
 ## Evidence
 
+- 1 red: `pytest tests/test_paused_correction.py` with the new tests on dev's code → 12 failed, 4 passed
+- 1: `pytest tests/test_paused_correction.py` → 16 passed
+- 1: `pytest` on the tests/ files that name correction, question_guards, agent_job_backend or require_unpaused → 497 passed
+- 1: `pytest` on apps/web-server/tests → 3025 passed, 1 skipped
+- 2: CHANGELOG.md
+- 2: guides/pr-endgame.md
+- O1: `pytest tests/test_paused_correction.py` → 16 passed
+- O2: `pytest tests/test_paused_correction.py` → 16 passed
+- O3: `pytest tests/test_paused_correction.py` → 16 passed
+- O4: `pytest tests/test_paused_correction.py` → 16 passed
+
 ## Review triage
 
 - agy-plan r1: 5 findings
