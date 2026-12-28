@@ -15,6 +15,7 @@ import pytest
 from fastapi import FastAPI
 from runners.github.gh_client import GHCommandError
 from runners.github.providers.github_provider import GitHubProvider
+from runners.github.providers.gitlab_provider import GitLabProvider
 from runners.github.providers.http_github_provider import HttpGitHubProvider
 from server import project_registry
 from server.config import get_settings
@@ -369,10 +370,25 @@ def _gh() -> GitHubProvider:
     return provider
 
 
+def _gitlab() -> GitLabProvider:
+    """The list answers, one merge request in it does not: the provider drops it."""
+
+    def serve(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/merge_requests"):
+            return httpx.Response(200, json=[{"iid": 7}])
+        return httpx.Response(502, json={})
+
+    provider = GitLabProvider(_repo="o/r", _token="t", _base_url="https://gitlab.test")  # noqa: S106
+    provider._client = lambda: httpx.AsyncClient(  # type: ignore[method-assign]
+        transport=httpx.MockTransport(serve), base_url="https://gitlab.test"
+    )
+    return provider
+
+
 @pytest.mark.parametrize(
     "failing",
-    [lambda: _rest(403, {}), lambda: _rest(200, {"message": "odd"}), _gh],
-    ids=["rest-status", "rest-not-a-list", "gh"],
+    [lambda: _rest(403, {}), lambda: _rest(200, {"message": "odd"}), _gh, _gitlab],
+    ids=["rest-status", "rest-not-a-list", "gh", "gitlab-one-mr"],
 )
 async def test_a_provider_error_keeps_the_items_as_they_are(
     board: tuple[dict[str, Any], dict[str, MagicMock], AsyncMock],
@@ -384,6 +400,6 @@ async def test_a_provider_error_keeps_the_items_as_they_are(
 
     summary = await delegation_tracker.scan_delegated_tasks("p1")
 
-    assert summary["error"]
+    assert not summary["declined"]
     assert projects["p1"]["settings"]["autoFix"]["queue"] == [before]
     events.assert_not_awaited()

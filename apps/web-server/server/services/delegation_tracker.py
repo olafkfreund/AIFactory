@@ -67,6 +67,26 @@ _PR_LIMIT = 200
 _HANDOVER_SLACK = timedelta(minutes=60)
 
 
+def _note_dropped(provider: Any) -> list[int]:
+    """Numbers of the pull requests *provider* fails to load from now on.
+
+    GitLab's ``fetch_prs`` logs and leaves out a merge request whose details fail.
+    """
+    dropped: list[int] = []
+    fetch_one = getattr(provider, "fetch_pr", None)
+
+    async def noting(number: int) -> Any:
+        try:
+            return await fetch_one(number)
+        except Exception:
+            dropped.append(number)
+            raise
+
+    if fetch_one is not None:
+        provider.fetch_pr = noting
+    return dropped
+
+
 async def scan_delegated_tasks(project_id: str) -> dict[str, Any]:
     """Inspect every delegated queue item and advance its status if possible.
 
@@ -115,6 +135,7 @@ async def scan_delegated_tasks(project_id: str) -> dict[str, Any]:
         # Only a narrowing: the gh and GitLab providers ignore ``since``.
         known = [start for start in starts if start is not None]
         since = min(known) - _HANDOVER_SLACK if len(known) == len(starts) else None
+        dropped = _note_dropped(provider)
         prs = await provider.fetch_prs(
             PRFilters(state="all", since=since, limit=_PR_LIMIT)
         )
@@ -133,8 +154,9 @@ async def scan_delegated_tasks(project_id: str) -> dict[str, Any]:
 
     now = datetime.now(UTC)
     # A full list that does not reach back past ``since`` may have left a PR out.
-    cut_off = len(prs) >= _PR_LIMIT and (
-        since is None or all(pr.updated_at >= since for pr in prs)
+    cut_off = bool(dropped) or (
+        len(prs) >= _PR_LIMIT
+        and (since is None or all(pr.updated_at >= since for pr in prs))
     )
 
     # Read again: a Stop or a retry may have moved an item while we waited.
