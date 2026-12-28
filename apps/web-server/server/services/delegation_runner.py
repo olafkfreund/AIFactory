@@ -66,7 +66,14 @@ _planning: dict[str, asyncio.Task[str | None]] = {}  # planner runs in this proc
 
 
 class PlannerFailedError(Exception):
-    """No plan came out of the planner: nothing is posted or assigned (#2555)."""
+    """No plan came out of the planner: nothing is posted or assigned (#2555).
+
+    ``reason`` is a fixed text of ours, safe to show in an answer.
+    """
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
 
 
 def _log_planner_failure(

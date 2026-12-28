@@ -151,7 +151,7 @@ async def start_auto_fix_one(
     except HTTPException:
         raise  # e.g. 409: the pause state cannot be read
     except PlannerFailedError as e:
-        raise HTTPException(status_code=502, detail=f"Not delegated: {e}") from e
+        raise HTTPException(status_code=502, detail=f"Not delegated: {e.reason}") from e
     except Exception as e:
         logger.exception(
             "[auto_fix] start_auto_fix failed project=%s issue=%s",

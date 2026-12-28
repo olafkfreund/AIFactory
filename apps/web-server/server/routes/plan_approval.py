@@ -341,7 +341,7 @@ async def approve_plan(
         except PlannerFailedError as e:
             raise HTTPException(
                 status_code=status.HTTP_502_BAD_GATEWAY,
-                detail=f"Plan approved, but not delegated: {e}",
+                detail=f"Plan approved, but not delegated: {e.reason}",
             ) from e
         except Exception as e:
             logger = logging.getLogger(__name__)

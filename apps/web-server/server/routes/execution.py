@@ -1107,7 +1107,7 @@ async def start_task(  # noqa: PLR0911 - refusals precede the writes they guard
         except PlannerFailedError as e:
             raise HTTPException(
                 status_code=status.HTTP_502_BAD_GATEWAY,
-                detail=f"Not delegated: {e}",
+                detail=f"Not delegated: {e.reason}",
             ) from e
         except Exception as e:
             logger.exception(
