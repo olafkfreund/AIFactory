@@ -7,6 +7,7 @@ and file editing capabilities.
 """
 
 import contextlib
+import json
 import os
 import subprocess
 import sys
@@ -176,6 +177,48 @@ def open_file_in_editor(file_path: Path) -> bool:
         return False
 
 
+def held_warning(
+    spec_dir: Path, state: ReviewState
+) -> tuple[list[dict[str, str]], str | None] | None:
+    """Findings and digest of a content-scan warning ``state`` does not release."""
+    from security.content_scan import (  # noqa: PLC0415 - deferred, heavy pkg
+        RESULT_FILENAME,
+        read_warning,
+    )
+
+    try:
+        verdict = json.loads((spec_dir / RESULT_FILENAME).read_text(encoding="utf-8"))
+        if (verdict["verdict"], verdict["mode"]) != ("flagged", "on"):
+            return None
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError, KeyError, TypeError, RecursionError):
+        pass  # an unreadable verdict may be a flagged one
+    findings, digest = read_warning(spec_dir)
+    if digest and state.is_approval_valid(spec_dir) and state.releases_scan(digest):
+        return None
+    return findings, digest
+
+
+def show_held_warning(spec_dir: Path, state: ReviewState) -> str | None:
+    """Print the warning that holds the build; return the digest shown."""
+    held = held_warning(spec_dir, state)
+    if held is None:
+        return None
+    findings, digest = held
+    print()
+    print_status(
+        "The content scan holds this task: likely prompt injection. A person must "
+        "read the files and approve here or on the task page.",
+        "warning",
+    )
+    for item in findings:
+        print(f"  {item['pattern']!r} in {item['file']!r}")  # noqa: T201
+    if digest is None:
+        print_status("The scan result cannot be read; it cannot be approved.", "error")
+    return digest
+
+
 def run_review_checkpoint(
     spec_dir: Path,
     auto_approve: bool = False,
@@ -203,10 +246,11 @@ def run_review_checkpoint(
     if auto_approve:
         state.approve(spec_dir, approved_by="auto")
         print_status("Auto-approved (--auto-approve flag)", "success")
+        show_held_warning(spec_dir, state)
         return state
 
     # Check if already approved and still valid
-    if state.is_approval_valid(spec_dir):
+    if state.is_approval_valid(spec_dir) and held_warning(spec_dir, state) is None:
         content = [
             success(f"{icon(Icons.SUCCESS)} ALREADY APPROVED"),
             "",
@@ -258,6 +302,7 @@ def run_review_checkpoint(
     is_ci_mode = os.environ.get("CI", "").lower() == "true"
 
     if is_ci_mode:
+        show_held_warning(spec_dir, state)
         # In CI mode, we've created the files (plan_review.html, review_state.json)
         # Now exit gracefully so web UI can handle the approval
         print()
@@ -284,6 +329,7 @@ def run_review_checkpoint(
 
             # Show current review status
             display_review_status(spec_dir)
+            shown = show_held_warning(spec_dir, state)
 
             # Show menu
             options = get_review_menu_options()
@@ -304,9 +350,17 @@ def run_review_checkpoint(
 
             # Handle user choice
             if choice == ReviewChoice.APPROVE.value:
-                state.approve(spec_dir, approved_by="user")
+                # Names the warning shown above, not one written since (#2480).
+                state.approve(spec_dir, approved_by="user", scan_seen=shown)
                 print()
-                print_status("Spec approved! Ready to start build.", "success")
+                if held_warning(spec_dir, state) is None:
+                    print_status("Spec approved! Ready to start build.", "success")
+                else:
+                    print_status(
+                        "Spec approved, but the content-scan warning changed or "
+                        "cannot be read. Run the review again.",
+                        "warning",
+                    )
                 return state
 
             elif choice == ReviewChoice.EDIT_SPEC.value:

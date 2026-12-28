@@ -849,7 +849,7 @@ async def start_task(  # noqa: PLR0911 - refusals precede the writes they guard
             implementation_plan.write_text(json.dumps(plan_data, indent=2))
 
             # 3. Pre-approve (skip review gate). Hashed, bound to this plan (#1922).
-            ReviewState().approve(spec_dir, approved_by="auto-simple")
+            ReviewState.load(spec_dir).approve(spec_dir, approved_by="auto-simple")
 
             # 4. Set task_metadata for quick mode + reduced thinking
             task_metadata_file = spec_dir / "task_metadata.json"

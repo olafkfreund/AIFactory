@@ -1,6 +1,5 @@
 """Control-plane guards for tasks paused on questions."""
 
-import hashlib
 import json
 from datetime import UTC, datetime
 from pathlib import Path
@@ -99,22 +98,10 @@ def scan_warning(
     """
     if not scan_held(spec_dir, control, at_approval=True):
         return None
-    try:
-        text = (spec_dir / "injection_scan.json").read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError):
-        return {"findings": [], "digest": None}
-    try:
-        matched = json.loads(text)["matched"]
-        findings = [{"pattern": m["pattern"], "file": m["file"]} for m in matched]
-        # The scanner never flags without a finding, or with anything but names.
-        if not findings or not all(
-            isinstance(value, str) for item in findings for value in item.values()
-        ):
-            raise TypeError("wrongly shaped verdict")
-    except (ValueError, KeyError, TypeError, RecursionError):
-        return {"findings": [], "digest": None}  # nothing to show: nothing to approve
-    # One read, hashed as ``approval_digest`` does: the list shown is this digest's.
-    return {"findings": findings, "digest": hashlib.sha256(text.encode()).hexdigest()}
+    from security.content_scan import read_warning  # noqa: PLC0415 - backend path
+
+    findings, digest = read_warning(spec_dir)
+    return {"findings": findings, "digest": digest}
 
 
 def held_reason(spec_dir: Path, control: dict[str, object]) -> str | None:
