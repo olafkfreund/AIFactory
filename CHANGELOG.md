@@ -15,6 +15,7 @@
 
 ### Fixed
 
+- The pull request watcher no longer pushes a fix that removed or weakened tests. The before-and-after test check now stops its fixer like a failed fix: nothing is pushed and a person decides. After a rebase conflict, a conflicted test file is compared with what both the base branch and the pull request hold (#2580)
 - A paused task no longer starts a correction: a TFactory hand-back or other
   correction is answered with `409 task is paused`, as a person's note already
   was (a retry after a rejected approval is still accepted). A task paused while
