@@ -317,6 +317,7 @@ async def test_start_auto_fix_delegation_branch_assigns_copilot(tmp_path: Path):
 
     mock_agent_service = MagicMock()
     mock_agent_service.is_queued_anywhere = AsyncMock(return_value=False)
+    mock_agent_service.claim_fixer = AsyncMock(return_value=AsyncMock())
     mock_agent_service.running_tasks = {}
 
     async def _planner_wait():
@@ -378,6 +379,7 @@ async def test_start_auto_fix_default_branch_when_delegation_off(tmp_path: Path)
     mock_agent_service = MagicMock()
     mock_agent_service.is_queued_anywhere = AsyncMock(return_value=False)
     mock_agent_service.start_task_execution = AsyncMock(return_value=None)
+    mock_agent_service.claim_fixer = AsyncMock(return_value=AsyncMock())
 
     with (
         patch("server.project_registry.load_projects", return_value=projects_fixture),
@@ -436,6 +438,7 @@ async def test_start_auto_fix_delegation_skipped_for_ado_provider(
     mock_agent_service = MagicMock()
     mock_agent_service.is_queued_anywhere = AsyncMock(return_value=False)
     mock_agent_service.start_task_execution = AsyncMock(return_value=None)
+    mock_agent_service.claim_fixer = AsyncMock(return_value=AsyncMock())
 
     with (
         patch("server.project_registry.load_projects", return_value=projects_fixture),

@@ -31,6 +31,7 @@ import logging
 import re
 import sys
 from collections.abc import Iterator
+from contextlib import AbstractContextManager
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -252,6 +253,19 @@ def _slug(title: str) -> str:
     return "".join(c for c in s if c.isalnum() or c == "-") or "untitled"
 
 
+def _listed_repo(settings: dict[str, Any], project_path: str) -> str:
+    """The repo a poll lists: ``gitRepo``, else the checkout's; "" if unknown."""
+    if repo_name := settings.get("gitRepo"):
+        return str(repo_name)
+    # Best-effort repo auto-detection — match the existing routes/github.py logic
+    try:
+        from ..routes.github import _get_repo_full_name
+
+        return _get_repo_full_name(project_path) or ""
+    except Exception:
+        return ""
+
+
 def _provider_for(project_id: str):
     """Return the project's configured ``GitProvider`` instance.
 
@@ -275,16 +289,7 @@ def _provider_for(project_id: str):
     base_url = safe_git_base_url(settings.get("gitBaseUrl"))
     org = settings.get("gitOrg")
     proj_name = settings.get("gitProject")
-    repo_name = settings.get("gitRepo")
-
-    # Best-effort repo auto-detection — match the existing routes/github.py logic
-    if not repo_name:
-        try:
-            from ..routes.github import _get_repo_full_name
-
-            repo_name = _get_repo_full_name(project_path) or ""
-        except Exception:
-            repo_name = ""
+    repo_name = _listed_repo(settings, project_path)
 
     if provider_type_str == "gitlab":
         kwargs: dict[str, Any] = {}
@@ -399,6 +404,28 @@ def _write_spec_dir(
     return spec_name
 
 
+def open_issue_limit(provider_type: str) -> int:
+    """How many open issues one round lists.
+
+    Lists are newest first and count imported issues, so read past 100 or an old
+    waiting issue drops out of view (#2538). GitLab stops at 100 anyway and Azure
+    DevOps fetches each item one by one, so only GitHub asks for more.
+    """
+    # shortcut: newest 1000 open issues; page further if a repo outgrows that.
+    return 100 if provider_type in ("gitlab", "azure_devops") else 1000
+
+
+def round_lock(project_path: Path) -> AbstractContextManager[object]:
+    """The lock one round of a project holds, Auto-Fix or intake (#2538, #2541).
+
+    Raises ``InboxError`` on enter when another round holds it, also in another
+    replica on the same volume.
+    """
+    from .inbox_service import _InboxLock  # noqa: PLC0415 - lazy, as InboxError below
+
+    return _InboxLock(project_path / ".aifactory" / "auto_fix", timeout=0)
+
+
 async def check_new_issues(project_id: str) -> list[dict[str, Any]]:
     """Return issues that aren't yet imported into the project's specs.
 
@@ -423,17 +450,19 @@ async def check_new_issues(project_id: str) -> list[dict[str, Any]]:
     provider = _provider_for(project_id)
     cfg = get_config(project_id) or {}
     label_filter = cfg.get("labels") or []
-    # Lists are newest first and count imported issues, so read past 100 or an old
-    # waiting issue drops out of view (#2538). GitLab stops at 100 anyway and Azure
-    # DevOps fetches each item one by one, so only GitHub asks for more.
-    # shortcut: newest 1000 open issues; page further if a repo outgrows that.
-    limit = 100 if provider_type in ("gitlab", "azure_devops") else 1000
+    limit = open_issue_limit(provider_type)
     filters = IssueFilters(state="open", labels=label_filter, limit=limit)
     issues = await provider.fetch_issues(filters)
+
+    from .intake_poller import owns_issue  # noqa: PLC0415 - cycle
+
+    repo = _listed_repo(settings, str(project_path))
 
     new: list[dict[str, Any]] = []
     for iss in issues:
         if as_issue_int(iss.number) in existing:
+            continue
+        if owns_issue(project_id, repo, list(iss.labels or [])):
             continue
         new.append(
             {
@@ -496,6 +525,94 @@ def _read_task_metadata(spec_dir: Path) -> dict[str, Any]:
     return out
 
 
+def _set_start_failed(
+    project: dict[str, Any] | None,
+    issue_number: int,
+    failed: bool,
+    only: str,
+) -> bool:
+    """Set ``startFailed`` on one Auto-Fix spec; True when it changed."""
+    changed = False
+    if not project:
+        return changed
+    specs = f".aifactory/specs/{only}/requirements.json"
+    for req_file in Path(project["path"]).glob(specs):
+        with contextlib.suppress(OSError, ValueError):
+            req = json.loads(req_file.read_text())
+            own = req.get("issue") if isinstance(req, dict) else None
+            if not isinstance(own, dict) or own.get("number") != issue_number:
+                continue
+            if bool(req.get("startFailed")) != failed:
+                req["startFailed"] = failed
+                req_file.write_text(json.dumps(req, indent=2))
+                changed = True
+    return changed
+
+
+async def start_auto_fix(
+    project_id: str, issue_number: int, *, only_new: bool = False
+) -> dict[str, Any]:
+    """Start one issue under the claim intake's from-issue takes (#2541).
+
+    ``only_new`` (a poll round): leave an issue another side built meanwhile.
+    """
+    from server.project_registry import load_projects  # noqa: PLC0415 - test seam
+    from server.routes.from_issue import _one_delivery  # noqa: PLC0415 - cycle
+
+    async with _one_delivery(project_id, issue_number):
+        project = load_projects().get(project_id)
+        if (
+            only_new
+            and project
+            and issue_number in _existing_issue_numbers(Path(project["path"]))
+        ):
+            return {"specId": None, "taskId": None, "status": "already-started"}
+        # The spec this call starts for the first time, if any.
+        claimed: list[str] = []
+        try:
+            return await _start_auto_fix(project_id, issue_number, claimed)
+        except Exception:
+            # Intake then builds the issue (#2541). A spec started earlier, or
+            # another repo's, keeps counting.
+            for spec_id in claimed:
+                _set_start_failed(project, issue_number, True, only=spec_id)
+            raise
+
+
+def _spec_to_start(
+    project_id: str,
+    settings: dict[str, Any],
+    project_path: Path,
+    issue_number: int,
+    provider_type: str,
+) -> str | None:
+    """The existing spec of this issue, or None. A built one wins over a name match."""
+    from server.routes.from_issue import (  # noqa: PLC0415 - cycle
+        _find_existing_spec,
+        _spec_is_of_another,
+    )
+
+    from .intake_poller import watched_repos  # noqa: PLC0415 - cycle
+
+    listed = _listed_repo(settings, str(project_path)) or None
+    watched = watched_repos(project_id)
+    spec_id: str | None = _find_existing_spec(project_path, issue_number, listed)
+    specs_dir = project_path / ".aifactory" / "specs"
+    if spec_id is None and specs_dir.exists():
+        prefix = _issue_prefix_for(provider_type)
+        for d in specs_dir.iterdir():
+            marker = re.match(r"\d+-(gh|mr|wi)(\d+)-", d.name)
+            if (
+                marker
+                and (marker[1], int(marker[2])) == (prefix, issue_number)
+                and d.is_dir()
+                and not _spec_is_of_another(d, issue_number, listed, watched)
+            ):
+                spec_id = d.name
+                break
+    return spec_id
+
+
 async def _delegate_queued(
     project_id: str,
     project_path: Path,
@@ -521,7 +638,9 @@ async def _delegate_queued(
         raise
 
 
-async def start_auto_fix(project_id: str, issue_number: int) -> dict[str, Any]:
+async def _start_auto_fix(
+    project_id: str, issue_number: int, claimed: list[str]
+) -> dict[str, Any]:
     """Import a single issue → write spec → start the agent (or delegate).
 
     Idempotent on the spec side: if the issue is already imported, the
@@ -544,20 +663,16 @@ async def start_auto_fix(project_id: str, issue_number: int) -> dict[str, Any]:
     settings = projects[project_id].get("settings") or {}
     provider_type = (settings.get("gitProvider") or "github").lower()
 
-    # Find or create the spec dir
-    spec_id: str | None = None
-    specs_dir = project_path / ".aifactory" / "specs"
-    if specs_dir.exists():
-        prefix = _issue_prefix_for(provider_type)
-        for d in specs_dir.iterdir():
-            marker = re.match(r"\d+-(gh|mr|wi)(\d+)-", d.name)
-            if (
-                marker
-                and (marker[1], int(marker[2])) == (prefix, issue_number)
-                and d.is_dir()
-            ):
-                spec_id = d.name
-                break
+    # Find or create the spec dir.
+    spec_id = _spec_to_start(
+        project_id, settings, project_path, issue_number, provider_type
+    )
+    # Only the spec being started counts again. Clearing before the lookup
+    # would let a never-started one win over intake's build (#2541).
+    if spec_id is not None and _set_start_failed(
+        projects[project_id], issue_number, False, only=spec_id
+    ):
+        claimed.append(spec_id)  # it never started: a failure marks it again
 
     now_iso = datetime.now(UTC).isoformat()
 
@@ -588,6 +703,7 @@ async def start_auto_fix(project_id: str, issue_number: int) -> dict[str, Any]:
                 (get_config(project_id) or {}).get("requireHumanApproval")
             ),
         )
+        claimed.append(spec_id)
 
     # Determine whether to delegate before recording the queue item, so
     # the queue carries the right initial status.
@@ -631,6 +747,9 @@ async def start_auto_fix(project_id: str, issue_number: int) -> dict[str, Any]:
             # take the exact same code path. The runner awaits the planner
             # subprocess (fix for gap #3 from #144) before reading the plan
             # and posting the enrichment comment.
+            # Its planner costs money: when this fails a person starts it again,
+            # intake does not build it (#2541).
+            claimed.clear()
             outcome = await _delegate_queued(
                 project_id, project_path, spec_id, issue_number, queue_item
             )
@@ -658,6 +777,7 @@ async def start_auto_fix(project_id: str, issue_number: int) -> dict[str, Any]:
             # Already running — that's fine
             if "already running" not in str(e):
                 raise
+        claimed.clear()  # it runs now: a later failure must not mark it unstarted
 
     await broadcast_event(
         "auto_fix:started",
@@ -735,15 +855,15 @@ async def check_new_and_start_all(project_id: str) -> dict[str, Any]:
     if not cfg:
         raise InputRejectedError(f"Project {project_id} not found")
 
-    from server.project_registry import load_projects  # noqa: PLC0415
+    from server.project_registry import load_projects  # noqa: PLC0415 - test seam
 
-    from .inbox_service import InboxError, _InboxLock  # noqa: PLC0415
+    from .inbox_service import InboxError  # noqa: PLC0415 - lazy, optional path
 
     # One round per project at a time (#2538): two tabs, or replicas on one data
     # volume, would list the same issues and start each of them twice.
     project_path = Path(load_projects()[project_id]["path"])
     try:
-        with _InboxLock(project_path / ".aifactory" / "auto_fix", timeout=0):
+        with round_lock(project_path):
             result = await _run_round(project_id)
     except InboxError as e:
         # Also raised when the volume cannot flock at all: then no round ever runs.
@@ -803,8 +923,9 @@ async def _run_round(project_id: str) -> dict[str, Any]:
             )
             break
         try:
-            result = await start_auto_fix(project_id, iss["number"])
-            started.append({**iss, **result})
+            result = await start_auto_fix(project_id, iss["number"], only_new=True)
+            if result["status"] != "already-started":
+                started.append({**iss, **result})
         except Exception as e:  # pragma: no cover — bubble for visibility
             logger.warning(
                 "[auto_fix] start failed project=%s issue=%s err=%s",
