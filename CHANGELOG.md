@@ -15,6 +15,7 @@
 
 ### Fixed
 
+- Stop now also works in the moment between two steps of a task: after the spec is written, between two coding rounds and while the task is being delegated to Copilot. Nothing of the task keeps running or starts afterwards, and a stopped run no longer disturbs a later one. While a Stop or such a change of step is under way, another start of the same task is refused. A build start or spec creation no longer leaves a terminal file open in the web server (#2523).
 - An agent is no longer assigned to an issue when planning failed (#2555). When the planner session errors, the run exits with an error or is stopped at its 5 minute limit (now with its child processes), writes no plan or an empty one, or a planning Job fails (before, its plan was posted anyway), nothing is posted or assigned. The task log says why, `/start`, `/approve-plan` and the Auto-Fix start answer 502, and an Auto-Fix queue item becomes `failed`. The failed plan is kept as `implementation_plan.failed.json` and Start runs a new planner. A second Start while the planner runs waits for it. A planner waiting for a free build slot hands nothing over; it still runs later, so press Start after that.
 - A correction that the QA fixer committed itself is now pushed and reported to
   TFactory. Unpushed commits that touch bookkeeping files, add an env file, or

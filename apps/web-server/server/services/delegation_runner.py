@@ -144,6 +144,10 @@ def _require_not_paused(
 
     ``scan=False`` ahead of a planning run, which scans the content again.
     """
+    from .agent_service import run_stopped  # noqa: PLC0415 - import cycle
+
+    if run_stopped():  # a Stop during a hand-off: post and assign nothing (#2523)
+        raise error(409, "task was stopped")
     control = task_control.read_control(spec_dir)
     reason = paused_reason(control)
     # An answer restarts the task before it clears needs_input.
@@ -249,6 +253,10 @@ def _has_local_run(task_id: str) -> bool:
 
 def _park(spec_dir: Path) -> None:
     """Nothing runs here any more (#2399): an active status reads as stuck."""
+    from .agent_service import run_stopped  # noqa: PLC0415 - import cycle
+
+    if run_stopped():  # the Stop wrote the status; a later run may own it (#2523)
+        return
     control = task_control.read_control(spec_dir)
     if control.get("status") == "in_progress" and not control.get("reviewReason"):
         task_control.write_control(spec_dir, status="backlog")

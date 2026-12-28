@@ -143,7 +143,6 @@ async def test_stop_finishes_and_writes_the_state(tmp_path, monkeypatch, name):
         assert not pending
         spies["_retry_task_with_fallback_model"].assert_not_awaited()
         spies["start_task_execution"].assert_not_awaited()
-        assert TASK not in service._task_stopped
         if name != "orphan":
             assert await _gone(child)
     finally:

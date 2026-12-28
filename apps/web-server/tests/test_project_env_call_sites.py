@@ -1,7 +1,6 @@
 """Call-site regression tests for per-project settings loading (#1745, #1795)."""
 
 import contextlib
-import os
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -52,10 +51,6 @@ def _prepare_project_env(
 
 def _make_fake_exec(recorded_envs: list[dict[str, str]]) -> Any:
     async def fake_create_subprocess_exec(*_args: Any, **kwargs: Any) -> Any:
-        stdin_fd = kwargs.get("stdin")
-        if isinstance(stdin_fd, int):
-            with contextlib.suppress(OSError):
-                os.close(stdin_fd)
         recorded_envs.append(dict(kwargs["env"]))
         raise _SentinelError("stop before spawning subprocess")
 

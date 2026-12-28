@@ -484,6 +484,8 @@ def _kj(
     svc._spec_claims = {}
     svc.settings = SimpleNamespace(BACKEND_PATH=str(tmp_path / "backend"))  # type: ignore[assignment]
     svc._kubejob_log_streamers = {}
+    svc._active_kubejob_task_ids = set()
+    svc._kubejob_dispatched_this_tick = set()
     kstore = _KjStore()
     orphans: list[str] = []
     drained: list[int] = []

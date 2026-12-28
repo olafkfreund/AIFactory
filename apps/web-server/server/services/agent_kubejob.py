@@ -1506,6 +1506,9 @@ class KubejobMixin:
             )
         # #671 OAuth-env: return the pooled credential checked out at dispatch.
         self._release_task_credential(task_id)
+        # Or is_running refuses a new Start until the next reconcile (#2523).
+        self._active_kubejob_task_ids.discard(task_id)
+        self._kubejob_dispatched_this_tick.discard(task_id)
         await self._safe_emit_task_status(task_id, "human_review", "errors")
         await self._drain_queue()
         await self._report_kubejob_usage(task_id, "failed")

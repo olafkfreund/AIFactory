@@ -1449,7 +1449,8 @@ async def recover_task(  # noqa: PLR0912 - refusals precede the writes they guar
     await drop_finished_run(
         task_id, map_backend_status_to_frontend(target), agent_service
     )
-    if task_id in agent_service.running_tasks:
+    # Between two processes there is no entry, but there is a run to stop (#2523).
+    if task_id in agent_service.running_tasks or agent_service.between_runs(task_id):
         try:
             # The one stop path: bounded, and its monitor starts nothing (#2494).
             await agent_service.stop_task(task_id)
