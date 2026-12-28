@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 2523
 spec: spec/2026-12-25-2523-stop-between-processes.md
 tiers:
