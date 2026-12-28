@@ -1,5 +1,7 @@
 ## [Unreleased]
 
+## 3.28.0 - 2026-12-28
+
 ### Fixed
 
 - A content-scan warning is now released only by a person who was shown it. Automatic approvals (`auto`, `auto-simple`, a trusted plan) and approvals given before the warning existed no longer let a flagged task be built or merged: it waits. Approve it on its task page, or with `python -m review.main --spec-dir <spec folder>` in `apps/backend`, which now shows the findings. Approvals already stored stay valid, and tasks without a warning run as before. `AIFACTORY_INJECTION_SCAN=warn` still switches the stop off (#2480)
