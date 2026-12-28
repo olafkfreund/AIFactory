@@ -79,6 +79,17 @@ None yet.
 
 ## Evidence
 
+- 1 red: `pytest tests/test_watcher_fixer_worktree.py tests/test_handback_contract.py` with the new tests on dev's code → 6 failed, 67 passed
+- 1: `pytest tests/test_watcher_fixer_worktree.py tests/test_handback_contract.py` → 73 passed
+- 1: `pytest` on the tests/ files that name correction, assertion_guard, completion_orchestration or watcher → 1706 passed
+- 1: `pytest` on apps/web-server/tests → 3025 passed, 1 skipped
+- 2: CHANGELOG.md
+- 2: guides/pr-endgame.md
+- O1: `pytest tests/test_watcher_fixer_worktree.py` → 31 passed
+- O2: `pytest tests/test_watcher_fixer_worktree.py` → 31 passed
+- O3: `pytest tests/test_watcher_fixer_worktree.py` → 31 passed
+- O4: `pytest tests/test_watcher_fixer_worktree.py` → 31 passed
+
 ## Review triage
 
 - agy-plan r1: 3 findings
