@@ -110,3 +110,10 @@ Revert the commit. No data or stored format changes; kept refs stay.
 ## Evidence
 
 ## Review triage
+
+- agy-plan r1: 5 findings
+- agy-plan r1 F1 Redelivered accepted hand-back got 409 instead of duplicate while paused => fixed (apps/backend/qa/correction.py)
+- agy-plan r1 F2 Rejected-approval retry skipped every hold, also the content scan => fixed (apps/web-server/server/services/question_guards.py)
+- agy-plan r1 F3 Paused person's correction stayed committed on the branch, without log => fixed (apps/backend/qa/correction.py)
+- agy-plan r1 F4 Missing tests: duplicate, Job log line, rejected approval with scan => fixed (tests/test_paused_correction.py)
+- agy-plan r1 F5 Unreachable origin lost a paused Job's fix before the pause check => fixed (apps/backend/qa/correction.py)
