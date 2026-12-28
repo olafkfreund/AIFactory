@@ -171,9 +171,16 @@ Revert the PR. The pin returns with it. No data migration.
 
 ## Deviations
 
-None yet.
+- `tests/test_git_providers_assign.py`: two stand-in answers became real `httpx.Response` objects, because the shared code now asks `is_success`; both now check the answer.
+- `apps/web-server/openapi-optin.yaml` is generated from the same routes and changed with `openapi.yaml`.
 
 ## Evidence
+
+- 4: guides/pr-endgame.md
+- 4: CHANGELOG.md
+- O1: `pytest tests/test_ignored_assignment_2557.py tests/test_git_providers_assign.py` → 21 passed
+- O2: `pytest tests/test_ignored_assignment_2557.py` → 13 passed
+- O3: `pytest tests/test_ignored_assignment_2557.py` → 13 passed
 
 ## Review triage
 
