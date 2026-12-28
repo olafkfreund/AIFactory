@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 2580
 intent: intent/2026-12-28-2580-watcher-test-guard.md
 ---
