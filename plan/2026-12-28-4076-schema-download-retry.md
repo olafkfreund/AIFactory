@@ -56,7 +56,7 @@ Revert the commit.
 
 ## Deviations
 
-None yet.
+- `tests/postgres/test_p1_suite_against_postgres.py`: the inner run gets 20 minutes instead of 10. It hit the limit on pull request 2572 on a slow runner, while the same suite passed on the other Postgres version.
 
 ## Evidence
 
