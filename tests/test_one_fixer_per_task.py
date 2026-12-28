@@ -41,13 +41,14 @@ async def fixers(monkeypatch):
     started: list[Path] = []
     done = asyncio.Event()
 
-    async def work(spec_dir: Path) -> bool:
+    async def work(spec_dir: Path, **_kwargs: object) -> bool:
         started.append(spec_dir)
         await done.wait()
         return True
 
     monkeypatch.setattr(correction, "_run_fixer_bg", work)
     monkeypatch.setattr(execution, "inpod_agent_refusal", lambda: None)
+    monkeypatch.setattr(execution, "has_task_worktree", lambda _s: True)  # #2535
     monkeypatch.setattr(
         execution,
         "get_settings",
