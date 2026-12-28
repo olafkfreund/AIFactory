@@ -4495,7 +4495,9 @@ paths:
 
         A confirmed correction is a 409 while the task runs, waits in the build
 
-        queue or has a fixer working.'
+        queue or has a fixer working, and when the task has no local worktree for the
+
+        fixer (a hand-back run as a Job needs none).'
       operationId: apply_task_correction_api_tasks__task_id__apply_correction_post
       parameters:
       - name: task_id
