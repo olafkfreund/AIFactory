@@ -78,10 +78,13 @@ def _mark_superseded(
             (spec_dir / _SUPERSEDED_DIR / pre_fix).touch()
 
 
-async def publish_correction(  # noqa: PLR0911, PLR0912 - distinct refusal and retry outcomes
+async def publish_correction(  # noqa: PLR0911, PLR0912, PLR0915 - distinct refusal and retry outcomes
     spec_dir: Path, project_dir: Path, branch: str, paths: list[str] | None = None
 ) -> bool:
-    """Commit a fixed task branch, push it, then report its new head."""
+    """Commit a fixed task branch, push it, then report its new head.
+
+    Commits the fixer made itself count too, under the same path rules (#2568).
+    """
     if not _safe_branch(branch):
         return False
     from pfactory.tfactory_client import send_fix_completed  # noqa: PLC0415
@@ -115,11 +118,16 @@ async def publish_correction(  # noqa: PLR0911, PLR0912 - distinct refusal and r
         except (OSError, ValueError, KeyError):
             return False
 
+    # No path: nothing may be committed, and a bare ``--`` would match all.
+    if paths == []:
+        return False
+
     def git(
         *args: str, env: dict[str, str] | None = None, check: bool = True
     ) -> subprocess.CompletedProcess[str]:
         return subprocess.run(  # noqa: S603
-            ["git", *args],  # noqa: S607
+            # literal: a file may be named like a[id].ts
+            ["git", "--literal-pathspecs", *args],  # noqa: S607
             cwd=project_dir,
             env=env if env is not None else child_env(),
             capture_output=True,
@@ -131,27 +139,38 @@ async def publish_correction(  # noqa: PLR0911, PLR0912 - distinct refusal and r
     try:
         if git("symbolic-ref", "--short", "HEAD").stdout.strip() != branch:
             return False
-        _stage(lambda *a: git(*a).stdout, paths)
-        diff = git(
-            "diff", "--no-ext-diff", "--no-textconv", "--cached", "--quiet", check=False
-        ).returncode
-        if diff == 0:
+        ahead = _unpushed(git, branch, paths)
+        if ahead is None:
             return False
-        if diff != 1:
+        _stage(lambda *a: git(*a).stdout, paths)
+        # What the fixer staged outside ``paths`` stays out of the commit.
+        spec = [] if paths is None else ["--", *paths]
+        diff = git(
+            "diff",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--cached",
+            "--quiet",
+            *spec,
+            check=False,
+        ).returncode
+        if diff not in (0, 1) or (diff == 0 and not ahead):
             return False
     except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired):
         _log.warning("correction commit preparation failed")
         return False
     try:
-        git(
-            "-c",
-            "user.name=AIFactory",
-            "-c",
-            "user.email=aifactory@localhost",
-            "commit",
-            "-m",
-            "fix: apply TFactory correction",
-        )
+        if diff:
+            git(
+                "-c",
+                "user.name=AIFactory",
+                "-c",
+                "user.email=aifactory@localhost",
+                "commit",
+                "-m",
+                "fix: apply TFactory correction",
+                *spec,
+            )
         head = git("rev-parse", "HEAD").stdout.strip()
         url = git("remote", "get-url", "origin").stdout.strip()
         with authed_push_url(url) as (push_url, env):
@@ -193,6 +212,71 @@ def _stage(git: Callable[..., str], paths: list[str] | None) -> None:
         _unstage_extras(git)
 
 
+def _unpushed(
+    git: Callable[..., subprocess.CompletedProcess[str]],
+    branch: str,
+    paths: list[str] | None,
+) -> list[str] | None:
+    """The commits a plain push of ``branch`` would add to origin.
+
+    Empty when origin does not have the branch, or has moved on: the push refuses.
+    None when one of them holds a path this round must not publish.
+    """
+    url = git("remote", "get-url", "origin").stdout.strip()
+    with authed_push_url(url) as (push_url, env):
+        listed = git("ls-remote", push_url, f"refs/heads/{branch}", env=env)
+    remote = listed.stdout.split()[:1]
+    if not remote:
+        return []
+    older = git("merge-base", "--is-ancestor", remote[0], "HEAD", check=False)
+    if older.returncode:
+        return []
+    commits = git("rev-list", f"{remote[0]}..HEAD").stdout.split()
+    if _may_publish(lambda *a: git(*a).stdout, commits, paths):
+        return commits
+    _log.warning("a commit holds a path this round must not publish")
+    return None
+
+
+def _is_env_file(path: str) -> bool:
+    return Path(path).name.startswith(".env")
+
+
+def _may_publish(
+    git: Callable[..., str], commits: list[str], paths: list[str] | None
+) -> bool:
+    """Whether each commit holds only what ``_stage`` would have staged (#2568).
+
+    Commit by commit: a file added and removed again is still pushed.
+    """
+    from agents.utils import _BOOKKEEPING_PATHS  # noqa: PLC0415 - heavy import
+
+    for sha in commits:
+
+        def names(*args: str, sha: str = sha) -> set[str]:
+            out = git(
+                "diff",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--no-renames",
+                "--name-only",
+                "-z",
+                f"{sha}^",
+                sha,
+                *args,
+            )
+            return set(filter(None, out.split("\0")))
+
+        if paths is not None:
+            if names() - names("--", *paths):
+                return False
+        elif names("--", *_BOOKKEEPING_PATHS) or any(
+            map(_is_env_file, names("--diff-filter=A"))
+        ):
+            return False
+    return True
+
+
 def _unstage_extras(git: Callable[..., str]) -> None:
     """Keep bookkeeping and new env files out of a ``git add -A``."""
     from agents.utils import _BOOKKEEPING_PATHS  # noqa: PLC0415 - heavy import
@@ -209,7 +293,7 @@ def _unstage_extras(git: Callable[..., str]) -> None:
         "--diff-filter=A",
         "-z",
     )
-    env_files = [p for p in new.split("\0") if Path(p).name.startswith(".env")]
+    env_files = [p for p in new.split("\0") if _is_env_file(p)]
     if env_files:
         _log.warning("new env files are not committed: %s", ", ".join(env_files))
     git(
