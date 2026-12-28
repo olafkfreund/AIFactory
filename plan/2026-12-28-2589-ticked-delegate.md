@@ -98,3 +98,9 @@ None yet.
 ## Evidence
 
 ## Review triage
+
+- agy-plan r1: 4 findings
+- agy-plan r1 F1 [blocker] Finished chained build parked as not started => fixed (apps/web-server/server/services/process_monitor.py)
+- agy-plan r1 F2 Auto-Fix builds ticked reused spec locally without coding agent => fixed (apps/web-server/server/services/auto_fix_service.py)
+- agy-plan r1 F3 from-issue starts ticked adopted or retried spec without asking => fixed (apps/web-server/server/routes/from_issue.py)
+- agy-plan r1 F4 Recover-without-restart and spawn refusal lacked tests => fixed (tests/test_ticked_no_issue_2589.py)
