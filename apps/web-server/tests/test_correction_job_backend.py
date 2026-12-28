@@ -401,6 +401,28 @@ async def test_dispatch_creates_job_applies_result_and_runs_guard(
     assert guarded == [spec]
 
 
+@pytest.mark.parametrize("skipped", [True, False])
+async def test_job_handback_with_a_skipped_guard_publishes_nothing(
+    monkeypatch, job, skipped: bool
+) -> None:
+    """#2535: a guard that could not do its check publishes nothing."""
+    _batch, spec, _fetches = job
+    _note_repo(spec.parent.parent.parent)  # the branch the Job clones
+    (spec / "handback_received.json").write_text('{"tfactory_task_id": "t1"}')
+    report = {"ok": True, "skipped": "error"} if skipped else {"ok": True}
+    monkeypatch.setattr("qa.correction.check_fix_cycle_assertions", lambda *_a: report)
+    published: list[tuple] = []
+
+    async def publish(*args: object) -> bool:
+        published.append(args)
+        return True
+
+    monkeypatch.setattr("qa.correction.publish_correction", publish)
+    await ajb.dispatch_correction_fixer(spec)
+    await asyncio.gather(*list(ajb._CORRECTION_WAITERS))
+    assert bool(published) is not skipped
+
+
 async def test_failed_fetch_is_recorded_as_failed(monkeypatch, job) -> None:
     _batch, spec, _fetches = job
     monkeypatch.setattr("core.workspace_fetch.fetch_correction", lambda *a, **k: False)
@@ -459,6 +481,7 @@ def _no_build_running(monkeypatch) -> None:
         ),
     )
     monkeypatch.setattr(execution, "get_agent_service", lambda: idle)
+    monkeypatch.setattr(execution, "has_task_worktree", lambda _s: True)  # #2535
 
 
 @pytest.fixture

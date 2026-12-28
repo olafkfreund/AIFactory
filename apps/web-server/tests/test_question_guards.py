@@ -393,6 +393,7 @@ async def test_retry_closes_rejections_before_fixer(
         return {"scheduled": True}
 
     monkeypatch.setattr(execution, "_default_fixer", fix)
+    _task_repo(spec_dir)  # #2535: the fixer needs the task's worktree
     body = {"fix_request_md": "Keep the legacy table and update the export."}
     preview = await client.post(
         f"{URL}/apply-correction", json={**body, "confirm": False}
@@ -520,6 +521,78 @@ async def test_human_note_without_a_worktree_is_refused(
     assert not (spec_dir / "QA_FIX_REQUEST.md").exists()
     assert not (spec_dir / "handback_received.json").exists()
     note_fixer.assert_not_awaited()
+
+
+@pytest.mark.usefixtures("build_start")
+@pytest.mark.parametrize(
+    "case",
+    [
+        ({}, False),
+        ({"source": "triage"}, True),
+        ({"source": "triage", "tfactory_task_id": "t1"}, False),
+    ],
+)
+async def test_correction_without_a_worktree_is_refused(
+    client: AsyncClient,
+    spec_dir: Path,
+    note_fixer: AsyncMock,
+    monkeypatch: pytest.MonkeyPatch,
+    case: tuple[dict[str, str], bool],
+) -> None:
+    """#2535: no source may run a fixer in the main checkout."""
+    extra, use_job = case
+    monkeypatch.setattr(execution, "correction_kubejob_enabled", lambda: use_job)
+    monkeypatch.setattr(
+        execution,
+        "get_settings",
+        lambda: SimpleNamespace(REQUIRE_CORRECTION_TRIAGE=False),
+    )
+    res = await client.post(f"{URL}/apply-correction", json={**NOTE, **extra})
+    assert res.status_code == 409 and "no local worktree" in res.json()["detail"]
+    assert not (spec_dir / "QA_FIX_REQUEST.md").exists()
+    note_fixer.assert_not_awaited()
+
+
+@pytest.mark.usefixtures("build_start")
+async def test_job_handback_needs_no_worktree(
+    client: AsyncClient,
+    note_fixer: AsyncMock,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#2535: a hand-back run as a Job works in its own clone."""
+    monkeypatch.setattr(execution, "correction_kubejob_enabled", lambda: True)
+    job = AsyncMock(return_value={})
+    monkeypatch.setattr(execution, "dispatch_correction_fixer", job)
+    monkeypatch.setattr(
+        execution,
+        "get_settings",
+        lambda: SimpleNamespace(REQUIRE_CORRECTION_TRIAGE=False),
+    )
+    handback = {"source": "triage", "tfactory_task_id": "t1"}
+    res = await client.post(f"{URL}/apply-correction", json={**NOTE, **handback})
+    assert res.status_code == 200, res.text
+    job.assert_awaited_once()
+    note_fixer.assert_not_awaited()
+
+
+@pytest.mark.usefixtures("build_start", "note_fixer")
+async def test_other_source_correction_is_recorded_for_the_worktree(
+    client: AsyncClient,
+    spec_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#2535: the record is what keeps the fixer and the commit in the worktree."""
+    monkeypatch.setattr(
+        execution,
+        "get_settings",
+        lambda: SimpleNamespace(REQUIRE_CORRECTION_TRIAGE=False),
+    )
+    _task_repo(spec_dir)
+    res = await client.post(
+        f"{URL}/apply-correction", json={**NOTE, "source": "triage"}
+    )
+    assert res.status_code == 200 and res.json()["started"]
+    assert json.loads((spec_dir / "handback_received.json").read_text())["human_note"]
 
 
 @pytest.mark.parametrize(
