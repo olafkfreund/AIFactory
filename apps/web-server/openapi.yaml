@@ -4504,7 +4504,11 @@ paths:
 
         queue or has a fixer working, and when the task has no local worktree for the
 
-        fixer (a hand-back run as a Job needs none).'
+        fixer (a hand-back run as a Job needs none). It is also a 409 while the task
+
+        is paused, except to retry a rejected approval; a hand-back that was already
+
+        accepted still answers ``duplicate``.'
       operationId: apply_task_correction_api_tasks__task_id__apply_correction_post
       parameters:
       - name: task_id

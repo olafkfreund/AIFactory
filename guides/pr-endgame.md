@@ -69,6 +69,15 @@ uses its own clone). The server commits and pushes only after the assertion guar
 passed. A hand-back fixer may commit on its own; a fix it committed in full stays
 local and unpushed.
 
+A paused task takes no correction: the call answers `409 task is paused`, except
+to retry a rejected approval (another hold, such as a content scan, still
+refuses). A redelivery of an accepted hand-back still answers `duplicate`. When
+the pause is set while a correction fixer works, nothing is pushed and TFactory
+is not told; the fix is taken off the task branch, kept under
+`refs/aifactory/failed-fix/<task>/` and the task log says so. Uncommitted work in
+the worktree, also a person's own edits, goes with it. After the pause is lifted,
+send the correction again or take the fix from that ref.
+
 An in-pod hand-back first moves uncommitted work already in the worktree, also a
 person's own edits, off the task branch. A refused or failed fix is moved off the
 same way. Both are kept under `refs/aifactory/failed-fix/<task>/`. List them with

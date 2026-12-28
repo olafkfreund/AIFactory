@@ -20,6 +20,11 @@
   was never built is built in place, from its saved title and description,
   instead of getting a second task. A task that asks for plan review is no
   longer started past it.
+- A paused task no longer starts a correction: a TFactory hand-back or other
+  correction is answered with `409 task is paused`, as a person's note already
+  was (a retry after a rejected approval is still accepted). A task paused while
+  the fixer works is no longer pushed to; the fix is taken off the task branch,
+  kept under `refs/aifactory/failed-fix/<task>/` and the task log says so (#2579).
 - Stop now also works in the moment between two steps of a task: after the spec is written, between two coding rounds and while the task is being delegated to Copilot. Nothing of the task keeps running or starts afterwards, and a stopped run no longer disturbs a later one. While a Stop or such a change of step is under way, another start of the same task is refused. A build start or spec creation no longer leaves a terminal file open in the web server (#2523).
 - A `gh` call that may write (a comment, a new issue, a merge) is no longer repeated after a
   time-out; it may have reached GitHub the first time (Factory#4072).

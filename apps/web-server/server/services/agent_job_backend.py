@@ -492,6 +492,9 @@ async def _apply_in_tree(
     project = spec.parent.parent.parent
     from core.workspace_fetch import fetch_correction  # noqa: PLC0415
     from qa.correction import (  # noqa: PLC0415 - backend path
+        _head,
+        _hold_paused,
+        _paused,
         check_note_assertions,
         has_task_worktree,
         land_correction,
@@ -507,8 +510,15 @@ async def _apply_in_tree(
         return ok
     # The guard runs before anything is committed or pushed.
     passed = await asyncio.to_thread(check_note_assertions, spec, tree)
+    branch, base = await asyncio.to_thread(_head, tree)
+    # #2579: held like a hand-back's fix, also a refused one.
+    if await asyncio.to_thread(_paused, spec):
+        await asyncio.to_thread(_hold_paused, spec, tree, branch, base)
+        return False
     return passed and bool(
-        await asyncio.to_thread(land_correction, spec, tree, applied_paths)
+        await asyncio.to_thread(
+            land_correction, spec, tree, applied_paths, keep_from=base
+        )
     )
 
 
