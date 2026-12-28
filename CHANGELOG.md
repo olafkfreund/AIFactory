@@ -1,5 +1,10 @@
 ## [Unreleased]
 
+### Fixed
+
+- `docker compose up -d --build` over an existing installation no longer stops with `permission denied`
+  on a private folder in `data/`, such as `data/gh` (#2599).
+
 ## 3.28.0 - 2026-12-28
 
 ### Fixed
