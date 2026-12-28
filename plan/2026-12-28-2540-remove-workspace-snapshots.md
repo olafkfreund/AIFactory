@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 2540
 tiers:
   1: "standard - new regression tests for a removal"
