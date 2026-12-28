@@ -46,7 +46,7 @@ def _setup(
             task_control.write_control(
                 spec_dir, status="human_review", review_reason="needs_input"
             )
-        return MagicMock(wait=AsyncMock(return_value=0))
+        return MagicMock(wait=AsyncMock(return_value=0), returncode=0)
 
     service = MagicMock(
         running_tasks={},
@@ -164,7 +164,9 @@ async def test_a_closed_delegation_starts_locally(
         await auto_fix_service.start_auto_fix("p", 1)
     auto_fix_service._upsert_queue_item("p", {**_item(), "status": status})
     before = _item()
-    local = AsyncMock(return_value=MagicMock(wait=AsyncMock(return_value=0)))
+    local = AsyncMock(
+        return_value=MagicMock(wait=AsyncMock(return_value=0), returncode=0)
+    )
     monkeypatch.setattr(
         agent_service.get_agent_service(), "start_task_execution", local
     )

@@ -391,7 +391,7 @@ class KubejobMixin:
         await self._drain_queue()
         # Last: the usage fetch is an object-store GET that can stall for minutes,
         # and must not delay the queue drain (#1633).
-        await continue_delegation(job_id, await self._active_job_ids())
+        await continue_delegation(job_id, await self._active_job_ids(), failed=reason)
         await self._report_kubejob_usage(job_id, "failed")
 
     async def _record_kubejob_terminal(self, job_id: str, status: str) -> None:

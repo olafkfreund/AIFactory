@@ -114,6 +114,9 @@ async def monitor_process(
     and spec_id are provided. Supports profile failover on early failures when
     cmd and env are provided.
     """
+    # stop_task has no cmd: it reads this to know the run's plan is partial (#2555).
+    planner_only = "--stop-after-planning" in (cmd or ())
+    proc.planner_only = planner_only  # type: ignore[attr-defined]
     try:
         # Periodic sync loop while process is running. The interval and the
         # auto-continuation cap come from the pydantic-settings boundary (#651);
@@ -239,9 +242,17 @@ async def monitor_process(
         if project_path and spec_id:
             await service._sync_worktree_files(project_path, spec_id, task_id)
 
+        # A failed or stopped planner's plan must go before anything reuses it (#2555).
+        stopped = getattr(proc, "stopped_by_user", False) is True
+        failed = return_code != 0 or stopped
+        if failed and planner_only and project_path and spec_id:
+            from .delegation_runner import discard_failed_plan  # noqa: PLC0415
+
+            discard_failed_plan(project_path, spec_id)
+
         # #2494: a stopped run takes no further step: no model fallback, no
         # profile failover, no next stage. stop_task has done the clean-up.
-        if getattr(proc, "stopped_by_user", False) is True:
+        if stopped:
             service._task_stopped.discard(task_id)
             return
 
@@ -269,8 +280,12 @@ async def monitor_process(
             )
             if _fb_is_non_claude and _fb_attempt <= 1:
                 new_proc = await service._retry_task_with_fallback_model(
-                    task_id, project_path, spec_id, cmd, env
+                    task_id, project_path, spec_id, cmd, env, run=proc
                 )
+                # #2514: stopped while the retry was starting.
+                if getattr(proc, "stopped_by_user", False) is True:
+                    service._task_stopped.discard(task_id)
+                    return
                 if new_proc:
                     service._task_rate_limits.pop(task_id, None)
                     service.running_tasks[task_id] = new_proc
@@ -670,7 +685,13 @@ async def monitor_process(
                         env,
                         failed_profile_id,
                         reason,
+                        run=proc,
                     )
+
+                # #2514: stopped while the retry was starting.
+                if getattr(proc, "stopped_by_user", False) is True:
+                    service._task_stopped.discard(task_id)
+                    return
 
                 if new_proc:
                     # Clear the flag for the new attempt so it can detect rate limits again.

@@ -401,6 +401,7 @@ async def test_w2_apply_correction_to_send_fix_completed_ignores_caller_url_and_
         "_resolve_task",
         lambda _tid: ("p1", spec_id, project_path, spec_dir),
     )
+    monkeypatch.setattr(execution, "has_task_worktree", lambda _s: True)  # #2535
     monkeypatch.setattr(execution, "record_handback_receipt", AsyncMock())
     monkeypatch.setattr(execution, "audit_task_action", AsyncMock())
     monkeypatch.setattr(execution, "keeps_queued_place", AsyncMock(return_value=False))

@@ -538,7 +538,8 @@ async def start_task(  # noqa: PLR0911 - refusals precede the writes they guard
     it, the task moves to Human Review. When it was not sent, the answer is 409
     with the reason in ``message`` and the task is left as it was.
 
-    Answers 409 for 59 minutes after the task was sent to Copilot.
+    Answers 409 for 59 minutes after the task was sent or delegated to Copilot
+    (GitLab: Duo).
     """
 
     logger = logging.getLogger(__name__)
@@ -1088,7 +1089,10 @@ async def start_task(  # noqa: PLR0911 - refusals precede the writes they guard
 
     if issue_number is not None:
         from server.services.auto_fix_service import _provider_for  # noqa: PLC0415
-        from server.services.delegation_runner import run_delegation  # noqa: PLC0415
+        from server.services.delegation_runner import (  # noqa: PLC0415
+            PlannerFailedError,
+            run_delegation,
+        )
 
         try:
             provider = _provider_for(project_id)
@@ -1101,6 +1105,11 @@ async def start_task(  # noqa: PLR0911 - refusals precede the writes they guard
             )
         except (BuildBackendUnavailableError, HTTPException):
             raise
+        except PlannerFailedError as e:
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail=f"Not delegated: {e.reason}",
+            ) from e
         except Exception as e:
             logger.exception(
                 f"[StartTask] Delegation failed for {sanitize_log(task_id)}"
@@ -1399,8 +1408,15 @@ async def recover_task(  # noqa: PLR0912 - refusals precede the writes they guar
         )
 
     require_recover_clear(spec_dir)
+    # A delegated task is never built here (#2399); Start delegates it again.
+    from server.services.delegation_runner import delegation_issue  # noqa: PLC0415
+
+    auto_restart = (
+        request.autoRestart
+        and delegation_issue(project_id, projects[project_id], spec_dir) is None
+    )
     # #2533: refuse a restart before any write, not after the reset.
-    if request.autoRestart:
+    if auto_restart:
         refuse_while_copilot_works(spec_dir)
 
     # Clean up from running_tasks if present
@@ -1457,13 +1473,6 @@ async def recover_task(  # noqa: PLR0912 - refusals precede the writes they guar
 
     # Reset status from request body or default to backlog
     reset_status = request.targetStatus or "backlog"
-    # A delegated task is never built here (#2399); Start delegates it again.
-    from server.services.delegation_runner import delegation_issue  # noqa: PLC0415
-
-    auto_restart = (
-        request.autoRestart
-        and delegation_issue(project_id, projects[project_id], spec_dir) is None
-    )
     auto_restarted = False
     auto_restart_error = None
     reset_to = reset_status
@@ -2152,19 +2161,18 @@ def _correction_busy() -> HTTPException:
     )
 
 
-def _require_note_target(spec_dir: Path, human: bool) -> None:
-    """Refuse a person's Request Changes before anything is written (#2503)."""
-    if not human:
-        return
+def _require_correction_target(spec_dir: Path, human: bool, local: bool) -> None:
+    """Refuse a correction before anything is written (#2503, #2535)."""
     # A paused task keeps the note with the person. A rejected approval is not
     # refused here: apply-correction is how it is retried.
-    if not approval_rejected(spec_dir):
+    if human and not approval_rejected(spec_dir):
         require_unpaused(spec_dir)
-    # Without it the fixer would edit the main checkout's branch.
-    if not has_task_worktree(spec_dir):
+    # Without it the fixer would edit the main checkout's branch. A hand-back
+    # run as a Job works in its own clone (``local`` is False).
+    if local and not has_task_worktree(spec_dir):
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail="This task has no local worktree, so requested changes "
+            detail="This task has no local worktree, so the correction "
             "cannot be applied here. Make the change on the task's branch.",
         )
 
@@ -2184,7 +2192,8 @@ async def apply_task_correction(
     except the portal's Request Changes (``source="human_review"``, no
     ``tfactory_task_id``).
     A confirmed correction is a 409 while the task runs, waits in the build
-    queue or has a fixer working.
+    queue or has a fixer working, and when the task has no local worktree for the
+    fixer (a hand-back run as a Job needs none).
     """
     *_, spec_dir = _resolve_task(task_id)
     if request.confirm:
@@ -2218,7 +2227,9 @@ async def apply_task_correction(
         use_job = correction_kubejob_enabled()
         if not use_job and (problem := inpod_agent_refusal()):
             raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=problem)
-        _require_note_target(spec_dir, human)
+        _require_correction_target(
+            spec_dir, human, not (use_job and request.tfactory_task_id)
+        )
 
     fixer: Callable[[Path], Awaitable[dict[str, Any]]] | None = (
         dispatch_correction_fixer if use_job else None
@@ -2254,7 +2265,8 @@ async def apply_task_correction(
             tfactory_task_id=request.tfactory_task_id,
             tested_sha=request.tested_sha,
             retry=retry,
-            human_note=human,
+            # #2535: every correction but a hand-back is landed like a note.
+            human_note=not request.tfactory_task_id,
         )
     finally:
         if claim is not None:
@@ -2292,8 +2304,8 @@ async def dispatch_task_to_copilot(
     is left unchanged so the caller can start the normal pipeline instead.
 
     Answers 409 while a build of the task is queued or running, or a fixer
-    works on it; stop the task first. For 59 minutes after the hand-over, Start
-    on the task answers 409.
+    works on it; stop the task first. For 59 minutes after a hand-over or a
+    delegation, this and Start on the task answer 409.
 
     On success the task status is set to ``copilot_running`` and the
     ``copilot_dispatch`` block is written into ``task_metadata.json``.
@@ -2340,6 +2352,7 @@ async def dispatch_task_to_copilot(
     # #2533: no hand-over next to a queued or running build or a fixer. The claim
     # also keeps one from starting until the dispatch is recorded.
     async with hold_worktree(task_id, get_agent_service()):
+        refuse_while_copilot_works(spec_dir)  # #2545: no second paid agent
         drop_delegation(task_id)  # handed over by hand: nothing else is posted (#2422)
         service = CopilotDispatchService()
         try:

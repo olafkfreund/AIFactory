@@ -1433,6 +1433,8 @@ async def run_autonomous_agent(  # noqa: PLR0911 - distinct terminal states exit
                     await asyncio.sleep(decision.wait_seconds)
                     # The while-loop re-invokes a fresh session next iteration,
                     # which is the "resume" — no extra orchestration needed.
+                    if stop_after_planning:  # plan again, not "plan done" (#2555)
+                        first_run = True
                     continue
                 # Caps exhausted — fall through to the normal error path.
                 logger.warning("Rate limit auto-resume giving up: %s", decision.reason)
@@ -1442,6 +1444,16 @@ async def run_autonomous_agent(  # noqa: PLR0911 - distinct terminal states exit
 
             emit_phase(ExecutionPhase.FAILED, "Session encountered an error")
             print_status("Session encountered an error", "error")
+            # A delegation planner has no retry: the next turn would report
+            # "plan created" and the paid agent would get a failed plan (#2555).
+            if stop_after_planning:
+                if task_logger:
+                    task_logger.end_phase(
+                        LogPhase.PLANNING,
+                        success=False,
+                        message="Planner session failed",
+                    )
+                return "planner_failed"
             print(muted("Will retry with a fresh session..."))
             status_manager.update(state=BuildState.ERROR)
             await asyncio.sleep(AUTO_CONTINUE_DELAY_SECONDS)
