@@ -271,8 +271,8 @@ class TestOtelCoexistsWithRedisAndRmux:
         for n in (
             "OTEL_EXPORTER_OTLP_ENDPOINT",
             "OTEL_TRACES_SAMPLER",
-            "REDIS_URL",
-            "REDIS_CHANNEL",
+            "APP_REDIS_URL",
+            "APP_REDIS_CHANNEL",
             "AIFACTORY_RMUX_ENABLED",
         ):
             assert n in names, f"{n} missing when toggles coexist"

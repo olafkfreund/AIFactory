@@ -530,6 +530,16 @@
         }
       }
     },
+    "extraEnv": {
+      "type": ["array", "null"],
+      "items": {
+        "type": "object",
+        "required": ["name"],
+        "properties": {
+          "name": { "type": "string", "minLength": 1 }
+        }
+      }
+    },
     "global": {
       "type": "object",
       "properties": {

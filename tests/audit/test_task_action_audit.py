@@ -155,7 +155,7 @@ def test_rest_delete_writes_one_task_row(rows, monkeypatch, tmp_path):
     spec.mkdir(parents=True)
     monkeypatch.setattr(tasks, "load_projects", lambda: {"p": {"path": str(tmp_path)}})
     no = AsyncMock(return_value=False)
-    claim = AsyncMock(return_value=SimpleNamespace(release=AsyncMock()))
+    claim = AsyncMock(return_value=SimpleNamespace(release=AsyncMock(), followed=False))
     service = SimpleNamespace(
         remove_queued=no, is_running_anywhere=no, claim_fixer=claim
     )
@@ -237,7 +237,7 @@ def test_many_return_routes_carry_the_decorator_under_honest_status(
 @pytest.mark.parametrize(
     ("fn", "action"),
     [
-        (execution.handoff_to_tfactory, "ACTION_TASK_HANDOFF"),
+        (execution._record_handoff, "ACTION_TASK_HANDOFF"),  # Start and Send
         (execution.recover_task, "ACTION_TASK_RECOVER"),
         (execution.create_and_run_task, "ACTION_TASK_CREATE"),
         (execution.create_from_trusted_plan, "ACTION_TASK_CREATE"),

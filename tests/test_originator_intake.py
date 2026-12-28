@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import importlib
 import json
 import sys
@@ -113,6 +114,9 @@ async def test_provider_issue_records_author(tmp_path, monkeypatch, author):
         ),
     )
     monkeypatch.setattr(from_issue, "_start_build", no_build)
+    monkeypatch.setattr(
+        from_issue, "_one_delivery", lambda *_: contextlib.nullcontext()
+    )
     result = await from_issue.create_from_issue(
         FromIssueRequest(project_id="p", issue_number=42)
     )

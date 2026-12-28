@@ -8,6 +8,7 @@ the provider-fetch path, and the validation error when no issue is supplied.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import sys
 from pathlib import Path
@@ -34,8 +35,14 @@ def project(tmp_path, monkeypatch):
 
     async def _fake_start(**kwargs):
         started.update(kwargs)
+        # What a real start leaves behind; without it a retry starts again (#2496).
+        spec_dir = kwargs["project_path"] / ".aifactory" / "specs" / kwargs["spec_id"]
+        (spec_dir / "task_logs.json").write_text("{}")
 
     monkeypatch.setattr(from_issue, "_start_build", _fake_start)
+    monkeypatch.setattr(
+        from_issue, "_one_delivery", lambda *_: contextlib.nullcontext()
+    )
     # #1900: a declared repo must be the project's own. Project "p" stands for
     # every repo these tests declare; the binding itself is tested in
     # test_from_issue_repo_binding.py.

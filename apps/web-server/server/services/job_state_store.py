@@ -465,7 +465,8 @@ class JobStateStore:
 
         async with self._session_factory() as session:
             async with session.begin():
-                row = await session.get(JobState, job_id)
+                # Row lock: remove_finished may delete it under us (#2500).
+                row = await session.get(JobState, job_id, with_for_update=True)
                 if row is None:
                     return
                 row.lifecycle_state = lifecycle_state
@@ -491,7 +492,8 @@ class JobStateStore:
 
         async with self._session_factory() as session:
             async with session.begin():
-                row = await session.get(JobState, job_id)
+                # Row lock: remove_finished may delete it under us (#2500).
+                row = await session.get(JobState, job_id, with_for_update=True)
                 if row is not None:
                     row.worker_ref = worker_ref
                     # #1628: a row carrying a live k8s-job ref is running, and
@@ -659,6 +661,24 @@ class JobStateStore:
                 .where(
                     JobState.job_id == job_id,
                     JobState.lifecycle_state == "queued",
+                )
+                .returning(JobState.job_id)
+            )
+            return deleted.first() is not None
+
+    async def remove_finished(self, job_id: str) -> bool:
+        """Drop the row of a finished run, so the task list stops reading it
+        (#2500). A queued or running row is never touched."""
+        from ..database.models import JobState  # noqa: PLC0415, TID252 - as siblings
+
+        async with self._session_factory() as session, session.begin():
+            # admit() reads this row without a row lock and then updates it.
+            await self._maybe_advisory_lock(session)
+            deleted = await session.execute(
+                delete(JobState)
+                .where(
+                    JobState.job_id == job_id,
+                    JobState.lifecycle_state.in_(("done", "failed")),
                 )
                 .returning(JobState.job_id)
             )

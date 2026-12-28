@@ -37,7 +37,7 @@ function makeSession(id: string, title: string): InsightsSession {
 }
 
 describe('ChatHistorySidebar and insights-store session visibility (B17)', () => {
-  const sendInsightsMessage = vi.fn();
+  const sendInsightsMessage = vi.fn(() => Promise.resolve({ success: true }));
   const switchInsightsSession = vi.fn();
 
   beforeEach(() => {

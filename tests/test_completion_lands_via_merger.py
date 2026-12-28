@@ -206,8 +206,10 @@ async def test_fix_push_lfs_failure_warns_and_pushes(
     from server.services import pr_endgame
 
     spec_dir = _make_spec(tmp_path, "011-lfs-fix", commits=["a1"])
-    wt = tmp_path / "wt"
-    wt.mkdir()
+    # #2515: the fixer only runs in the task's worktree, on the PR branch.
+    wt = tmp_path / ".aifactory/worktrees/tasks/011-lfs-fix"
+    wt.mkdir(parents=True)
+    (wt / ".git").touch()
     end = AsyncMock()
     ctx = {"worktree": str(wt), "branch": "b", "base": "main", "repo": "o/r"}
     with (
@@ -234,6 +236,8 @@ async def test_fix_push_lfs_failure_warns_and_pushes(
 
     def rec(argv: list[str], *_a: Any, **_k: Any) -> subprocess.CompletedProcess[str]:
         calls.append(argv)
+        if "symbolic-ref" in argv:
+            return subprocess.CompletedProcess(argv, 0, "b\n", "")
         if argv[:2] == ["git", "grep"]:
             return subprocess.CompletedProcess(argv, 0, "", "")
         if argv[:3] == ["git", "remote", "get-url"]:

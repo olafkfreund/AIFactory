@@ -276,6 +276,8 @@ def _claim_of_task(monkeypatch, hooks: dict) -> dict:
 
 async def _watch(tmp_path: Path, verdict: str, hooks: dict, fix_fn, rebase=None):
     def runner(argv, cwd=None, **_kw):  # no real git or gh: the merge is refused
+        if argv[-1] == "mergeable,mergeStateStatus":  # a real conflict (#2502)
+            return pr_endgame.CmdResult(0, '{"mergeable": "CONFLICTING"}', "")
         return pr_endgame.CmdResult(1, "", "conflict")
 
     return await pr_endgame.watch_and_finish(

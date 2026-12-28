@@ -309,7 +309,7 @@ export interface GitHubAPI {
   getAutoFixQueue: (projectId: string) => Promise<AutoFixQueueItem[]>;
   checkAutoFixLabels: (projectId: string) => Promise<number[]>;
   checkNewIssues: (projectId: string) => Promise<Array<{number: number}>>;
-  startAutoFix: (projectId: string, issueNumber: number) => void;
+  startAutoFix: (projectId: string, issueNumber: number) => Promise<IPCResult>;
   batchAutoFix: (projectId: string, issueNumbers?: number[]) => void;
   getBatches: (projectId: string) => Promise<IssueBatch[]>;
   onAutoFixProgress: (callback: (projectId: string, progress: AutoFixProgress) => void) => IpcListenerCleanup;
@@ -325,7 +325,7 @@ export interface GitHubAPI {
   onAnalyzePreviewError: (callback: (projectId: string, error: { error: string }) => void) => IpcListenerCleanup;
   closeGitHubIssue: (projectId: string, issueNumber: number) => Promise<IPCResult>;
   listPRs: (projectId: string) => Promise<PRData[]>;
-  runPRReview: (projectId: string, prNumber: number) => void;
+  runPRReview: (projectId: string, prNumber: number) => Promise<IPCResult>;
   cancelPRReview: (projectId: string, prNumber: number) => Promise<boolean>;
   postPRReview: (projectId: string, prNumber: number, selectedFindingIds?: string[]) => Promise<boolean>;
   deletePRReview: (projectId: string, prNumber: number) => Promise<boolean>;
@@ -335,7 +335,7 @@ export interface GitHubAPI {
   assignPR: (projectId: string, prNumber: number, username: string) => Promise<boolean>;
   getPRReview: (projectId: string, prNumber: number) => Promise<PRReviewResult | null>;
   checkNewCommits: (projectId: string, prNumber: number) => Promise<NewCommitsCheck>;
-  runFollowupReview: (projectId: string, prNumber: number) => void;
+  runFollowupReview: (projectId: string, prNumber: number) => Promise<IPCResult>;
   getPRLogs: (projectId: string, prNumber: number) => Promise<PRLogs | null>;
   onPRReviewProgress: (callback: (projectId: string, progress: PRReviewProgress) => void) => IpcListenerCleanup;
   onPRReviewComplete: (callback: (projectId: string, result: PRReviewResult) => void) => IpcListenerCleanup;

@@ -1081,7 +1081,7 @@ _SPEC_FILE_MAX_BYTES = 8 << 20
 # QA and contract verdicts the build's gates read from the plan. A spec session
 # has no business writing them, and the approval hash does not cover them.
 _PLAN_VERDICT_KEYS = frozenset(
-    {"qa_signoff", "qa_iteration_history", "qa_stats", "contractHold"}
+    {"qa_signoff", "qa_iteration_history", "qa_stats", "qa_incomplete", "contractHold"}
 )
 # Progress the control plane owns: a Job's snapshot must not set or overwrite it.
 _PLAN_STATUS_KEYS = ("status", "planStatus", "reviewReason")
