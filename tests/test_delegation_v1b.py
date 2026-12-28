@@ -139,6 +139,8 @@ def _stub_pr(number: int, author: str, title: str, body: str = "", url: str = ""
     pr.title = title
     pr.body = body
     pr.url = url or f"https://example.test/pr/{number}"
+    pr.state = "open"
+    pr.created_at = pr.updated_at = datetime.now(UTC)
     return pr
 
 
