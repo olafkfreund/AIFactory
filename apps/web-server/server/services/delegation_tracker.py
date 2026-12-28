@@ -73,7 +73,7 @@ def _note_dropped(provider: Any) -> list[int]:
     GitLab's ``fetch_prs`` logs and leaves out a merge request whose details fail.
     """
     dropped: list[int] = []
-    fetch_one = getattr(provider, "fetch_pr", None)
+    fetch_one: Any = getattr(provider, "fetch_pr", None)
 
     async def noting(number: int) -> Any:
         try:

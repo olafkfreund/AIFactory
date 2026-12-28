@@ -379,7 +379,7 @@ def _gitlab() -> GitLabProvider:
         return httpx.Response(502, json={})
 
     provider = GitLabProvider(_repo="o/r", _token="t", _base_url="https://gitlab.test")  # noqa: S106
-    provider._client = lambda: httpx.AsyncClient(  # type: ignore[method-assign]
+    provider._client = lambda: httpx.AsyncClient(
         transport=httpx.MockTransport(serve), base_url="https://gitlab.test"
     )
     return provider
