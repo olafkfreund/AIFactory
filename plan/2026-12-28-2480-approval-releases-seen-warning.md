@@ -92,9 +92,24 @@ releasing nothing: such a task stays held until approved on the task page.
 
 ## Deviations
 
-None yet.
+- `apps/backend/review/__init__.py` also changes: it exports the two functions that `run.py --review-status` uses.
 
 ## Evidence
+
+- 1 red: `pytest tests/test_scan_release_2480.py apps/web-server/tests/test_scan_release_2480_web.py` with the code of dev → root 12 failed, 4 passed; web 6 failed, 7 passed
+- 1: `pytest apps/web-server/tests/test_scan_release_2480_web.py` → 13 passed
+- 2 red: `pytest tests/test_scan_release_2480.py` with the code of dev → 12 failed, 4 passed
+- 2: `pytest tests/test_scan_release_2480.py` → 16 passed
+- 2: `pytest` over all root test files that name the review state, the status command or the scan → 705 passed, 1 xpassed
+- 2: `pytest apps/web-server/tests` → 3065 passed, 1 skipped (before two type-only edits in the new test and the lint clean-up)
+- 3: CHANGELOG.md
+- 3: docs/docs/concepts/delegation.md
+- O1: `pytest apps/web-server/tests/test_scan_release_2480_web.py` → 13 passed
+- O2: `pytest apps/web-server/tests/test_scan_release_2480_web.py` → 13 passed
+- O3: `pytest tests/test_scan_release_2480.py apps/web-server/tests/test_scan_release_2480_web.py` → 16 and 13 passed
+- O4: `pytest apps/web-server/tests/test_scan_release_2480_web.py` → 13 passed
+- O5: `pytest tests/test_scan_release_2480.py` → 16 passed
+- O6: `pytest apps/web-server/tests/test_scan_release_2480_web.py` → 13 passed
 
 ## Review triage
 

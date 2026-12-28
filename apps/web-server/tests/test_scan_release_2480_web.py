@@ -20,12 +20,15 @@ def _gate_holds(spec_dir: Path) -> bool:
 
 
 def _web_holds(spec_dir: Path) -> bool:
-    return question_guards.scan_held(spec_dir, task_control.read_control(spec_dir))
+    control = task_control.read_control(spec_dir)
+    return bool(question_guards.scan_held(spec_dir, control))
 
 
 def _job_holds(spec_dir: Path) -> bool:
-    return agent_kubejob._pause_confirmed(
-        spec_dir, spec_dir.parents[2], spec_dir.name, "injection_scan"
+    return bool(
+        agent_kubejob._pause_confirmed(
+            spec_dir, spec_dir.parents[2], spec_dir.name, "injection_scan"
+        )
     )
 
 

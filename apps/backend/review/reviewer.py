@@ -206,7 +206,7 @@ def show_held_warning(spec_dir: Path, state: ReviewState) -> str | None:
     if held is None:
         return None
     findings, digest = held
-    print()
+    print()  # noqa: T201
     print_status(
         "The content scan holds this task: likely prompt injection. A person must "
         "read the files and approve here or on the task page.",
