@@ -422,6 +422,17 @@ def _write_spec(
     return spec_dir
 
 
+def _hands_over(spec_dir: Path) -> bool:
+    """Whether the finished build goes to TFactory from here, so that a caller does
+    not start a second test run (#2603)."""
+    from pfactory.tfactory_client import (  # noqa: PLC0415 - backend path
+        tfactory_config,
+        wants_auto_handoff,
+    )
+
+    return wants_auto_handoff(spec_dir) and bool(tfactory_config()["base_url"])
+
+
 def _url_names_other_repo(url: str, repo_ref: str | None) -> bool:
     """Whether an issue URL belongs to another repo than ``repo_ref``."""
     return bool(repo_ref and "://" in url) and not same_repo(
@@ -720,6 +731,7 @@ async def _ingest_issue(  # noqa: PLR0913 - what create_from_issue already resol
                 "task_id": f"{request.project_id}:{existing_spec_id}",
                 "spec_id": existing_spec_id,
                 "deduplicated": True,
+                "tfactory_handoff": _hands_over(existing_dir),
                 "issue_number": issue_number,
                 # The stored spec's repo is the truth for a dedup (#1775).
                 "correlation_key": correlation_key(
@@ -802,6 +814,7 @@ async def _ingest_issue(  # noqa: PLR0913 - what create_from_issue already resol
         "spec_id": spec_id,
         "tier": tier.value,
         "execution": execution,
+        "tfactory_handoff": _hands_over(spec_dir),
         **({"agent": request.agent} if request.agent else {}),
         "issue_number": issue.get("number"),
         "correlation_key": correlation_key(
