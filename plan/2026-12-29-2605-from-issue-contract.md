@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 2605
 spec: spec/2026-12-29-2605-from-issue-contract.md
 tiers:
