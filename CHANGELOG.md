@@ -1,5 +1,10 @@
 ## [Unreleased]
 
+### Fixed
+
+- The coder prompts ask for a version constraint on each package they add. TFactory fails a new
+  package without one (#2607).
+
 ## 3.28.1 - 2026-12-28
 
 ### Fixed

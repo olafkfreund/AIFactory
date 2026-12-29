@@ -24,5 +24,8 @@ def test_coder_prompt_requires_declaring_test_deps(name: str) -> None:
     assert "declare" in lower
     # Mentions the manifest the dep must land in.
     assert "requirements.txt" in lower or "manifest" in lower
+    # #2607: TFactory fails a new package without a version.
+    assert "version constraint" in lower
+    assert "fastapi>=0.115,<1" in lower
     # Ties it to runtime AND test deps (not just runtime).
     assert "test" in lower
