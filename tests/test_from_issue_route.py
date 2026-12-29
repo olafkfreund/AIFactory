@@ -281,6 +281,46 @@ async def test_redelivered_issue_is_deduplicated(project):
     assert other["spec_id"] != first["spec_id"]
 
 
+@pytest.mark.parametrize(
+    ("opt_in", "url", "expected"),
+    [
+        ("1", "http://tf.example", True),
+        ("0", "http://tf.example", False),
+        ("1", "", False),
+    ],
+)
+async def test_answer_says_whether_the_build_is_handed_over(
+    project, monkeypatch, opt_in, url, expected
+):
+    """#2603: also for an issue taken in before, by what that task was given."""
+    monkeypatch.setenv("AIFACTORY_INTAKE_AUTO_HANDOFF", opt_in)
+    monkeypatch.setenv("TFACTORY_BASE_URL", url)
+    req = FromIssueRequest(project_id="p", payload={"number": 7, "title": "t"})
+
+    first = await create_from_issue(req)
+    monkeypatch.setenv("AIFACTORY_INTAKE_AUTO_HANDOFF", "0")
+    again = await create_from_issue(req)
+
+    assert again["deduplicated"] is True
+    assert (first["tfactory_handoff"], again["tfactory_handoff"]) == (expected,) * 2
+
+
+@pytest.mark.parametrize("commit", [{"source_sha": "a" * 40}, {}])
+async def test_a_build_already_handed_over_says_so(project, monkeypatch, commit):
+    """#2603: a setting changed since must not invite a second test run."""
+    from pfactory.tfactory_client import write_handoff_record
+
+    tmp_path, _ = project
+    monkeypatch.setenv("TFACTORY_BASE_URL", "http://tf.example")
+    req = FromIssueRequest(project_id="p", payload={"number": 8, "title": "t"})
+    spec_id = (await create_from_issue(req))["spec_id"]
+    spec_dir = tmp_path / ".aifactory" / "specs" / spec_id
+    write_handoff_record(spec_dir, {"sent": True, **commit})
+    monkeypatch.setenv("TFACTORY_BASE_URL", "")
+
+    assert (await create_from_issue(req))["tfactory_handoff"] is True
+
+
 async def test_dedup_is_repo_aware(project):
     """#1775: issue 7 of repo a/x must not swallow issue 7 of repo b/y."""
     _, started = project
