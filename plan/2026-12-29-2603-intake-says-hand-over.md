@@ -54,8 +54,15 @@ Revert the pull request. CFactory then behaves as before.
 
 ## Deviations
 
-None yet.
+- A build TFactory already took answers true by its record, whatever the settings say now (review r1 F1).
 
 ## Evidence
 
+- 1: `pytest tests/test_from_issue_route.py tests/test_from_issue_repo_binding.py` → 82 passed
+- O1: tests/test_from_issue_route.py
+
 ## Review triage
+
+- codex-diff r1: 2 findings
+- codex-diff r1 F1 [blocker] a changed setting made the answer wrong for a build already handed over => fixed (tests/test_from_issue_route.py)
+- codex-diff r1 F2 a failed read could hide a build that had started => fixed (apps/web-server/server/routes/from_issue.py)

@@ -426,10 +426,13 @@ def _hands_over(spec_dir: Path) -> bool:
     """Whether the finished build goes to TFactory from here, so that a caller does
     not start a second test run (#2603)."""
     from pfactory.tfactory_client import (  # noqa: PLC0415 - backend path
+        _sent_commit,
         tfactory_config,
         wants_auto_handoff,
     )
 
+    if _sent_commit(spec_dir):
+        return True  # it happened, whatever the settings say now
     return wants_auto_handoff(spec_dir) and bool(tfactory_config()["base_url"])
 
 
@@ -713,6 +716,7 @@ async def _ingest_issue(  # noqa: PLR0913 - what create_from_issue already resol
             metadata = load_task_metadata(existing_dir) or {}
             # The existing task's agent, not this request's; only when asked.
             stored = metadata.get("requestedAgent")
+            hands_over = _hands_over(existing_dir)  # before a start that must not fail
             # #2496: the first start failed, so this retry is the start.
             if _start_was_lost(projects_path, existing_spec_id):
                 _require_agent_available(stored)
@@ -731,7 +735,7 @@ async def _ingest_issue(  # noqa: PLR0913 - what create_from_issue already resol
                 "task_id": f"{request.project_id}:{existing_spec_id}",
                 "spec_id": existing_spec_id,
                 "deduplicated": True,
-                "tfactory_handoff": _hands_over(existing_dir),
+                "tfactory_handoff": hands_over,
                 "issue_number": issue_number,
                 # The stored spec's repo is the truth for a dedup (#1775).
                 "correlation_key": correlation_key(
@@ -798,6 +802,7 @@ async def _ingest_issue(  # noqa: PLR0913 - what create_from_issue already resol
         _set_task_metadata_flag(spec_dir, "base_branch", request.base_branch)
 
     task_id = f"{request.project_id}:{spec_id}"
+    hands_over = _hands_over(spec_dir)
     await _record_agent(spec_dir, task_id, request.agent, raw_request)
     await _start_build(
         task_id=task_id,
@@ -814,7 +819,7 @@ async def _ingest_issue(  # noqa: PLR0913 - what create_from_issue already resol
         "spec_id": spec_id,
         "tier": tier.value,
         "execution": execution,
-        "tfactory_handoff": _hands_over(spec_dir),
+        "tfactory_handoff": hands_over,
         **({"agent": request.agent} if request.agent else {}),
         "issue_number": issue.get("number"),
         "correlation_key": correlation_key(

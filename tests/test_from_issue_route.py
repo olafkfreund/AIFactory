@@ -305,6 +305,21 @@ async def test_answer_says_whether_the_build_is_handed_over(
     assert (first["tfactory_handoff"], again["tfactory_handoff"]) == (expected,) * 2
 
 
+async def test_a_build_already_handed_over_says_so(project, monkeypatch):
+    """#2603: a setting changed since must not invite a second test run."""
+    from pfactory.tfactory_client import write_handoff_record
+
+    tmp_path, _ = project
+    monkeypatch.setenv("TFACTORY_BASE_URL", "http://tf.example")
+    req = FromIssueRequest(project_id="p", payload={"number": 8, "title": "t"})
+    spec_id = (await create_from_issue(req))["spec_id"]
+    spec_dir = tmp_path / ".aifactory" / "specs" / spec_id
+    write_handoff_record(spec_dir, {"sent": True, "source_sha": "a" * 40})
+    monkeypatch.setenv("TFACTORY_BASE_URL", "")
+
+    assert (await create_from_issue(req))["tfactory_handoff"] is True
+
+
 async def test_dedup_is_repo_aware(project):
     """#1775: issue 7 of repo a/x must not swallow issue 7 of repo b/y."""
     _, started = project
