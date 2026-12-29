@@ -886,7 +886,9 @@ async def _ingest_issue(  # noqa: PLR0913 - what create_from_issue already resol
     if request.contract is not None:
         # No record, no build (#1667). The record and the copy come before the spec: a
         # retry finds a spec by its requirements, so it never finds one without them.
-        planned_dir = project_path / ".aifactory" / "specs" / spec_id
+        planned_dir = (
+            project_path / ".aifactory" / "specs" / safe_spec_component(spec_id)
+        )
         try:
             await TrustedContractStore().put(
                 spec_key_for_dir(planned_dir), spec_id, request.contract
