@@ -1,0 +1,62 @@
+---
+status: draft
+issue: 2605
+spec: spec/2026-12-29-2605-from-issue-contract.md
+tiers:
+  1: "heavy - a trust boundary: what a build accepts as approved"
+reviewers:
+  - codex (diff)   # another provider than the implementer
+files:
+  - intent/2026-12-29-2605-from-issue-contract.md
+  - spec/2026-12-29-2605-from-issue-contract.md
+  - plan/2026-12-29-2605-from-issue-contract.md
+  - apps/web-server/server/routes/from_issue.py
+  - apps/backend/trusted_plan.py
+  - tests/test_from_issue_contract.py
+dependencies: []
+---
+
+# Plan: a planned card's build gets the approved plan (#2605)
+
+`from-issue` takes an optional signed `contract`. It is checked before a spec id is taken:
+signature and completeness, not bound to a pull request, this project's repository. The
+signed copy goes into `TrustedContractStore` first, then into `context/task_contract.json`.
+The approved criteria are added to the description and `spec.md`. AIFactory plans its own
+steps with the tier's profile: no `implementation_plan.json`, no `execution` block. Both
+answers name the events' key. Without a contract nothing changes.
+
+## Done when
+
+| Outcome | Proven by | When |
+|---|---|---|
+| O1 a bad contract is refused and leaves nothing | `tests/test_from_issue_contract.py` | pre-merge |
+| O2 the build is tied to the contract | `tests/test_from_issue_contract.py` | pre-merge |
+| O3 AIFactory still plans | `tests/test_from_issue_contract.py` | pre-merge |
+| O4 the answer names the events' key | `tests/test_from_issue_contract.py` | pre-merge |
+| O5 nothing changes without a contract | `tests/test_from_issue_route.py` | pre-merge |
+
+## Steps
+
+1. `routes/from_issue.py` (`FromIssueRequest`, `_check_contract`, `_ingest_issue`,
+   `_write_spec`) and `trusted_plan.py` (one function for the build-safe copy, used by
+   `ingest_trusted_plan` too) → verify by `pytest tests/test_from_issue_contract.py`
+   Deps: none
+   Traps: the record is written before the spec, or a retry finds a held contract; an
+   imported card keeps its own text, so the criteria are added after that merge.
+   Skills: none
+
+## Tests
+
+`pytest tests/test_from_issue_contract.py tests/test_from_issue_route.py tests/test_from_issue_retry.py tests/test_from_issue_repo_binding.py tests/test_trusted_plan.py tests/test_from_plan_route.py`
+
+## Rollback
+
+Revert the commit. A CFactory that sends `contract` is then ignored, not refused.
+
+## Deviations
+
+None yet.
+
+## Evidence
+
+## Review triage
