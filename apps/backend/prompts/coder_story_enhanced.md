@@ -153,6 +153,9 @@ your code or tests `import` must be in the project's dependency manifest
 the artifact won't install and the suite won't run on a clean machine. The
 trap that shipped an unrunnable build: a FastAPI test using `TestClient` needs
 **`httpx`**, which is NOT pulled in by `fastapi` — it must be listed explicitly.
+Give each package you add a version constraint that fits the version you installed
+and tested, for example `fastapi>=0.115,<1`. The verify step fails a new Python or
+npm package without one, and also `*` or `latest` (#2607).
 Test-only deps (e.g. `httpx`, `pytest`, `pytest-asyncio`) belong in the manifest
 too (a `test`/`dev` group is fine). After implementing, re-read your test
 imports and confirm each third-party one is declared.

@@ -57,5 +57,6 @@ None yet.
 
 ## Evidence
 
-## Review triage
-
+- 1: `pytest tests/test_coder_dep_declaration_prompt.py` → 2 passed
+- 1 red: `pytest tests/test_coder_dep_declaration_prompt.py before the prompt change` → 2 failed
+- O1: tests/test_coder_dep_declaration_prompt.py
