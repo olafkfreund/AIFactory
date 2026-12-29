@@ -46,7 +46,11 @@ from server.routes.project_authz import authorize_project_for_user, guarded_by
 from server.services import task_control
 from server.services.audit_service import ACTION_TASK_CREATE, audit_task_action
 from server.services.build_backend import BuildBackendUnavailableError
-from server.services.completion import correlation_key, read_issue_repo
+from server.services.completion import (
+    correlation_key,
+    read_contract_key,
+    read_issue_repo,
+)
 from server.services.issue_specs import (
     HOST_PROVIDER,
     issue_specs,
@@ -56,6 +60,10 @@ from server.services.issue_specs import (
     specs_of,
 )
 from server.services.originator import issue_originator, principal_attribution
+from server.services.trusted_contract_store import (
+    TrustedContractStore,
+    spec_key_for_dir,
+)
 from server.specpath import safe_spec_component
 
 from ..tenancy import resolve_tenant, stamp_spec_tenant
@@ -69,7 +77,12 @@ from intake import build_execution_block  # noqa: E402 — needs sys.path above
 from pfactory.tiers import classify_parallel, classify_tier, tier_for  # noqa: E402
 from repo_ref import parse_repo_ref, qualify_repo  # noqa: E402
 from runners.github.providers.protocol import as_issue_int  # noqa: E402
-from trusted_plan import apply_execution_profile  # noqa: E402
+from trusted_plan import (  # noqa: E402
+    TrustedPlanVerification,
+    apply_execution_profile,
+    install_contract,
+    verify_trusted_plan,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -118,6 +131,13 @@ class FromIssueRequest(BaseModel):
             "Coding agent for this build's planning, coding and QA-fix phases. "
             "Omitted: the tier's model, as before. codex and antigravity need "
             "AIFACTORY_RUNTIMES and a login, else 422 agent_unavailable."
+        ),
+    )
+    contract: dict[str, Any] | None = Field(
+        None,
+        description=(
+            "The approved plan's signed Task Contract (RFC-0002). It is verified and "
+            "becomes the build's trusted contract. AIFactory still plans its own steps."
         ),
     )
 
@@ -299,6 +319,41 @@ def _check_declared_repo(project_id: str, project_path: Path, repo_ref: str) -> 
     return normalised
 
 
+def _check_contract(
+    project_id: str, project_path: Path, contract: dict[str, Any]
+) -> TrustedPlanVerification:
+    """422 unless this is a signed, complete plan for this repository (#2605)."""
+    verdict = verify_trusted_plan(contract)
+    reasons = list(verdict.reasons)
+    if (contract.get("provenance") or {}).get("source_branch"):
+        reasons.append("the plan belongs to a pull request; send it to from-plan")
+    baseline = contract.get("baseline")
+    planned = baseline.get("repo") if isinstance(baseline, dict) else None
+    if verdict.ok and planned:
+        own = _project_repos(project_id, project_path)
+        ref = parse_repo_ref(str(planned))
+        if ref is None or repo_id(ref[1], own.base)[1] not in own.paths:
+            reasons.append("the plan is for another repository")
+    if reasons:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail={"message": "Contract rejected", "reasons": reasons},
+        )
+    return verdict
+
+
+def _approved_text(contract: dict[str, Any]) -> str:
+    """The approved criteria, for the planner that reads the spec."""
+    criteria = contract.get("final_acceptance")
+    if not isinstance(criteria, list) or not criteria:
+        return ""
+    lines = "\n".join(f"- {str(c).strip()}" for c in criteria if str(c).strip())
+    return (
+        "\n\n## Approved plan\n\nA person approved these acceptance criteria. "
+        f"They replace any other list of criteria above.\n\n{lines}\n"
+    )
+
+
 async def _fetch_issue_via_provider(
     project_id: str, issue_number: int, *, repo_ref: str | None = None
 ) -> dict:
@@ -341,6 +396,7 @@ def _write_spec(
     repo_ref: str | None = None,
     principal: object = None,
     originator: str | None = None,
+    approved: str = "",
 ) -> Path:
     """Create the spec dir, write requirements.json + apply the execution profile."""
     specs_dir = project_path / ".aifactory" / "specs"
@@ -393,6 +449,7 @@ def _write_spec(
         requirements["githubIssue"] = {**card["githubIssue"], **link}
         requirements["originator"] = originator or card.get("originator")
 
+    requirements["description"] = f"{requirements['description']}{approved}"
     (spec_dir / "requirements.json").write_text(json.dumps(requirements, indent=2))
 
     # #806: run.py's find_spec only recognizes a spec dir that contains
@@ -404,6 +461,8 @@ def _write_spec(
         spec_md.write_text(
             f"# {requirements['title']}\n\n{requirements['description']}\n"
         )
+    elif approved:
+        spec_md.write_text(spec_md.read_text().rstrip() + approved)
 
     # Reuse the trusted-plan execution-profile writer: maps the snake_case
     # execution block into task_metadata.json (model/skipPlanning/reviewTier/...).
@@ -650,6 +709,11 @@ async def create_from_issue(
     repo_ref = _check_declared_repo(
         request.project_id, projects_path, _declared_repo(request)
     )
+    verdict = (
+        _check_contract(request.project_id, projects_path, request.contract)
+        if request.contract is not None
+        else None
+    )
 
     # 1. Resolve the issue: explicit payload wins; otherwise fetch via provider.
     originator: str | None = None
@@ -679,7 +743,7 @@ async def create_from_issue(
 
     async with _one_delivery(request.project_id, issue.get("number")):
         return await _ingest_issue(
-            request, raw_request, projects_path, repo_ref, issue, originator
+            request, raw_request, projects_path, repo_ref, issue, originator, verdict
         )
 
 
@@ -690,6 +754,7 @@ async def _ingest_issue(  # noqa: PLR0913 - what create_from_issue already resol
     repo_ref: str,
     issue: dict[str, Any],
     originator: str | None,
+    verdict: TrustedPlanVerification | None,
 ) -> dict[str, Any]:
     """Answer for the existing spec, or write one and start its build."""
     from .tasks import get_next_spec_id
@@ -750,6 +815,7 @@ async def _ingest_issue(  # noqa: PLR0913 - what create_from_issue already resol
                     f"{request.project_id}:{existing_spec_id}",
                     issue_number,
                     read_issue_repo(existing_dir),
+                    read_contract_key(existing_dir),
                 ),
                 "message": (
                     f"Issue #{issue_number} already ingested as spec "
@@ -792,6 +858,19 @@ async def _ingest_issue(  # noqa: PLR0913 - what create_from_issue already resol
     spec_id = existing_spec_id or get_next_spec_id(
         project_path, issue["title"] or "intake-task"
     )
+    if request.contract is not None:
+        # No record, no build; first, so a failure leaves no spec (#1667, #2605).
+        planned_dir = project_path / ".aifactory" / "specs" / spec_id
+        try:
+            await TrustedContractStore().put(
+                spec_key_for_dir(planned_dir), spec_id, request.contract
+            )
+        except Exception as exc:
+            logger.exception("from-issue: trusted contract record not written")
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail="Trusted contract record could not be stored",
+            ) from exc
     spec_dir = _write_spec(
         project_path,
         spec_id,
@@ -802,7 +881,10 @@ async def _ingest_issue(  # noqa: PLR0913 - what create_from_issue already resol
         repo_ref=repo_ref,
         principal=getattr(raw_request.state, "user", None) if raw_request else None,
         originator=originator,
+        approved=_approved_text(request.contract or {}),
     )
+    if request.contract is not None and verdict is not None:
+        install_contract(spec_dir, request.contract, verdict)
     # Persist the integration branch so the PR endgame targets it too —
     # gather_pr_context reads task_metadata.base_branch; without this a fleet
     # repo that integrates via dev would get its auto-PR opened against main.
@@ -831,7 +913,7 @@ async def _ingest_issue(  # noqa: PLR0913 - what create_from_issue already resol
         **({"agent": request.agent} if request.agent else {}),
         "issue_number": issue.get("number"),
         "correlation_key": correlation_key(
-            task_id, issue.get("number"), repo_ref or None
+            task_id, issue.get("number"), repo_ref or None, read_contract_key(spec_dir)
         ),
         "message": (
             f"Ingested issue as {tier.value}-tier build "

@@ -59,4 +59,12 @@ None yet.
 
 ## Evidence
 
+- 1: `pytest tests/test_from_issue_contract.py tests/test_from_issue_route.py tests/test_from_issue_retry.py tests/test_from_issue_agent.py` → passed
+- 1 red: `pytest tests/test_from_issue_contract.py` with the old `from_issue.py` → 9 errors: the route has no `TrustedContractStore`
+- O1: `test_a_bad_contract_is_refused_and_leaves_nothing` → 5 passed
+- O2: `test_the_build_is_tied_to_the_contract_and_still_plans` → passed
+- O3: `test_the_build_is_tied_to_the_contract_and_still_plans` → passed
+- O4: `test_a_repeated_issue_names_the_same_key` → passed
+- O5: `tests/test_from_issue_route.py` → passed
+
 ## Review triage
