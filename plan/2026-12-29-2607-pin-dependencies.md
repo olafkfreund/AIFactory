@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 2607
 tiers:
   1: "light — one sentence in two prompts, with an existing test file"
