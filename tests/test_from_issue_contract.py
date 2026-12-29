@@ -101,13 +101,29 @@ def _of_a_pull_request() -> dict:
         _tampered(),
         _of_a_pull_request(),
         _contract(baseline={"repo": "other/repo"}),
+        _contract(baseline={"repo": "https://other.example.com/a/x"}),
+        _contract(provenance={"repo": "other/repo"}),
+        {"provenance": "invalid"},
+        _contract(provenance={"base_ref": "main"}),
     ],
-    ids=["empty", "unsigned", "tampered", "pull request", "other repository"],
+    ids=[
+        "empty",
+        "unsigned",
+        "tampered",
+        "pull request",
+        "other repository",
+        "other host",
+        "other repository in the provenance",
+        "malformed",
+        "other base branch",
+    ],
 )
 async def test_a_bad_contract_is_refused_and_leaves_nothing(project, records, contract):  # noqa: F811
     root, started = project
     with pytest.raises(HTTPException) as err:
-        await create_from_issue(_request(contract))
+        request = _request(contract)
+        request.base_branch = "dev"
+        await create_from_issue(request)
     assert err.value.status_code == 422
     assert (records, started) == ({}, {})
     assert not (root / ".aifactory").exists()
@@ -132,3 +148,35 @@ async def test_without_a_record_nothing_is_built(project, records, monkeypatch):
     assert started == {}
     specs = root / ".aifactory" / "specs"
     assert not [d for d in specs.glob("*") if (d / "requirements.json").exists()]
+
+
+async def test_the_signed_base_and_migration_steer_the_build(project, records):  # noqa: F811
+    root, started = project
+    contract = _contract(provenance={"base_ref": "dev"}, change_mode="migration")
+    res = await create_from_issue(_request(contract, labels=[]))
+    assert (res["tier"], started["base_branch"]) == ("hard", "dev")
+    metadata = root / ".aifactory" / "specs" / res["spec_id"] / "task_metadata.json"
+    assert json.loads(metadata.read_text())["base_branch"] == "dev"
+
+
+async def test_a_stop_while_the_spec_is_written_leaves_nothing_to_retry(  # noqa: F811
+    project, records, monkeypatch
+):
+    """A redelivery starts over; it never finds a spec without its contract."""
+    root, started = project
+    write = from_issue._write_spec
+
+    def _stopped(*_args, **_kwargs):
+        raise RuntimeError("server stopped")
+
+    monkeypatch.setattr(from_issue, "_write_spec", _stopped)
+    with pytest.raises(RuntimeError):
+        await create_from_issue(_request(_contract(), number=4))
+    monkeypatch.setattr(from_issue, "_write_spec", write)
+
+    res = await create_from_issue(_request(_contract(), number=4))
+
+    assert "deduplicated" not in res
+    spec = root / ".aifactory" / "specs" / res["spec_id"]
+    assert (spec / "context" / "task_contract.json").exists()
+    assert spec_key_for_dir(spec) in records

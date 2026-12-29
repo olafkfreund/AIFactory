@@ -320,26 +320,47 @@ def _check_declared_repo(project_id: str, project_path: Path, repo_ref: str) -> 
 
 
 def _check_contract(
-    project_id: str, project_path: Path, contract: dict[str, Any]
+    request: FromIssueRequest, project_path: Path, contract: dict[str, Any]
 ) -> TrustedPlanVerification:
     """422 unless this is a signed, complete plan for this repository (#2605)."""
     verdict = verify_trusted_plan(contract)
     reasons = list(verdict.reasons)
-    if (contract.get("provenance") or {}).get("source_branch"):
-        reasons.append("the plan belongs to a pull request; send it to from-plan")
-    baseline = contract.get("baseline")
-    planned = baseline.get("repo") if isinstance(baseline, dict) else None
-    if verdict.ok and planned:
-        own = _project_repos(project_id, project_path)
-        ref = parse_repo_ref(str(planned))
-        if ref is None or repo_id(ref[1], own.base)[1] not in own.paths:
-            reasons.append("the plan is for another repository")
-    if reasons:
+    if verdict.ok:
+        provenance = contract.get("provenance") or {}
+        baseline = contract.get("baseline")
+        if provenance.get("source_branch"):
+            reasons.append("the plan belongs to a pull request; send it to from-plan")
+        if request.base_branch not in (None, _signed_base(contract)) and _signed_base(
+            contract
+        ):
+            reasons.append("the plan was approved for another base branch")
+        for block in (provenance, baseline if isinstance(baseline, dict) else {}):
+            if block.get("repo") and not _is_own_repo(
+                request.project_id, project_path, str(block["repo"])
+            ):
+                reasons.append("the plan is for another repository")
+    if reasons or not verdict.ok:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail={"message": "Contract rejected", "reasons": reasons},
         )
     return verdict
+
+
+def _signed_base(contract: dict[str, Any] | None) -> str | None:
+    base = ((contract or {}).get("provenance") or {}).get("base_ref")
+    return str(base) if base else None
+
+
+def _is_own_repo(project_id: str, project_path: Path, signed: str) -> bool:
+    """:func:`_check_declared_repo`; an unprefixed reference is of the project's host."""
+    if ":" not in signed:
+        own = _project_repos(project_id, project_path)
+        signed = qualify_repo(own.provider or "github", signed)
+    try:
+        return bool(_check_declared_repo(project_id, project_path, signed))
+    except HTTPException:
+        return False
 
 
 def _approved_text(contract: dict[str, Any]) -> str:
@@ -397,6 +418,7 @@ def _write_spec(
     principal: object = None,
     originator: str | None = None,
     approved: str = "",
+    verdict: TrustedPlanVerification | None = None,
 ) -> Path:
     """Create the spec dir, write requirements.json + apply the execution profile."""
     specs_dir = project_path / ".aifactory" / "specs"
@@ -437,6 +459,10 @@ def _write_spec(
         # issue and one created from a signed plan describe their target the
         # same way.
         provenance["repo"] = repo_ref
+    if verdict is not None:
+        provenance["approved_by"] = verdict.approved_by
+        provenance["approval_timestamp"] = verdict.approval_timestamp
+        provenance["trusted_plan"] = True
     if provenance:
         requirements["provenance"] = provenance
 
@@ -710,7 +736,7 @@ async def create_from_issue(
         request.project_id, projects_path, _declared_repo(request)
     )
     verdict = (
-        _check_contract(request.project_id, projects_path, request.contract)
+        _check_contract(request, projects_path, request.contract)
         if request.contract is not None
         else None
     )
@@ -835,7 +861,10 @@ async def _ingest_issue(  # noqa: PLR0913 - what create_from_issue already resol
     class _Carrier:
         tier = labelled_tier
 
-    tier = tier_for(_Carrier(), change_mode=request.change_mode)
+    # The build treats a signed migration as one, so its tier must too (#2605).
+    signed_mode = (request.contract or {}).get("change_mode")
+    change_mode = "migration" if signed_mode == "migration" else request.change_mode
+    tier = tier_for(_Carrier(), change_mode=change_mode)
 
     # 2b. Parallelism is a separate axis: factory:parallel / factory:serial
     # (opt-out wins), factory:workers=N tunes the cap. Unlabelled => the
@@ -847,7 +876,7 @@ async def _ingest_issue(  # noqa: PLR0913 - what create_from_issue already resol
     # reads them back when it starts the build.
     execution = build_execution_block(
         tier,
-        change_mode=request.change_mode,
+        change_mode=change_mode,
         parallel=parallel,
         workers=workers,
     )
@@ -859,7 +888,8 @@ async def _ingest_issue(  # noqa: PLR0913 - what create_from_issue already resol
         project_path, issue["title"] or "intake-task"
     )
     if request.contract is not None:
-        # No record, no build; first, so a failure leaves no spec (#1667, #2605).
+        # No record, no build (#1667). The record and the copy come before the spec: a
+        # retry finds a spec by its requirements, so it never finds one without them.
         planned_dir = project_path / ".aifactory" / "specs" / spec_id
         try:
             await TrustedContractStore().put(
@@ -871,6 +901,7 @@ async def _ingest_issue(  # noqa: PLR0913 - what create_from_issue already resol
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
                 detail="Trusted contract record could not be stored",
             ) from exc
+        install_contract(planned_dir, request.contract)
     spec_dir = _write_spec(
         project_path,
         spec_id,
@@ -882,14 +913,14 @@ async def _ingest_issue(  # noqa: PLR0913 - what create_from_issue already resol
         principal=getattr(raw_request.state, "user", None) if raw_request else None,
         originator=originator,
         approved=_approved_text(request.contract or {}),
+        verdict=verdict,
     )
-    if request.contract is not None and verdict is not None:
-        install_contract(spec_dir, request.contract, verdict)
     # Persist the integration branch so the PR endgame targets it too —
     # gather_pr_context reads task_metadata.base_branch; without this a fleet
     # repo that integrates via dev would get its auto-PR opened against main.
-    if request.base_branch:
-        _set_task_metadata_flag(spec_dir, "base_branch", request.base_branch)
+    base_branch = request.base_branch or _signed_base(request.contract)
+    if base_branch:
+        _set_task_metadata_flag(spec_dir, "base_branch", base_branch)
 
     task_id = f"{request.project_id}:{spec_id}"
     hands_over = _hands_over(spec_dir)
@@ -900,7 +931,7 @@ async def _ingest_issue(  # noqa: PLR0913 - what create_from_issue already resol
         spec_id=spec_id,
         execution=execution,
         auto_continue=request.auto_continue,
-        base_branch=request.base_branch,
+        base_branch=base_branch,
     )
 
     return {

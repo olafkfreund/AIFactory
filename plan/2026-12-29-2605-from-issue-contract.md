@@ -55,16 +55,28 @@ Revert the commit. A CFactory that sends `contract` is then ignored, not refused
 
 ## Deviations
 
-None yet.
+- The contract's copy is written before the spec, and the approval with it, so that a stop in
+  between leaves nothing a retry could start without its contract (review r1 F2).
+- A signed base branch and a signed migration steer the build; another base branch in the
+  request is refused (review r1 F3, F4).
 
 ## Evidence
 
 - 1: `pytest tests/test_from_issue_contract.py tests/test_from_issue_route.py tests/test_from_issue_retry.py tests/test_from_issue_agent.py` → passed
 - 1 red: `pytest tests/test_from_issue_contract.py` with the old `from_issue.py` → 9 errors: the route has no `TrustedContractStore`
-- O1: `test_a_bad_contract_is_refused_and_leaves_nothing` → 5 passed
+- O1: `test_a_bad_contract_is_refused_and_leaves_nothing` → 9 passed
 - O2: `test_the_build_is_tied_to_the_contract_and_still_plans` → passed
 - O3: `test_the_build_is_tied_to_the_contract_and_still_plans` → passed
 - O4: `test_a_repeated_issue_names_the_same_key` → passed
 - O5: `tests/test_from_issue_route.py` → passed
 
 ## Review triage
+
+- codex-diff r1: 7 findings
+- codex-diff r1 F1 [blocker] the host and `provenance.repo` were not compared => fixed (tests/test_from_issue_contract.py)
+- codex-diff r1 F2 [blocker] a stop between the spec and the contract left a spec without it => fixed (tests/test_from_issue_contract.py)
+- codex-diff r1 F3 [blocker] the signed base branch was ignored => fixed (tests/test_from_issue_contract.py)
+- codex-diff r1 F4 [blocker] a signed migration got the label's tier => fixed (tests/test_from_issue_contract.py)
+- codex-diff r1 F5 a plan without a signed review tier is held at the merge => rejected: `from-plan` does the same, PFactory always signs one, and holding is the safe side
+- codex-diff r1 F6 the answer's key could differ from the events' => fixed (tests/test_from_issue_contract.py)
+- codex-diff r1 F7 a malformed contract gave 500 => fixed (tests/test_from_issue_contract.py)
