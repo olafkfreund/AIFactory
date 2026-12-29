@@ -353,10 +353,6 @@ def _signed_base(contract: dict[str, Any] | None) -> str | None:
 
 
 def _is_own_repo(project_id: str, project_path: Path, signed: str) -> bool:
-    """:func:`_check_declared_repo`; an unprefixed reference is of the project's host."""
-    if ":" not in signed:
-        own = _project_repos(project_id, project_path)
-        signed = qualify_repo(own.provider or "github", signed)
     try:
         return bool(_check_declared_repo(project_id, project_path, signed))
     except HTTPException:
@@ -902,6 +898,8 @@ async def _ingest_issue(  # noqa: PLR0913 - what create_from_issue already resol
                 detail="Trusted contract record could not be stored",
             ) from exc
         install_contract(planned_dir, request.contract)
+        if base := _signed_base(request.contract):  # a retry reads it from here
+            _set_task_metadata_flag(planned_dir, "base_branch", base)
     spec_dir = _write_spec(
         project_path,
         spec_id,
@@ -944,7 +942,10 @@ async def _ingest_issue(  # noqa: PLR0913 - what create_from_issue already resol
         **({"agent": request.agent} if request.agent else {}),
         "issue_number": issue.get("number"),
         "correlation_key": correlation_key(
-            task_id, issue.get("number"), repo_ref or None, read_contract_key(spec_dir)
+            task_id,
+            issue.get("number"),
+            read_issue_repo(spec_dir),
+            read_contract_key(spec_dir),
         ),
         "message": (
             f"Ingested issue as {tier.value}-tier build "

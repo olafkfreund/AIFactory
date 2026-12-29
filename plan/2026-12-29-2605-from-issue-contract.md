@@ -80,3 +80,9 @@ Revert the commit. A CFactory that sends `contract` is then ignored, not refused
 - codex-diff r1 F5 a plan without a signed review tier is held at the merge => rejected: `from-plan` does the same, PFactory always signs one, and holding is the safe side
 - codex-diff r1 F6 the answer's key could differ from the events' => fixed (tests/test_from_issue_contract.py)
 - codex-diff r1 F7 a malformed contract gave 500 => fixed (tests/test_from_issue_contract.py)
+- codex-diff r2: 5 findings
+- codex-diff r2 F1 [blocker] an unprefixed signed repository took the project's provider => fixed (apps/web-server/server/routes/from_issue.py)
+- codex-diff r2 F2 [blocker] a retry could lose the signed base branch => fixed (apps/web-server/server/routes/from_issue.py)
+- codex-diff r2 F3 the first answer did not read the stored repository => fixed (tests/test_from_issue_contract.py)
+- codex-diff r2 F4 a list as a subtask id gives 500 => rejected: the shared verifier does so for `from-plan` too, and nothing is created
+- codex-diff r2 F5 a stop between two writes leaves an empty task => rejected: it is visible, builds nothing and costs nothing

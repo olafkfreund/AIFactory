@@ -159,6 +159,13 @@ async def test_the_signed_base_and_migration_steer_the_build(project, records): 
     assert json.loads(metadata.read_text())["base_branch"] == "dev"
 
 
+async def test_the_answer_reads_the_key_as_the_events_do(project, records):  # noqa: F811
+    url = "https://github.com/a/x/issues/4"
+    first = await create_from_issue(_request(_contract(), number=4, url=url))
+    again = await create_from_issue(_request(_contract(), number=4, url=url))
+    assert first["correlation_key"] == again["correlation_key"] == "a/x#4"
+
+
 async def test_a_stop_while_the_spec_is_written_leaves_nothing_to_retry(  # noqa: F811
     project, records, monkeypatch
 ):
