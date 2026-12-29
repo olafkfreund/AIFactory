@@ -12692,6 +12692,14 @@ components:
           description: 'Coding agent for this build''s planning, coding and QA-fix phases. Omitted: the
             tier''s model, as before. codex and antigravity need AIFACTORY_RUNTIMES and a login, else
             422 agent_unavailable.'
+        contract:
+          anyOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
+          title: Contract
+          description: The approved plan's signed Task Contract (RFC-0002). It is verified and becomes
+            the build's trusted contract. AIFactory still plans its own steps.
       type: object
       required:
       - project_id

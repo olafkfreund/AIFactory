@@ -59,6 +59,7 @@ Revert the commit. A CFactory that sends `contract` is then ignored, not refused
   between leaves nothing a retry could start without its contract (review r1 F2).
 - A signed base branch and a signed migration steer the build; another base branch in the
   request is refused (review r1 F3, F4).
+- `apps/web-server/openapi.yaml` and `openapi-optin.yaml` are regenerated for the new field.
 
 ## Evidence
 
