@@ -2,7 +2,7 @@ openapi: 3.1.0
 info:
   title: AIFactory Web API
   description: Web API for AIFactory — self-hosted AI task management + agent orchestration
-  version: 3.28.1
+  version: 3.29.0
 paths:
   /api/auth/register:
     post:
@@ -12692,6 +12692,14 @@ components:
           description: 'Coding agent for this build''s planning, coding and QA-fix phases. Omitted: the
             tier''s model, as before. codex and antigravity need AIFACTORY_RUNTIMES and a login, else
             422 agent_unavailable.'
+        contract:
+          anyOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
+          title: Contract
+          description: The approved plan's signed Task Contract (RFC-0002). It is verified and becomes
+            the build's trusted contract. AIFactory still plans its own steps.
       type: object
       required:
       - project_id

@@ -1,5 +1,20 @@
 ## [Unreleased]
 
+## 3.29.0 - 2026-12-29
+
+### Added
+
+- `POST /api/tasks/from-issue` takes the signed contract of an approved plan (`contract`). The build then
+  follows the approved plan's requirements, identity and approval; AIFactory still makes its own detailed
+  steps. A contract that does not verify is refused (#2605).
+- The answer to an intake says whether AIFactory hands the finished build to TFactory itself
+  (`tfactory_handoff`), so a cockpit does not start a second test (#2603).
+
+### Fixed
+
+- The coder prompts ask for a version constraint on each package they add. TFactory fails a new
+  package without one (#2607).
+
 ## 3.28.1 - 2026-12-28
 
 ### Fixed
