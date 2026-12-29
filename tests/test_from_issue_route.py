@@ -305,7 +305,8 @@ async def test_answer_says_whether_the_build_is_handed_over(
     assert (first["tfactory_handoff"], again["tfactory_handoff"]) == (expected,) * 2
 
 
-async def test_a_build_already_handed_over_says_so(project, monkeypatch):
+@pytest.mark.parametrize("commit", [{"source_sha": "a" * 40}, {}])
+async def test_a_build_already_handed_over_says_so(project, monkeypatch, commit):
     """#2603: a setting changed since must not invite a second test run."""
     from pfactory.tfactory_client import write_handoff_record
 
@@ -314,7 +315,7 @@ async def test_a_build_already_handed_over_says_so(project, monkeypatch):
     req = FromIssueRequest(project_id="p", payload={"number": 8, "title": "t"})
     spec_id = (await create_from_issue(req))["spec_id"]
     spec_dir = tmp_path / ".aifactory" / "specs" / spec_id
-    write_handoff_record(spec_dir, {"sent": True, "source_sha": "a" * 40})
+    write_handoff_record(spec_dir, {"sent": True, **commit})
     monkeypatch.setenv("TFACTORY_BASE_URL", "")
 
     assert (await create_from_issue(req))["tfactory_handoff"] is True

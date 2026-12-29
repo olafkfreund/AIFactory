@@ -66,3 +66,5 @@ Revert the pull request. CFactory then behaves as before.
 - codex-diff r1: 2 findings
 - codex-diff r1 F1 [blocker] a changed setting made the answer wrong for a build already handed over => fixed (tests/test_from_issue_route.py)
 - codex-diff r1 F2 a failed read could hide a build that had started => fixed (apps/web-server/server/routes/from_issue.py)
+- codex-diff r2: 1 finding
+- codex-diff r2 F1 [blocker] a hand-over taken without a commit was not recognised => fixed (tests/test_from_issue_route.py)

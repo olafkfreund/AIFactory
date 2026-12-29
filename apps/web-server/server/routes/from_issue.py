@@ -431,8 +431,12 @@ def _hands_over(spec_dir: Path) -> bool:
         wants_auto_handoff,
     )
 
-    if _sent_commit(spec_dir):
-        return True  # it happened, whatever the settings say now
+    # It happened, whatever the settings say now. The last send, or one before it:
+    # a send can be taken without a confirmed commit.
+    if (_read_json(spec_dir / "tfactory_handoff.json").get("sent") is True) or (
+        _sent_commit(spec_dir)
+    ):
+        return True
     return wants_auto_handoff(spec_dir) and bool(tfactory_config()["base_url"])
 
 
@@ -547,12 +551,16 @@ def _is_imported_card(requirements: object) -> bool:
     )
 
 
-def _read_requirements(spec_dir: Path) -> dict[str, Any]:
+def _read_json(path: Path) -> dict[str, Any]:
     try:
-        requirements = json.loads((spec_dir / "requirements.json").read_text())
+        found = json.loads(path.read_text())
     except (OSError, ValueError):
         return {}
-    return requirements if isinstance(requirements, dict) else {}
+    return found if isinstance(found, dict) else {}
+
+
+def _read_requirements(spec_dir: Path) -> dict[str, Any]:
+    return _read_json(spec_dir / "requirements.json")
 
 
 def _start_was_lost(project_path: Path, spec_id: str) -> bool:
