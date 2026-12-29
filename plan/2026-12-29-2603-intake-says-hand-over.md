@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 2603
 tiers:
   1: "standard — one new field in an answer, with a regression test"
