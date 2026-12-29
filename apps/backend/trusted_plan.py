@@ -1089,11 +1089,7 @@ def ingest_trusted_plan(
     # is gone. Writing it here (where the build never touches) lets
     # tfactory_client.load_task_contract recover the full contract and carry it
     # to TFactory so it tests the DECLARED ACs instead of inferring (#71 Phase 3).
-    context_dir = spec_dir / "context"
-    context_dir.mkdir(parents=True, exist_ok=True)
-    (context_dir / "task_contract.json").write_text(
-        json.dumps(plan, indent=2), encoding="utf-8"
-    )
+    install_contract(spec_dir, plan)
 
     # Synthesize spec.md from the signed plan. The trusted fast path skips the
     # spec pipeline, but the executor's spec resolution (cli.utils.find_spec)
@@ -1109,6 +1105,15 @@ def ingest_trusted_plan(
     apply_execution_profile(spec_dir, plan)
 
     return result
+
+
+def install_contract(spec_dir: Path, plan: dict[str, Any]) -> None:
+    """Write the build-safe copy of a verified contract."""
+    context_dir = spec_dir / "context"
+    context_dir.mkdir(parents=True, exist_ok=True)
+    (context_dir / "task_contract.json").write_text(
+        json.dumps(plan, indent=2), encoding="utf-8"
+    )
 
 
 def _write_spec_md_from_plan(spec_dir: Path, plan: dict) -> None:
