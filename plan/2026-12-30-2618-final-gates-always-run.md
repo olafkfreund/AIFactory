@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 2618
 tiers:
   1: "light - one enum value and one field, with tests"
