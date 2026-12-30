@@ -1,11 +1,12 @@
 ---
-status: approved
+status: draft
 issue: 2618
 tiers:
   1: "light - one enum value and one field, with tests"
   2: "standard - the gate step decides by the plan's statuses and reports its own failure"
   3: "standard - the QA loop checks a sign-off with the existing rule, with tests"
   4: "standard - the gate shell installs the project's packages, tried in the runner image"
+  5: "standard - one setting on the gate Job, tried in the runner image"
 reviewers:
   - codex (diff)   # the implementer's blind spots
 files:
@@ -15,11 +16,13 @@ files:
   - apps/backend/implementation_plan/verification.py
   - apps/backend/agents/coder.py
   - apps/backend/core/progress.py
+  - apps/backend/core/kube_sandbox.py
   - apps/backend/agents/gate_runner.py
   - apps/backend/agents/tools_pkg/tools/qa.py
   - apps/backend/qa/loop.py
   - tests/test_implementation_plan.py
   - tests/test_model_identity.py
+  - tests/test_kube_sandbox.py
   - tests/test_progress*.py
   - tests/test_coder_trailing_gates.py
   - tests/test_gate_project_packages.py
@@ -63,6 +66,9 @@ project's own packages, so a Python app with dependencies fails at import.
   has one, in a temporary virtual environment, from a temporary copy, so the build's files
   do not change. A Node gate runs `npm ci`, or `npm install` without a lock file. A failed
   install fails the gate with the package manager's message.
+- Nix in the gate Job builds as the container's own root. With build users, Nix first kills
+  every process of that user, and the node has the same user 30001: another Nix build there
+  ends the gate with "builder failed due to signal 9". More memory does not help.
 
 Rejected: mapping unknown types to another type (it hides a planner mistake and changes
 the approved plan); packages from nixpkgs (other versions, and not every package exists);
@@ -98,6 +104,10 @@ takes longer by one install. #4091 of Factory later replaces the install by the 
    Deps: none
    Traps: the job runs as a normal user; names from the project are quoted
    Skills: none
+5. `apps/backend/core/kube_sandbox.py` `build_job_manifest`: `NIX_CONFIG` without build users → verify by `pytest tests/test_kube_sandbox.py` and two builds at once in `factory-runner-nix`
+   Deps: none
+   Traps: keep the capabilities; other images ignore the setting
+   Skills: none
 
 ## Tests
 
@@ -122,3 +132,15 @@ Revert the commits. No data changes.
 - O3: `pytest tests/test_qa_gate_objection.py` → passed
 
 ## Review triage
+
+- codex-diff r1: 10 findings
+- codex-diff r1 F1 [blocker] old plans with chunks are not counted => fixed (038ce4627)
+- codex-diff r1 F2 [blocker] layout and dependency failures are not in the result => fixed (038ce4627)
+- codex-diff r1 F3 [blocker] no recorded run in the runner image => fixed (PENDING)
+- codex-diff r1 F4 [blocker] the two approval paths differ without gates => fixed (038ce4627)
+- codex-diff r1 F5 [blocker] a missing result queues a code fix => fixed (038ce4627)
+- codex-diff r1 F6 [blocker] different failures look like one issue => fixed (038ce4627)
+- codex-diff r1 F7 [blocker] setup.py and setup.cfg projects get no packages => fixed (038ce4627)
+- codex-diff r1 F8 npm errors are hidden => fixed (038ce4627)
+- codex-diff r1 F9 the temporary copy stays => fixed (038ce4627)
+- codex-diff r1 F10 test_model_identity.py is not in the plan => fixed (038ce4627)
