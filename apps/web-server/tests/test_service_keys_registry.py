@@ -605,6 +605,7 @@ PUBLIC = {
     "/.well-known/agent-skills/index.json": "outside /api; public discovery document",
     "/api/health": "PUBLIC_PATHS",
     "/api/logs/frontend": "PUBLIC_PATHS: frontend error logs",
+    "/api/intake/webhook/github": "PUBLIC_PATHS: HMAC webhook",
 }
 PUBLIC_PREFIXES = {
     "/api/auth/": "login, refresh and SSO callbacks: JWT or no credential, never a key",

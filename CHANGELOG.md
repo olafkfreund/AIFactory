@@ -1,5 +1,24 @@
 ## [Unreleased]
 
+## 3.30.0 - 2026-12-30
+
+### Fixed
+
+- A build that adds a Python or npm package without a version constraint no longer passes its final checks: the
+  coder has to add one. TFactory would hand such a build to a person. (#2614)
+
+### Added
+
+- A GitHub repository is watched for label intake when a `.factory.yml` on its default branch names its
+  AIFactory project. No restart is needed: it is found within about 5 minutes, or sooner through a signed
+  webhook (`AIFACTORY_INTAKE_WEBHOOK_SECRET`). `AIFACTORY_INTAKE_REPOS` works as before for repositories
+  without the file (#2174)
+- Coders on other providers than Claude can also ask you a question mid-build. (Factory#3906)
+
+### Security
+
+- The image carries `tar` 8.1.5 inside npm instead of 8.0.2 (CVE-2026-162048, CVE-2026-162092).
+
 ## 3.29.0 - 2026-12-29
 
 ### Added

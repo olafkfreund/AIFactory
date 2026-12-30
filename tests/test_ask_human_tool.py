@@ -19,6 +19,7 @@ from agents.tools_pkg.registry import create_all_tools, create_magestic_ai_mcp_s
 from agents.tools_pkg.tools import human
 from agents.tools_pkg.tools.human import create_human_tools
 from core import client
+from core.git_metadata import GitMetadataChangedError
 from implementation_plan.plan import ImplementationPlan
 from implementation_plan.subtask import Subtask
 from mcp_server import aifactory_server
@@ -196,6 +197,141 @@ async def test_parallel_worker_inherits_registration(
     call = session.await_args
     assert call is not None
     assert ("`ask_human`" in call.args[1]) is enabled
+
+
+@pytest.fixture
+def codex_worker(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
+    """One parallel Codex worker whose session leaves ``content`` as its request."""
+    spec_dir = tmp_path / "001-x"
+    child = tmp_path / "worker"
+    child.mkdir()
+    start_question_run(spec_dir)
+    manager = MagicMock()
+    manager.create_worktree.return_value = SimpleNamespace(path=child)
+    monkeypatch.setattr(
+        importlib.import_module("core.worktree"),
+        "WorktreeManager",
+        MagicMock(return_value=manager),
+    )
+    worker = SimpleNamespace(
+        spec_dir=spec_dir,
+        child_spec=child / ".aifactory" / "specs" / "001-x",
+        content='{"question": "Which format?"}',
+        prompt="",
+        results=[],
+    )
+
+    async def session(
+        _client: object, prompt: str, child_spec: Path, *_args: object, **_kw: object
+    ) -> tuple[str, str, None]:
+        worker.prompt = prompt
+        (child_spec / "ask_human.json").write_text(worker.content)
+        return "continue", "", None
+
+    monkeypatch.setattr(parallel_integration, "run_session_guarded", session)
+    monkeypatch.setattr(parallel_integration, "get_provider", MagicMock())
+    monkeypatch.setattr(
+        parallel_integration, "get_graphiti_context", AsyncMock(return_value="")
+    )
+    monkeypatch.setattr(parallel_integration, "_capture_memory", AsyncMock())
+    monkeypatch.setattr(parallel_integration, "check_git_metadata", MagicMock())
+    monkeypatch.setattr(parallel_integration, "record_identity", MagicMock())
+    monkeypatch.setattr(coder, "_checkpoint_question_branch", MagicMock())
+    monkeypatch.setattr("run_gates.get_phase_model", lambda *_a, **_kw: "gpt-5.3-codex")
+
+    async def run_wave(subtasks: list[Subtask], **kwargs: Any) -> PhaseRunResult:
+        worker.results.append(await kwargs["run_subtask"](subtasks[0], index=0))
+        return PhaseRunResult()
+
+    monkeypatch.setattr(parallel_integration, "run_parallel_phase", run_wave)
+
+    async def run() -> None:
+        await parallel_integration.run_parallel_coding_phase(
+            plan=MagicMock(spec=ImplementationPlan),
+            phase=SimpleNamespace(
+                name="Build", subtasks=[Subtask(id="1", description="Build")]
+            ),
+            project_dir=tmp_path,
+            spec_dir=spec_dir,
+            model="gpt-5.3-codex",
+            workers=1,
+            gates=RunGates.capture(spec_dir, None, "gpt-5.3-codex"),
+            prior_task_count=0,
+            ask_human_enabled=True,
+        )
+
+    worker.run = run
+    return worker
+
+
+async def test_codex_worker_asks_through_the_request_file(
+    codex_worker: SimpleNamespace,
+) -> None:
+    (codex_worker.spec_dir / "spec.md").write_text("spec")
+    await codex_worker.run()
+    (result,) = codex_worker.results
+    assert result.success
+    assert result.detail["question"]["question"] == "Which format?"
+    assert result.detail["question"]["asked_by_model"] == "gpt-5.3-codex"
+    path = "`./.aifactory/specs/001-x/ask_human.json`"
+    rule, isolation = codex_worker.prompt.split("## PARALLEL ISOLATION")
+    assert path in rule
+    assert path in isolation
+    assert not (codex_worker.child_spec / "ask_human.json").exists()
+    assert list_questions(codex_worker.spec_dir) == []
+    assert (codex_worker.spec_dir / "questions" / ".budget.json").exists()
+
+
+async def test_refused_worker_request_fails_the_session(
+    codex_worker: SimpleNamespace,
+) -> None:
+    (codex_worker.spec_dir / "spec.md").write_text("spec")
+    codex_worker.content = "{}"
+    await codex_worker.run()
+    (result,) = codex_worker.results
+    assert not result.success
+    assert "ask_human.json must be a JSON object" in result.error
+
+
+async def test_worker_with_changed_metadata_is_not_charged_for_its_question(
+    codex_worker: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (codex_worker.spec_dir / "spec.md").write_text("spec")
+    monkeypatch.setattr(
+        parallel_integration,
+        "check_git_metadata",
+        MagicMock(side_effect=RuntimeError("metadata changed")),
+    )
+    with pytest.raises(GitMetadataChangedError):
+        await codex_worker.run()
+    assert not codex_worker.results[0].success
+    assert list_questions(codex_worker.child_spec) == []
+    assert not (codex_worker.spec_dir / "questions" / ".budget.json").exists()
+
+
+async def test_worker_on_the_shared_spec_dir_is_not_offered_the_file(
+    codex_worker: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Seeding fails: the worker falls back to the shared spec dir.
+    monkeypatch.setattr(
+        parallel_integration.shutil, "copy2", MagicMock(side_effect=OSError)
+    )
+    (codex_worker.spec_dir / "spec.md").write_text("spec")
+    leftover = codex_worker.spec_dir / "ask_human.json"
+    leftover.write_text("left over")
+    prompts = []
+
+    async def session(
+        _client: object, prompt: str, *_args: object, **_kw: object
+    ) -> tuple[str, str, dict[str, Any]]:
+        prompts.append(prompt)
+        return "continue", "", {}
+
+    monkeypatch.setattr(parallel_integration, "run_session_guarded", session)
+    await codex_worker.run()
+    assert codex_worker.results[0].success
+    assert "ask_human.json" not in prompts[0]
+    assert leftover.read_text() == "left over"
 
 
 def test_tool_writes_question_and_returns_stop_message(tmp_path, monkeypatch):

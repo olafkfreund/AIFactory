@@ -54,6 +54,9 @@ _NON_PROJECT_GROUPS: dict[str, tuple[tuple[str, str], ...]] = {
     "host utility: reports whether the gh binary is installed; reads no project data": (
         ("GET", "/api/github/cli/check"),
     ),
+    "HMAC-authenticated webhook; takes no project id": (
+        ("POST", "/api/intake/webhook/github"),
+    ),
     "MCP transport: authenticates the acw key; authorization is per tool call": (
         ("GET", "/api/mcp-remote/sse"),
         ("POST", "/api/mcp-remote/messages/"),

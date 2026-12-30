@@ -46,10 +46,11 @@ from prompt_generator import (
     format_context_for_prompt,
     generate_planner_prompt,
     generate_subtask_prompt,
+    get_relative_spec_path,
     load_subtask_context,
 )
 from prompts import get_solo_prompt, is_first_run
-from prompts_pkg.prompt_generator import ASK_HUMAN_RULE
+from prompts_pkg.prompt_generator import ASK_HUMAN_RULE, ask_human_file_rule
 from providers.factory import get_provider
 from recovery import RecoveryManager
 from review.state import requires_review_before_coding
@@ -75,6 +76,7 @@ from .act_loop_hooks import charge_tokens, start_run
 from .base import AUTO_CONTINUE_DELAY_SECONDS, HUMAN_INTERVENTION_FILE
 from .build_report import write_build_report
 from .compaction_recovery import CompactionDetector, build_operational_context
+from .dependency_pins import dependency_pin_gate
 from .deploy_scaffold import scaffold_deploy_for_spec
 from .inbox import drain_unread as drain_inbox
 from .inbox import format_for_prompt as format_inbox_for_prompt
@@ -82,8 +84,11 @@ from .memory_manager import debug_memory_system_status, get_graphiti_context
 from .model_identity import record_identity
 from .questions import (
     QID_RE,
+    REQUEST_FILE,
     QuestionCheckpointError,
     QuestionPause,
+    clear_question_request,
+    collect_question_request,
     create_question,
     question_run_id,
     start_question_run,
@@ -677,6 +682,7 @@ async def run_autonomous_agent(  # noqa: PLR0911 - distinct terminal states exit
     # When a compaction is detected, re-anchor the NEXT turn's prompt with a
     # small operational-context block. Carried across iterations.
     pending_recovery_block: str | None = None
+    question_refusal: str | None = None
 
     # Rate-limit auto-resume state (#272): track how many times we've resumed
     # after a provider rate limit and how long we've cumulatively waited, so the
@@ -863,6 +869,15 @@ async def run_autonomous_agent(  # noqa: PLR0911 - distinct terminal states exit
             provider=provider_name,
         )
 
+        # Factory#3906: a coder without the ask_human tool asks through a request
+        # file. It is cleared at the prompt: only a session offered it may delete it.
+        file_ask = (
+            ask_human_enabled
+            and provider_name != "claude"
+            and spec_dir.is_relative_to(project_dir)
+            and (not first_run or solo_plans_inline)
+        )
+
         # Token-attribution segments (#262): track the named prompt pieces as
         # we assemble them so per-category token usage can be attributed.
         seg_user_prompt = ""
@@ -876,7 +891,14 @@ async def run_autonomous_agent(  # noqa: PLR0911 - distinct terminal states exit
             # the dedicated planner prompt.
             if solo_plans_inline:
                 prompt = get_solo_prompt(spec_dir)
-                if not (ask_human_enabled and provider_name == "claude"):
+                file_ask = file_ask and clear_question_request(spec_dir, project_dir)
+                if file_ask:
+                    spec_path = get_relative_spec_path(spec_dir, project_dir)
+                    prompt = prompt.replace(
+                        ASK_HUMAN_RULE,
+                        ask_human_file_rule(f"{spec_path}/{REQUEST_FILE}"),
+                    )
+                elif not (ask_human_enabled and provider_name == "claude"):
                     prompt = prompt.replace(ASK_HUMAN_RULE + "\n", "")
             else:
                 # Planner-only session: authors the plan without implementing,
@@ -1077,6 +1099,7 @@ async def run_autonomous_agent(  # noqa: PLR0911 - distinct terminal states exit
                 find_phase_for_subtask(plan, subtask_id) if plan and subtask_id else {}
             )
 
+            file_ask = file_ask and clear_question_request(spec_dir, project_dir)
             # Generate focused, minimal prompt for this subtask
             prompt = generate_subtask_prompt(
                 spec_dir=spec_dir,
@@ -1086,6 +1109,7 @@ async def run_autonomous_agent(  # noqa: PLR0911 - distinct terminal states exit
                 attempt_count=attempt_count,
                 recovery_hints=recovery_hints,
                 ask_human_enabled=ask_human_enabled and provider_name == "claude",
+                ask_human_file=file_ask,
             )
             seg_user_prompt = prompt
 
@@ -1152,6 +1176,15 @@ async def run_autonomous_agent(  # noqa: PLR0911 - distinct terminal states exit
                 "info",
             )
             pending_recovery_block = None
+
+        # A Claude turn never saw the request file: its prompt stays as it is.
+        if question_refusal is not None and provider_name != "claude":
+            notice = (
+                f"Your question was not recorded: {question_refusal}. "
+                "Proceed on your best reading or stop."
+            )
+            prompt = notice + "\n\n" + prompt
+            seg_coordination += notice
 
         # Run session with a watchdog on the client enter (#816): a stalled MCP
         # connect becomes a ~120s session_stall error + fresh-session retry
@@ -1280,6 +1313,19 @@ async def run_autonomous_agent(  # noqa: PLR0911 - distinct terminal states exit
                     )
             except Exception as e:  # noqa: BLE001 - bookkeeping must not crash a build
                 logger.debug(f"Token attribution skipped: {e}")
+
+        question_refusal = (
+            collect_question_request(
+                spec_dir,
+                project_dir,
+                model=phase_model,
+                prior_task_count=prior_task_count,
+            )
+            if file_ask
+            else None
+        )
+        if question_refusal is not None:
+            print_status(f"Question not recorded: {question_refusal}", "warning")
 
         if _open_run_questions(spec_dir):
             _pause_for_question(project_dir, spec_dir, source_spec_dir, status_manager)
@@ -1771,6 +1817,9 @@ async def _run_trailing_gates_if_build_complete(
         route_gate = route_wiring_gate(plan_path, gate_dir)
         if route_gate is not None:
             gates.append(route_gate)
+        pin_gate = dependency_pin_gate(gate_dir)  # #2614
+        if pin_gate is not None:
+            gates.append(pin_gate)
 
         from analysis.ci_discovery import ci_linters  # noqa: PLC0415
 

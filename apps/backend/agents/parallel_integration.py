@@ -48,6 +48,7 @@ from phase_config import (
 from prompt_generator import (
     format_context_for_prompt,
     generate_subtask_prompt,
+    get_relative_spec_path,
     load_subtask_context,
 )
 from providers.factory import get_provider
@@ -60,7 +61,10 @@ from .memory_manager import get_graphiti_context, save_session_memory
 from .model_identity import record_identity
 from .parallel_runner import PhaseRunResult, SubtaskResult, run_parallel_phase
 from .questions import (
+    REQUEST_FILE,
     QuestionCheckpointError,
+    clear_question_request,
+    collect_question_request,
     list_questions,
     question_run_id,
     validate_question,
@@ -627,6 +631,14 @@ async def run_parallel_coding_phase(
                 or phase_model
             )
             sub_provider = infer_provider_from_model(sub_model)
+            # Factory#3906: a worker without the ask_human tool asks through a
+            # request file, never in the shared spec dir (seeding fallback).
+            file_ask = (
+                ask_human_enabled
+                and sub_provider != "claude"
+                and child_spec_dir.is_relative_to(child_path)
+                and clear_question_request(child_spec_dir, child_path)
+            )
             prompt = generate_subtask_prompt(
                 spec_dir=child_spec_dir,
                 project_dir=child_path,
@@ -635,6 +647,7 @@ async def run_parallel_coding_phase(
                 attempt_count=0,
                 recovery_hints=None,
                 ask_human_enabled=ask_human_enabled and sub_provider == "claude",
+                ask_human_file=file_ask,
             )
             context = load_subtask_context(child_spec_dir, child_path, subtask_dict)
             if context.get("patterns") or context.get("files_to_modify"):
@@ -661,6 +674,12 @@ async def run_parallel_coding_phase(
                 "the scaffold and the final integration subtask — not here.\n"
                 "- If your module needs a dependency, assume it is already declared; "
                 "do not add it to pyproject.toml yourself."
+                + (
+                    "\n- The one exception: to ask the user a question, write "
+                    f"`{get_relative_spec_path(child_spec_dir, child_path)}/{REQUEST_FILE}`."
+                    if file_ask
+                    else ""
+                )
             )
 
             # --- memory READ: pre-inject knowledge-graph context (concurrent) ---
@@ -776,6 +795,24 @@ async def run_parallel_coding_phase(
                     subtask.id,
                     _exc,
                 )
+
+            refusal = (
+                collect_question_request(
+                    child_spec_dir,
+                    child_path,
+                    model=sub_model,
+                    budget_spec_dir=spec_dir,
+                    prior_task_count=prior_task_count,
+                )
+                if file_ask and metadata_ok
+                else None
+            )
+            session_ok = session_ok and refusal is None
+            _err = (
+                _err
+                if refusal is None
+                else {**(_err or {}), "message": f"question not recorded: {refusal}"}
+            )
 
             # Mirror session errors to the canonical spec_dir task log.
             # Child-worktree logs (child_spec_dir) are never synced back, so
