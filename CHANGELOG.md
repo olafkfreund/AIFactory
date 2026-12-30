@@ -1,5 +1,12 @@
 ## [Unreleased]
 
+### Added
+
+- A GitHub repository is watched for label intake when a `.factory.yml` on its default branch names its
+  AIFactory project. No restart is needed: it is found within about 5 minutes, or sooner through a signed
+  webhook (`AIFACTORY_INTAKE_WEBHOOK_SECRET`). `AIFACTORY_INTAKE_REPOS` works as before for repositories
+  without the file (#2174)
+
 ## 3.29.0 - 2026-12-29
 
 ### Added

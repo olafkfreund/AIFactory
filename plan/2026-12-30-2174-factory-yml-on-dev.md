@@ -261,9 +261,47 @@ route off; deleting a `.factory.yml` removes that repository from discovery.
 
 ## Deviations
 
-None yet.
+None in behaviour. Two tests were added beyond step 3's list:
+`test_discover_a_failed_check_counts_as_a_failed_read` and
+`test_resolve_keeps_only_what_a_file_onboarded` (without the second, saving the
+merged list instead of the discovered one passed every test).
+
+From the diff review (codex-diff r1), all stricter than the ported code:
+
+- The parser rejects YAML merge keys and repeated keys, and a `base_branch` that
+  `git check-ref-format --branch` rejects.
+- The gh client's own log lines are dropped during a discovery read, so an
+  unreadable repository gives one warning, not one more on every pass (O2).
+- `merge_repo_configs` compares repositories with `repo_form`, so an
+  `AIFACTORY_INTAKE_REPOS` entry written as a github.com URL also gives way to
+  the file (O3).
 
 ## Evidence
+
+- 1 red: `pytest tests/test_factory_yml.py` with the parser as in `$P` → 8 failed (`project` unknown or not required)
+- 1: `pytest tests/test_factory_yml.py tests/test_intake_processed_store.py` → 64 passed
+- 2 red: `pytest tests/test_intake_processed_store.py` → 9 failed, `AttributeError: ... no attribute 'repo_spelling'`
+- 2: same run as step 1 → 64 passed
+- 3 red: `pytest tests/test_intake_poller_service.py` → every test errors in the new fixture, `AttributeError` on the missing discovery names
+- 3: `pytest tests/test_intake_poller_service.py` → 68 passed
+- 3 guards: with the project/accepts check, the once-only warning or the conflict check removed → 3, 5 and 1 failed; with the merged list saved as `_last_found` → 1 failed
+- 4 red: `pytest tests/test_intake_poller_service.py -k "real_resolver or watches_discovered or onboards_a_repo or changed_list"` → 4 failed (the whole file hangs without the loop change)
+- 4: `pytest tests/test_intake_poller_service.py tests/test_intake_poller.py tests/test_intake_round_limit.py tests/test_one_spec_per_issue.py` → 210 passed; `follow` replaced by `reset` → 1 failed
+- 5 red: digest comparison removed → `test_bad_signature_is_401` failed, 202 == 401; path not in `PUBLIC_PATHS` → 2 failed
+- 5: `pytest tests/test_intake_webhook.py apps/web-server/tests/test_project_authz_route_table.py apps/web-server/tests/test_service_keys_registry.py tests/saml/test_routes_login_discovery.py` → 144 passed
+- 5: `scripts/generate-openapi-spec.py` → `openapi.yaml` unchanged
+- 6: the two `grep` commands → 1 and 1; 0
+- O1: `test_loop_discovers_through_the_real_resolver`, `test_loop_onboards_a_repo_added_later` → passed
+- O2: `test_loop_polls_env_repos_from_the_first_tick_without_a_warning`, `test_read_error_is_warned_once`, merge tests, existing intake tests → passed
+- O3: `test_discover_only_the_named_project_is_onboarded`, `..._naming_an_unbound_project_onboards_nothing`, `..._mixed_results_leave_one_owner` → passed
+- O4: `tests/test_factory_yml.py`, `test_discover_invalid_file_is_skipped_with_one_warning` → passed
+- O5: `tests/test_intake_webhook.py` → passed
+- Final: the step 1 to 4 test files → 274 passed; the step 5 test files → 144 passed
+- Lint: `ruff check` and `ruff format --check` on the 13 changed Python files → pass; strict ruff and mypy counts per file not above the base (`intake_poller.py` mypy 15 → 10)
+- `git diff --stat origin/dev -- apps/backend/runners/github` → empty
+- Review fixes, red: the new cases in `tests/test_factory_yml.py` and `tests/test_intake_poller_service.py` before the fix → 13 failed, 126 passed
+- Review fixes: `base_branch` compared with `git check-ref-format --branch` on 347 names → no difference
+- After the review fixes: the step 1 to 4 test files → 288 passed; the step 5 test files → 144 passed; `ruff check` and `ruff format --check` on the 13 Python files → pass; strict ruff 14 → 12 for `intake_poller.py`, 0 for both new modules; mypy 0 for both new modules, 10 for `intake_poller.py`
 
 ## Review triage
 
@@ -281,3 +319,9 @@ None yet.
 - codex-plan r1 F11 Public prefix is wider than the one route => fixed (spec D6, step 5: exact path)
 - codex-plan r1 F12 Newest claim spelling only could route an old issue again => rejected: a routed issue carries factory:queued, which is skipped before any claim is read (apps/backend/intake/poller.py:142)
 - codex-plan r1 F13 Intent does not list what of #2174 remains; webhook could be deferred => fixed (intent Not covered; webhook kept, it is reviewed code and O5)
+- codex-diff r1: 5 findings
+- codex-diff r1 F1 Nested YAML merge keys expand without a limit while parsing => fixed (this change)
+- codex-diff r1 F2 A repeated project key silently keeps the last owner => fixed (this change)
+- codex-diff r1 F3 The gh client logs an unreadable repository on every pass => fixed (this change)
+- codex-diff r1 F4 base_branch accepts names git rejects => fixed (this change)
+- codex-diff r1 F5 The claim store is scanned once per discovered repository => rejected: minor; one local scan per repository every 5 minutes, off the event loop, and discovery already states its limit of about 100 projects
