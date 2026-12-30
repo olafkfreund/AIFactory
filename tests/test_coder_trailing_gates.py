@@ -8,12 +8,12 @@ the fix: gates are detected+run in the worktree, the run is once-only, and a
 "no gates" outcome is recorded visibly rather than skipped silently.
 """
 
+import json
 import subprocess
 from pathlib import Path
 
 import agents.gate_runner as gate_runner
 import analysis.ci_discovery as ci_discovery
-import implementation_plan.plan as ipp
 import pytest
 from agents.coder import _run_trailing_gates_if_build_complete
 from analysis.ci_discovery import HAS_YAML
@@ -22,10 +22,27 @@ from core.git_metadata import record_base_sha
 requires_yaml = pytest.mark.skipif(not HAS_YAML, reason="PyYAML not installed")
 
 
-class _FakePlan:
-    """A complete plan (no pending subtasks) so the gate proceeds."""
-
-    phases: list = []
+# "e2e" is what the planner prompt offers, "later" a type nobody knows: neither
+# may switch the gates off (#2618).
+_DONE_PLAN = json.dumps(
+    {
+        "phases": [
+            {
+                "phase": 1,
+                "name": "p",
+                "subtasks": [
+                    {
+                        "id": t,
+                        "description": t,
+                        "status": "completed",
+                        "verification": {"type": t},
+                    }
+                    for t in ("e2e", "later")
+                ],
+            }
+        ]
+    }
+)
 
 
 def _setup(tmp_path: Path, *, go_in_worktree: bool, go_in_root: bool):
@@ -35,7 +52,7 @@ def _setup(tmp_path: Path, *, go_in_worktree: bool, go_in_root: bool):
     worktree = project_dir / ".aifactory" / "worktrees" / "tasks" / spec_id
     spec_dir.mkdir(parents=True)
     worktree.mkdir(parents=True)
-    (spec_dir / "implementation_plan.json").write_text("{}")
+    (spec_dir / "implementation_plan.json").write_text(_DONE_PLAN)
     if go_in_worktree:
         (worktree / "go.mod").write_text("module example.com/x\n")
     if go_in_root:
@@ -47,9 +64,6 @@ def _setup(tmp_path: Path, *, go_in_worktree: bool, go_in_root: bool):
 async def test_gate_runs_in_worktree_not_root(tmp_path, monkeypatch):
     project_dir, spec_dir, worktree = _setup(
         tmp_path, go_in_worktree=True, go_in_root=False
-    )
-    monkeypatch.setattr(
-        ipp.ImplementationPlan, "load", staticmethod(lambda _p: _FakePlan())
     )
     seen = {}
 
@@ -71,9 +85,6 @@ async def test_gate_runs_in_worktree_not_root(tmp_path, monkeypatch):
 @pytest.mark.asyncio
 async def test_runs_only_once(tmp_path, monkeypatch):
     project_dir, spec_dir, _ = _setup(tmp_path, go_in_worktree=True, go_in_root=False)
-    monkeypatch.setattr(
-        ipp.ImplementationPlan, "load", staticmethod(lambda _p: _FakePlan())
-    )
     calls = {"n": 0}
 
     async def fake_run_gates(cwd, gates, **kw):
@@ -101,13 +112,10 @@ async def test_route_wiring_gate_joins_the_trailing_run(tmp_path, monkeypatch):
         tmp_path, go_in_worktree=True, go_in_root=False
     )
     (spec_dir / "implementation_plan.json").write_text(
-        '{"subtasks": [{"description": "Add POST /api/quote"}]}'
+        '{"phases": [{"subtasks": [{"status": "completed", "description": "Add POST /api/quote"}]}]}'
     )
     (worktree / "tests").mkdir()
     (worktree / "tests" / "test_root.py").write_text("from app.main import app\n")
-    monkeypatch.setattr(
-        ipp.ImplementationPlan, "load", staticmethod(lambda _p: _FakePlan())
-    )
     seen = {}
 
     async def fake_run_gates(cwd, gates, **kw):
@@ -130,9 +138,6 @@ async def test_a_package_without_a_version_fails_the_trailing_run(
     """#2614: the finding is in the marker, and QA cannot approve over it."""
     project_dir, spec_dir, worktree = _setup(
         tmp_path, go_in_worktree=False, go_in_root=False
-    )
-    monkeypatch.setattr(
-        ipp.ImplementationPlan, "load", staticmethod(lambda _p: _FakePlan())
     )
     git = ["git", "-c", "user.name=t", "-c", "user.email=t@example.test"]
     for args in (["init", "-q"], ["commit", "-q", "--allow-empty", "-m", "a"]):
@@ -159,13 +164,10 @@ async def test_no_route_wiring_gate_when_the_plan_has_no_http_path(
         tmp_path, go_in_worktree=True, go_in_root=False
     )
     (spec_dir / "implementation_plan.json").write_text(
-        '{"subtasks": [{"description": "Add slugify()"}]}'
+        '{"phases": [{"subtasks": [{"status": "completed", "description": "Add slugify()"}]}]}'
     )
     (worktree / "tests").mkdir()
     (worktree / "tests" / "test_root.py").write_text("from app.main import app\n")
-    monkeypatch.setattr(
-        ipp.ImplementationPlan, "load", staticmethod(lambda _p: _FakePlan())
-    )
     seen = {}
 
     async def fake_run_gates(cwd, gates, **kw):
@@ -185,9 +187,6 @@ async def test_no_gates_is_recorded_not_silent(tmp_path, monkeypatch):
     # Neither worktree nor root has a recognizable project -> no gates. The fix
     # records this visibly (honest) instead of returning with no trace.
     project_dir, spec_dir, _ = _setup(tmp_path, go_in_worktree=False, go_in_root=False)
-    monkeypatch.setattr(
-        ipp.ImplementationPlan, "load", staticmethod(lambda _p: _FakePlan())
-    )
 
     async def boom(*a, **k):  # must never run when no gates
         raise AssertionError("run_gates called with no gates detected")
@@ -214,9 +213,6 @@ def _fake_gates(monkeypatch, *names: str) -> None:
         return [gate_runner.GateResult(name=n, passed=True) for n in names]
 
     monkeypatch.setattr(gate_runner, "run_gates", fake_run_gates)
-    monkeypatch.setattr(
-        ipp.ImplementationPlan, "load", staticmethod(lambda _p: _FakePlan())
-    )
 
 
 def _evidence(spec_dir: Path) -> str:
@@ -304,9 +300,6 @@ async def test_lint_gate_runs_when_enabled(tmp_path, monkeypatch):
         tmp_path, go_in_worktree=True, go_in_root=False
     )
     _ci(worktree, "ktlint")
-    monkeypatch.setattr(
-        ipp.ImplementationPlan, "load", staticmethod(lambda _p: _FakePlan())
-    )
     seen = {}
 
     async def fake_run_gates(cwd, gates, **kw):
@@ -332,9 +325,6 @@ async def test_failed_lint_gate_writes_gate_failures(tmp_path, monkeypatch):
         tmp_path, go_in_worktree=True, go_in_root=False
     )
     _ci(worktree, "ktlint")
-    monkeypatch.setattr(
-        ipp.ImplementationPlan, "load", staticmethod(lambda _p: _FakePlan())
-    )
 
     async def fake_run_gates(cwd, gates, **kw):
         return [
@@ -364,9 +354,6 @@ async def test_skipped_lint_gate_listed_once(tmp_path, monkeypatch):
         tmp_path, go_in_worktree=True, go_in_root=False
     )
     _ci(worktree, "ktlint")
-    monkeypatch.setattr(
-        ipp.ImplementationPlan, "load", staticmethod(lambda _p: _FakePlan())
-    )
 
     async def fake_run_gates(cwd, gates, **kw):
         return [
@@ -389,9 +376,6 @@ async def test_lint_gate_off_by_default(tmp_path, monkeypatch):
         tmp_path, go_in_worktree=True, go_in_root=False
     )
     _ci(worktree, "ktlint")
-    monkeypatch.setattr(
-        ipp.ImplementationPlan, "load", staticmethod(lambda _p: _FakePlan())
-    )
     seen = {}
 
     async def fake_run_gates(cwd, gates, **kw):
@@ -403,3 +387,16 @@ async def test_lint_gate_off_by_default(tmp_path, monkeypatch):
     await _run_trailing_gates_if_build_complete(spec_dir, project_dir)
 
     assert "ktlint" not in seen["gates"]
+
+
+@pytest.mark.asyncio
+async def test_a_gate_step_that_fails_says_so(tmp_path, monkeypatch, capsys):
+    """It went to a debug line, so nobody saw a build without gates (#2618)."""
+    project_dir, spec_dir, _ = _setup(tmp_path, go_in_worktree=True, go_in_root=False)
+
+    async def broken(*_a, **_k):
+        raise RuntimeError("no runner")
+
+    monkeypatch.setattr(gate_runner, "run_gates", broken)
+    await _run_trailing_gates_if_build_complete(spec_dir, project_dir)
+    assert "Trailing gates did not run: no runner" in capsys.readouterr().out

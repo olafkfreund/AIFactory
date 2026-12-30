@@ -22,6 +22,7 @@ class Verification:
     expect_status: int | None = None  # Expected HTTP status
     expect_contains: str | None = None  # Expected content
     scenario: str | None = None  # Description for browser/manual tests
+    steps: list[str] | None = None  # The flow of an e2e check
 
     def to_dict(self) -> dict:
         """Convert to dictionary representation."""
@@ -33,6 +34,7 @@ class Verification:
             "expect_status",
             "expect_contains",
             "scenario",
+            "steps",
         ]:
             val = getattr(self, key)
             if val is not None:
@@ -50,4 +52,5 @@ class Verification:
             expect_status=data.get("expect_status"),
             expect_contains=data.get("expect_contains"),
             scenario=data.get("scenario"),
+            steps=data.get("steps"),
         )

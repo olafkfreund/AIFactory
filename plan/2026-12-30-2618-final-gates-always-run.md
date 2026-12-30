@@ -105,8 +105,16 @@ Revert the commits. No data changes.
 
 ## Deviations
 
-None yet.
+- The sign-off tests are in the new `tests/test_qa_gate_objection.py`, not in `tests/test_qa_loop.py`.
 
 ## Evidence
+
+- 1: `pytest tests/test_implementation_plan.py` → passed in the run of all related test files
+- 2: `pytest tests/test_coder_trailing_gates.py tests/test_qa_gate_objection.py tests/test_gate_project_packages.py` → 27 passed
+- 3: `pytest tests/test_qa_gate_objection.py` → passed, part of the 27
+- 4: `pytest tests/test_gate_project_packages.py` → passed, part of the 27
+- O1: `pytest tests/test_implementation_plan.py` → passed
+- O2: `pytest tests/test_coder_trailing_gates.py` → passed
+- O3: `pytest tests/test_qa_gate_objection.py` → passed
 
 ## Review triage

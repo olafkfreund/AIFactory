@@ -104,18 +104,13 @@ def test_a_fresh_commit_after_the_gate_run_retriggers_it(tmp_path, monkeypatch):
     EXISTENCE alone, so a QA-fixer commit after the one gate run never got its
     own gate pass. `trailing_gate_marker_is_current` is what
     `_run_trailing_gates_if_build_complete`'s run-once guard now checks."""
-    import implementation_plan.plan as ipp
     from agents.coder import _run_trailing_gates_if_build_complete
-
-    class _FakePlan:
-        phases: list = []
 
     project = _repo(tmp_path)
     spec = tmp_path / "spec"
     spec.mkdir()
-    (spec / "implementation_plan.json").write_text("{}")
-    monkeypatch.setattr(
-        ipp.ImplementationPlan, "load", staticmethod(lambda _p: _FakePlan())
+    (spec / "implementation_plan.json").write_text(
+        '{"phases": [{"subtasks": [{"id": "1", "status": "completed"}]}]}'
     )
 
     calls = {"n": 0}

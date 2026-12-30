@@ -165,6 +165,11 @@ class TestVerification:
         assert verification.method == "POST"
         assert verification.expect_status == 201
 
+    def test_an_e2e_check_keeps_its_steps(self):
+        """The planner prompt offers e2e, so the model has to load it (#2618)."""
+        data = {"type": "e2e", "steps": ["open the page", "add a monitor"]}
+        assert Verification.from_dict(data).to_dict() == data
+
     def test_verification_to_dict(self):
         """Verification serializes to dict."""
         verification = Verification(

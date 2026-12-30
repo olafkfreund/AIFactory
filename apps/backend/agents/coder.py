@@ -1728,19 +1728,11 @@ async def _run_trailing_gates_if_build_complete(
             write_trailing_gate_marker,
         )
 
-        # Only run when the whole plan is complete — "once at the end".
+        # Only run when the whole plan is complete — "once at the end". By the
+        # statuses alone: a plan the full model cannot load (an unknown
+        # verification type) must not switch the gates off (#2618).
         plan_path = spec_dir / "implementation_plan.json"
-        from implementation_plan.enums import SubtaskStatus
-        from implementation_plan.plan import ImplementationPlan
-
-        plan = ImplementationPlan.load(plan_path)
-        pending = [
-            s
-            for p in plan.phases
-            for s in p.subtasks
-            if s.status != SubtaskStatus.COMPLETED
-        ]
-        if pending:
+        if not is_build_complete(spec_dir):
             return  # more work remains; gates run after the final wave
 
         # Run gates where the build's code actually lives: the task worktree.
@@ -1902,8 +1894,9 @@ async def _run_trailing_gates_if_build_complete(
                 marker.unlink()  # clear any stale failures from a prior run
             print_status(f"Trailing gates passed: {summary}", "success")
         write_trailing_gate_marker(spec_dir, gate_dir, summary)  # ran once (#597)
-    except Exception as exc:  # noqa: BLE001 - gates are best-effort, never break a build
-        logger.debug("Trailing gate run skipped: %s", exc)
+    except Exception as exc:  # noqa: BLE001 - never break a build; QA refuses it instead
+        logger.warning("Trailing gates did not run", exc_info=True)
+        print_status(f"Trailing gates did not run: {exc}", "error")
 
 
 def _fail_on_git_metadata(exc: RuntimeError, status_manager: StatusManager) -> None:
