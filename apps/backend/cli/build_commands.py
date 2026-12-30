@@ -201,18 +201,22 @@ def _is_paused(spec_dir: Path) -> bool:
         )
     except (OSError, json.JSONDecodeError):
         plan = {}
-    return plan.get("status") == "human_review"
+    return isinstance(plan, dict) and plan.get("status") == "human_review"
 
 
-def unfinished_build(spec_dir: Path, max_iterations: int | None) -> list[str]:
+def unfinished_build(spec_dir: Path, *, capped: bool = False) -> list[str]:
     """Ids of the steps a finished run left undone; empty for an intended stop (#2622).
 
     Exiting 0 with open steps made a headless build "completed" and handed two
-    of nine steps to TFactory. A pause or an iteration cap was asked for.
+    of nine steps to TFactory. A pause, or a run that reached its iteration
+    ``cap``, was asked for. A plan that cannot be read proves nothing, so it fails.
     """
-    if max_iterations is not None or _is_paused(spec_dir):
+    if capped or _is_paused(spec_dir):
         return []
-    ids: list[str] = unfinished_subtasks(spec_dir)
+    try:
+        ids: list[str] = unfinished_subtasks(spec_dir)
+    except (OSError, ValueError, AttributeError, TypeError):
+        return ["implementation_plan.json cannot be read"]
     return ids
 
 
@@ -677,7 +681,7 @@ def handle_build_command(
                 )
             sys.exit(1)
 
-        unfinished = unfinished_build(spec_dir, max_iterations)
+        unfinished = unfinished_build(spec_dir, capped=result == "max_iterations")
         if unfinished:
             _detail = f"{len(unfinished)} step(s) not finished: {', '.join(unfinished)}"
             emit_phase(ExecutionPhase.FAILED, f"Build incomplete, {_detail}")

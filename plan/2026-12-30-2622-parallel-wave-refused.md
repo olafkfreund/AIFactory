@@ -16,6 +16,9 @@ files:
   - apps/backend/cli/build_commands.py
   - apps/backend/cli/test_build_noop_guard.py
   - tests/test_parallel_wave_refused.py
+  - tests/test_ask_human_pause.py               # a capped run now says so
+  - tests/test_plan_review_gate_snapshot.py     # as above
+  - tests/test_run_gates_snapshot.py            # as above
   - intent/2026-12-30-2622-parallel-wave-refused.md
   - spec/2026-12-30-2622-parallel-wave-refused.md
   - plan/2026-12-30-2622-parallel-wave-refused.md
@@ -62,17 +65,33 @@ Revert the pull request.
 - Step 1 also starts a worker from the local task branch. `create_worktree` fetched the
   branch from `origin` first; after a retry, a resumed question or on an adopted branch
   that is an older version, without the steps built in this run.
+- After the review: the worker's task is passed to `WorktreeManager(worker_task=...)`
+  instead of being read from the name; step ids that map to the same folder name get a
+  hash; a worker whose changes cannot be committed fails and keeps its folder; the serial
+  turn after a wave counts its own commits only; no wave starts while an answer is unread;
+  only a run that reached `--max-iterations` is excused (the loop returns that reason);
+  an unreadable plan fails the build.
 
 ## Evidence
 
 - 1 red: `pytest tests/test_parallel_wave_refused.py` with the old `core/worktree.py` → 4 failed, "Unverified approved branch handoff"; a held task's worker was not refused
-- 1: `pytest tests/test_parallel_wave_refused.py` → 7 passed (real git, a faked agent session)
+- 1: `pytest tests/test_parallel_wave_refused.py` → 13 passed (real git, a faked agent session)
 - 2 red: `get_next_subtask` after a refused wave → None with both steps `in_progress` (asserted in the test)
-- 2: `pytest tests/test_parallel_wave_refused.py` → 7 passed
-- 3: `pytest apps/backend/cli/test_build_noop_guard.py` → 20 passed
-- O1: `pytest tests/test_parallel_wave_refused.py` → 7 passed
-- O2: `pytest tests/test_parallel_wave_refused.py` → 7 passed
-- O3: `pytest apps/backend/cli/test_build_noop_guard.py` → 20 passed
-- O2: all 235 test files that use these parts → 4486 backend and 1638 web-server tests passed
+- 2: `pytest tests/test_parallel_wave_refused.py` → 13 passed
+- 3: `pytest apps/backend/cli/test_build_noop_guard.py` → 23 passed
+- O1: `pytest tests/test_parallel_wave_refused.py` → 13 passed
+- O2: `pytest tests/test_parallel_wave_refused.py` → 13 passed
+- O3: `pytest apps/backend/cli/test_build_noop_guard.py` → 23 passed
+- O2: all 236 test files that use these parts → passed (4495 backend, 1638 web-server)
 
 ## Review triage
+
+- codex-diff r1: 8 findings
+- codex-diff r1 F1 [blocker] a task named like a worker is checked under the wrong name => fixed (tests/test_parallel_wave_refused.py)
+- codex-diff r1 F2 [blocker] different step ids can share one worktree => fixed (tests/test_parallel_wave_refused.py)
+- codex-diff r1 F3 [blocker] a worker branch can be the approved source branch => fixed (tests/test_parallel_wave_refused.py)
+- codex-diff r1 F4 [blocker] work that could not be committed is deleted => fixed (tests/test_parallel_wave_refused.py)
+- codex-diff r1 F5 [blocker] the serial turn takes a refused wave's commits as its own => fixed (tests/test_parallel_wave_refused.py)
+- codex-diff r1 F6 [blocker] a resumed wave starts before answers are delivered => fixed (tests/test_parallel_wave_refused.py)
+- codex-diff r1 F7 any `--max-iterations` run is excused => fixed (tests/test_parallel_wave_refused.py)
+- codex-diff r1 F8 an unreadable plan counts as finished => fixed (apps/backend/cli/test_build_noop_guard.py)

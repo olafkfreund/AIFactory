@@ -249,7 +249,7 @@ def test_build_gates_survive_files_forged_during_the_coder_session(
     ReviewState().approve(spec)
     seen: dict[str, object] = {}
 
-    async def fake_coder(*_a: object, **_k: object) -> None:
+    async def fake_coder(*_a: object, **_k: object) -> str:
         # The agent can write its spec dir: forge approval, solo mode and a cheap model.
         (spec / "task_metadata.json").write_text(
             json.dumps(
@@ -257,6 +257,7 @@ def test_build_gates_survive_files_forged_during_the_coder_session(
             )
         )
         ReviewState().approve(spec)
+        return "max_iterations"
 
     async def fake_qa(*_a: object, gates: RunGates, **_k: object) -> bool:
         seen["model"] = gates.model("qa")

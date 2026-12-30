@@ -425,13 +425,11 @@ def requeue_unfinished_subtasks(spec_dir: Path) -> list[str]:
 
 
 def unfinished_subtasks(spec_dir: Path) -> list[str]:
-    """Ids of the plan's subtasks that are not completed."""
-    try:
-        plan = json.loads(
-            (spec_dir / "implementation_plan.json").read_text(encoding="utf-8")
-        )
-    except (OSError, ValueError):
+    """Ids of the plan's subtasks that are not completed; raises on a broken plan."""
+    plan_file = spec_dir / "implementation_plan.json"
+    if not plan_file.exists():  # solo and low-tier runs have none
         return []
+    plan = json.loads(plan_file.read_text(encoding="utf-8"))
     return [
         str(subtask.get("id"))
         for phase in plan.get("phases", [])

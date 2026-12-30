@@ -81,6 +81,7 @@ from .dependency_pins import dependency_pin_gate
 from .deploy_scaffold import scaffold_deploy_for_spec
 from .inbox import drain_unread as drain_inbox
 from .inbox import format_for_prompt as format_inbox_for_prompt
+from .inbox import has_pending as inbox_has_pending
 from .memory_manager import debug_memory_system_status, get_graphiti_context
 from .model_identity import record_identity
 from .questions import (
@@ -1043,7 +1044,8 @@ async def run_autonomous_agent(  # noqa: PLR0911 - distinct terminal states exit
             # (which picks up the next phase or finishes). Any non-parallel_safe
             # phase, or a stalled wave, falls through to the serial path below —
             # so this is always safe.
-            if parallel:
+            # An unread message (an answer) reaches only the serial session below.
+            if parallel and not inbox_has_pending(spec_dir):
                 question_pause = False
                 try:
                     handled = await _maybe_run_parallel_phase(
@@ -1089,6 +1091,9 @@ async def run_autonomous_agent(  # noqa: PLR0911 - distinct terminal states exit
                     status_manager.update(state=BuildState.BUILDING)
                     await asyncio.sleep(1)
                     continue
+                # A refused wave may have merged commits: they are not this turn's.
+                commit_before = get_latest_commit(project_dir)
+                commit_count_before = get_commit_count(project_dir)
 
             # Get attempt count for recovery context
             attempt_count = recovery_manager.get_attempt_count(subtask_id)
@@ -1575,7 +1580,8 @@ async def run_autonomous_agent(  # noqa: PLR0911 - distinct terminal states exit
 
     # Emit the profiling artifact (#397 Phase 1) — observability only.
     _emit_build_report(spec_dir, source_spec_dir)
-    return None
+    capped = max_iterations and iteration > max_iterations
+    return "max_iterations" if capped else None
 
 
 def _injection_scan_blocks(

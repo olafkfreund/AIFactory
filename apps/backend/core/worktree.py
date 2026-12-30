@@ -66,9 +66,6 @@ logger = logging.getLogger(__name__)
 # target races concurrent holders — same rationale as agents/inbox.py).
 _GIT_LOCK_TIMEOUT_SECONDS = float(os.getenv("AIFACTORY_GIT_LOCK_TIMEOUT", "120"))
 _GIT_LOCK_FILENAME = "aifactory-worktree.lock"
-
-# A parallel worker's worktree is named "<task><WORKER_MARK><subtask>".
-WORKER_MARK = "__w__"
 # Bound the pre-worktree `git fetch origin <base>` (#1106) so an unreachable
 # remote fails the build in a couple of minutes instead of hanging it.
 _FETCH_TIMEOUT_SECONDS = 180.0
@@ -533,8 +530,15 @@ class WorktreeManager:
     a corresponding branch aifactory/{spec-name}.
     """
 
-    def __init__(self, project_dir: Path, base_branch: str | None = None):
+    def __init__(
+        self,
+        project_dir: Path,
+        base_branch: str | None = None,
+        worker_task: str | None = None,
+    ):
+        """``worker_task``: this manager only handles that task's parallel workers."""
         self.project_dir = project_dir
+        self.worker_task = worker_task
         # Self-heal a stray core.bare=true on the primary checkout BEFORE any
         # other git command runs (base-branch detection, worktree ops, ...).
         # See _ensure_not_bare for why this is needed.
@@ -579,7 +583,7 @@ class WorktreeManager:
             return requested
         return self._detect_base_branch()
 
-    def _resolve_start_point(self, *, local: bool = False) -> str:
+    def _resolve_start_point(self) -> str:
         """The revision a new task worktree is cut from, refreshed from origin (#1106).
 
         The checkout a build runs in is cloned once and reused, so its LOCAL
@@ -617,7 +621,9 @@ class WorktreeManager:
         remotes all still raise; only a branch the remote has never heard of
         passes, and only on git's own "couldn't find remote ref" verdict.
         """
-        if local:
+        if self.worker_task is not None:
+            # A worker continues the LOCAL task branch: origin may hold an older
+            # push of it, without the steps built in this run (#2622).
             return self.base_branch
         remotes = self._run_git(["remote"])
         if remotes.returncode != 0 or "origin" not in remotes.stdout.split():
@@ -940,11 +946,12 @@ class WorktreeManager:
         return f"aifactory/{spec_name}"
 
     def _handoff_metadata(self, spec_name: str) -> dict[str, Any]:
-        task, worker, _ = spec_name.partition(WORKER_MARK)
-        if worker:
-            # The contract is the task's: check it there. The worker still gets
-            # its own branch, never the approved one (#2622).
-            self._handoff_metadata(task)
+        if self.worker_task not in (None, spec_name):
+            # The contract is the task's: check it there. The worker gets its own
+            # branch, never the approved one (#2622).
+            approved = self._handoff_metadata(self.worker_task).get("source_branch")
+            if approved == f"aifactory/{spec_name}":
+                raise WorktreeError("Worker branch is the approved source branch")
             return {}
         path = (
             self.project_dir / ".aifactory" / "specs" / spec_name / "task_metadata.json"
@@ -1159,10 +1166,8 @@ class WorktreeManager:
         # Cut the branch from the CURRENT remote tip, not the checkout's stale
         # local base ref (#1106). Raises WorktreeError when the base cannot be
         # verified as current — see _resolve_start_point.
-        # A parallel worker continues the LOCAL task branch: origin may hold an
-        # older push of it, without the steps built in this run (#2622).
         start_point = (
-            self._resolve_start_point(local=WORKER_MARK in spec_name)
+            self._resolve_start_point()
             if not handoff and resume_start_point is None
             else ""
         )

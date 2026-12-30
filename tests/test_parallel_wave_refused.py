@@ -7,6 +7,7 @@ the refusal sat in it. Only the agent session is faked.
 from __future__ import annotations
 
 import json
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -17,12 +18,15 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "apps" / "backend"))
 
+import agents.coder as coder  # noqa: E402
 import agents.parallel_integration as wave  # noqa: E402
+from agents.parallel_runner import PhaseRunResult  # noqa: E402
 from agents.questions import start_question_run  # noqa: E402
 from core.contract_trust import ENV, contract_digest  # noqa: E402
 from core.progress import (  # noqa: E402
     get_next_subtask,
     requeue_unfinished_subtasks,
+    unfinished_subtasks,
 )
 from core.worktree import WorktreeError, WorktreeManager  # noqa: E402
 from implementation_plan.plan import ImplementationPlan  # noqa: E402
@@ -90,6 +94,10 @@ def _contract(
 ) -> None:
     (spec / "context" / "task_contract.json").write_text(json.dumps(contract))
     monkeypatch.setenv(ENV, contract_digest(contract))
+
+
+def _workers(repo: Path) -> WorktreeManager:
+    return WorktreeManager(repo, base_branch=f"aifactory/{TASK}", worker_task=TASK)
 
 
 async def _run_wave(
@@ -163,7 +171,7 @@ def test_worker_of_an_untrusted_task_is_refused(
         contract.write_text(json.dumps({"feature": "other"}))
     else:
         contract.unlink()
-    manager = WorktreeManager(repo, base_branch=f"aifactory/{TASK}")
+    manager = _workers(repo)
     with pytest.raises(WorktreeError, match="Unverified"):
         manager.create_worktree(WORKER)
 
@@ -178,13 +186,56 @@ def test_worker_never_takes_the_adopted_branch(
     _contract(monkeypatch, spec, {"feature": "app", "provenance": adopted})
     meta = {**adopted, "github_repo": "o/r"}
     (spec / "task_metadata.json").write_text(json.dumps(meta))
-    manager = WorktreeManager(repo, base_branch=f"aifactory/{TASK}")
+    manager = _workers(repo)
     assert manager.get_branch_name(TASK) == "factory/7"
     assert manager.get_branch_name(WORKER) == f"aifactory/{WORKER}"
     # The task's metadata no longer matches its contract: no worker either.
     (spec / "task_metadata.json").write_text(json.dumps({**meta, "pr_number": 8}))
     with pytest.raises(WorktreeError, match="Unverified"):
         manager.get_branch_name(WORKER)
+
+    # An approved branch with the worker's own name is not taken either.
+    same = {**adopted, "source_branch": f"aifactory/{WORKER}"}
+    _contract(monkeypatch, spec, {"feature": "app", "provenance": same})
+    meta = {**same, "github_repo": "o/r"}
+    (spec / "task_metadata.json").write_text(json.dumps(meta))
+    with pytest.raises(WorktreeError, match="approved source branch"):
+        manager.create_worktree(WORKER)
+
+
+def test_a_task_named_like_a_worker_is_checked_itself(
+    task: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo, spec = task
+    own = spec.parent / "002__w__x"
+    shutil.copytree(spec, own)
+    assert WorktreeManager(repo).get_branch_name(own.name) == f"aifactory/{own.name}"
+    monkeypatch.setenv(ENV, "hold")
+    with pytest.raises(WorktreeError, match="Unverified"):
+        WorktreeManager(repo).get_branch_name(own.name)
+
+
+def test_similar_step_ids_get_their_own_worktrees() -> None:
+    names = {wave._child_spec_name(TASK, i) for i in ("api/v1", "api-v1", "api v1")}
+    assert len(names) == 3
+    assert wave._child_spec_name(TASK, "A") == WORKER
+
+
+async def test_work_that_cannot_be_committed_is_kept_and_redone(
+    task: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo, spec = task
+    # sys.modules: other test files re-import core.*, and the wave reads it there.
+    monkeypatch.setattr(
+        sys.modules["core.worktree"].WorktreeManager,
+        "commit_in_worktree",
+        lambda *_a, **_k: False,
+    )
+    result, _ = await _run_wave(repo, spec, monkeypatch)
+    assert result.completed_ids == []
+    kept = repo / ".aifactory" / "worktrees" / "tasks" / WORKER / "a.py"
+    assert kept.read_text() == "y = 2\n"
+    assert requeue_unfinished_subtasks(spec) == ["A", "B"]
 
 
 def test_requeue_leaves_other_steps_and_a_bad_plan_alone(tmp_path: Path) -> None:
@@ -197,3 +248,111 @@ def test_requeue_leaves_other_steps_and_a_bad_plan_alone(tmp_path: Path) -> None
     plan.write_text(json.dumps({"phases": [{"subtasks": steps}]}))
     assert requeue_unfinished_subtasks(tmp_path) == ["in_progress"]
     assert list(_statuses(tmp_path).values()) == [*states[:3], "pending"]
+
+
+async def _run_loop(
+    repo: Path,
+    spec: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    wave_run: Any,
+    **kwargs: Any,
+) -> tuple[Any, list[str], MagicMock]:
+    """The real coder loop; each serial session completes the step it was given."""
+    prompts: list[str] = []
+    post = AsyncMock(return_value=True)
+
+    async def session(_client: Any, prompt: str, *_a: Any, **_k: Any):
+        prompts.append(prompt)
+        plan = json.loads((spec / "implementation_plan.json").read_text())
+        steps = plan["phases"][0]["subtasks"]
+        step = next(s for s in steps if s["status"] != "completed")
+        step["status"] = "completed"
+        (spec / "implementation_plan.json").write_text(json.dumps(plan))
+        return "continue", "", {}
+
+    (spec / "spec.md").write_text("# App\n")
+    recovery = MagicMock()
+    recovery.return_value.get_attempt_count.return_value = 0
+    recovery.return_value.get_stuck_subtasks.return_value = []
+    client = MagicMock()
+    client.__aenter__ = AsyncMock(return_value=client)
+    client.__aexit__ = AsyncMock(return_value=False)
+    for name, repl in {
+        "create_client": MagicMock(return_value=client),
+        "run_session_guarded": session,
+        "post_session_processing": post,
+        "get_graphiti_context": AsyncMock(return_value=""),
+        "RecoveryManager": recovery,
+        "StatusManager": MagicMock(),
+        "get_task_logger": MagicMock(return_value=None),
+        "debug_memory_system_status": MagicMock(),
+        "check_git_metadata": MagicMock(),
+        "AUTO_CONTINUE_DELAY_SECONDS": 0,
+        "_run_trailing_gates_if_build_complete": AsyncMock(),
+    }.items():
+        monkeypatch.setattr(coder, name, repl)
+    monkeypatch.setattr(wave, "run_parallel_coding_phase", wave_run)
+    outcome = await coder.run_autonomous_agent(
+        project_dir=repo,
+        spec_dir=spec,
+        model="claude-sonnet-4-5",
+        parallel=True,
+        workers=2,
+        **kwargs,
+    )
+    return outcome, prompts, post
+
+
+def _refusing_wave(repo: Path, spec: Path) -> AsyncMock:
+    async def run(**_k: Any) -> PhaseRunResult:
+        plan = json.loads((spec / "implementation_plan.json").read_text())
+        for step in plan["phases"][0]["subtasks"]:
+            step["status"] = "in_progress"
+        (spec / "implementation_plan.json").write_text(json.dumps(plan))
+        _git(repo, "commit", "-q", "--allow-empty", "-m", "merged, then refused")
+        return PhaseRunResult(failed_ids=["A", "B"], stalled=True)
+
+    return AsyncMock(side_effect=run)
+
+
+async def test_the_loop_builds_every_step_after_a_refused_wave(
+    task: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo, spec = task
+    refused = _refusing_wave(repo, spec)
+    outcome, prompts, post = await _run_loop(repo, spec, monkeypatch, refused)
+    assert outcome is None
+    assert refused.await_count == 1
+    assert len(prompts) == 2
+    assert unfinished_subtasks(spec) == []
+    # The wave's own commits are not proof of work by the serial session.
+    first = post.await_args_list[0].kwargs
+    assert first["commit_before"] == _git(repo, "rev-parse", "HEAD")
+    assert first["commit_count_before"] == int(
+        _git(repo, "rev-list", "--count", "HEAD")
+    )
+
+
+async def test_an_unread_answer_reaches_a_session_before_a_wave(
+    task: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo, spec = task
+    (spec / "inbox").mkdir()
+    message = {"id": "1", "summary": "s", "text": "Use port 8080", "read": False}
+    (spec / "inbox" / "agent.json").write_text(json.dumps([message]))
+    refused = _refusing_wave(repo, spec)
+    _, prompts, _ = await _run_loop(repo, spec, monkeypatch, refused)
+    assert "Use port 8080" in prompts[0]
+    refused.assert_not_awaited()  # one step was left: nothing to run in parallel
+
+
+async def test_only_a_reached_cap_is_an_intended_stop(
+    task: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo, spec = task
+    refused = _refusing_wave(repo, spec)
+    outcome, _, _ = await _run_loop(repo, spec, monkeypatch, refused, max_iterations=1)
+    assert outcome == "max_iterations"
+    assert unfinished_subtasks(spec) == ["B"]
+    outcome, _, _ = await _run_loop(repo, spec, monkeypatch, refused, max_iterations=9)
+    assert outcome is None
