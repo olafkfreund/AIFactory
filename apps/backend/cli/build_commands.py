@@ -189,6 +189,18 @@ def build_is_silent_noop(spec_dir: Path, work_dir: Path | None = None) -> bool:
     return not _is_paused(spec_dir)
 
 
+def _exit_if_unfinished(spec_dir: Path, result: str | None) -> None:
+    """Exit 1 and name the open steps after a run that should have finished them."""
+    from phase_event import ExecutionPhase, emit_phase  # noqa: PLC0415
+
+    unfinished = unfinished_build(spec_dir, capped=result == "max_iterations")
+    if unfinished:
+        detail = f"{len(unfinished)} step(s) not finished: {', '.join(unfinished)}"
+        emit_phase(ExecutionPhase.FAILED, f"Build incomplete, {detail}")
+        print_status(f"BUILD FAILED - {detail}", "error")
+        sys.exit(1)
+
+
 def _is_paused(spec_dir: Path) -> bool:
     """True when a person stopped the build or it waits for one."""
     # "PAUSE" mirrors agents.base.HUMAN_INTERVENTION_FILE (not imported here:
@@ -681,12 +693,7 @@ def handle_build_command(
                 )
             sys.exit(1)
 
-        unfinished = unfinished_build(spec_dir, capped=result == "max_iterations")
-        if unfinished:
-            _detail = f"{len(unfinished)} step(s) not finished: {', '.join(unfinished)}"
-            emit_phase(ExecutionPhase.FAILED, f"Build incomplete, {_detail}")
-            print_status(f"BUILD FAILED - {_detail}", "error")
-            sys.exit(1)
+        _exit_if_unfinished(spec_dir, result)
 
         # Run QA validation BEFORE finalization (while worktree still exists)
         # QA must sign off before the build is considered complete
@@ -906,7 +913,7 @@ def _handle_build_interrupt(
             print()
             print_status("Resuming build...", "info")
             status_manager.update(state=BuildState.RUNNING)
-            asyncio.run(
+            result = asyncio.run(
                 run_autonomous_agent(
                     project_dir=working_dir,
                     spec_dir=spec_dir,
@@ -918,6 +925,7 @@ def _handle_build_interrupt(
                     reuse_question_run=True,
                 )
             )
+            _exit_if_unfinished(spec_dir, result)
             # Build completed or was interrupted again - exit
             sys.exit(0)
 

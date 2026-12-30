@@ -12,6 +12,7 @@ import contextlib
 import json
 import re
 from pathlib import Path
+from typing import Any
 
 from ui import (
     Icons,
@@ -430,12 +431,18 @@ def unfinished_subtasks(spec_dir: Path) -> list[str]:
     if not plan_file.exists():  # solo and low-tier runs have none
         return []
     plan = json.loads(plan_file.read_text(encoding="utf-8"))
-    return [
-        str(subtask.get("id"))
-        for phase in plan.get("phases", [])
-        for subtask in phase.get("subtasks", phase.get("chunks", []))
-        if subtask.get("status") != "completed"
-    ]
+    ids = []
+    for phase in _list(plan.get("phases", [])):
+        for subtask in _list(phase.get("subtasks", phase.get("chunks", []))):
+            if subtask.get("status") != "completed":
+                ids.append(str(subtask.get("id")))
+    return ids
+
+
+def _list(value: object) -> list[dict[str, Any]]:
+    if not isinstance(value, list):
+        raise TypeError("not a list")
+    return value
 
 
 def get_next_subtask(spec_dir: Path) -> dict | None:

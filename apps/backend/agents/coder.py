@@ -694,6 +694,7 @@ async def run_autonomous_agent(  # noqa: PLR0911 - distinct terminal states exit
 
     # Main loop
     iteration = 0
+    stop_reason: str | None = None
     self_heal_emitted = False  # one-time #415 artifact/review-tier emission guard
 
     while True:
@@ -732,6 +733,7 @@ async def run_autonomous_agent(  # noqa: PLR0911 - distinct terminal states exit
 
         # Check max iterations
         if max_iterations and iteration > max_iterations:
+            stop_reason = "max_iterations"
             print(f"\nReached max iterations ({max_iterations})")
             print("To continue, run the script again without --max-iterations")
             break
@@ -1580,8 +1582,7 @@ async def run_autonomous_agent(  # noqa: PLR0911 - distinct terminal states exit
 
     # Emit the profiling artifact (#397 Phase 1) — observability only.
     _emit_build_report(spec_dir, source_spec_dir)
-    capped = max_iterations and iteration > max_iterations
-    return "max_iterations" if capped else None
+    return stop_reason
 
 
 def _injection_scan_blocks(

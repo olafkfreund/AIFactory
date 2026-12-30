@@ -426,8 +426,9 @@ def _seed_child_spec(spec_dir: Path, child_spec_dir: Path) -> Path:
 def _child_spec_name(spec_name: str, subtask_id: str) -> str:
     """Build a filesystem/branch-safe child worktree name for a subtask."""
     safe_id = re.sub(r"[^A-Za-z0-9_.-]+", "-", subtask_id).strip("-")
-    if safe_id != subtask_id:
-        # "api/v1" and "api-v1" must not share a worktree.
+    if safe_id != subtask_id or re.search(r"-[0-9a-f]{8}$", subtask_id):
+        # "api/v1" and "api-v1" must not share a worktree, nor an id that
+        # already looks like one with a hash.
         safe_id += "-" + hashlib.sha256(subtask_id.encode()).hexdigest()[:8]
     return f"{spec_name}__w__{safe_id}"
 
@@ -435,11 +436,11 @@ def _child_spec_name(spec_name: str, subtask_id: str) -> str:
 def _commit_worker(
     manager: WorktreeManager, name: str, message: str, spec_dir: Path
 ) -> None:
-    """Commit a worker's changes; raise when git refuses.
+    """Commit a worker's changes; raise when some are left uncommitted.
 
     Merging would delete the worktree with the only copy of them (#2622).
     """
-    if not manager.commit_in_worktree(name, message, spec_dir=spec_dir):
+    if not manager.commit_all_in_worktree(name, message, spec_dir=spec_dir):
         raise RuntimeError("the worker's changes could not be committed")
 
 

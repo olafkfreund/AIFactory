@@ -19,6 +19,7 @@ files:
   - tests/test_ask_human_pause.py               # a capped run now says so
   - tests/test_plan_review_gate_snapshot.py     # as above
   - tests/test_run_gates_snapshot.py            # as above
+  - tests/test_build_interrupt_resume_approval.py  # as above
   - intent/2026-12-30-2622-parallel-wave-refused.md
   - spec/2026-12-30-2622-parallel-wave-refused.md
   - plan/2026-12-30-2622-parallel-wave-refused.md
@@ -75,13 +76,13 @@ Revert the pull request.
 ## Evidence
 
 - 1 red: `pytest tests/test_parallel_wave_refused.py` with the old `core/worktree.py` → 4 failed, "Unverified approved branch handoff"; a held task's worker was not refused
-- 1: `pytest tests/test_parallel_wave_refused.py` → 13 passed (real git, a faked agent session)
+- 1: `pytest tests/test_parallel_wave_refused.py` → 16 passed (real git, a faked agent session)
 - 2 red: `get_next_subtask` after a refused wave → None with both steps `in_progress` (asserted in the test)
-- 2: `pytest tests/test_parallel_wave_refused.py` → 13 passed
-- 3: `pytest apps/backend/cli/test_build_noop_guard.py` → 23 passed
-- O1: `pytest tests/test_parallel_wave_refused.py` → 13 passed
-- O2: `pytest tests/test_parallel_wave_refused.py` → 13 passed
-- O3: `pytest apps/backend/cli/test_build_noop_guard.py` → 23 passed
+- 2: `pytest tests/test_parallel_wave_refused.py` → 16 passed
+- 3: `pytest apps/backend/cli/test_build_noop_guard.py` → 25 passed
+- O1: `pytest tests/test_parallel_wave_refused.py` → 16 passed
+- O2: `pytest tests/test_parallel_wave_refused.py` → 16 passed
+- O3: `pytest apps/backend/cli/test_build_noop_guard.py` → 25 passed
 - O2: all 236 test files that use these parts → passed (4495 backend, 1638 web-server)
 
 ## Review triage
@@ -95,3 +96,10 @@ Revert the pull request.
 - codex-diff r1 F6 [blocker] a resumed wave starts before answers are delivered => fixed (tests/test_parallel_wave_refused.py)
 - codex-diff r1 F7 any `--max-iterations` run is excused => fixed (tests/test_parallel_wave_refused.py)
 - codex-diff r1 F8 an unreadable plan counts as finished => fixed (apps/backend/cli/test_build_noop_guard.py)
+- codex-diff r2: 6 findings
+- codex-diff r2 F1 [blocker] a failed `git add` still counts as committed => fixed (tests/test_parallel_wave_refused.py)
+- codex-diff r2 F2 [blocker] a resumed interactive build skips the check => fixed (tests/test_build_interrupt_resume_approval.py)
+- codex-diff r2 F3 [blocker] a guardrail halt reads as a reached cap => fixed (tests/test_parallel_wave_refused.py)
+- codex-diff r2 F4 a literal step id can equal a hashed one => fixed (tests/test_parallel_wave_refused.py)
+- codex-diff r2 F5 a plan with wrong collection types counts as finished => fixed (apps/backend/cli/test_build_noop_guard.py)
+- codex-diff r2 F6 worker statistics include the task's own commits => fixed (tests/test_parallel_wave_refused.py)

@@ -75,12 +75,15 @@ def test_widened_plan_blocks_interrupt_resume(
     agent_mock.assert_not_awaited()
 
 
+@pytest.mark.parametrize(("outcome", "code"), [("max_iterations", 0), (None, 1)])
 def test_unchanged_approved_plan_resumes(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, outcome: str | None, code: int
 ) -> None:
+    """The step stays open: fine at the iteration cap, else a failure (#2622)."""
     spec_dir = _make_spec(tmp_path)
     ReviewState().approve(spec_dir)
     agent_mock = _setup_interrupt_mocks(monkeypatch)
+    agent_mock.return_value = outcome
 
     with pytest.raises(SystemExit) as exc:
         build_commands._handle_build_interrupt(
@@ -93,7 +96,7 @@ def test_unchanged_approved_plan_resumes(
             verbose=False,
         )
 
-    assert exc.value.code == 0
+    assert exc.value.code == code
     agent_mock.assert_awaited_once()
 
 

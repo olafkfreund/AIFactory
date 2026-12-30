@@ -176,6 +176,12 @@ def test_worker_of_an_untrusted_task_is_refused(
         manager.create_worktree(WORKER)
 
 
+def test_a_new_worker_reports_no_changes(task: tuple[Path, Path]) -> None:
+    repo, _ = task
+    info = _workers(repo).create_worktree(WORKER)
+    assert (info.commit_count, info.files_changed) == (0, 0)
+
+
 def test_worker_never_takes_the_adopted_branch(
     task: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -216,20 +222,22 @@ def test_a_task_named_like_a_worker_is_checked_itself(
 
 
 def test_similar_step_ids_get_their_own_worktrees() -> None:
-    names = {wave._child_spec_name(TASK, i) for i in ("api/v1", "api-v1", "api v1")}
-    assert len(names) == 3
+    ids = ["api/v1", "api-v1", "api v1"]
+    ids.append(wave._child_spec_name("", "api/v1").removeprefix("__w__"))
+    assert len({wave._child_spec_name(TASK, i) for i in ids}) == 4
     assert wave._child_spec_name(TASK, "A") == WORKER
 
 
+@pytest.mark.parametrize("reported", [False, True])  # True: a failed `git add`
 async def test_work_that_cannot_be_committed_is_kept_and_redone(
-    task: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
+    task: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch, reported: bool
 ) -> None:
     repo, spec = task
     # sys.modules: other test files re-import core.*, and the wave reads it there.
     monkeypatch.setattr(
         sys.modules["core.worktree"].WorktreeManager,
         "commit_in_worktree",
-        lambda *_a, **_k: False,
+        lambda *_a, **_k: reported,
     )
     result, _ = await _run_wave(repo, spec, monkeypatch)
     assert result.completed_ids == []
@@ -344,6 +352,20 @@ async def test_an_unread_answer_reaches_a_session_before_a_wave(
     _, prompts, _ = await _run_loop(repo, spec, monkeypatch, refused)
     assert "Use port 8080" in prompts[0]
     refused.assert_not_awaited()  # one step was left: nothing to run in parallel
+
+
+async def test_a_halted_run_is_not_a_capped_one(
+    task: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo, spec = task
+    reasons = iter([None, "no progress"])
+    monkeypatch.setattr(
+        "agents.act_loop_hooks.read_halt_reason", lambda _d: next(reasons)
+    )
+    refused = _refusing_wave(repo, spec)
+    outcome, _, _ = await _run_loop(repo, spec, monkeypatch, refused, max_iterations=1)
+    assert outcome is None
+    assert unfinished_subtasks(spec) == ["B"]
 
 
 async def test_only_a_reached_cap_is_an_intended_stop(

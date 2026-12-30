@@ -1078,9 +1078,11 @@ class WorktreeManager:
         # is cut from the fetched tip every commit the checkout had not seen
         # would otherwise be counted as this task's work — a task with two
         # commits reporting dozens in the cockpit.
+        # A worker is cut from the local task branch instead (#2622).
         base = (
             f"origin/{self.base_branch}"
-            if self._run_git(
+            if self.worker_task is None
+            and self._run_git(
                 [
                     "rev-parse",
                     "--verify",
@@ -1639,6 +1641,21 @@ class WorktreeManager:
             },
         )
         return False
+
+    def commit_all_in_worktree(
+        self, spec_name: str, message: str, spec_dir: Path | None = None
+    ) -> bool:
+        """Like ``commit_in_worktree``, but True only when nothing is left over.
+
+        That one also accepts "no changes added", which a failed ``git add`` gives.
+        """
+        if not self.commit_in_worktree(spec_name, message, spec_dir=spec_dir):
+            return False
+        left = self._run_git(
+            ["status", "--porcelain", "--", ".", ":!.aifactory*"],
+            cwd=self.get_worktree_path(spec_name),
+        )
+        return left.returncode == 0 and not left.stdout.strip()
 
     # ==================== Listing & Discovery ====================
 

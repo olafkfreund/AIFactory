@@ -223,7 +223,16 @@ def test_an_intended_stop_is_not_unfinished(tmp_path: Path) -> None:
     assert unfinished_build(tmp_path) == []
 
 
-@pytest.mark.parametrize("text", ["{not json", "[]", '{"phases": [1]}'])
+@pytest.mark.parametrize(
+    "text",
+    [
+        "{not json",
+        "[]",
+        '{"phases": [1]}',
+        '{"phases": {}}',
+        '{"phases": [{"subtasks": {}}]}',
+    ],
+)
 def test_an_unreadable_plan_is_not_a_finished_build(tmp_path: Path, text: str) -> None:
     (tmp_path / "implementation_plan.json").write_text(text, encoding="utf-8")
     assert unfinished_build(tmp_path) == ["implementation_plan.json cannot be read"]
