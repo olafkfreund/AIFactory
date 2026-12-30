@@ -58,7 +58,9 @@ def _requirements(lines: list[Any]) -> dict[str, str]:
     """``{package: constraint}`` of PEP 508 lines; pip options are left out."""
     out = {}
     for line in lines:
-        spec = str(line).split(";", 1)[0].split("#", 1)[0]
+        if not isinstance(line, str):
+            continue
+        spec = line.split(";", 1)[0].split("#", 1)[0]
         if match := _REQUIREMENT.match(spec):
             out[_norm(match[1])] = match[2].strip()
     return out
@@ -80,7 +82,7 @@ def _pyproject(text: str) -> dict[str, str]:
 
 
 def _packages(path: str, text: str) -> dict[str, str]:
-    """``{package: constraint}``; an npm "any version" counts as none."""
+    """``{package: constraint}`` as written, for one manifest."""
     name = PurePosixPath(path).name
     try:
         if name == "pyproject.toml":
@@ -88,13 +90,15 @@ def _packages(path: str, text: str) -> dict[str, str]:
         if name == "package.json":
             doc = _table(json.loads(text))
             specs = [i for s in _NPM_SECTIONS for i in _table(doc.get(s)).items()]
-            return {
-                n: "" if str(v).strip().lower() in _NPM_UNPINNED else str(v)
-                for n, v in specs
-            }
+            return {name: str(spec).strip() for name, spec in specs}
     except (ValueError, RecursionError):  # the project's own tools report it
         return {}
     return _requirements(text.splitlines())
+
+
+def _has_version(path: str, constraint: str) -> bool:
+    npm = PurePosixPath(path).name == "package.json"
+    return constraint.lower() not in _NPM_UNPINNED if npm else bool(constraint)
 
 
 def _is_manifest(path: str) -> bool:
@@ -104,29 +108,53 @@ def _is_manifest(path: str) -> bool:
     )
 
 
+def _changed_manifests(repo: Path) -> list[tuple[str, str, str]] | None:
+    """``(path, text before, text now)`` since the build left its base.
+
+    None when git cannot tell. By object id, so a file that is new differs from
+    one that could not be read, and a link is seen as a link and left out.
+    """
+    for ref in (read_base_sha(repo), *_BASE_REFS):
+        fork = ref and _git(repo, "merge-base", ref, "HEAD")
+        if fork:
+            break
+    else:
+        return None
+    raw = _git(repo, "diff-tree", "-r", "-z", "--no-renames", fork.strip(), "HEAD")
+    if raw is None:
+        return None
+    fields = raw.split("\0")
+    out = []
+    for meta, path in zip(fields[::2], fields[1::2], strict=False):
+        old_mode, mode, old_id, new_id, _status = meta.lstrip(":").split()
+        if not _is_manifest(path) or not mode.startswith("100"):
+            continue
+        is_new = not old_mode.startswith("100")
+        before = "" if is_new else _git(repo, "cat-file", "blob", old_id)
+        now = _git(repo, "cat-file", "blob", new_id)
+        if before is None or now is None:
+            return None
+        out.append((path, before, now))
+    return out
+
+
 def dependency_pin_gate(repo: Path) -> Gate | None:
     """A failing gate when this build adds a package without a constraint, else None.
 
     None and not a passing gate: that would count as an executed check, and QA
     needs a real one (#1496). Both sides come from git, never from the folder.
     """
-    for base in (read_base_sha(repo), *_BASE_REFS):
-        if not base:
-            continue
-        changed = _git(repo, "diff", "--name-only", "-z", f"{base}...HEAD", "--")
-        if changed is not None:
-            break
-    else:
-        logger.warning("dependency versions not checked: no base commit for %s", repo)
+    manifests = _changed_manifests(repo)
+    if manifests is None:
+        logger.warning("dependency versions not checked: git gave no diff in %s", repo)
         return None
     found = []
-    for path in filter(_is_manifest, changed.split("\0")):
-        before = _packages(path, _git(repo, "show", f"{base}:{path}") or "")
-        after = _packages(path, _git(repo, "show", f"HEAD:{path}") or "")
+    for path, before, now in manifests:
+        old = _packages(path, before)
         found += [
             f"{name} in {path}"
-            for name, constraint in after.items()
-            if not constraint and before.get(name) != ""
+            for name, constraint in _packages(path, now).items()
+            if old.get(name) != constraint and not _has_version(path, constraint)
         ]
     if not found:
         return None

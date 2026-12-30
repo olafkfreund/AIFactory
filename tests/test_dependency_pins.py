@@ -5,6 +5,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from agents import dependency_pins
 from agents.dependency_pins import dependency_pin_gate
 from core.git_metadata import record_base_sha
 
@@ -112,14 +113,57 @@ def test_a_broken_manifest_never_raises(repo, path, text):
     assert _findings(repo, {}, {path: text}) == ""
 
 
-def test_a_link_is_not_followed(repo, tmp_path):
-    (tmp_path / "secret").write_text("flask\n")
+def test_a_link_is_not_read(repo):
     _commit(repo, {})
     record_base_sha(repo)
-    (repo / "requirements.txt").symlink_to(tmp_path / "secret")
+    (repo / "requirements.txt").symlink_to("base.txt")
+    _commit(repo, {"base.txt": "flask>=3\n"})
+    assert dependency_pin_gate(repo) is None
+
+
+def test_from_one_npm_wildcard_to_another_counts(repo):
+    before = {"package.json": '{"dependencies": {"react": "*"}}'}
+    after = {"package.json": '{"dependencies": {"react": "latest"}}'}
+    assert "react in package.json" in _findings(repo, before, after)
+
+
+def test_an_entry_that_is_no_text_is_left_out(repo):
+    text = '[project]\ndependencies = [42, "flask>=3", "httpx"]\n'
+    out = _findings(repo, {}, {"pyproject.toml": text})
+    assert "42 in" not in out
+    assert "httpx in" in out
+
+
+def test_a_deleted_manifest_is_no_finding(repo):
+    _commit(repo, {"requirements.txt": "flask\n"})
+    record_base_sha(repo)
+    (repo / "requirements.txt").unlink()
     _commit(repo, {})
-    gate = dependency_pin_gate(repo)
-    assert gate is None or "flask" not in " ".join(gate.command)
+    assert dependency_pin_gate(repo) is None
+
+
+def test_a_failed_read_gives_no_gate(repo, monkeypatch):
+    _commit(repo, {"requirements.txt": "flask\n"})
+    record_base_sha(repo)
+    _commit(repo, {"requirements.txt": "# note\nflask\nhttpx\n"})
+    real = dependency_pins._git
+    monkeypatch.setattr(
+        dependency_pins,
+        "_git",
+        lambda r, *a: None if a[0] == "cat-file" else real(r, *a),
+    )
+    assert dependency_pin_gate(repo) is None
+
+
+def test_what_main_did_since_the_fork_does_not_count(repo):
+    _git(repo, "checkout", "-q", "-b", "main")
+    _commit(repo, {"requirements.txt": "flask\n"})
+    _git(repo, "checkout", "-q", "-b", "task")
+    _commit(repo, {"requirements.txt": "flask\nhttpx>=1\n"})
+    _git(repo, "checkout", "-q", "main")
+    _commit(repo, {"requirements.txt": "flask>=3\n"})
+    _git(repo, "checkout", "-q", "task")
+    assert dependency_pin_gate(repo) is None
 
 
 def test_without_a_start_commit_the_main_branch_counts(repo):

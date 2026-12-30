@@ -92,6 +92,7 @@ Revert the commit.
 - Step 1: without a recorded start commit the check compares with the repository's main branch, in TFactory's order,
   instead of giving up. The record exists only where the worktree was made, so a resumed build has none. Found by a
   run on the real build of the proof.
+- Step 1: a manifest that is a link is left out, and files are read by object id. From the review.
 
 ## Evidence
 
@@ -102,5 +103,14 @@ Revert the commit.
 - O1: `tests/test_dependency_pins.py`
 - O2: `tests/test_dependency_pins.py`
 - O3: `tests/test_coder_trailing_gates.py`
+- codex-diff r1 red: `pytest tests/test_dependency_pins.py` with the new cases → 5 failed, 24 passed
+- codex-diff r1: `pytest` with the four files of `## Tests` → 74 passed
 
 ## Review triage
+
+- codex-diff r1: 5 findings
+- codex-diff r1 F1 [blocker] from `*` to `latest` is not seen as a change => fixed (this change)
+- codex-diff r1 F2 the old text comes from today's main branch, not from the fork => fixed (this change)
+- codex-diff r1 F3 the target name of a link is read as a package => fixed (this change)
+- codex-diff r1 F4 a failed git read counts as a missing file => fixed (this change)
+- codex-diff r1 F5 a number in the dependency list is reported as a package => fixed (this change)
