@@ -1,5 +1,7 @@
 ## [Unreleased]
 
+## 3.30.0 - 2026-12-30
+
 ### Fixed
 
 - A build that adds a Python or npm package without a version constraint no longer passes its final checks: the
