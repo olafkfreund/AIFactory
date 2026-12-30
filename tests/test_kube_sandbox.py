@@ -28,6 +28,8 @@ def test_manifest_is_one_shot_gc_hardened():
     assert c["image"] == "ghcr.io/x/rust:1.90"
     assert c["command"] == ["bash", "-c", "cargo build && cargo test"]
     assert c["resources"]["limits"]["memory"] == "2Gi"
+    # no build user shared with the node, whose own builds would kill ours
+    assert c["env"] == [{"name": "NIX_CONFIG", "value": "build-users-group ="}]
 
 
 def test_manifest_pod_hardening_and_task_label():
