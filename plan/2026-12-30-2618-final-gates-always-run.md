@@ -127,16 +127,20 @@ Revert the commits. No data changes.
 - 2: `pytest tests/test_coder_trailing_gates.py tests/test_qa_gate_objection.py tests/test_gate_project_packages.py` → 27 passed
 - 3: `pytest tests/test_qa_gate_objection.py` → passed, part of the 27
 - 4: `pytest tests/test_gate_project_packages.py` → passed, part of the 27
+- 4: `pytest -q` of the Pulseboard app in `factory-runner-nix:sha-47900d1`, 2 GB, the gate's command → 95 passed, 63 s
+- 5: `pytest tests/test_kube_sandbox.py` and all tests that use it → 173 passed
+- 5: two builds at once in the image → signal 9 with build users, both finish without
 - O1: `pytest tests/test_implementation_plan.py` → passed
 - O2: `pytest tests/test_coder_trailing_gates.py` → passed
 - O3: `pytest tests/test_qa_gate_objection.py` → passed
+- O4: the Pulseboard run of step 4 → 95 passed
 
 ## Review triage
 
 - codex-diff r1: 10 findings
 - codex-diff r1 F1 [blocker] old plans with chunks are not counted => fixed (038ce4627)
 - codex-diff r1 F2 [blocker] layout and dependency failures are not in the result => fixed (038ce4627)
-- codex-diff r1 F3 [blocker] no recorded run in the runner image => fixed (PENDING)
+- codex-diff r1 F3 [blocker] no recorded run in the runner image => fixed (9ce50bc58)
 - codex-diff r1 F4 [blocker] the two approval paths differ without gates => fixed (038ce4627)
 - codex-diff r1 F5 [blocker] a missing result queues a code fix => fixed (038ce4627)
 - codex-diff r1 F6 [blocker] different failures look like one issue => fixed (038ce4627)

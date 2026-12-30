@@ -6,6 +6,8 @@
   without a word, and the build was approved. An approval now counts only with their result: a failed check goes
   back to the coder, a missing result goes to a person. (#2618)
 - The final checks of a Python or Node project run with the project's own packages. (#2618)
+- A final check no longer dies with "builder failed due to signal 9" when another Nix build runs on the same
+  node. (#2618)
 
 ## 3.30.0 - 2026-12-30
 
