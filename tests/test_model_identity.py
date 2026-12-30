@@ -134,6 +134,7 @@ async def test_both_fixer_sites_recorded(
             ],
         ),
         patch.object(loop, "_write_evidence", return_value=True),
+        patch.object(loop, "_gate_objection", new=AsyncMock(return_value=None)),
         patch.object(loop, "record_iteration"),
         patch.object(loop, "get_iteration_history", return_value=[]),
         patch.object(loop, "has_recurring_issues", return_value=(False, [])),

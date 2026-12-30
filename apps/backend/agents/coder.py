@@ -1728,19 +1728,11 @@ async def _run_trailing_gates_if_build_complete(
             write_trailing_gate_marker,
         )
 
-        # Only run when the whole plan is complete — "once at the end".
+        # Only run when the whole plan is complete — "once at the end". By the
+        # statuses alone: a plan the full model cannot load (an unknown
+        # verification type) must not switch the gates off (#2618).
         plan_path = spec_dir / "implementation_plan.json"
-        from implementation_plan.enums import SubtaskStatus
-        from implementation_plan.plan import ImplementationPlan
-
-        plan = ImplementationPlan.load(plan_path)
-        pending = [
-            s
-            for p in plan.phases
-            for s in p.subtasks
-            if s.status != SubtaskStatus.COMPLETED
-        ]
-        if pending:
+        if not is_build_complete(spec_dir):
             return  # more work remains; gates run after the final wave
 
         # Run gates where the build's code actually lives: the task worktree.
@@ -1847,7 +1839,6 @@ async def _run_trailing_gates_if_build_complete(
             for tool in linters
             if ("lint" if tool == "eslint" else tool) not in ran
         ]
-        summary = summarize_gates(results)
         failures = failing_gates(results)
         # Build-layout guard (#601): a root-vs-src import-shadowing layout makes
         # `import <app>` resolve to an empty src package, so the tests can never
@@ -1861,6 +1852,16 @@ async def _run_trailing_gates_if_build_complete(
         # the project deps (e.g. TestClient → httpx) ImportError at runtime even
         # when the app is fine — fail loud so the fix loop declares the dep.
         dep_conflicts = detect_undeclared_test_deps(gate_dir)
+        # In the recorded result too, or QA approves over them (#2618).
+        results += [
+            GateResult(name=name, passed=False)
+            for name, found in (
+                ("build-layout", layout_conflicts),
+                ("test-dependencies", dep_conflicts),
+            )
+            if found
+        ]
+        summary = summarize_gates(results)
         marker = spec_dir / "GATE_FAILURES.md"
         if failures or layout_conflicts or dep_conflicts:
             lines = [f"# Gate failures\n\nSummary: {summary}\n"]
@@ -1902,8 +1903,9 @@ async def _run_trailing_gates_if_build_complete(
                 marker.unlink()  # clear any stale failures from a prior run
             print_status(f"Trailing gates passed: {summary}", "success")
         write_trailing_gate_marker(spec_dir, gate_dir, summary)  # ran once (#597)
-    except Exception as exc:  # noqa: BLE001 - gates are best-effort, never break a build
-        logger.debug("Trailing gate run skipped: %s", exc)
+    except Exception as exc:  # noqa: BLE001 - never break a build; QA refuses it instead
+        logger.warning("Trailing gates did not run", exc_info=True)
+        print_status(f"Trailing gates did not run: {exc}", "error")
 
 
 def _fail_on_git_metadata(exc: RuntimeError, status_manager: StatusManager) -> None:

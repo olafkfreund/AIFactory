@@ -147,6 +147,7 @@ async def test_cycle_clears_old_evidence_and_requires_fresh_signoff(
         return "approved", "text-only report"
 
     monkeypatch.setattr(loop, "run_qa_agent_session", review)
+    monkeypatch.setattr(loop, "_gate_objection", AsyncMock(return_value=None))
     monkeypatch.setattr(loop.subprocess, "check_output", lambda *_a, **_k: "head-b\n")
     monkeypatch.setattr(loop, "request_review", lambda *_a: MagicMock(cycle_id=1))
     monkeypatch.setattr(loop, "check_git_metadata", lambda *_a: None)

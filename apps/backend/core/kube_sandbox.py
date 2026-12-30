@@ -118,6 +118,9 @@ def build_job_manifest(
         "name": "gate",
         "image": image,
         "command": ["bash", "-c", command],
+        # Build as the container's root: with build users, any Nix build on the
+        # node kills ours, because both use uid 30001 (#2618).
+        "env": [{"name": "NIX_CONFIG", "value": "build-users-group ="}],
         "resources": {
             "limits": {
                 "cpu": cpus,
