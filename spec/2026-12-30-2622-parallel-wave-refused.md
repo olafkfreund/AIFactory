@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 2622
 intent: intent/2026-12-30-2622-parallel-wave-refused.md
 ---
