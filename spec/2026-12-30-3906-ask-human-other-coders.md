@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 3906
 intent: intent/2026-12-30-3906-ask-human-other-coders.md
 ---
