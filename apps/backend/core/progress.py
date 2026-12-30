@@ -399,6 +399,47 @@ def get_current_phase(spec_dir: Path) -> dict | None:
         return None
 
 
+def requeue_unfinished_subtasks(spec_dir: Path) -> list[str]:
+    """Set ``in_progress`` subtasks back to ``pending``; return their ids (#2622).
+
+    Only for the coder loop, between sessions: no worker runs then, so such a
+    subtask was left by a failed wave, a crash or a restart, and
+    ``get_next_subtask`` would never pick it up again.
+    """
+    from core.file_utils import write_json_atomic  # noqa: PLC0415
+
+    plan_file = spec_dir / "implementation_plan.json"
+    try:
+        plan = json.loads(plan_file.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    ids = []
+    for phase in plan.get("phases", []):
+        for subtask in phase.get("subtasks", phase.get("chunks", [])):
+            if subtask.get("status") == "in_progress":
+                subtask["status"] = "pending"
+                ids.append(str(subtask.get("id")))
+    if ids:
+        write_json_atomic(plan_file, plan)
+    return ids
+
+
+def unfinished_subtasks(spec_dir: Path) -> list[str]:
+    """Ids of the plan's subtasks that are not completed."""
+    try:
+        plan = json.loads(
+            (spec_dir / "implementation_plan.json").read_text(encoding="utf-8")
+        )
+    except (OSError, ValueError):
+        return []
+    return [
+        str(subtask.get("id"))
+        for phase in plan.get("phases", [])
+        for subtask in phase.get("subtasks", phase.get("chunks", []))
+        if subtask.get("status") != "completed"
+    ]
+
+
 def get_next_subtask(spec_dir: Path) -> dict | None:
     """
     Find the next subtask to work on, respecting phase dependencies.

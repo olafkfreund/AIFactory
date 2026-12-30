@@ -59,8 +59,20 @@ Revert the pull request.
 
 ## Deviations
 
-None yet.
+- Step 1 also starts a worker from the local task branch. `create_worktree` fetched the
+  branch from `origin` first; after a retry, a resumed question or on an adopted branch
+  that is an older version, without the steps built in this run.
 
 ## Evidence
+
+- 1 red: `pytest tests/test_parallel_wave_refused.py` with the old `core/worktree.py` → 4 failed, "Unverified approved branch handoff"; a held task's worker was not refused
+- 1: `pytest tests/test_parallel_wave_refused.py` → 7 passed (real git, a faked agent session)
+- 2 red: `get_next_subtask` after a refused wave → None with both steps `in_progress` (asserted in the test)
+- 2: `pytest tests/test_parallel_wave_refused.py` → 7 passed
+- 3: `pytest apps/backend/cli/test_build_noop_guard.py` → 20 passed
+- O1: `pytest tests/test_parallel_wave_refused.py` → 7 passed
+- O2: `pytest tests/test_parallel_wave_refused.py` → 7 passed
+- O3: `pytest apps/backend/cli/test_build_noop_guard.py` → 20 passed
+- O2: all 235 test files that use these parts → 4486 backend and 1638 web-server tests passed
 
 ## Review triage

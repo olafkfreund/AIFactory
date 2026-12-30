@@ -22,6 +22,7 @@ logger = logging.getLogger(__name__)
 
 # Import only what we need at module level
 # Heavy imports are lazy-loaded in functions to avoid import errors
+from core.progress import unfinished_subtasks  # noqa: E402 - as above
 from progress import count_subtasks, print_paused_banner
 from review import ReviewState, requires_review_before_coding
 from run_gates import RunGates  # noqa: E402 - needs the sys.path insert above
@@ -185,17 +186,34 @@ def build_is_silent_noop(spec_dir: Path, work_dir: Path | None = None) -> bool:
 
         if _nothing_was_built(work_dir) is None:
             return False
+    return not _is_paused(spec_dir)
+
+
+def _is_paused(spec_dir: Path) -> bool:
+    """True when a person stopped the build or it waits for one."""
     # "PAUSE" mirrors agents.base.HUMAN_INTERVENTION_FILE (not imported here:
     # module-level agents imports would regress the strict-import ratchet).
     if (spec_dir / "PAUSE").exists():
-        return False
+        return True
     try:
         plan: dict = json.loads(
             (spec_dir / "implementation_plan.json").read_text(encoding="utf-8")
         )
     except (OSError, json.JSONDecodeError):
         plan = {}
-    return plan.get("status") != "human_review"
+    return plan.get("status") == "human_review"
+
+
+def unfinished_build(spec_dir: Path, max_iterations: int | None) -> list[str]:
+    """Ids of the steps a finished run left undone; empty for an intended stop (#2622).
+
+    Exiting 0 with open steps made a headless build "completed" and handed two
+    of nine steps to TFactory. A pause or an iteration cap was asked for.
+    """
+    if max_iterations is not None or _is_paused(spec_dir):
+        return []
+    ids: list[str] = unfinished_subtasks(spec_dir)
+    return ids
 
 
 def _record_preflight_pause(spec_dir: Path) -> None:
@@ -657,6 +675,13 @@ def handle_build_command(
                     "credentials/model and the session logs.",
                     "error",
                 )
+            sys.exit(1)
+
+        unfinished = unfinished_build(spec_dir, max_iterations)
+        if unfinished:
+            _detail = f"{len(unfinished)} step(s) not finished: {', '.join(unfinished)}"
+            emit_phase(ExecutionPhase.FAILED, f"Build incomplete, {_detail}")
+            print_status(f"BUILD FAILED - {_detail}", "error")
             sys.exit(1)
 
         # Run QA validation BEFORE finalization (while worktree still exists)

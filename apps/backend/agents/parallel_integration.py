@@ -421,8 +421,10 @@ def _seed_child_spec(spec_dir: Path, child_spec_dir: Path) -> Path:
 
 def _child_spec_name(spec_name: str, subtask_id: str) -> str:
     """Build a filesystem/branch-safe child worktree name for a subtask."""
+    from core.worktree import WORKER_MARK  # noqa: PLC0415 - heavy git module
+
     safe_id = re.sub(r"[^A-Za-z0-9_.-]+", "-", subtask_id).strip("-")
-    return f"{spec_name}__w__{safe_id}"
+    return f"{spec_name}{WORKER_MARK}{safe_id}"
 
 
 def reset_subtask_status_pending(plan_path: Path, subtask_id: str) -> bool:
