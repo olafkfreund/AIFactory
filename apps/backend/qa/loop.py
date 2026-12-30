@@ -9,6 +9,7 @@ approval or max iterations.
 import hashlib
 import json
 import os
+import re
 import subprocess
 import time as time_module
 from datetime import UTC, datetime
@@ -35,7 +36,7 @@ from task_logger import (
     LogPhase,
     get_task_logger,
 )
-from ui import StatusManager
+from ui import StatusManager, print_status
 
 from .criteria import (
     MAX_QA_ITERATIONS,
@@ -152,21 +153,24 @@ async def _gate_objection(spec_dir: Path, project_dir: Path) -> tuple[bool, str]
     if reason is None:
         return None
     evidence = trailing_gate_evidence(spec_dir, project_dir)
-    if evidence and evidence.startswith("no gates detected"):
-        print("⚠️  Approved without a gate: this repository has none.")
-        return None
     return gate_outcomes_include_a_failure(evidence), reason
 
 
-def _reject_signoff(spec_dir: Path, reason: str, qa_iteration: int) -> None:
+def _reject_signoff(
+    spec_dir: Path, reason: str, qa_iteration: int, *, fixable: bool
+) -> None:
     """Replace the reviewer's approval by a rejection the fixer can act on."""
-    failures = spec_dir / "GATE_FAILURES.md"
-    detail = failures.read_text(encoding="utf-8") if failures.is_file() else ""
-    (spec_dir / "QA_FIX_REQUEST.md").write_text(
-        f"# QA Fix Request\n\nThe final gates do not back this build.\n\n{reason}\n\n"
-        f"{detail}",
-        encoding="utf-8",
-    )
+    title = "The final gates left no result"
+    if fixable:  # a request without a defect would start the fixer on the next run
+        failures = spec_dir / "GATE_FAILURES.md"
+        detail = failures.read_text(encoding="utf-8") if failures.is_file() else ""
+        (spec_dir / "QA_FIX_REQUEST.md").write_text(
+            f"# QA Fix Request\n\nThe final gates failed.\n\n{reason}\n\n{detail}",
+            encoding="utf-8",
+        )
+        # The title names the gates: the recurrence check compares titles.
+        failed = re.findall(r"([\w.:/-]+): failed", reason)
+        title = f"Final gates failed: {', '.join(failed)}"
     plan = load_implementation_plan(spec_dir) or {}
     plan["qa_signoff"] = {
         "status": "rejected",
@@ -175,12 +179,12 @@ def _reject_signoff(spec_dir: Path, reason: str, qa_iteration: int) -> None:
         "issues_found": [
             {
                 "type": "critical",
-                "title": "The final gates do not back this build",
+                "title": title,
                 "location": "GATE_FAILURES.md",
                 "fix_required": reason,
             }
         ],
-        "fix_request_file": "QA_FIX_REQUEST.md",
+        **({"fix_request_file": "QA_FIX_REQUEST.md"} if fixable else {}),
     }
     if not save_implementation_plan(spec_dir, plan):
         raise OSError(f"could not record the rejection in {spec_dir}")
@@ -578,9 +582,9 @@ async def run_qa_validation_loop(  # noqa: PLR0913 - #1969 source dir + #1983 ga
             else None
         )
         if objection:
-            _reject_signoff(spec_dir, objection[1], qa_iteration)
+            _reject_signoff(spec_dir, objection[1], qa_iteration, fixable=objection[0])
             status = "rejected"
-            print(f"\n❌ Approval not accepted: {objection[1]}")
+            print_status(f"Approval not accepted: {objection[1]}", "error")
         if status in ("approved", "rejected") and not _write_evidence(
             project_dir,
             spec_dir,

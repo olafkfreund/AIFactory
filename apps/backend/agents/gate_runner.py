@@ -559,6 +559,10 @@ def _python_install(root: Path) -> str | None:
     except (OSError, ValueError):  # none, or broken: the gate itself reports it
         doc = {}
     project = doc.get("project")
+    if not isinstance(project, dict) and (
+        "build-system" in doc or (root / "setup.py").is_file()
+    ):
+        steps.append(f"{pip} -e .")  # setup.py, setup.cfg or Poetry name the packages
     if isinstance(project, dict):
         extras = project.get("optional-dependencies") or {}
         groups = doc.get("dependency-groups") or {}
@@ -586,15 +590,18 @@ def _with_project_packages(command: list[str], root: Path) -> list[str]:
         venv = 'python -m venv --system-site-packages "$d/venv" && . "$d/venv/bin/activate" && '
     elif command[0] in _NODE_GATES and (root / "package.json").is_file():
         locked = (root / "package-lock.json").is_file()
-        install = f"npm {'ci' if locked else 'install'} --no-audit --no-fund --silent"
+        install = (
+            f"npm {'ci' if locked else 'install'} --no-audit --no-fund --loglevel=error"
+        )
         run, venv = command, ""
     else:
         return command
     if install is None:
         return command
     script = (
-        'd=$(mktemp -d) && cp -R . "$d/app" && cd "$d/app" && '
-        f"{venv}{install} && exec {shlex.join(run)}"
+        "d=$(mktemp -d) && trap 'cd / && rm -rf \"$d\"' EXIT && "
+        'cp -R . "$d/app" && cd "$d/app" && '
+        f"{venv}{install} && {shlex.join(run)}"
     )
     return ["bash", "-c", script]
 

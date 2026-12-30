@@ -400,3 +400,35 @@ async def test_a_gate_step_that_fails_says_so(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(gate_runner, "run_gates", broken)
     await _run_trailing_gates_if_build_complete(spec_dir, project_dir)
     assert "Trailing gates did not run: no runner" in capsys.readouterr().out
+
+
+@pytest.mark.asyncio
+async def test_a_layout_conflict_is_part_of_the_result(tmp_path, monkeypatch):
+    """It was only in GATE_FAILURES.md, so QA approved over it (#2618)."""
+    import agents.build_layout as build_layout
+
+    project_dir, spec_dir, _ = _setup(tmp_path, go_in_worktree=True, go_in_root=False)
+
+    async def passing(*_a, **_k):
+        return [gate_runner.GateResult(name="go-test", passed=True)]
+
+    monkeypatch.setattr(gate_runner, "run_gates", passing)
+    monkeypatch.setattr(
+        build_layout, "detect_import_layout_conflicts", lambda _d: ["app is shadowed"]
+    )
+    await _run_trailing_gates_if_build_complete(spec_dir, project_dir)
+    assert _evidence(spec_dir) == "go-test: passed, build-layout: failed"
+
+
+@pytest.mark.parametrize("last,complete", [("completed", True), ("pending", False)])
+def test_an_old_plan_with_chunks_is_counted(tmp_path, last, complete):
+    from core.progress import is_build_complete
+
+    plan = {
+        "phases": [
+            {"subtasks": [{"status": "completed"}]},
+            {"chunks": [{"status": last}]},
+        ]
+    }
+    (tmp_path / "implementation_plan.json").write_text(json.dumps(plan))
+    assert is_build_complete(tmp_path) is complete

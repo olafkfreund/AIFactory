@@ -1839,7 +1839,6 @@ async def _run_trailing_gates_if_build_complete(
             for tool in linters
             if ("lint" if tool == "eslint" else tool) not in ran
         ]
-        summary = summarize_gates(results)
         failures = failing_gates(results)
         # Build-layout guard (#601): a root-vs-src import-shadowing layout makes
         # `import <app>` resolve to an empty src package, so the tests can never
@@ -1853,6 +1852,16 @@ async def _run_trailing_gates_if_build_complete(
         # the project deps (e.g. TestClient → httpx) ImportError at runtime even
         # when the app is fine — fail loud so the fix loop declares the dep.
         dep_conflicts = detect_undeclared_test_deps(gate_dir)
+        # In the recorded result too, or QA approves over them (#2618).
+        results += [
+            GateResult(name=name, passed=False)
+            for name, found in (
+                ("build-layout", layout_conflicts),
+                ("test-dependencies", dep_conflicts),
+            )
+            if found
+        ]
+        summary = summarize_gates(results)
         marker = spec_dir / "GATE_FAILURES.md"
         if failures or layout_conflicts or dep_conflicts:
             lines = [f"# Gate failures\n\nSummary: {summary}\n"]

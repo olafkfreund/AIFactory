@@ -37,7 +37,7 @@ def test_a_python_project_is_installed_with_its_test_extra(tmp_path):
         "|| python -m pip install -q --disable-pip-version-check 'fastapi>=0.115,<1' pytest"
         in script
     )
-    assert script.endswith("&& exec python -m pytest -q")
+    assert script.endswith("&& python -m pytest -q")
 
 
 def test_requirements_files_and_dependency_groups_are_installed(tmp_path):
@@ -65,6 +65,14 @@ def test_a_node_project_uses_its_lock_file(tmp_path):
     assert "npm ci --no-audit" in _script(["npx", "tsc"], tmp_path)
 
 
+def test_a_setup_py_or_poetry_project_is_installed(tmp_path):
+    (tmp_path / "setup.py").write_text("")
+    assert "-q --disable-pip-version-check -e . &&" in _script(["pytest"], tmp_path)
+    (tmp_path / "setup.py").unlink()
+    (tmp_path / "pyproject.toml").write_text('[build-system]\nrequires = ["x"]\n')
+    assert "-q --disable-pip-version-check -e . &&" in _script(["pytest"], tmp_path)
+
+
 def test_names_from_the_project_are_quoted(tmp_path):
     (tmp_path / "pyproject.toml").write_text(
         '[project]\nname = "x"\nversion = "1"\ndependencies = ["a; touch pwned"]\n'
@@ -81,14 +89,20 @@ def test_a_failed_install_fails_the_gate_and_the_build_is_unchanged(tmp_path):
         '#!/bin/sh\ntouch made-by-npm\n[ "$1" = test ] || { echo no network; exit 7; }\n'
     )
     npm.chmod(0o755)
+    temp = tmp_path.parent / f"{tmp_path.name}-temp"
+    temp.mkdir()
     argv = _with_project_packages(["npm", "test"], tmp_path)
     done = subprocess.run(
         argv,
         cwd=tmp_path,
-        env={"PATH": f"{tools}:/usr/bin:/bin:/run/current-system/sw/bin"},
+        env={
+            "PATH": f"{tools}:/usr/bin:/bin:/run/current-system/sw/bin",
+            "TMPDIR": str(temp),
+        },
         capture_output=True,
         text=True,
         check=False,
     )
     assert (done.returncode, done.stdout.strip()) == (7, "no network")
     assert [p.name for p in tmp_path.iterdir()] == ["package.json"]
+    assert list(temp.iterdir()) == []

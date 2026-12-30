@@ -51,7 +51,7 @@ def count_subtasks(spec_dir: Path) -> tuple[int, int]:
         completed = 0
 
         for phase in plan.get("phases", []):
-            for subtask in phase.get("subtasks", []):
+            for subtask in phase.get("subtasks", phase.get("chunks", [])):
                 total += 1
                 if subtask.get("status") == "completed":
                     completed += 1
@@ -86,7 +86,7 @@ def count_subtasks_detailed(spec_dir: Path) -> dict:
             plan = json.load(f)
 
         for phase in plan.get("phases", []):
-            for subtask in phase.get("subtasks", []):
+            for subtask in phase.get("subtasks", phase.get("chunks", [])):
                 result["total"] += 1
                 status = subtask.get("status", "pending")
                 if status in result:
@@ -189,7 +189,7 @@ def print_progress_summary(spec_dir: Path, show_next: bool = True) -> None:
 
             print("\nPhases:")
             for phase in plan.get("phases", []):
-                phase_subtasks = phase.get("subtasks", [])
+                phase_subtasks = phase.get("subtasks", phase.get("chunks", []))
                 phase_completed = sum(
                     1 for s in phase_subtasks if s.get("status") == "completed"
                 )
@@ -326,7 +326,7 @@ def get_plan_summary(spec_dir: Path) -> dict:
                 "total": 0,
             }
 
-            for subtask in phase.get("subtasks", []):
+            for subtask in phase.get("subtasks", phase.get("chunks", [])):
                 status = subtask.get("status", "pending")
                 summary["total_subtasks"] += 1
                 phase_info["total"] += 1
@@ -379,7 +379,7 @@ def get_current_phase(spec_dir: Path) -> dict | None:
             plan = json.load(f)
 
         for phase in plan.get("phases", []):
-            subtasks = phase.get("subtasks", [])
+            subtasks = phase.get("subtasks", phase.get("chunks", []))
             # Phase is current if it has incomplete subtasks and dependencies are met
             has_incomplete = any(s.get("status") != "completed" for s in subtasks)
             if has_incomplete:
@@ -429,7 +429,7 @@ def get_next_subtask(spec_dir: Path) -> dict | None:
         # subtask still pending → "No pending subtasks found", build stops short).
         phase_complete: dict = {}
         for phase in phases:
-            subtasks = phase.get("subtasks", [])
+            subtasks = phase.get("subtasks", phase.get("chunks", []))
             complete = all(s.get("status") == "completed" for s in subtasks)
             num = phase.get("phase")
             for key in (phase.get("id"), num, str(num) if num is not None else None):
@@ -461,7 +461,7 @@ def get_next_subtask(spec_dir: Path) -> dict | None:
             # (plan.py) — a verbatim/trusted-contract plan whose subtasks omit
             # `status` (e.g. django-16429) would otherwise select NOTHING and the
             # coder would silently no-op with no code written (#817).
-            for subtask in phase.get("subtasks", []):
+            for subtask in phase.get("subtasks", phase.get("chunks", [])):
                 if subtask.get("status", "pending") == "pending":
                     return {
                         "phase_id": phase_id,

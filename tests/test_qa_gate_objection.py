@@ -87,16 +87,21 @@ async def test_a_failed_gate_goes_to_the_fixer_and_a_pass_is_accepted(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("evidence", [None, "pytest: skipped"])
+@pytest.mark.parametrize(
+    "evidence", [None, "pytest: skipped", "no gates detected in /x"]
+)
 async def test_no_gate_result_goes_to_a_person(spec, monkeypatch, evidence):
     approved, requests = await _run(spec, monkeypatch, [evidence])
     assert (approved, requests) == (False, [])
     assert _signoff(spec)["status"] == "rejected"
     assert (spec / "QA_ESCALATION.md").is_file()
+    # a leftover request would start the fixer on the next run
+    assert not (spec / "QA_FIX_REQUEST.md").exists()
 
 
-@pytest.mark.asyncio
-async def test_a_repository_without_gates_is_still_accepted(spec, monkeypatch, capsys):
-    approved, _ = await _run(spec, monkeypatch, ["no gates detected"])
-    assert approved is True
-    assert "Approved without a gate" in capsys.readouterr().out
+def test_different_failed_gates_are_different_issues(spec):
+    titles = []
+    for gate in ("pytest", "mypy"):
+        loop._reject_signoff(spec, f"not all pass ({gate}: failed)", 1, fixable=True)
+        titles.append(_signoff(spec)["issues_found"][0]["title"])
+    assert titles == ["Final gates failed: pytest", "Final gates failed: mypy"]
