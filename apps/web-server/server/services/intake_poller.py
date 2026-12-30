@@ -8,7 +8,12 @@ the web-server lifespan.
 Env-gated and **off by default**:
   AIFACTORY_INTAKE_POLLER   "true" to enable (default off).
   AIFACTORY_INTAKE_REPOS    JSON list of
-      {"provider","repo","project_id"[,"change_mode"][,"base_branch"]}.
+      {"provider","repo","project_id"[,"change_mode"][,"base_branch"]}: the
+      list for repositories without a ``.factory.yml``. A GitHub repository
+      with one on its default branch is watched for the project it names
+      (#2174); discovery runs every 5 minutes and on a signed webhook.
+  AIFACTORY_INTAKE_WEBHOOK_SECRET  HMAC secret of POST /api/intake/webhook/github
+      (404 when unset), which only asks for an early discovery pass.
   AIFACTORY_INTAKE_INTERVAL_S   poll interval seconds (default 30).
   AIFACTORY_URL                 base URL for the /api/tasks/from-issue route.
   PFACTORY_INGEST_URL           PFactory ingest endpoint for hard-tier routing.
@@ -16,14 +21,22 @@ Env-gated and **off by default**:
 
 from __future__ import annotations
 
+import asyncio
+import base64
 import contextlib
+import dataclasses
 import json
 import logging
 import os
+import re
 import sys
-from collections.abc import Sequence
+import threading
+import time
+from collections.abc import Awaitable, Callable, Coroutine, Mapping, Sequence
 from contextlib import AbstractContextManager
+from contextvars import ContextVar
 from pathlib import Path
+from typing import Any, TypeVar
 
 # Backend seams (intake.poller, providers) — mirror execution.py's path shim.
 _BACKEND_DIR = Path(__file__).resolve().parents[3] / "backend"
@@ -31,7 +44,8 @@ if str(_BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(_BACKEND_DIR))
 
 from factory_common.logsafe import sanitize_log  # noqa: E402
-from intake import processed_store  # noqa: E402
+from intake import factory_yml, processed_store  # noqa: E402
+from intake.factory_yml import FactoryYmlError  # noqa: E402
 from intake.poller import (  # noqa: E402
     IntakeIssue,
     PollerDeps,
@@ -45,16 +59,26 @@ from runners.github.providers.protocol import as_issue_int  # noqa: E402
 
 from server.config import get_settings  # noqa: E402
 from server.project_registry import ProjectNotFoundError  # noqa: E402
-from server.services.issue_specs import qualified_repo, same_repo  # noqa: E402
+from server.services.issue_specs import (  # noqa: E402
+    qualified_repo,
+    repo_form,
+    same_repo,
+)
 
 logger = logging.getLogger(__name__)
+
+_T = TypeVar("_T")
 
 __all__ = [
     "poller_enabled",
     "load_repo_configs",
+    "discover_repo_configs",
+    "merge_repo_configs",
+    "resolve_repo_configs",
     "interval_s",
     "build_deps",
     "poller_loop",
+    "request_refresh",
     "intake_health",
     "is_watched",
 ]
@@ -70,6 +94,14 @@ class _WatchState:
         self.repos = repos
         self.missing: set[int] = set()
 
+    def follow(self, repos: Sequence[RepoConfig]) -> None:
+        """Take over a changed list; an entry still in it stays missing."""
+        gone = {(self.repos[i].project_id, self.repos[i].repo) for i in self.missing}
+        self.repos = repos
+        self.missing = {
+            i for i, cfg in enumerate(repos) if (cfg.project_id, cfg.repo) in gone
+        }
+
     def update(self, found: dict[int, bool]) -> None:
         """Take in one completed pass; log only what changed since the last one."""
         for index, exists in found.items():
@@ -83,7 +115,8 @@ class _WatchState:
                 self.missing.add(index)
                 logger.warning(
                     "intake project %s for %s does not exist; its issues are not "
-                    "picked up until AIFACTORY_INTAKE_REPOS is corrected",
+                    "picked up until AIFACTORY_INTAKE_REPOS or the repository's "
+                    ".factory.yml is corrected",
                     sanitize_log(cfg.project_id),
                     sanitize_log(cfg.repo),
                 )
@@ -222,11 +255,324 @@ def _declared_ref(cfg: RepoConfig) -> str:
     return qualified_repo(cfg.repo, cfg.provider)
 
 
-def _run_async(coro):
+def _run_async(coro: Coroutine[Any, Any, _T]) -> _T:
     """Run a coroutine to completion from the (sync) poller thread."""
-    import asyncio
-
     return asyncio.run(coro)
+
+
+# --------------------------------------------------------------------------
+# Repo discovery by .factory.yml (#2174)
+# --------------------------------------------------------------------------
+
+FACTORY_YML = ".factory.yml"
+_NOT_REGULAR = "must be a regular file of at most 64 KiB"
+_HTTP_NOT_FOUND = 404
+
+# project_id -> the last reason warned about, so an invalid file or a read error
+# costs one log line, not one per pass. Written only by the single discovery
+# pass that ``_discovery_lock`` admits, like ``_last_found``.
+_discovery_warned: dict[str, str] = {}
+# What the files alone gave on the last pass that succeeded.
+_last_found: list[RepoConfig] = []
+# One discovery pass per process, even when a lifespan restart leaves an old
+# worker thread behind (a cancelled ``to_thread`` task keeps running).
+_discovery_lock = threading.Lock()
+
+
+# The gh client logs every failed command itself, so an unreadable repo would be
+# logged on each pass. During a discovery read ``_warn_once`` reports it instead.
+_reading_file: ContextVar[bool] = ContextVar("reading_factory_yml", default=False)
+
+
+def _not_a_discovery_read(_record: logging.LogRecord) -> bool:
+    return not _reading_file.get()
+
+
+logging.getLogger("runners.github.gh_client").addFilter(_not_a_discovery_read)
+
+
+class RepoNotReadableError(FactoryYmlError):
+    """This project's credential cannot see the repository; another's may."""
+
+
+def _warn_once(cfg: RepoConfig, outcome: str, reason: str) -> None:
+    if _discovery_warned.get(cfg.project_id) == reason:
+        return
+    _discovery_warned[cfg.project_id] = reason
+    logger.warning(
+        "intake discovery: %s (%s) %s: %s",
+        sanitize_log(cfg.project_id),
+        sanitize_log(cfg.repo),
+        outcome,
+        sanitize_log(reason),
+    )
+
+
+def _candidates(projects: Mapping[str, Any]) -> dict[str, list[str]]:
+    """GitHub repo -> the ids of the projects bound to it, in id order."""
+    out: dict[str, list[str]] = {}
+    for project_id, project in sorted(projects.items()):
+        host, _, repo = str(project.get("repo_identity") or "").partition("/")
+        if (
+            host == "github.com"
+            and repo
+            and any(
+                row.get("primary") and row.get("status") != "conflict"
+                for row in project.get("repositories") or []
+            )
+        ):
+            out.setdefault(repo, []).append(project_id)
+    return out
+
+
+def _onboard(
+    reader: RepoConfig,
+    text: str,
+    candidates: Sequence[str],
+    accepts: Callable[[RepoConfig], bool],
+) -> RepoConfig:
+    """The config a file asks for; ``FactoryYmlError`` when it cannot have it."""
+    parsed = factory_yml.parse(text)
+    cfg = dataclasses.replace(
+        reader,
+        project_id=parsed.project,
+        change_mode=parsed.change_mode,
+        base_branch=parsed.base_branch,
+    )
+    if parsed.project not in candidates or not accepts(cfg):
+        raise FactoryYmlError("file names a project that cannot take this repository")
+    return cfg
+
+
+def _discover_one(
+    repo: str,
+    candidates: Sequence[str],
+    read_file: Callable[[RepoConfig], str | None],
+    previous: Sequence[RepoConfig],
+    accepts: Callable[[RepoConfig], bool],
+) -> RepoConfig | None:
+    """The one project ``repo`` is onboarded for, or None.
+
+    The first candidate that can read the repository decides for all of them.
+    """
+    failed = False
+    for project_id in candidates:
+        cfg = RepoConfig(provider="github", repo=repo, project_id=project_id)
+        try:
+            text = read_file(cfg)
+            found = None if text is None else _onboard(cfg, text, candidates, accepts)
+        except RepoNotReadableError as exc:
+            _warn_once(cfg, "could not be checked", str(exc))
+        except FactoryYmlError as exc:
+            _warn_once(cfg, "not onboarded", str(exc))
+            return None
+        except Exception as exc:  # noqa: BLE001 — one bad repo never stops the pass
+            # Type name only: a provider error can quote a URL or a header.
+            _warn_once(cfg, "could not be checked", type(exc).__name__)
+            failed = True
+        else:
+            _discovery_warned.pop(project_id, None)
+            return found
+    if not failed:
+        return None
+    return next(
+        (
+            entry
+            for entry in previous
+            if entry.project_id in candidates
+            and _declared_ref(entry).lower() == repo.lower()
+        ),
+        None,
+    )
+
+
+def discover_repo_configs(
+    projects: Mapping[str, Any],
+    read_file: Callable[[RepoConfig], str | None],
+    previous: Sequence[RepoConfig] = (),
+    accepts: Callable[[RepoConfig], bool] = lambda _cfg: True,
+) -> list[RepoConfig]:
+    """The repos onboarded by a valid ``.factory.yml``, one project each.
+
+    No I/O of its own: ``read_file(cfg)`` returns the file's text, ``None`` when
+    the repo has no such file, raises ``FactoryYmlError`` when what is there
+    cannot be used, and raises anything else for a read that failed. An invalid
+    file drops the repo; a failed read keeps its entry from ``previous``, so a
+    transient error never drops a working repo. ``accepts(cfg)`` says whether
+    the named project may take the repo.
+    """
+    # shortcut: up to two GETs per GitHub-bound project per pass, in sequence;
+    # batch or cache by ETag when the fleet passes ~100 projects
+    found = (
+        _discover_one(repo, candidates, read_file, previous, accepts)
+        for repo, candidates in _candidates(projects).items()
+    )
+    return [cfg for cfg in found if cfg is not None]
+
+
+def _accepts(cfg: RepoConfig) -> bool:
+    """Whether ``/api/tasks/from-issue`` would take ``cfg``'s repo for its project."""
+    from fastapi import HTTPException  # noqa: PLC0415
+
+    from server.routes.from_issue import (  # noqa: PLC0415 - cycle
+        _check_declared_repo,
+        _resolve_project_path,
+    )
+
+    path = _resolve_project_path(cfg.project_id)
+    if path is None:
+        return False
+    try:
+        _check_declared_repo(cfg.project_id, path, _declared_ref(cfg))
+    except HTTPException:
+        return False
+    return True
+
+
+def _repo_key(cfg: RepoConfig) -> tuple[str, str]:
+    """``(provider, path)``: equal for ``o/r``, ``github:O/R`` and a github.com URL."""
+    provider, _, path = repo_form(_declared_ref(cfg))
+    return provider, path
+
+
+def merge_repo_configs(
+    discovered: Sequence[RepoConfig],
+    env_repos: Sequence[RepoConfig],
+    spelling: Callable[[str], str | None] = lambda _repo: None,
+) -> list[RepoConfig]:
+    """Discovered repos, then the env repos discovery did not find.
+
+    ``processed_store`` keys claims by the exact repo string, so a discovered
+    repo keeps the spelling its claims already carry: the env entry's when it
+    is in both, else ``spelling(repo)`` (its latest claim), else its own.
+    """
+    env_entries = [(_repo_key(cfg), cfg) for cfg in env_repos]
+    env_by_key = dict(env_entries)
+    out: list[RepoConfig] = []
+    found: set[tuple[str, str]] = set()
+    for cfg in discovered:
+        key = _repo_key(cfg)
+        found.add(key)
+        env = env_by_key.get(key)
+        repo = env.repo if env is not None else (spelling(cfg.repo) or cfg.repo)
+        out.append(dataclasses.replace(cfg, repo=repo))
+    out.extend(cfg for key, cfg in env_entries if key not in found)
+    return out
+
+
+def _is_not_found(exc: BaseException) -> bool:
+    """A 404 from httpx (``exc.response``) or from the gh CLI (its stderr text)."""
+    status = getattr(getattr(exc, "response", None), "status_code", None)
+    return status == _HTTP_NOT_FOUND or "HTTP 404" in str(exc)
+
+
+def _api_getter(provider: Any) -> Callable[[str], Awaitable[Any]]:
+    """An ``async get(endpoint)`` for ``provider`` that returns decoded JSON."""
+    if hasattr(provider, "api_get"):
+        getter: Callable[[str], Awaitable[Any]] = provider.api_get
+        return getter
+    if hasattr(provider, "_client"):
+
+        async def get(endpoint: str) -> Any:
+            # shortcut: reaches into HttpGitHubProvider._client because the vendored
+            # provider has no api_get; switch to it when the Factory hub adds one.
+            async with provider._client() as client:
+                resp = await client.get(endpoint)
+                resp.raise_for_status()
+                return resp.json()
+
+        return get
+    raise NotImplementedError(type(provider).__name__)
+
+
+def _read_factory_yml(cfg: RepoConfig) -> str | None:
+    """The text of ``cfg``'s ``.factory.yml`` on its default branch, or None.
+
+    Two GETs: the root listing, then the blob by the listing's sha. A contents
+    read of the path would follow a symlink, and would be a logged 404 on every
+    pass for every repo without the file.
+    """
+
+    async def _go() -> str | None:
+        _reading_file.set(True)  # asyncio.run gives this its own context
+        provider = _provider_for(cfg)
+        get = _api_getter(provider)
+        base = f"/repos/{provider.repo}"
+        try:
+            # No ref: GitHub lists the default branch. Never add one.
+            listing = await get(f"{base}/contents")
+        except Exception as exc:
+            if _is_not_found(exc):
+                raise RepoNotReadableError(
+                    "repository not found or not readable"
+                ) from None
+            raise
+        entries = listing if isinstance(listing, list) else []
+        entry = next(
+            (
+                e
+                for e in entries
+                if isinstance(e, dict) and e.get("name") == FACTORY_YML
+            ),
+            None,
+        )
+        if entry is None:
+            return None
+        sha, size = entry.get("sha"), entry.get("size")
+        if (
+            entry.get("type") != "file"  # the listing reports a symlink as "symlink"
+            or type(size) is not int
+            or size > factory_yml.MAX_BYTES
+            or not isinstance(sha, str)
+            or not re.fullmatch(r"[0-9a-f]{40,64}", sha)
+        ):
+            raise FactoryYmlError(_NOT_REGULAR)
+        try:
+            blob = await get(f"{base}/git/blobs/{sha}")
+        except Exception as exc:
+            if _is_not_found(exc):  # a submodule entry has no blob
+                raise FactoryYmlError(_NOT_REGULAR) from None
+            raise
+        if not isinstance(blob, dict) or blob.get("encoding") != "base64":
+            raise FactoryYmlError("unexpected blob encoding")
+        try:
+            return base64.b64decode(blob.get("content") or "").decode("utf-8")
+        except ValueError:  # binascii.Error and UnicodeDecodeError
+            raise FactoryYmlError("not UTF-8 text") from None
+
+    return _run_async(_go())
+
+
+_DISCOVERY_TTL_S = 300.0
+_refresh_requested = threading.Event()
+
+
+def request_refresh() -> None:
+    """Ask the poller to re-discover repos on its next tick (thread-safe)."""
+    _refresh_requested.set()
+
+
+def resolve_repo_configs(env_repos: Sequence[RepoConfig]) -> list[RepoConfig]:
+    """One discovery pass: registry projects, their files, merged with the env.
+
+    Blocking (registry DB, provider calls, the processed store): run it in a
+    worker thread, never on the event loop. Raises ``RuntimeError`` when a pass
+    is already running, and lets a store error through, so the caller keeps the
+    list it has instead of polling a repo under a new spelling.
+    """
+    from server import project_registry  # noqa: PLC0415
+
+    if not _discovery_lock.acquire(blocking=False):
+        raise RuntimeError("intake discovery is already running")
+    try:
+        found = discover_repo_configs(
+            project_registry.load_projects(), _read_factory_yml, _last_found, _accepts
+        )
+        merged = merge_repo_configs(found, env_repos, processed_store.repo_spelling)
+        _last_found[:] = found
+        return merged
+    finally:
+        _discovery_lock.release()
 
 
 def _fetch_issues(cfg: RepoConfig) -> list[IntakeIssue]:
@@ -550,6 +896,41 @@ def build_deps() -> PollerDeps:
     )
 
 
+def _advance_discovery(
+    discovery: asyncio.Task[list[RepoConfig]] | None,
+    started: float | None,
+    repos: Sequence[RepoConfig],
+    env_repos: Sequence[RepoConfig],
+) -> tuple[asyncio.Task[list[RepoConfig]] | None, float | None, Sequence[RepoConfig]]:
+    """Collect a finished discovery pass and start the next one when due."""
+    if discovery is not None and discovery.done():
+        try:
+            found = discovery.result()
+        except Exception:  # noqa: BLE001 — discovery must never kill the poller
+            logger.warning(
+                "intake discovery failed; keeping %d repos", len(repos), exc_info=True
+            )
+        else:
+            if found != repos:
+                if len(found) != len(repos):
+                    logger.info("intake discovery: %d repos", len(found))
+                repos = found
+                _watch_state.follow(repos)
+        discovery = None
+    if discovery is None and (
+        started is None
+        or _refresh_requested.is_set()
+        or time.monotonic() - started >= _DISCOVERY_TTL_S
+    ):
+        _refresh_requested.clear()  # at start: a request during a pass re-runs
+        started = time.monotonic()
+        # One pass at a time, off the loop; polling does not wait for it.
+        discovery = asyncio.create_task(
+            asyncio.to_thread(resolve_repo_configs, env_repos)
+        )
+    return discovery, started, repos
+
+
 async def poller_loop(
     *, interval=None, stop=None, deps=None, repos=None, poll_timeout=None
 ) -> None:
@@ -559,12 +940,14 @@ async def poller_loop(
     thread; ``stop`` (asyncio.Event) ends the loop at the next tick; a tick error
     never kills the loop.
     """
-    import asyncio
-
     stop = stop or asyncio.Event()
     deps = deps or build_deps()
-    repos = repos if repos is not None else load_repo_configs()
+    discover = repos is None
+    env_repos = load_repo_configs() if discover else []
+    repos = env_repos if discover else repos
     _watch_state.reset(repos)
+    discovery: asyncio.Task[list[RepoConfig]] | None = None
+    discovery_started: float | None = None
     poll_interval = interval if interval is not None else interval_s()
     # #868: a single poll must not be able to wedge the loop forever. poll_once
     # runs blocking provider/HTTP work (``_fetch_issues`` has no hard timeout of
@@ -584,30 +967,44 @@ async def poller_loop(
         "intake poller started (interval=%.0fs, repos=%d)", poll_interval, len(repos)
     )
     tick = 0
-    while not stop.is_set():
-        tick += 1
-        # One dict per pass: an abandoned pass keeps writing to one nobody reads.
-        project_found: dict[int, bool] = {}
-        try:
-            counts = await asyncio.wait_for(
-                asyncio.to_thread(poll_once, repos, deps, project_found=project_found),
-                timeout=poll_timeout,
-            )
-            _watch_state.update(project_found)
-            if counts.get("routed") or counts.get("failed") or counts.get("requeued"):
-                logger.info("intake poll: %s", counts)
-            elif tick % heartbeat_every == 0:
-                logger.info("intake poll heartbeat (idle): %s", counts)
-        except TimeoutError:
-            logger.warning(
-                "intake poll exceeded %.0fs and was abandoned this tick — a "
-                "provider/network call likely hung; continuing to the next tick",
-                poll_timeout,
-            )
-        except Exception:  # noqa: BLE001 — never let the poller die
-            logger.exception("intake poll tick failed (best-effort)")
-        # ponytail: timeout is the normal loop tick, not an error -- it just
-        # means the stop event hasn't fired yet
-        with contextlib.suppress(TimeoutError):
-            await asyncio.wait_for(stop.wait(), timeout=poll_interval)
+    try:
+        while not stop.is_set():
+            if discover:
+                discovery, discovery_started, repos = _advance_discovery(
+                    discovery, discovery_started, repos, env_repos
+                )
+            tick += 1
+            # One dict per pass: an abandoned pass keeps writing to one nobody reads.
+            project_found: dict[int, bool] = {}
+            try:
+                counts = await asyncio.wait_for(
+                    asyncio.to_thread(
+                        poll_once, repos, deps, project_found=project_found
+                    ),
+                    timeout=poll_timeout,
+                )
+                _watch_state.update(project_found)
+                if (
+                    counts.get("routed")
+                    or counts.get("failed")
+                    or counts.get("requeued")
+                ):
+                    logger.info("intake poll: %s", counts)
+                elif tick % heartbeat_every == 0:
+                    logger.info("intake poll heartbeat (idle): %s", counts)
+            except TimeoutError:
+                logger.warning(
+                    "intake poll exceeded %.0fs and was abandoned this tick — a "
+                    "provider/network call likely hung; continuing to the next tick",
+                    poll_timeout,
+                )
+            except Exception:  # noqa: BLE001 — never let the poller die
+                logger.exception("intake poll tick failed (best-effort)")
+            # ponytail: timeout is the normal loop tick, not an error -- it just
+            # means the stop event hasn't fired yet
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(stop.wait(), timeout=poll_interval)
+    finally:
+        if discovery is not None:
+            discovery.cancel()
     logger.info("intake poller stopped")
