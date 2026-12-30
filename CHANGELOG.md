@@ -1,5 +1,10 @@
 ## [Unreleased]
 
+### Fixed
+
+- A build that adds a Python or npm package without a version constraint no longer passes its final checks: the
+  coder has to add one. TFactory would hand such a build to a person. (#2614)
+
 ### Security
 
 - The image carries `tar` 8.1.5 inside npm instead of 8.0.2 (CVE-2026-162048, CVE-2026-162092).

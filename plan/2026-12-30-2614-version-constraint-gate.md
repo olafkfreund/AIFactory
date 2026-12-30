@@ -89,8 +89,18 @@ Revert the commit.
 
 ## Deviations
 
-None yet.
+- Step 1: without a recorded start commit the check compares with the repository's main branch, in TFactory's order,
+  instead of giving up. The record exists only where the worktree was made, so a resumed build has none. Found by a
+  run on the real build of the proof.
 
 ## Evidence
+
+- 1: `pytest tests/test_dependency_pins.py` → all passed, with the manifest of the proof run as a case
+- 1: `dependency_pin_gate` on the delivered commit of the proof run (`0455dec`) → names fastapi, uvicorn, pytest, httpx
+- 2 red: `pytest tests/test_coder_trailing_gates.py` without the call in `coder.py` → 1 failed: no `GATE_FAILURES.md`
+- 2: `pytest tests/test_coder_trailing_gates.py` → all passed
+- O1: `tests/test_dependency_pins.py`
+- O2: `tests/test_dependency_pins.py`
+- O3: `tests/test_coder_trailing_gates.py`
 
 ## Review triage
