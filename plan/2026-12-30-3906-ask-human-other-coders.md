@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 3906
 spec: spec/2026-12-30-3906-ask-human-other-coders.md
 tiers:
