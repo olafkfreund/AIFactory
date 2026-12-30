@@ -14,7 +14,8 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
-from cli.build_commands import build_is_silent_noop
+import pytest
+from cli.build_commands import build_is_silent_noop, unfinished_build
 
 
 def _write_plan(
@@ -196,3 +197,42 @@ def test_human_review_still_excluded_with_an_empty_worktree(tmp_path: Path) -> N
     _write_plan(spec, ["completed"], plan_status="human_review")
     work = _repo_with_base(tmp_path)
     assert build_is_silent_noop(spec, work) is False
+
+
+# ── #2622: an unfinished build is not a completed one ─────────────────────────
+
+
+def test_unfinished_steps_are_named(tmp_path: Path) -> None:
+    _write_plan(tmp_path, ["completed", "in_progress", "pending", "failed"])
+    assert unfinished_build(tmp_path) == ["s1", "s2", "s3"]
+
+
+def test_finished_or_missing_plan_is_not_unfinished(tmp_path: Path) -> None:
+    assert unfinished_build(tmp_path) == []
+    _write_plan(tmp_path, ["completed", "completed"])
+    assert unfinished_build(tmp_path) == []
+
+
+def test_an_intended_stop_is_not_unfinished(tmp_path: Path) -> None:
+    _write_plan(tmp_path, ["completed", "pending"])
+    assert unfinished_build(tmp_path, capped=True) == []
+    (tmp_path / "PAUSE").write_text("", encoding="utf-8")
+    assert unfinished_build(tmp_path) == []
+    (tmp_path / "PAUSE").unlink()
+    _write_plan(tmp_path, ["completed", "pending"], plan_status="human_review")
+    assert unfinished_build(tmp_path) == []
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "{not json",
+        "[]",
+        '{"phases": [1]}',
+        '{"phases": {}}',
+        '{"phases": [{"subtasks": {}}]}',
+    ],
+)
+def test_an_unreadable_plan_is_not_a_finished_build(tmp_path: Path, text: str) -> None:
+    (tmp_path / "implementation_plan.json").write_text(text, encoding="utf-8")
+    assert unfinished_build(tmp_path) == ["implementation_plan.json cannot be read"]

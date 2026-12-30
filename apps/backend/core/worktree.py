@@ -530,8 +530,15 @@ class WorktreeManager:
     a corresponding branch aifactory/{spec-name}.
     """
 
-    def __init__(self, project_dir: Path, base_branch: str | None = None):
+    def __init__(
+        self,
+        project_dir: Path,
+        base_branch: str | None = None,
+        worker_task: str | None = None,
+    ):
+        """``worker_task``: this manager only handles that task's parallel workers."""
         self.project_dir = project_dir
+        self.worker_task = worker_task
         # Self-heal a stray core.bare=true on the primary checkout BEFORE any
         # other git command runs (base-branch detection, worktree ops, ...).
         # See _ensure_not_bare for why this is needed.
@@ -614,6 +621,10 @@ class WorktreeManager:
         remotes all still raise; only a branch the remote has never heard of
         passes, and only on git's own "couldn't find remote ref" verdict.
         """
+        if self.worker_task is not None:
+            # A worker continues the LOCAL task branch: origin may hold an older
+            # push of it, without the steps built in this run (#2622).
+            return self.base_branch
         remotes = self._run_git(["remote"])
         if remotes.returncode != 0 or "origin" not in remotes.stdout.split():
             logger.info(
@@ -935,6 +946,13 @@ class WorktreeManager:
         return f"aifactory/{spec_name}"
 
     def _handoff_metadata(self, spec_name: str) -> dict[str, Any]:
+        if self.worker_task not in (None, spec_name):
+            # The contract is the task's: check it there. The worker gets its own
+            # branch, never the approved one (#2622).
+            approved = self._handoff_metadata(self.worker_task).get("source_branch")
+            if approved == f"aifactory/{spec_name}":
+                raise WorktreeError("Worker branch is the approved source branch")
+            return {}
         path = (
             self.project_dir / ".aifactory" / "specs" / spec_name / "task_metadata.json"
         )
@@ -1060,9 +1078,11 @@ class WorktreeManager:
         # is cut from the fetched tip every commit the checkout had not seen
         # would otherwise be counted as this task's work — a task with two
         # commits reporting dozens in the cockpit.
+        # A worker is cut from the local task branch instead (#2622).
         base = (
             f"origin/{self.base_branch}"
-            if self._run_git(
+            if self.worker_task is None
+            and self._run_git(
                 [
                     "rev-parse",
                     "--verify",
@@ -1621,6 +1641,27 @@ class WorktreeManager:
             },
         )
         return False
+
+    def commit_all_in_worktree(
+        self, spec_name: str, message: str, spec_dir: Path | None = None
+    ) -> bool:
+        """Like ``commit_in_worktree``, but True only when nothing is left over.
+
+        That one also accepts "no changes added", which a failed ``git add`` gives.
+        """
+        if not self.commit_in_worktree(spec_name, message, spec_dir=spec_dir):
+            return False
+        worktree_path = self.get_worktree_path(spec_name)
+        try:
+            pins = merge_driver_pins(worktree_path, env=_git_env())
+        except RuntimeError as exc:
+            logger.error("Status refused for '%s': %s", spec_name, exc)
+            return False
+        left = self._run_git(
+            [*pins, "status", "--porcelain", "--", ".", ":!.aifactory*"],
+            cwd=worktree_path,
+        )
+        return left.returncode == 0 and not left.stdout.strip()
 
     # ==================== Listing & Discovery ====================
 

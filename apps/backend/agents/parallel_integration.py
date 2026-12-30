@@ -26,6 +26,7 @@ that subtask failed/unmerged so the caller falls back to serial execution for it
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import os
@@ -35,7 +36,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from core.client import create_client
 from core.file_utils import atomic_write
@@ -78,6 +79,9 @@ from .utils import (
     sync_plan_to_source,
 )
 from .wave_log import WaveRecorder
+
+if TYPE_CHECKING:
+    from core.worktree import WorktreeManager
 
 logger = logging.getLogger(__name__)
 
@@ -422,7 +426,22 @@ def _seed_child_spec(spec_dir: Path, child_spec_dir: Path) -> Path:
 def _child_spec_name(spec_name: str, subtask_id: str) -> str:
     """Build a filesystem/branch-safe child worktree name for a subtask."""
     safe_id = re.sub(r"[^A-Za-z0-9_.-]+", "-", subtask_id).strip("-")
+    if safe_id != subtask_id or re.search(r"-[0-9a-f]{8}$", subtask_id):
+        # "api/v1" and "api-v1" must not share a worktree, nor an id that
+        # already looks like one with a hash.
+        safe_id += "-" + hashlib.sha256(subtask_id.encode()).hexdigest()[:8]
     return f"{spec_name}__w__{safe_id}"
+
+
+def _commit_worker(
+    manager: WorktreeManager, name: str, message: str, spec_dir: Path
+) -> None:
+    """Commit a worker's changes; raise when some are left uncommitted.
+
+    Merging would delete the worktree with the only copy of them (#2622).
+    """
+    if not manager.commit_all_in_worktree(name, message, spec_dir=spec_dir):
+        raise RuntimeError("the worker's changes could not be committed")
 
 
 def reset_subtask_status_pending(plan_path: Path, subtask_id: str) -> bool:
@@ -534,7 +553,9 @@ async def run_parallel_coding_phase(
 
     # One manager for the phase; `git worktree add` is serialized via this lock
     # so concurrent subtasks don't race the repo during the (fast) setup step.
-    wt_mgr = WorktreeManager(project_dir, base_branch=base_branch)
+    wt_mgr = WorktreeManager(
+        project_dir, base_branch=base_branch, worker_task=spec_dir.name
+    )
     # #2380: a child branch carries the same block, and git will not merge over
     # the uncommitted copy.
     await asyncio.to_thread(commit_artifact_gitignore, project_dir)
@@ -839,10 +860,11 @@ async def run_parallel_coding_phase(
                 )
 
             await asyncio.to_thread(
-                wt_mgr.commit_in_worktree,
+                _commit_worker,
+                wt_mgr,
                 child_name,
                 f"aifactory: {subtask.id} (parallel wave)",
-                spec_dir=source_spec_dir or spec_dir,
+                source_spec_dir or spec_dir,
             )
 
             # --- memory WRITE: extract insights (concurrent) then save (serialized) ---

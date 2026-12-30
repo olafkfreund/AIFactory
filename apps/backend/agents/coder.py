@@ -27,6 +27,7 @@ from core.file_utils import write_json_atomic
 from core.git_credentials import authed_push_url
 from core.git_metadata import GitMetadataChangedError, check_git_metadata
 from core.process_hardening import in_build_job
+from core.progress import requeue_unfinished_subtasks
 from phase_config import (
     get_provider_extra_kwargs,
     infer_provider_from_model,
@@ -80,6 +81,7 @@ from .dependency_pins import dependency_pin_gate
 from .deploy_scaffold import scaffold_deploy_for_spec
 from .inbox import drain_unread as drain_inbox
 from .inbox import format_for_prompt as format_inbox_for_prompt
+from .inbox import has_pending as inbox_has_pending
 from .memory_manager import debug_memory_system_status, get_graphiti_context
 from .model_identity import record_identity
 from .questions import (
@@ -692,6 +694,7 @@ async def run_autonomous_agent(  # noqa: PLR0911 - distinct terminal states exit
 
     # Main loop
     iteration = 0
+    stop_reason: str | None = None
     self_heal_emitted = False  # one-time #415 artifact/review-tier emission guard
 
     while True:
@@ -730,6 +733,7 @@ async def run_autonomous_agent(  # noqa: PLR0911 - distinct terminal states exit
 
         # Check max iterations
         if max_iterations and iteration > max_iterations:
+            stop_reason = "max_iterations"
             print(f"\nReached max iterations ({max_iterations})")
             print("To continue, run the script again without --max-iterations")
             break
@@ -779,6 +783,10 @@ async def run_autonomous_agent(  # noqa: PLR0911 - distinct terminal states exit
                     self_heal_emitted = True  # best-effort, do not retry every loop
 
         # Get the next subtask to work on
+        requeued = requeue_unfinished_subtasks(spec_dir)
+        if requeued:
+            print_status(f"Unfinished, queued again: {', '.join(requeued)}", "warning")
+            sync_plan_to_source(spec_dir, source_spec_dir)
         next_subtask = get_next_subtask(spec_dir)
         subtask_id = next_subtask.get("id") if next_subtask else None
         phase_name = next_subtask.get("phase_name") if next_subtask else None
@@ -1038,7 +1046,8 @@ async def run_autonomous_agent(  # noqa: PLR0911 - distinct terminal states exit
             # (which picks up the next phase or finishes). Any non-parallel_safe
             # phase, or a stalled wave, falls through to the serial path below —
             # so this is always safe.
-            if parallel:
+            # An unread message (an answer) reaches only the serial session below.
+            if parallel and not inbox_has_pending(spec_dir):
                 question_pause = False
                 try:
                     handled = await _maybe_run_parallel_phase(
@@ -1084,6 +1093,9 @@ async def run_autonomous_agent(  # noqa: PLR0911 - distinct terminal states exit
                     status_manager.update(state=BuildState.BUILDING)
                     await asyncio.sleep(1)
                     continue
+                # A refused wave may have merged commits: they are not this turn's.
+                commit_before = get_latest_commit(project_dir)
+                commit_count_before = get_commit_count(project_dir)
 
             # Get attempt count for recovery context
             attempt_count = recovery_manager.get_attempt_count(subtask_id)
@@ -1570,7 +1582,7 @@ async def run_autonomous_agent(  # noqa: PLR0911 - distinct terminal states exit
 
     # Emit the profiling artifact (#397 Phase 1) — observability only.
     _emit_build_report(spec_dir, source_spec_dir)
-    return None
+    return stop_reason
 
 
 def _injection_scan_blocks(
