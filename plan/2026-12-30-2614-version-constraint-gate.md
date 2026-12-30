@@ -109,8 +109,8 @@ Revert the commit.
 ## Review triage
 
 - codex-diff r1: 5 findings
-- codex-diff r1 F1 [blocker] from `*` to `latest` is not seen as a change => fixed (this change)
-- codex-diff r1 F2 the old text comes from today's main branch, not from the fork => fixed (this change)
-- codex-diff r1 F3 the target name of a link is read as a package => fixed (this change)
-- codex-diff r1 F4 a failed git read counts as a missing file => fixed (this change)
-- codex-diff r1 F5 a number in the dependency list is reported as a package => fixed (this change)
+- codex-diff r1 F1 [blocker] from `*` to `latest` is not seen as a change => fixed (2af14332)
+- codex-diff r1 F2 the old text comes from today's main branch, not from the fork => fixed (2af14332)
+- codex-diff r1 F3 the target name of a link is read as a package => fixed (2af14332)
+- codex-diff r1 F4 a failed git read counts as a missing file => fixed (2af14332)
+- codex-diff r1 F5 a number in the dependency list is reported as a package => fixed (2af14332)
