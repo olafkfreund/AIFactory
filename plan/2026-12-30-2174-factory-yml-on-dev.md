@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 2174
 spec: spec/2026-12-30-2174-factory-yml-on-dev.md
 tiers:
