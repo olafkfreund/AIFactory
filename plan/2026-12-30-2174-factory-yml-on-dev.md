@@ -320,8 +320,8 @@ From the diff review (codex-diff r1), all stricter than the ported code:
 - codex-plan r1 F12 Newest claim spelling only could route an old issue again => rejected: a routed issue carries factory:queued, which is skipped before any claim is read (apps/backend/intake/poller.py:142)
 - codex-plan r1 F13 Intent does not list what of #2174 remains; webhook could be deferred => fixed (intent Not covered; webhook kept, it is reviewed code and O5)
 - codex-diff r1: 5 findings
-- codex-diff r1 F1 Nested YAML merge keys expand without a limit while parsing => fixed (this change)
-- codex-diff r1 F2 A repeated project key silently keeps the last owner => fixed (this change)
-- codex-diff r1 F3 The gh client logs an unreadable repository on every pass => fixed (this change)
-- codex-diff r1 F4 base_branch accepts names git rejects => fixed (this change)
+- codex-diff r1 F1 Nested YAML merge keys expand without a limit while parsing => fixed (a02f029f)
+- codex-diff r1 F2 A repeated project key silently keeps the last owner => fixed (a02f029f)
+- codex-diff r1 F3 The gh client logs an unreadable repository on every pass => fixed (a02f029f)
+- codex-diff r1 F4 base_branch accepts names git rejects => fixed (a02f029f)
 - codex-diff r1 F5 The claim store is scanned once per discovered repository => rejected: minor; one local scan per repository every 5 minutes, off the event loop, and discovery already states its limit of about 100 projects
