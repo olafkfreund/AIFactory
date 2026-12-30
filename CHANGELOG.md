@@ -1,5 +1,7 @@
 ## [Unreleased]
 
+## 3.30.1 - 2026-12-30
+
 ### Fixed
 
 - The final checks of a build run whatever test types its plan names. A plan with an `e2e` task switched them off
