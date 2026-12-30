@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 2614
 tiers:
   1: "standard — a new local check with a regression test, more than 40 lines"
