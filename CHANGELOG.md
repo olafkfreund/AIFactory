@@ -1,5 +1,9 @@
 ## [Unreleased]
 
+### Added
+
+- Coders on other providers than Claude can also ask you a question mid-build. (Factory#3906)
+
 ## 3.29.0 - 2026-12-29
 
 ### Added

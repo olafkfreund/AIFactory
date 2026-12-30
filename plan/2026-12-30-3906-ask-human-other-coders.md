@@ -183,11 +183,42 @@ Revert the commit. No data or schema change.
 
 ## Deviations
 
-None yet.
+- Step 1: `clear_question_request` and `collect_question_request` also take the coder's working directory and
+  open the spec dir below it one directory at a time, following no link. A linked spec dir is not offered the
+  file. A budget file of the wrong shape refuses the request; it would have stopped the build.
+- Step 1: a request is also refused when the spec dir path has a `..` part, or when `questions`, the run id file
+  or the budget file is a link or a special file.
+- Step 3: the request file is not collected when the worker's git metadata check failed.
+- Step 2: the leftover file is deleted where the solo or subtask prompt is built, not before the prompt
+  branches. A turn that goes to the parallel wave does not touch it.
+- Step 2: the refusal reason is kept apart from `pending_recovery_block` and is left out when the next turn runs
+  on Claude, so Claude prompts stay the same.
+- Step 2: one extra test, a refused request is explained in the next prompt.
+- Step 3: the fallback test makes the seed copy fail instead of leaving out `spec.md`. The copied
+  `.question_run_id` alone counts as a seeded spec dir, so a missing `spec.md` does not cause the fallback in a
+  real run. One extra test: a refused request fails the worker session.
+- Step 3: written with conditional expressions, not `if` blocks, so the CI lint ratchet (PLR0912) does not regress.
+- Step 4: the entry has its own `### Added` heading, as the released sections do.
 
 ## Evidence
 
-None yet.
+- 1 red: `pytest tests/test_questions_store.py tests/test_ask_human_tool.py` → ImportError: cannot import name 'REQUEST_FILE' from 'agents.questions'
+- 1: `pytest tests/test_questions_store.py tests/test_ask_human_tool.py` → 63 passed
+- 2 red: `pytest tests/test_ask_human_pause.py tests/test_ask_human_tool.py` → 3 failed, 54 passed: the serial, solo and refused-request tests, the leftover request file is not cleared
+- 2: `pytest tests/test_ask_human_pause.py tests/test_ask_human_tool.py` → 57 passed
+- 3 red: `pytest tests/test_ask_human_tool.py` → 2 failed, 23 passed: KeyError 'question' (no question in the worker result), and the refused request left the session successful
+- 3: `pytest tests/test_questions_store.py tests/test_ask_human_tool.py tests/test_ask_human_pause.py` → 101 passed
+- 4: `git diff --stat CHANGELOG.md` → 1 file changed, 4 insertions
+- O1: `pytest tests/test_questions_store.py tests/test_ask_human_tool.py tests/test_ask_human_pause.py` → 101 passed, with `test_codex_coder_asks_through_the_request_file` (serial and solo)
+- O2: same run, `test_codex_worker_asks_through_the_request_file` passed
+- O3: same run, the refusal tests in `test_questions_store.py` passed; `pytest -o asyncio_mode=auto apps/web-server/tests/test_questions_api.py` → 58 passed (without the option, 21 async tests fail from the repository root, also on the untouched branch HEAD: no async mode is set there)
+- O4: same run, `test_requests_are_charged_to_run_and_task_budgets` and `test_worker_request_is_charged_to_the_parent` passed
+- Claude prompts: sha256 of `ASK_HUMAN_RULE` and four `generate_subtask_prompt` outputs, HEAD against this change → equal
+- Lint: `ruff check` and `ruff format --check` on the changed Python files → passed
+- After codex-diff r1, red on the code before the fixes: the linked-directory (2), damaged-budget (3), following-Claude-prompt (1) and parallel-wave (1) cases failed
+- After codex-diff r1: `pytest tests/test_questions_store.py tests/test_ask_human_tool.py tests/test_ask_human_pause.py` → 108 passed; `pytest -o asyncio_mode=auto apps/web-server/tests/test_questions_api.py` → 58 passed; `ruff check` and `ruff format --check` → passed; the Claude rule and four subtask prompts hash the same as HEAD
+- After codex-diff r2, red on the code before the fixes: `pytest tests/test_questions_store.py tests/test_ask_human_tool.py` → 8 failed, 71 passed: the parent-part (1), plain-question-files (6) and changed-metadata (1) cases
+- After codex-diff r2: `pytest tests/test_questions_store.py tests/test_ask_human_tool.py tests/test_ask_human_pause.py` → 116 passed; `pytest -o asyncio_mode=auto apps/web-server/tests/test_questions_api.py` → 58 passed; `ruff check` and `ruff format --check` → passed; no prompt text changed in this round
 
 ## Review triage
 
@@ -204,3 +235,14 @@ None yet.
 - codex-plan r1 F10 fallback workers need their own channel => rejected: seeding failure only; O2 now states the exception
 - codex-plan r1 F11 the file location or an early return could skip collection => rejected: checked by the reviewer, neither happens
 - codex-plan r1 F12 not tried live that each runtime writes under `.aifactory` => rejected: coders of all providers already write `implementation_plan.json` in that spec dir (`solo.md`), and the CLI providers run with tool approval off; the live check is Post-merge item 1
+- codex-diff r1: 3 findings, 1 more from the checking agent's own review
+- codex-diff r1 F1 a linked spec directory led the runner to read and delete a request file outside the worktree => fixed (this change)
+- codex-diff r1 F2 the leftover file was deleted on turns that go to the parallel wave => fixed (this change)
+- codex-diff r1 F3 a refusal reason could reach the next Claude prompt => fixed (this change)
+- codex-diff r1 F4 (own check) a budget file of the wrong shape stopped a serial build => fixed (this change)
+- codex-diff r2: 4 findings
+- codex-diff r2 F1 a spec dir path with a `..` part passed the worktree check => fixed (this change)
+- codex-diff r2 F2 a linked `questions` directory redirected where the question is written => fixed (this change)
+- codex-diff r2 F2 (second part) the question is written by path after the check => rejected: the shared question writers worked by path before this change; redesigning them is out of scope
+- codex-diff r2 F3 a request read the run id and budget files without checking that they are regular files => fixed (this change)
+- codex-diff r2 F4 a worker's question was charged although a failed metadata check kept it from being delivered => fixed (this change)
