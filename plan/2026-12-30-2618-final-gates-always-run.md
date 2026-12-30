@@ -1,5 +1,5 @@
 ---
-status: approved
+status: draft
 issue: 2618
 tiers:
   1: "light - one enum value and one field, with tests"
@@ -14,10 +14,13 @@ files:
   - apps/backend/implementation_plan/enums.py
   - apps/backend/implementation_plan/verification.py
   - apps/backend/agents/coder.py
+  - apps/backend/core/progress.py
   - apps/backend/agents/gate_runner.py
   - apps/backend/agents/tools_pkg/tools/qa.py
   - apps/backend/qa/loop.py
   - tests/test_implementation_plan.py
+  - tests/test_model_identity.py
+  - tests/test_progress*.py
   - tests/test_coder_trailing_gates.py
   - tests/test_gate_project_packages.py
   - tests/test_qa_*.py
@@ -52,9 +55,10 @@ project's own packages, so a Python app with dependencies fails at import.
 - The QA loop asks the rule that `update_qa_status` already uses. A failed gate becomes
   an issue of the rejection. The fixer's commit makes the result outdated, and the
   existing refresh runs the gates again before the next approval.
-- "No gates detected" stays allowed, with a visible warning: a repository without tests
-  has nothing to run, and TFactory still tests it. Gates that exist but were all skipped,
-  or left no result, do not count.
+- "No gates detected" does not count either, nor do gates that were all skipped or left no
+  result. `update_qa_status` already refuses these (#1496); the QA loop gives the same answer.
+- The layout and undeclared-dependency checks are part of the recorded result, so a failure
+  there also reaches the fixer.
 - Inside the Nix shell a Python gate first installs the project, with its test extra when it
   has one, in a temporary virtual environment, from a temporary copy, so the build's files
   do not change. A Node gate runs `npm ci`, or `npm install` without a lock file. A failed
