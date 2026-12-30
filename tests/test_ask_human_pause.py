@@ -22,6 +22,7 @@ from agents.questions import (
 )
 from core import artifact_store, workspace_fetch
 from implementation_plan.subtask import Subtask
+from prompts_pkg.prompt_generator import generate_subtask_prompt
 from ui import BuildState
 
 
@@ -583,13 +584,13 @@ def coder_run(tmp_path, monkeypatch):
     for name, replacement in patchers.items():
         monkeypatch.setattr(coder, name, replacement)
 
-    async def run(**kwargs):
+    async def run(max_iterations=1, **kwargs):
         return await coder.run_autonomous_agent(
             project_dir=spec_dir.parent,
             spec_dir=spec_dir,
             source_spec_dir=source,
             model="claude-sonnet-4-5",
-            max_iterations=1,
+            max_iterations=max_iterations,
             **kwargs,
         )
 
@@ -682,3 +683,100 @@ async def test_parallel_coder_detects_shared_question_without_pause_exception(
         coder.check_git_metadata.assert_called_once_with(spec_dir.parent)
         pause.assert_called_once()
     coder.run_session_guarded.assert_not_called()
+
+
+@pytest.fixture
+def codex_run(coder_run, monkeypatch):
+    """A serial Codex coder with the real prompt builders; it leaves ``request``."""
+    run, spec_dir, _source = coder_run
+    prompts = []
+    request = spec_dir / "ask_human.json"
+
+    async def session(_client, prompt, *_args, **_kwargs):
+        prompts.append(prompt)
+        assert not request.exists()
+        request.write_text(session.content)
+        return "continue", "", {}
+
+    session.content = '{"question": "Which format?"}'
+    monkeypatch.setattr("run_gates.get_phase_model", lambda *_a, **_kw: "gpt-5.3-codex")
+    monkeypatch.setattr(coder, "get_provider", MagicMock())
+    monkeypatch.setattr(coder, "_can_ask_human", lambda *_: True)
+    monkeypatch.setattr(coder, "generate_subtask_prompt", generate_subtask_prompt)
+    monkeypatch.setattr(coder, "_pause_for_question", MagicMock())
+    monkeypatch.setattr(coder, "run_session_guarded", session)
+    return SimpleNamespace(
+        run=run, spec_dir=spec_dir, prompts=prompts, request=request, session=session
+    )
+
+
+@pytest.mark.parametrize("solo", [False, True])
+async def test_codex_coder_asks_through_the_request_file(codex_run, monkeypatch, solo):
+    if solo:
+        monkeypatch.setenv("AIFACTORY_SOLO_MODE", "true")
+        coder.is_first_run.return_value = True
+    codex_run.request.write_text('{"question": "Left over?"}')
+    assert await codex_run.run() == "needs_input"
+    (prompt,) = codex_run.prompts
+    assert "`./001-x/ask_human.json`" in prompt
+    assert "`ask_human` tool" not in prompt
+    (record,) = list_questions(codex_run.spec_dir)
+    assert record["question"] == "Which format?"
+    assert record["asked_by_model"] == "gpt-5.3-codex"
+    assert not codex_run.request.exists()
+    coder.post_session_processing.assert_not_called()
+
+
+async def test_refused_request_is_explained_in_the_next_prompt(codex_run):
+    codex_run.session.content = '{"question": "Ok?", "status": "answered"}'
+    assert await codex_run.run(max_iterations=2) is None
+    first, second = codex_run.prompts
+    assert "was not recorded" not in first
+    assert second.startswith("Your question was not recorded: ")
+    assert list_questions(codex_run.spec_dir) == []
+
+
+async def test_claude_coder_is_not_offered_the_request_file(codex_run, monkeypatch):
+    prompts = []
+
+    async def session(_client, prompt, *_args, **_kwargs):
+        prompts.append(prompt)
+        return "continue", "", {}
+
+    monkeypatch.setattr(
+        "run_gates.get_phase_model", lambda *_a, **_kw: "claude-sonnet-4-5"
+    )
+    monkeypatch.setattr(coder, "run_session_guarded", session)
+    codex_run.request.write_text('{"question": "Left over?"}')
+    assert await codex_run.run() is None
+    assert "`ask_human` tool" in prompts[0]
+    assert "ask_human.json" not in prompts[0]
+    assert codex_run.request.exists()
+    assert list_questions(codex_run.spec_dir) == []
+
+
+async def test_refusal_stays_out_of_a_following_claude_prompt(codex_run, monkeypatch):
+    models = iter(["gpt-5.3-codex", "claude-sonnet-4-5"])
+    monkeypatch.setattr("run_gates.get_phase_model", lambda *_a, **_kw: next(models))
+
+    async def session(_client, prompt, *_args, **_kwargs):
+        codex_run.prompts.append(prompt)
+        codex_run.request.write_text("{}")
+        return "continue", "", {}
+
+    monkeypatch.setattr(coder, "run_session_guarded", session)
+    assert await codex_run.run(max_iterations=2) is None
+    _first, second = codex_run.prompts
+    assert "`ask_human` tool" in second
+    assert "was not recorded" not in second
+
+
+async def test_parallel_wave_leaves_the_parent_request_file(codex_run, monkeypatch):
+    monkeypatch.setattr(
+        coder, "_maybe_run_parallel_phase", AsyncMock(return_value=True)
+    )
+    codex_run.request.write_text("left over")
+    await codex_run.run(parallel=True)
+    coder._maybe_run_parallel_phase.assert_awaited_once()
+    assert codex_run.prompts == []
+    assert codex_run.request.read_text() == "left over"

@@ -4,10 +4,11 @@ import fcntl
 import json
 import os
 import re
+import stat
 import tempfile
 import uuid
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -26,6 +27,16 @@ MODEL_MAX_LENGTH = 200
 TIMEOUT_MAX_MINUTES = 1440
 RUN_QUESTION_LIMIT = 3
 TASK_QUESTION_LIMIT = 10
+REQUEST_FILE = "ask_human.json"
+REQUEST_MAX_BYTES = 32 * 1024
+REQUEST_KEYS = {
+    "question",
+    "choices",
+    "needs_approval",
+    "context",
+    "default",
+    "timeout_minutes",
+}
 ASKED_AT_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
 QUESTION_FIELDS = {
     "id",
@@ -257,6 +268,141 @@ def write_question(  # noqa: PLR0913 - explicit tool inputs and budget context
         _atomic_json(budget_path, budget)
         _atomic_json(spec_dir / "questions" / f"{qid}.json", record)
         return record
+
+
+def task_question_count(prior_task_count: int | None) -> int:
+    """Return the questions already asked by the task; a packed job gets it from env."""
+    if prior_task_count is not None:
+        return prior_task_count
+    raw_count = os.environ.get("AIFACTORY_TASK_QUESTION_COUNT", "")
+    if raw_count and (
+        not raw_count.isascii()
+        or not raw_count.isdecimal()
+        or len(raw_count.lstrip("0")) > len(str(TASK_QUESTION_LIMIT))
+    ):
+        raise QuestionBudgetExhausted(
+            "question budget exhausted: proceed on your best reading or stop"
+        )
+    return int(raw_count) if raw_count else 0
+
+
+@contextmanager
+def _request_dir(spec_dir: Path, worktree: Path) -> Iterator[int]:
+    """Open ``spec_dir`` below ``worktree``, following no link the agent put there."""
+    parts = spec_dir.relative_to(worktree).parts
+    if ".." in parts:
+        raise ValueError("the spec directory must be inside the worktree")
+    fd = os.open(worktree, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        for part in parts:
+            parent = fd
+            fd = os.open(
+                part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent
+            )
+            os.close(parent)
+        yield fd
+    finally:
+        os.close(fd)
+
+
+def clear_question_request(spec_dir: Path, worktree: Path) -> bool:
+    """Remove a leftover request file; False when it is still there."""
+    try:
+        with _request_dir(spec_dir, worktree) as directory:
+            os.unlink(REQUEST_FILE, dir_fd=directory)
+    except FileNotFoundError:
+        return True
+    except (OSError, ValueError):
+        return False
+    return True
+
+
+def _read_request(fd: int) -> dict[str, Any]:
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise ValueError(f"{REQUEST_FILE} must be a regular file")
+        with os.fdopen(fd, "rb", closefd=False) as stream:
+            raw = stream.read(REQUEST_MAX_BYTES + 1)
+    finally:
+        os.close(fd)
+    if len(raw) > REQUEST_MAX_BYTES:
+        raise ValueError(f"{REQUEST_FILE} must be at most {REQUEST_MAX_BYTES} bytes")
+    request = json.loads(raw.decode("utf-8"))
+    if (
+        not isinstance(request, dict)
+        or "question" not in request
+        or not request.keys() <= REQUEST_KEYS
+    ):
+        raise ValueError(
+            f"{REQUEST_FILE} must be a JSON object with question and only these keys: "
+            + ", ".join(sorted(REQUEST_KEYS))
+        )
+    return request
+
+
+def _take_request(spec_dir: Path, worktree: Path) -> dict[str, Any] | None:
+    """Read and remove the request file; None when the coder left none."""
+    with _request_dir(spec_dir, worktree) as directory:
+        try:
+            return _read_request(
+                os.open(
+                    REQUEST_FILE,
+                    os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
+                    dir_fd=directory,
+                )
+            )
+        except FileNotFoundError:
+            return None
+        finally:
+            with suppress(OSError):
+                os.unlink(REQUEST_FILE, dir_fd=directory)
+
+
+def _check_question_files(spec_dir: Path, budget_spec_dir: Path) -> None:
+    """Refuse links and special files where a request makes the runner read or write."""
+    for path, is_expected in (
+        (spec_dir / "questions", stat.S_ISDIR),
+        (budget_spec_dir / "questions", stat.S_ISDIR),
+        (budget_spec_dir / RUN_FILE, stat.S_ISREG),
+        (budget_spec_dir / "questions" / ".budget.json", stat.S_ISREG),
+    ):
+        with suppress(FileNotFoundError):
+            if not is_expected(path.lstat().st_mode):
+                raise ValueError(f"{path.name} must not be a link or a special file")
+
+
+def collect_question_request(
+    spec_dir: Path,
+    worktree: Path,
+    *,
+    model: str,
+    budget_spec_dir: Path | None = None,
+    prior_task_count: int | None = None,
+) -> str | None:
+    """Record the question a coder left in the request file; return why it was refused.
+
+    The agent wrote the file, so check the open file, not the path, and take nothing
+    but the question fields from it.
+    """
+    try:
+        request = _take_request(spec_dir, worktree)
+        if request is None:
+            return None
+        _check_question_files(spec_dir, budget_spec_dir or spec_dir)
+        write_question(
+            spec_dir,
+            **request,
+            run_id=question_run_id(budget_spec_dir or spec_dir),
+            asked_by_model=model,
+            budget_spec_dir=budget_spec_dir,
+            prior_task_count=task_question_count(prior_task_count),
+        )
+    except (OSError, ValueError, RecursionError) as exc:
+        return str(exc)
+    except (AttributeError, KeyError, TypeError):
+        # The agent can also write the budget file; a bad one must not stop the build.
+        return "the question budget file is damaged"
+    return None
 
 
 def read_question(spec_dir: Path, qid: str) -> dict[str, Any]:

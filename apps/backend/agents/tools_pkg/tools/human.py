@@ -1,13 +1,12 @@
 """Coder-only tool for recording a question and yielding the turn."""
 
-import os
 from pathlib import Path
 from typing import Any
 
 from agents.questions import (
-    TASK_QUESTION_LIMIT,
     QuestionBudgetExhausted,
     question_run_id,
+    task_question_count,
     write_question,
 )
 
@@ -52,18 +51,7 @@ def create_human_tools(
     )
     async def ask_human(args: dict[str, Any]) -> dict[str, Any]:
         try:
-            count = prior_task_count
-            if count is None:
-                raw_count = os.environ.get("AIFACTORY_TASK_QUESTION_COUNT", "")
-                if raw_count and (
-                    not raw_count.isascii()
-                    or not raw_count.isdecimal()
-                    or len(raw_count.lstrip("0")) > len(str(TASK_QUESTION_LIMIT))
-                ):
-                    raise QuestionBudgetExhausted(
-                        "question budget exhausted: proceed on your best reading or stop"
-                    )
-                count = int(raw_count) if raw_count else 0
+            count = task_question_count(prior_task_count)
             write_question(
                 spec_dir,
                 question=args["question"],

@@ -23,6 +23,19 @@ ASK_HUMAN_RULE = (
 )
 
 
+def ask_human_file_rule(path: str) -> str:
+    """ASK_HUMAN_RULE for a coder without the tool: it asks by writing ``path``."""
+    return (
+        f"To ask the user a question, write one JSON object to `{path}` and end your "
+        "turn without further changes. Do this when requirements are ambiguous or "
+        "contradictory, a needed change falls outside the plan's files, or a change "
+        "is destructive or irreversible. Keys: `question` (required), `choices` (2-6 "
+        "different strings), `needs_approval` (true when you need permission), "
+        "`context`, `default`, `timeout_minutes` (1-1440); no others. Never ask what "
+        "the plan or repository already answers."
+    )
+
+
 def get_relative_spec_path(spec_dir: Path, project_dir: Path) -> str:
     """
     Get the spec directory path relative to the project/working directory.
@@ -89,6 +102,7 @@ def generate_subtask_prompt(
     recovery_hints: list[str] | None = None,
     *,
     ask_human_enabled: bool = False,
+    ask_human_file: bool = False,
 ) -> str:
     """
     Generate a minimal, focused prompt for implementing a single subtask.
@@ -100,6 +114,8 @@ def generate_subtask_prompt(
         phase: The phase containing this subtask
         attempt_count: Number of previous attempts (for retry context)
         recovery_hints: Hints from previous failed attempts
+        ask_human_enabled: The coder has the ``ask_human`` tool
+        ask_human_file: The coder asks through the request file instead
 
     Returns:
         A focused prompt string (~100 lines instead of 900)
@@ -134,6 +150,8 @@ def generate_subtask_prompt(
 """)
     if ask_human_enabled:
         sections.append(ASK_HUMAN_RULE)
+    if ask_human_file:
+        sections.append(ask_human_file_rule(f"{relative_spec}/ask_human.json"))
 
     # Recovery context if this is a retry
     if attempt_count > 0:
