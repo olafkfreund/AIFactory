@@ -7,6 +7,10 @@
   webhook (`AIFACTORY_INTAKE_WEBHOOK_SECRET`). `AIFACTORY_INTAKE_REPOS` works as before for repositories
   without the file (#2174)
 
+### Security
+
+- The image carries `tar` 8.1.5 inside npm instead of 8.0.2 (CVE-2026-162048, CVE-2026-162092).
+
 ## 3.29.0 - 2026-12-29
 
 ### Added
