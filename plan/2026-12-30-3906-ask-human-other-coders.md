@@ -236,13 +236,13 @@ Revert the commit. No data or schema change.
 - codex-plan r1 F11 the file location or an early return could skip collection => rejected: checked by the reviewer, neither happens
 - codex-plan r1 F12 not tried live that each runtime writes under `.aifactory` => rejected: coders of all providers already write `implementation_plan.json` in that spec dir (`solo.md`), and the CLI providers run with tool approval off; the live check is Post-merge item 1
 - codex-diff r1: 3 findings, 1 more from the checking agent's own review
-- codex-diff r1 F1 a linked spec directory led the runner to read and delete a request file outside the worktree => fixed (this change)
-- codex-diff r1 F2 the leftover file was deleted on turns that go to the parallel wave => fixed (this change)
-- codex-diff r1 F3 a refusal reason could reach the next Claude prompt => fixed (this change)
-- codex-diff r1 F4 (own check) a budget file of the wrong shape stopped a serial build => fixed (this change)
+- codex-diff r1 F1 a linked spec directory led the runner to read and delete a request file outside the worktree => fixed (beb5d136)
+- codex-diff r1 F2 the leftover file was deleted on turns that go to the parallel wave => fixed (beb5d136)
+- codex-diff r1 F3 a refusal reason could reach the next Claude prompt => fixed (beb5d136)
+- codex-diff r1 F4 (own check) a budget file of the wrong shape stopped a serial build => fixed (beb5d136)
 - codex-diff r2: 4 findings
-- codex-diff r2 F1 a spec dir path with a `..` part passed the worktree check => fixed (this change)
-- codex-diff r2 F2 a linked `questions` directory redirected where the question is written => fixed (this change)
+- codex-diff r2 F1 a spec dir path with a `..` part passed the worktree check => fixed (beb5d136)
+- codex-diff r2 F2 a linked `questions` directory redirected where the question is written => fixed (beb5d136)
 - codex-diff r2 F2 (second part) the question is written by path after the check => rejected: the shared question writers worked by path before this change; redesigning them is out of scope
-- codex-diff r2 F3 a request read the run id and budget files without checking that they are regular files => fixed (this change)
-- codex-diff r2 F4 a worker's question was charged although a failed metadata check kept it from being delivered => fixed (this change)
+- codex-diff r2 F3 a request read the run id and budget files without checking that they are regular files => fixed (beb5d136)
+- codex-diff r2 F4 a worker's question was charged although a failed metadata check kept it from being delivered => fixed (beb5d136)
