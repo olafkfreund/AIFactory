@@ -27,6 +27,7 @@ import os
 import re
 import shlex
 import subprocess
+import tomllib
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -538,6 +539,73 @@ def _packed_workspace_for(mount_root: Path) -> str | None:
     return uri
 
 
+_PYTHON_GATES = frozenset({"pytest", "mypy"})
+_NODE_GATES = frozenset({"npm", "npx"})
+_TEST_GROUPS = ("test", "tests", "testing", "dev")
+_REQUIREMENT_FILES = (
+    "requirements.txt",
+    "requirements-dev.txt",
+    "requirements-test.txt",
+)
+
+
+def _python_install(root: Path) -> str | None:
+    """The shell command that installs a Python project's packages, or None."""
+    pip = "python -m pip install -q --disable-pip-version-check"
+    files = [f for f in _REQUIREMENT_FILES if (root / f).is_file()]
+    steps = [f"{pip} " + " ".join(f"-r {f}" for f in files)] if files else []
+    try:
+        doc = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))
+    except (OSError, ValueError):  # none, or broken: the gate itself reports it
+        doc = {}
+    project = doc.get("project")
+    if not isinstance(project, dict) and (
+        "build-system" in doc or (root / "setup.py").is_file()
+    ):
+        steps.append(f"{pip} -e .")  # setup.py, setup.cfg or Poetry name the packages
+    if isinstance(project, dict):
+        extras = project.get("optional-dependencies") or {}
+        groups = doc.get("dependency-groups") or {}
+        names = [e for e in _TEST_GROUPS if e in extras]
+        target = "." + (f"[{','.join(names)}]" if names else "")
+        in_groups = "".join(f" --group {g}" for g in _TEST_GROUPS if g in groups)
+        lists = [project.get("dependencies") or [], *(extras[e] for e in names)]
+        wanted = [d for part in lists for d in part if isinstance(d, str)]
+        step = f"{pip} -e {shlex.quote(target)}{in_groups}"
+        if wanted or in_groups:
+            # An app that is only started from its folder may not be installable.
+            step += f" || {pip} {shlex.join(wanted)}{in_groups}"
+        steps.append(f"{{ {step}; }}")
+    return " && ".join(steps) or None
+
+
+def _with_project_packages(command: list[str], root: Path) -> list[str]:
+    """``command`` with the project's own packages, which the Nix shell lacks (#2618).
+
+    In a temporary copy, so neither the install nor the gate changes the build.
+    """
+    if command[0] in _PYTHON_GATES:
+        install = _python_install(root)
+        run = ["python", "-m", *command]
+        venv = 'python -m venv --system-site-packages "$d/venv" && . "$d/venv/bin/activate" && '
+    elif command[0] in _NODE_GATES and (root / "package.json").is_file():
+        locked = (root / "package-lock.json").is_file()
+        install = (
+            f"npm {'ci' if locked else 'install'} --no-audit --no-fund --loglevel=error"
+        )
+        run, venv = command, ""
+    else:
+        return command
+    if install is None:
+        return command
+    script = (
+        "d=$(mktemp -d) && trap 'cd / && rm -rf \"$d\"' EXIT && "
+        'cp -R . "$d/app" && cd "$d/app" && '
+        f"{venv}{install} && {shlex.join(run)}"
+    )
+    return ["bash", "-c", script]
+
+
 def _nix_kube_runner(image: str) -> Callable[[list[str], Path], tuple[int | None, str]]:
     """k8s-Job gate runner that runs each gate inside the per-task Nix dev shell.
 
@@ -578,7 +646,7 @@ def _nix_kube_runner(image: str) -> Callable[[list[str], Path], tuple[int | None
         # the gate's own module from inside the shell. Mounting the module would
         # hide the flake from `nix develop path:/work#default`.
         mount_root = _flake_root_for(cwd)
-        argv = _mounted_at(command, cwd, mount_root)
+        argv = _mounted_at(_with_project_packages(command, cwd), cwd, mount_root)
         if not repo_is_mountable(str(mount_root), data_root):
             # AIFactory#1491: on the packed path /work is a pod-local emptyDir, so
             # a nested Job mounting the data PVC would see no repo and run the

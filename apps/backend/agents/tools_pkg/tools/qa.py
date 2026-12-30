@@ -337,6 +337,11 @@ async def _approval_refusal_reason(spec_dir: Path, project_dir: Path) -> str | N
             "other names."
         )
 
+    return await gate_refusal_reason(spec_dir, project_dir)
+
+
+async def gate_refusal_reason(spec_dir: Path, project_dir: Path) -> str | None:
+    """Why the recorded gates do not back an approval, or None (#1496, #2618)."""
     gate_evidence = trailing_gate_evidence(spec_dir, project_dir)
     if not evidence_shows_an_executed_gate(gate_evidence):
         # #1546+1: a marker that went stale because a commit landed AFTER the

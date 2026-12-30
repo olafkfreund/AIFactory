@@ -49,6 +49,7 @@ class VerificationType(str, Enum):
     API = "api"  # Make an API request
     BROWSER = "browser"  # Browser automation check
     COMPONENT = "component"  # Component renders correctly
+    E2E = "e2e"  # A full flow, described as steps
     MANUAL = "manual"  # Requires human verification
     NONE = "none"  # No verification needed (investigation)
 

@@ -9,6 +9,7 @@ approval or max iterations.
 import hashlib
 import json
 import os
+import re
 import subprocess
 import time as time_module
 from datetime import UTC, datetime
@@ -35,7 +36,7 @@ from task_logger import (
     LogPhase,
     get_task_logger,
 )
-from ui import StatusManager
+from ui import StatusManager, print_status
 
 from .criteria import (
     MAX_QA_ITERATIONS,
@@ -134,6 +135,59 @@ def _write_evidence(  # noqa: PLR0913 - evidence fields are caller supplied
         debug_error("qa_loop", f"Could not record QA evidence: {exc}")
         _clear_evidence(source_spec_dir)
         return False
+
+
+async def _gate_objection(spec_dir: Path, project_dir: Path) -> tuple[bool, str] | None:
+    """``(fixable, reason)`` when the gates do not back an approval, else None.
+
+    The reviewer writes its sign-off into the plan file itself, so the refusal
+    in ``update_qa_status`` never saw it (#2618).
+    """
+    from agents.gate_runner import (  # noqa: PLC0415 - as in the coder
+        gate_outcomes_include_a_failure,
+        trailing_gate_evidence,
+    )
+    from agents.tools_pkg.tools.qa import gate_refusal_reason  # noqa: PLC0415
+
+    reason = await gate_refusal_reason(spec_dir, project_dir)
+    if reason is None:
+        return None
+    evidence = trailing_gate_evidence(spec_dir, project_dir)
+    return gate_outcomes_include_a_failure(evidence), reason
+
+
+def _reject_signoff(
+    spec_dir: Path, reason: str, qa_iteration: int, *, fixable: bool
+) -> None:
+    """Replace the reviewer's approval by a rejection the fixer can act on."""
+    title = "The final gates left no result"
+    if fixable:  # a request without a defect would start the fixer on the next run
+        failures = spec_dir / "GATE_FAILURES.md"
+        detail = failures.read_text(encoding="utf-8") if failures.is_file() else ""
+        (spec_dir / "QA_FIX_REQUEST.md").write_text(
+            f"# QA Fix Request\n\nThe final gates failed.\n\n{reason}\n\n{detail}",
+            encoding="utf-8",
+        )
+        # The title names the gates: the recurrence check compares titles.
+        failed = re.findall(r"([\w.:/-]+): failed", reason)
+        title = f"Final gates failed: {', '.join(failed)}"
+    plan = load_implementation_plan(spec_dir) or {}
+    plan["qa_signoff"] = {
+        "status": "rejected",
+        "timestamp": datetime.now(UTC).isoformat(),
+        "qa_session": qa_iteration,
+        "issues_found": [
+            {
+                "type": "critical",
+                "title": title,
+                "location": "GATE_FAILURES.md",
+                "fix_required": reason,
+            }
+        ],
+        **({"fix_request_file": "QA_FIX_REQUEST.md"} if fixable else {}),
+    }
+    if not save_implementation_plan(spec_dir, plan):
+        raise OSError(f"could not record the rejection in {spec_dir}")
 
 
 # =============================================================================
@@ -522,6 +576,15 @@ async def run_qa_validation_loop(  # noqa: PLR0913 - #1969 source dir + #1983 ga
             not fresh_signoff or fresh_signoff.get("status") != status
         ):
             status, response = "error", "QA reviewer did not write a fresh signoff"
+        objection = (
+            await _gate_objection(spec_dir, project_dir)
+            if status == "approved"
+            else None
+        )
+        if objection:
+            _reject_signoff(spec_dir, objection[1], qa_iteration, fixable=objection[0])
+            status = "rejected"
+            print_status(f"Approval not accepted: {objection[1]}", "error")
         if status in ("approved", "rejected") and not _write_evidence(
             project_dir,
             spec_dir,
@@ -643,6 +706,17 @@ async def run_qa_validation_loop(  # noqa: PLR0913 - #1969 source dir + #1983 ga
             record_iteration(
                 spec_dir, qa_iteration, "rejected", current_issues, iteration_duration
             )
+
+            if objection and not objection[0]:
+                # No gate result at all: a code fix cannot supply it.
+                await escalate_to_human(spec_dir, current_issues, qa_iteration)
+                if task_logger:
+                    task_logger.end_phase(
+                        LogPhase.VALIDATION,
+                        success=False,
+                        message="QA escalated to human: no gate result",
+                    )
+                return False
 
             # Check for recurring issues
             history = get_iteration_history(spec_dir)
