@@ -1651,9 +1651,15 @@ class WorktreeManager:
         """
         if not self.commit_in_worktree(spec_name, message, spec_dir=spec_dir):
             return False
+        worktree_path = self.get_worktree_path(spec_name)
+        try:
+            pins = merge_driver_pins(worktree_path, env=_git_env())
+        except RuntimeError as exc:
+            logger.error("Status refused for '%s': %s", spec_name, exc)
+            return False
         left = self._run_git(
-            ["status", "--porcelain", "--", ".", ":!.aifactory*"],
-            cwd=self.get_worktree_path(spec_name),
+            [*pins, "status", "--porcelain", "--", ".", ":!.aifactory*"],
+            cwd=worktree_path,
         )
         return left.returncode == 0 and not left.stdout.strip()
 
