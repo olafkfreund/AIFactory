@@ -327,7 +327,7 @@ class TestRestartWithoutApproval:
         _write_plan(spec_dir, PLAN_A)
         ReviewState().approve(spec_dir)
 
-        agent_mock = AsyncMock(return_value=None)
+        agent_mock = AsyncMock(return_value="max_iterations")
         _run_build(spec_dir, tmp_path, agent_mock)
         agent_mock.assert_awaited()
 
@@ -506,7 +506,7 @@ async def test_delegated_solo_task_only_plans(
     [
         ([("error", {})], "planner_failed"),
         # A rate-limit resume plans again; it does not read as "plan created".
-        ([("error", {"type": "rate_limit"}), ("continue", {})], None),
+        ([("error", {"type": "rate_limit"}), ("continue", {})], "max_iterations"),
     ],
     ids=["failed", "rate_limited"],
 )

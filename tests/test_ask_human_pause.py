@@ -729,7 +729,7 @@ async def test_codex_coder_asks_through_the_request_file(codex_run, monkeypatch,
 
 async def test_refused_request_is_explained_in_the_next_prompt(codex_run):
     codex_run.session.content = '{"question": "Ok?", "status": "answered"}'
-    assert await codex_run.run(max_iterations=2) is None
+    assert await codex_run.run(max_iterations=2) == "max_iterations"
     first, second = codex_run.prompts
     assert "was not recorded" not in first
     assert second.startswith("Your question was not recorded: ")
@@ -748,7 +748,7 @@ async def test_claude_coder_is_not_offered_the_request_file(codex_run, monkeypat
     )
     monkeypatch.setattr(coder, "run_session_guarded", session)
     codex_run.request.write_text('{"question": "Left over?"}')
-    assert await codex_run.run() is None
+    assert await codex_run.run() == "max_iterations"
     assert "`ask_human` tool" in prompts[0]
     assert "ask_human.json" not in prompts[0]
     assert codex_run.request.exists()
@@ -765,7 +765,7 @@ async def test_refusal_stays_out_of_a_following_claude_prompt(codex_run, monkeyp
         return "continue", "", {}
 
     monkeypatch.setattr(coder, "run_session_guarded", session)
-    assert await codex_run.run(max_iterations=2) is None
+    assert await codex_run.run(max_iterations=2) == "max_iterations"
     _first, second = codex_run.prompts
     assert "`ask_human` tool" in second
     assert "was not recorded" not in second
