@@ -120,7 +120,17 @@ def _changed_manifests(repo: Path) -> list[tuple[str, str, str]] | None:
             break
     else:
         return None
-    raw = _git(repo, "diff-tree", "-r", "-z", "--no-renames", fork.strip(), "HEAD")
+    raw = _git(
+        repo,
+        "diff-tree",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--no-renames",
+        "-r",
+        "-z",
+        fork.strip(),
+        "HEAD",
+    )
     if raw is None:
         return None
     fields = raw.split("\0")
