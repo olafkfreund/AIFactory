@@ -310,6 +310,9 @@ class TokenAuthMiddleware(BaseHTTPMiddleware):
         "/openapi.json",
         "/api/health",
         "/api/logs/frontend",  # Allow frontend error logs without auth
+        # #2174: GitHub sends no portal token. The route checks the HMAC of each
+        # request itself and is 404 without AIFACTORY_INTAKE_WEBHOOK_SECRET.
+        "/api/intake/webhook/github",
     }
 
     # Path prefixes that don't require authentication

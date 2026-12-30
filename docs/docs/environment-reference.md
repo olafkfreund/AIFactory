@@ -431,7 +431,8 @@ Read in `apps/web-server/server/services/intake_poller.py`,
 | Variable | Default | Required | Purpose |
 |----------|---------|----------|---------|
 | `AIFACTORY_INTAKE_POLLER` | off | no | Enable the background issue-intake poller. |
-| `AIFACTORY_INTAKE_REPOS` | `""` | conditional | JSON list of the repos the poller watches: `[{"provider": "github", "repo": "owner/name", "project_id": "<AIFactory project id>"}]`. `base_branch` and `change_mode` are optional per entry. |
+| `AIFACTORY_INTAKE_REPOS` | `""` | conditional | JSON list of watched repos that have no `.factory.yml` (see Repo onboarding below): `[{"provider": "github", "repo": "owner/name", "project_id": "<AIFactory project id>"}]`. `base_branch` and `change_mode` are optional per entry. |
+| `AIFACTORY_INTAKE_WEBHOOK_SECRET` | (unset) | no | HMAC secret for the GitHub webhook `POST /api/intake/webhook/github`, which answers 404 while it is unset. A signed `installation` or `installation_repositories` event, or a push to the default branch that changes `.factory.yml`, starts discovery early. |
 | `AIFACTORY_INTAKE_INTERVAL_S` | `30` | no | Poll interval (min 5s). |
 | `AIFACTORY_INTAKE_REQUEUE_AFTER_S` | `600` | no | Requeue a stuck in-flight issue after N seconds (min 60). |
 | `AIFACTORY_INTAKE_DB` | (data dir) | no | Override the processed-issue store path (`intake/processed_store.py`). |
@@ -440,6 +441,26 @@ Read in `apps/web-server/server/services/intake_poller.py`,
 | `AIFACTORY_URL` | `""` | conditional | AIFactory base URL for poller callbacks. |
 | `PFACTORY_TOKEN` | (none) | no | PFactory token for ingest (falls back to `APP_API_TOKEN`). |
 | `PFACTORY_INGEST_URL` | `""` | no | PFactory ingest endpoint the poller posts to. |
+
+**Repo onboarding.** With the poller on, a GitHub repository is watched as soon
+as its default branch has a valid `.factory.yml` in the root. No restart is
+needed: it is picked up within about 5 minutes. The file on any other branch is
+ignored.
+
+```yaml
+version: 1                          # required
+project: <AIFactory project id>     # required: gets this repository's issues
+base_branch: dev                    # optional: builds start from it and PRs target it
+change_mode: migration              # optional
+```
+
+`tiers`, `approvers`, `verify_lane`, `secret_refs` and `docs` are also accepted
+and checked, but have no effect yet. Any other key makes the file invalid. The
+project must be bound to the repository and its credential needs read access to
+the contents. A file that is invalid, or names another project, onboards
+nothing; the log says why, once. For a repository that is also in
+`AIFACTORY_INTAKE_REPOS`, a valid file wins. GitLab, Azure DevOps and GitHub
+Enterprise repositories need the variable.
 
 One pass starts at most `APP_AUTO_FIX_MAX_STARTS_PER_ROUND` issues per project
 (default 3, `0` starts none), oldest first; the rest wait for the next pass,

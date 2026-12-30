@@ -1089,7 +1089,7 @@ async def remove_project(
         raise _project_changed() from e
     if is_watched(project_id):
         logger.warning(
-            "removed project %s is still watched by AIFACTORY_INTAKE_REPOS",
+            "removed project %s is still watched by intake",
             sanitize_log(project_id),
         )
 
