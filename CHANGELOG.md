@@ -1,5 +1,17 @@
 ## [Unreleased]
 
+## 3.30.2 - 2026-12-30
+
+### Fixed
+
+- Tasks with a signed contract can build steps in parallel. Every worker was refused before, and the build
+  stopped after the first part. (#2622)
+- A build that ends with unfinished steps fails and names them. It was reported as completed and handed over
+  for testing. (#2622)
+- Steps left unfinished by a failed parallel round, a crash or a restart are built again. (#2622)
+- A parallel worker's changes are kept when they cannot be committed, and it starts from the newest state of
+  the task. (#2622)
+
 ## 3.30.1 - 2026-12-30
 
 ### Fixed
