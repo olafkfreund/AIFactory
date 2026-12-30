@@ -169,14 +169,14 @@ RUN --mount=type=bind,from=node-runtime,source=/usr/local/lib/node_modules/npm,t
         mkdir "$dest"; \
         tar xzf "$work/${p%@*}-${p#*@}.tgz" -C "$dest" --strip-components=1; \
     done; \
-    npm pack tar@8.0.2 --ignore-scripts --pack-destination "$work" >/dev/null; \
+    npm pack tar@8.1.5 --ignore-scripts --pack-destination "$work" >/dev/null; \
     node -e "const hash = require('node:crypto').createHash('sha512').update(require('node:fs').readFileSync(process.argv[1])); \
-        require('node:assert/strict').equal(hash.digest('base64'), '1keL/dBVXwzliTinVjILeV/qZ2K3NNVFpg4JM1h3REOUJFamSLZmzVbCJXS6mF91//NwSaCbQ0gqmNwzE+ExCA==')" "$work/tar-8.0.2.tgz"; \
+        require('node:assert/strict').equal(hash.digest('base64'), '59kJNNa8gqGzB/R+qFijxZx6HY0ItDoEutkEG9BY00b4vbJ9F3QdP4jLg9LkP6sG0fPSBL9wVSCrEhFRHEbjaA==')" "$work/tar-8.1.5.tgz"; \
     node /tmp/npm-tar-compat.cjs "$root"; \
     rm -rf "$root/node_modules/tar"; \
     mkdir "$root/node_modules/tar"; \
-    tar xzf "$work/tar-8.0.2.tgz" -C "$root/node_modules/tar" --strip-components=1; \
-    for p in brace-expansion@5.0.12 undici@6.29.1 http-cache-semantics@4.3.0 tar@8.0.2; do \
+    tar xzf "$work/tar-8.1.5.tgz" -C "$root/node_modules/tar" --strip-components=1; \
+    for p in brace-expansion@5.0.12 undici@6.29.1 http-cache-semantics@4.3.0 tar@8.1.5; do \
         node -e "require('node:assert/strict').equal(require(process.argv[1]).version, process.argv[2])" \
             "$root/node_modules/${p%@*}/package.json" "${p#*@}"; \
     done; \
