@@ -76,6 +76,7 @@ from .act_loop_hooks import charge_tokens, start_run
 from .base import AUTO_CONTINUE_DELAY_SECONDS, HUMAN_INTERVENTION_FILE
 from .build_report import write_build_report
 from .compaction_recovery import CompactionDetector, build_operational_context
+from .dependency_pins import dependency_pin_gate
 from .deploy_scaffold import scaffold_deploy_for_spec
 from .inbox import drain_unread as drain_inbox
 from .inbox import format_for_prompt as format_inbox_for_prompt
@@ -1816,6 +1817,9 @@ async def _run_trailing_gates_if_build_complete(
         route_gate = route_wiring_gate(plan_path, gate_dir)
         if route_gate is not None:
             gates.append(route_gate)
+        pin_gate = dependency_pin_gate(gate_dir)  # #2614
+        if pin_gate is not None:
+            gates.append(pin_gate)
 
         from analysis.ci_discovery import ci_linters  # noqa: PLC0415
 

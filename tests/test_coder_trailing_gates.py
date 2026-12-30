@@ -8,6 +8,7 @@ the fix: gates are detected+run in the worktree, the run is once-only, and a
 "no gates" outcome is recorded visibly rather than skipped silently.
 """
 
+import subprocess
 from pathlib import Path
 
 import agents.gate_runner as gate_runner
@@ -16,6 +17,7 @@ import implementation_plan.plan as ipp
 import pytest
 from agents.coder import _run_trailing_gates_if_build_complete
 from analysis.ci_discovery import HAS_YAML
+from core.git_metadata import record_base_sha
 
 requires_yaml = pytest.mark.skipif(not HAS_YAML, reason="PyYAML not installed")
 
@@ -119,6 +121,32 @@ async def test_route_wiring_gate_joins_the_trailing_run(tmp_path, monkeypatch):
 
     assert seen["cwd"] == worktree
     assert "route-wiring" in seen["gates"]
+
+
+@pytest.mark.asyncio
+async def test_a_package_without_a_version_fails_the_trailing_run(
+    tmp_path, monkeypatch
+):
+    """#2614: the finding is in the marker, and QA cannot approve over it."""
+    project_dir, spec_dir, worktree = _setup(
+        tmp_path, go_in_worktree=False, go_in_root=False
+    )
+    monkeypatch.setattr(
+        ipp.ImplementationPlan, "load", staticmethod(lambda _p: _FakePlan())
+    )
+    git = ["git", "-c", "user.name=t", "-c", "user.email=t@example.test"]
+    for args in (["init", "-q"], ["commit", "-q", "--allow-empty", "-m", "a"]):
+        subprocess.run([*git, *args], cwd=worktree, check=True)
+    record_base_sha(worktree)
+    (worktree / "requirements.txt").write_text("fastapi\n")
+    for args in (["add", "-A"], ["commit", "-q", "-m", "b"]):
+        subprocess.run([*git, *args], cwd=worktree, check=True)
+
+    await _run_trailing_gates_if_build_complete(spec_dir, project_dir)
+
+    assert "fastapi in requirements.txt" in (spec_dir / "GATE_FAILURES.md").read_text()
+    evidence = gate_runner.trailing_gate_evidence(spec_dir, project_dir)
+    assert gate_runner.gate_outcomes_include_a_failure(evidence)
 
 
 @pytest.mark.asyncio

@@ -1,5 +1,10 @@
 ## [Unreleased]
 
+### Fixed
+
+- A build that adds a Python or npm package without a version constraint no longer passes its final checks: the
+  coder has to add one. TFactory would hand such a build to a person. (#2614)
+
 ### Added
 
 - A GitHub repository is watched for label intake when a `.factory.yml` on its default branch names its
