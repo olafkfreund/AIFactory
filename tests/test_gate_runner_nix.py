@@ -31,11 +31,12 @@ _NIX_ENV = {
 def test_nix_wrap_uses_path_ref():
     argv = _nix_wrap(["pytest", "-q"])
     assert argv[:3] == ["nix", "develop", "path:/work#default"], argv
-    assert argv[-2:] == ["pytest -q", "/work"], argv
+    assert argv[-3:] == ["bash", "-c", "pytest -q"], argv  # no user switch on a host
+    assert _nix_wrap(["pytest", "-q"], in_job=True)[-2:] == ["pytest -q", "/work"]
 
 
 def _run_as_user_script(
-    tmp_path, *, uid: str, has_setpriv: bool, command: str, owner: str = "0"
+    tmp_path, *, uid: str, has_setpriv: bool, command: str, owner: str = "0", broken: str = ""
 ):
     """Run the wrapper's script with `id`, `stat`, `find`, `chown` and co. stubbed."""
     stubs = tmp_path / "bin"
@@ -53,10 +54,15 @@ def _run_as_user_script(
         bodies[store / "bin" / "setpriv"] = (
             f'echo "$1 $2 $3" > {tmp_path}/setpriv.log; shift 3; exec "$@"'
         )
+    if broken:
+        bodies[stubs / broken] = "exit 1"
     for path, body in bodies.items():
         path.write_text(f"#!/bin/sh\n{body}\n")
         path.chmod(0o755)
-    argv = _nix_wrap(["bash", "-c", command], mount=str(tmp_path / "wt"))
+    argv = _nix_wrap(["bash", "-c", command], mount=str(tmp_path / "wt"), in_job=True)
+    # The script must never see this machine's /etc/passwd.
+    argv = [a.replace("/etc/passwd", str(tmp_path / "passwd")) for a in argv]
+    (tmp_path / "passwd").write_text("root:x:0:0::/root:/bin/sh\n")
     proc = subprocess.run(
         argv[argv.index("--command") + 1 :],
         env={"PATH": f"{stubs}:{os.environ['PATH']}", "HOME": "/root"},
@@ -89,6 +95,8 @@ def test_nix_wrap_runs_the_command_as_the_worktree_owner(tmp_path, owner, runs_a
     assert owned == ["-R", ids, home]  # never the whole worktree
     handed = (tmp_path / "find.log").read_text().strip()
     assert handed == f"-H {tmp_path / 'wt'} -user 0 -exec chown -h {ids} {{}} +"
+    entry = (tmp_path / "passwd").read_text().splitlines()[-1]
+    assert entry == f"gate:x:{runs_as}:{runs_as}::{home}:/bin/sh"
 
 
 def test_nix_wrap_without_setpriv_runs_as_before_and_says_so(tmp_path):
@@ -99,8 +107,25 @@ def test_nix_wrap_without_setpriv_runs_as_before_and_says_so(tmp_path):
     assert out.count("setpriv is not available") == 1 and "/root" in out, out
 
 
+@pytest.mark.parametrize(
+    ("broken", "why"),
+    [("mktemp", "no temporary HOME"), ("find", "could not be handed to 65532")],
+)
+def test_nix_wrap_names_what_failed(tmp_path, broken, why):
+    code, out = _run_as_user_script(
+        tmp_path,
+        uid="0",
+        has_setpriv=True,
+        command="exit 4",
+        broken=broken,
+    )
+    assert code == 4, out
+    assert why in out and "setpriv" not in out, out
+    assert not (tmp_path / "setpriv.log").exists()
+
+
 def test_nix_wrap_leaves_a_non_root_caller_alone(tmp_path):
-    """The in-process path already runs as a normal user, who cannot setpriv."""
+    """A gate image that is not root cannot setpriv."""
     code, out = _run_as_user_script(
         tmp_path, uid="65532", has_setpriv=True, command='echo "$HOME"'
     )

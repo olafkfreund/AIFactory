@@ -518,32 +518,46 @@ if [ "$(id -u)" = 0 ]; then
     {DEFAULT_NIXPKGS}#util-linux.bin | head -n1)
   u=$(stat -L -c %u "$2") g=$(stat -L -c %g "$2")
   [ "$u" != 0 ] || u=65532 g=65532
-  if [ -n "$p" ] && [ -x "$p/bin/setpriv" ] &&
-    h=$(mktemp -d /tmp/gate-home.XXXXXX) && mkdir "$h/tmp" &&
-    chown -R "$u:$g" "$h" && find -H "$2" -user 0 -exec chown -h "$u:$g" {{}} +; then
-    # Tools that look the user up need an entry. Only an image's /etc/passwd is a
-    # link (into the store); a real host's file is never edited.
-    if [ -L /etc/passwd ] && ! grep -q "^[^:]*:[^:]*:$u:" /etc/passwd; then
-      cp --remove-destination "$(readlink -f /etc/passwd)" /etc/passwd &&
-        echo "gate:x:$u:$g::$h:/bin/sh" >> /etc/passwd
+  if [ -z "$p" ] || [ ! -x "$p/bin/setpriv" ]; then
+    why="setpriv is not available"
+  elif ! h=$(mktemp -d /tmp/gate-home.XXXXXX) || ! mkdir "$h/tmp"; then
+    why="no temporary HOME could be made"
+  elif ! chown -R "$u:$g" "$h" ||
+    ! find -H "$2" -user 0 -exec chown -h "$u:$g" {{}} +; then
+    why="root's files could not be handed to $u:$g"
+  else
+    # Tools that look the user up need an entry; the image's file is a link
+    # into the store, so it becomes a copy first.
+    if ! grep -q "^[^:]*:[^:]*:$u:" /etc/passwd; then
+      [ ! -L /etc/passwd ] ||
+        cp --remove-destination "$(readlink -f /etc/passwd)" /etc/passwd
+      echo "gate:x:$u:$g::$h:/bin/sh" >> /etc/passwd
     fi
     export HOME="$h" TMPDIR="$h/tmp" TMP="$h/tmp" TEMP="$h/tmp" TEMPDIR="$h/tmp"
     export USER=gate LOGNAME=gate
     exec "$p/bin/setpriv" --reuid="$u" --regid="$g" --clear-groups bash -c "$1"
   fi
-  echo "[gate] setpriv is not available: the command runs as root" >&2
+  echo "[gate] $why: the command runs as root" >&2
 fi
 exec bash -c "$1"
 """
 
 
-def _nix_wrap(command: list[str], *, mount: str = "/work") -> list[str]:
+def _nix_wrap(
+    command: list[str], *, mount: str = "/work", in_job: bool = False
+) -> list[str]:
     """Wrap a gate command to run inside the per-task Nix dev shell (RFC-0005
-    Tier A), as a normal user when the shell is root's (#2647). ``path:`` (not a
+    Tier A). ``in_job``: the command runs in our own gate container, where a root
+    shell hands it to a normal user (#2647); never on a host. ``path:`` (not a
     bare dir) is REQUIRED for a co-mounted git worktree — a bare ref makes nix use
     the git fetcher, which rejects the repo on a uid mismatch and ignores the
     untracked generated flake.nix (proven live in TFactory 2026-06-17).
     """
+    inner = shlex.join(command)
+    if in_job:
+        script = [_AS_GATE_USER, "as-gate-user", inner, mount]
+    else:
+        script = [inner]
     return [
         "nix",
         "develop",
@@ -551,10 +565,7 @@ def _nix_wrap(command: list[str], *, mount: str = "/work") -> list[str]:
         "--command",
         "bash",
         "-c",
-        _AS_GATE_USER,
-        "as-gate-user",
-        shlex.join(command),
-        mount,
+        *script,
     ]
 
 
@@ -740,7 +751,7 @@ def _nix_kube_runner(image: str) -> Callable[[list[str], Path], tuple[int | None
                         unpack_image=unpack_image,
                         store_env=_store_env(),
                     ).run(
-                        [shlex.join(_nix_wrap(argv))],
+                        [shlex.join(_nix_wrap(argv, in_job=True))],
                         timeout=GATE_TIMEOUT_SECONDS,
                     )
                 except Exception as exc:  # noqa: BLE001 - sandbox issues are gate failures
@@ -762,7 +773,7 @@ def _nix_kube_runner(image: str) -> Callable[[list[str], Path], tuple[int | None
                 data_root=data_root,
                 nix_store_pvc=nix_store_pvc,
             ).run(
-                [shlex.join(_nix_wrap(argv))],
+                [shlex.join(_nix_wrap(argv, in_job=True))],
                 workdir=str(mount_root),
                 timeout=GATE_TIMEOUT_SECONDS,
             )

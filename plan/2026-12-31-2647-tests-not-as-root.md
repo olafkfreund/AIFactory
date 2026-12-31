@@ -73,11 +73,17 @@ Revert the merge commit.
   file (a link into the store) is changed.
 - The command runs as the owner of the worktree (65532 when that is root), not always as 65532, so a checkout does not
   change hands. Only root's files in it are given to that owner.
+- The user switch applies only to gate Jobs. The in-process fallback keeps the old command line, so nothing on a host is
+  touched. Local Docker gates never used this wrapper.
+- Known limit: a command that itself runs `nix build` of a path not in the image cannot do that as a normal user. No
+  supported gate does.
+- Found, not fixed here (the same as root): a Python version the pin does not have never ran in this image, because uv's
+  download needs `/lib64/ld-linux`; with project dependencies the gate's venv also cannot see `.factory-venv`.
 - `core/job_dispatch.py` is unchanged: its build job already runs as a normal user.
 
 ## Evidence
 
-- 1: `pytest tests/test_gate_runner*.py tests/test_kube_sandbox.py` → 79 passed
+- 1: `pytest tests/test_gate_runner*.py tests/test_kube_sandbox.py` → 82 passed (container runs repeated on this script)
 - 1 red: `pytest tests/test_gate_runner_nix.py` before the change → 3 failed, 30 passed
 - 1: `pytest -n 16 tests` (without `test_kubejob_build_ownership.py`, whose random test ids break collection under xdist;
   alone → 44 passed) → 10732 passed, 7 failed: 6 `tests/docker` (subprocess timeouts, load 30) and
@@ -91,3 +97,14 @@ Revert the merge commit.
   owned by another user, afterwards `git status` and writes work as 65532
 
 ## Review triage
+
+- codex r1: 7 findings
+- codex r1 F1 the flake's shellHook still runs as root => rejected: as before and by the approved design; O1 is about the
+  project's test command
+- codex r1 F2 a uv-installed Python under root's HOME is out of the user's reach => rejected: `/root` and uv's folders are
+  755; with a loader added, Python 3.11 and `.factory-venv` run as the user (4 passed)
+- codex r1 F3 a nested `nix build` fails as a normal user => rejected: no supported gate does it; listed as a limit
+- codex r1 F4 hard links can hand over files => rejected: only root's own files inside the job's worktree are handed over
+- codex r1 F5 the in-process fallback could change the host => fixed: the switch applies to gate Jobs only
+- codex r1 F6 other failures were reported as a missing setpriv => fixed: the line names what failed
+- codex r1 F7 the unit test ran the passwd part on the real machine => fixed with F5: the test uses its own file
