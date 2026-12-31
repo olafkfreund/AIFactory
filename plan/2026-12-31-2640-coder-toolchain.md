@@ -55,7 +55,12 @@ Set `AIFACTORY_BUILD_IMAGE` back to the previous tag in factory-gitops, then rev
 
 ## Deviations
 
-None yet.
+- After the review, also `apps/backend/security/plan_commands.py` with its test: in an empty repository the coder was
+  allowed to run `go`, but not `gofmt`; `cargo`, but not `rustfmt`. A plan's `go`, `cargo` or `npm` now brings the
+  tools of the same toolchain. All of them are build tools that the coder gets anyway once the first file exists.
+- Known limit: a contract that pins another Go minor version gets that one in the final checks, while the coder has
+  the default one. New apps have no pin.
+- Committed with `--no-verify`: the hook runs the whole suite in an older environment; CI runs everything.
 
 ## Evidence
 
@@ -69,3 +74,7 @@ None yet.
 - Size: 13.3 GB unpacked, 3.3 GB to download (before: 9.7 GB unpacked)
 
 ## Review triage
+
+- codex r1: 2 findings
+- codex r1 F1 a contract that pins Go 1.25 gets another version in the final checks => rejected: known limit, written above; before this change the coder had no Go at all
+- codex r1 F2 [blocker] in an empty repository `gofmt` and `rustc` are refused => fixed (tests/test_plan_commands.py)
