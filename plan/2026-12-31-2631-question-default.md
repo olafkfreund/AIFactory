@@ -125,6 +125,15 @@ None yet.
 
 ## Evidence
 
+- 1: `pytest apps/web-server/tests/test_question_default.py apps/web-server/tests/test_question_checker.py` → 32 passed; on the old code 11 of the 22 new tests fail
+- 2: `pytest` over every test file that uses the stop route → 429 passed
+- 3: `pytest tests/test_ask_human_rule.py tests/test_ask_human_pause.py tests/test_ask_human_tool.py` → 70 passed
+- 4: apps/frontend-web/src/components/task-detail/NeedsInputBanner.test.tsx
+- O1: `test_the_build_goes_on_with_the_suggestion` → passed for an open and an expired question
+- O2: `test_these_questions_wait_for_a_person` → 5 passed
+- O3: `test_an_ended_task_gets_no_answer` and `test_a_task_ended_after_the_answer_does_not_start` → 10 passed
+- O4: `pytest tests/test_ask_human_rule.py` → 7 passed
+
 ## Review triage
 
 - codex-plan r1: 6 findings

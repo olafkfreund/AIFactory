@@ -49,7 +49,7 @@ from server.services.github_app import project_github_token
 from server.services.handback_receipt_store import record as record_handback_receipt
 from server.services.http_verdict import honest_status
 from server.services.originator import principal_attribution
-from server.services.question_answers import answered_ids
+from server.services.question_answers import answered_ids, stop_waiting
 from server.services.question_guards import (
     approval_rejected,
     close_approval_rejection,
@@ -1299,14 +1299,14 @@ async def stop_task(
         await agent_service.is_queued_anywhere(task_id)
         or await agent_service.is_running_anywhere(task_id)
     ):
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Task is not running",
-        )
-
-    success = await agent_service.stop_task(task_id)
-
-    if not success:
+        # Waiting for an answer: end the wait, or the timeout restarts it (#2631).
+        _, _, _, spec_dir = _resolve_task(task_id)
+        if not await asyncio.to_thread(stop_waiting, spec_dir):
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Task is not running",
+            )
+    elif not await agent_service.stop_task(task_id):
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Failed to stop task",

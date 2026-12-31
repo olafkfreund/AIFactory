@@ -34,7 +34,7 @@ describe('NeedsInputBanner', () => {
     for (const q of list.questions.filter((item) => item.status === 'answered' || item.status === 'rejected')) {
       expect(screen.queryByText(q.question)).not.toBeInTheDocument();
     }
-    expect(screen.getByText('Suggested: UTC')).toBeInTheDocument();
+    expect(screen.getByText(`Suggested: UTC ${en.needsInput.suggestedUsed}`)).toBeInTheDocument();
     expect(screen.getByRole('textbox', { name: en.needsInput.answer })).toHaveValue('');
     expect(container.querySelector('button[aria-pressed="true"], input[type="radio"]:checked')).toBeNull();
   });
@@ -94,6 +94,12 @@ describe('NeedsInputBanner', () => {
     }));
     expect(new Headers(vi.mocked(fetch).mock.calls[1][1]?.headers).has('Authorization')).toBe(false);
     expect(new Headers(vi.mocked(fetch).mock.calls[2][1]?.headers).has('Authorization')).toBe(false);
+  });
+
+  it.each([{ needs_approval: true }, { choices: ['a', 'b'] }])('does not promise a suggestion that is not used: %o', async (change) => {
+    vi.mocked(fetch).mockResolvedValueOnce(ok({ ...list, questions: [{ ...list.questions[0], ...change }] }));
+    render(<NeedsInputBanner taskId={list.task_id} />);
+    expect(await screen.findByText('Suggested: UTC')).toBeInTheDocument();
   });
 
   it('translates a 409 and refetches the list', async () => {

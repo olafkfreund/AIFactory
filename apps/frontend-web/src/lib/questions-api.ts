@@ -19,7 +19,7 @@ export interface HumanQuestion {
   note: string | null;
   answer_id: string | null;
   answered_by: string | null;
-  channel: 'portal' | 'mcp' | 'cfactory' | null;
+  channel: 'portal' | 'mcp' | 'cfactory' | 'timeout' | null;
   auth: string | null;
   answered_at: string | null;
   delivery: null | 'answered' | 'inboxed' | 'launched';
