@@ -448,9 +448,8 @@ def _kube_runner(image: str) -> Callable[[list[str], Path], tuple[int | None, st
     subPath (``AIFACTORY_SANDBOX_REPO_PVC``, default ``aifactory-data``; mount
     prefix ``AIFACTORY_DATA_ROOT``, default ``/home/nonroot/.aifactory``), so
     code-reading gates run against real files. Set the PVC to "" to disable the
-    mount and run toolchain-only Jobs. Unlike the docker runner this reports
-    Job success/failure (not the container's real exit code), so a missing tool
-    surfaces as a *failure* rather than *skipped* — acceptable, since a per-task
+    mount and run toolchain-only Jobs. Unlike the docker runner a missing tool
+    (127) surfaces as a *failure* rather than *skipped* — acceptable, since a per-task
     image is expected to carry its own toolchain.
     """
     from core.kube_sandbox import KubeJobSandbox
@@ -465,7 +464,7 @@ def _kube_runner(image: str) -> Callable[[list[str], Path], tuple[int | None, st
             )
         except Exception as exc:  # noqa: BLE001 - sandbox issues are gate failures, never crashes
             return 1, f"kube-sandbox error: {exc}"
-        return (res.exit_code if res.ok else 1), res.output[-_OUTPUT_TAIL_CHARS:]
+        return (0 if res.ok else res.exit_code or 1), res.output[-_OUTPUT_TAIL_CHARS:]
 
     return run
 
@@ -539,7 +538,7 @@ def _packed_workspace_for(mount_root: Path) -> str | None:
     return uri
 
 
-_PYTHON_GATES = frozenset({"pytest", "mypy"})
+_PYTHON_GATES = frozenset({"pytest", "mypy", "python3"})  # python3: route-wiring
 _NODE_GATES = frozenset({"npm", "npx"})
 _TEST_GROUPS = ("test", "tests", "testing", "dev")
 _REQUIREMENT_FILES = (
@@ -586,7 +585,7 @@ def _with_project_packages(command: list[str], root: Path) -> list[str]:
     """
     if command[0] in _PYTHON_GATES:
         install = _python_install(root)
-        run = ["python", "-m", *command]
+        run = command if command[0] == "python3" else ["python", "-m", *command]
         venv = 'python -m venv --system-site-packages "$d/venv" && . "$d/venv/bin/activate" && '
     elif command[0] in _NODE_GATES and (root / "package.json").is_file():
         locked = (root / "package-lock.json").is_file()
@@ -676,7 +675,7 @@ def _nix_kube_runner(image: str) -> Callable[[list[str], Path], tuple[int | None
                     )
                 except Exception as exc:  # noqa: BLE001 - sandbox issues are gate failures
                     return 1, f"nix-kube-sandbox error: {exc}"
-                return (res.exit_code if res.ok else 1), res.output[
+                return (0 if res.ok else res.exit_code or 1), res.output[
                     -_OUTPUT_TAIL_CHARS:
                 ]
             # No object store configured: run the dev shell in-process. The
@@ -701,7 +700,7 @@ def _nix_kube_runner(image: str) -> Callable[[list[str], Path], tuple[int | None
             )
         except Exception as exc:  # noqa: BLE001 - sandbox issues are gate failures
             return 1, f"nix-kube-sandbox error: {exc}"
-        return (res.exit_code if res.ok else 1), res.output[-_OUTPUT_TAIL_CHARS:]
+        return (0 if res.ok else res.exit_code or 1), res.output[-_OUTPUT_TAIL_CHARS:]
 
     return run
 

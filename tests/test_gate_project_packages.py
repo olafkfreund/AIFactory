@@ -106,3 +106,11 @@ def test_a_failed_install_fails_the_gate_and_the_build_is_unchanged(tmp_path):
     assert (done.returncode, done.stdout.strip()) == (7, "no network")
     assert [p.name for p in tmp_path.iterdir()] == ["package.json"]
     assert list(temp.iterdir()) == []
+
+
+def test_the_route_check_gets_the_packages_and_keeps_its_command(tmp_path):
+    """It imports the app, so without them it can only say "not checked" (#2636)."""
+    (tmp_path / "pyproject.toml").write_text(PYPROJECT)
+    script = _script(["python3", "-c", "import demo", "demo:app", "/health"], tmp_path)
+    assert "-e '.[test]'" in script
+    assert script.endswith("&& python3 -c 'import demo' demo:app /health")

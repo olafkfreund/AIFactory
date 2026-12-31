@@ -76,4 +76,12 @@ None yet.
 
 ## Evidence
 
+- 1: `pytest tests/test_build_layout.py` → passed
+- 1 red: `pytest tests/test_build_layout.py` → 3 failed, 'list' object has no attribute 'get'
+- 2: `pytest tests/test_gate_project_packages.py tests/test_gate_runner_nix.py` → passed
+- 2 red: `pytest tests/test_gate_project_packages.py tests/test_gate_runner_nix.py` → 3 failed (77 arrived as 1; no install)
+- O1: `detect_import_layout_conflicts` on the proof run's app → no finding, no exception
+- O2: the route check on that app with a Python without its packages → exit 0, serves all 2 promised paths; before: 77
+- O3: `pytest tests/test_gate_runner_nix.py` → 77 arrives, a job without a code fails
+
 ## Review triage

@@ -1,5 +1,12 @@
 ## [Unreleased]
 
+### Fixed
+
+- The final checks no longer crash on a project file with a plain list of packages. The crash threw their results
+  away, and a finished, right build was refused. (#2636)
+- The check that the app serves the planned addresses runs with the app's own packages. Without them it could not
+  look, and that counted as a failure. (#2636)
+
 ## 3.30.3 - 2026-12-31
 
 ### Fixed
