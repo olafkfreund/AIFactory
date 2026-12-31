@@ -103,6 +103,7 @@ def test_writes_nothing_when_already_covered_by_info_exclude(repo):
     """Ignored by other means is still ignored — do not touch the repo's file."""
     (repo / ".git" / "info" / "exclude").write_text(
         "".join(f"{pattern}\n" for pattern, _ in _ARTIFACT_RULES)
+        + "target/\n"  # a repository with no project file gets this one too (#2639)
     )
     _ensure_artifact_gitignore(repo)
     assert not (repo / ".gitignore").exists()

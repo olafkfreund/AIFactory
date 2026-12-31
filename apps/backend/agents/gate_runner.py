@@ -34,7 +34,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from core.child_env import child_env
-from core.nix_env import nix_in_image
+from core.nix_env import _PY_PROJECT_MARKERS, nix_in_image
 
 if TYPE_CHECKING:
     from core.factory_sandbox import RunResult
@@ -122,10 +122,20 @@ def detect_gates(project_dir: Path) -> list[Gate]:
     if has_mypy_cfg:
         gates.append(Gate("mypy", ["mypy", "."]))
 
+    # A tests/ folder is Rust, Go and TypeScript layout too: alone it says nothing.
     has_pytest = (
         (p / "pytest.ini").exists()
-        or (p / "tests").is_dir()
         or (has_pyproject and _file_contains(p / "pyproject.toml", "[tool.pytest"))
+        or (
+            (p / "tests").is_dir()
+            and (
+                any(
+                    (p / m).exists()
+                    for m in (*_PY_PROJECT_MARKERS, *_REQUIREMENT_FILES)
+                )
+                or _has_python_test_harness(p)
+            )
+        )
     )
     if has_pytest:
         gates.append(Gate("pytest", ["pytest", "-q"]))

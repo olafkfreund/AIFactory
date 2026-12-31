@@ -189,9 +189,10 @@ _LEADING_WRAPPERS = re.compile(
 # run from being reported complete — ambiguous output is treated as a pass so the
 # gate never false-blocks a real green run on a heuristic.
 _FAIL_MARKERS = re.compile(
-    r"(\bFAILED\b|\bFAIL\b|\d+\s+failed|--- FAIL|"
+    # FAIL/FAILED in capitals only, and a count of zero failures is a pass.
+    r"((?-i:\bFAILED\b|\bFAIL\b|Failed!)|(?<!\d)0*[1-9]\d*\s+failed|--- FAIL|"
     r"AssertionError|Traceback \(most recent call last\)|"
-    r"tests? failed|exit code [1-9]|exit status [1-9]|npm ERR!|"
+    r"(?<!(?<!\d)0 )tests? failed|exit code [1-9]|exit status [1-9]|npm ERR!|"
     r"error: test failed|FAILURES!|BUILD FAILURE)",
     re.IGNORECASE,
 )
@@ -246,12 +247,37 @@ def is_test_command(command: str) -> bool:
     return False
 
 
+# The shell (or Python) saying the test runner itself is not there.
+_RUNNERS = "|".join(
+    sorted(
+        {re.escape(p.split()[0]) for p in _TEST_RUNNER_PATTERNS}
+        | {"node", "npx", "python", "python3"}
+    )
+)
+_RUNNER_MISSING = re.compile(
+    rf"\b(?:ba|da)?sh: (?:(?:line )?\d+: )?(?:{_RUNNERS}): (?:command )?not found"
+    r"|No module named '?(?:pytest|unittest)\b"
+)
+# Proof that tests did run, so a "not found" line is something a test printed.
+_TEST_SUMMARY = re.compile(
+    r"test result:|--- (?:FAIL|PASS)|(?<!\d)\d+\s+(?:passed|failed)|"
+    r"\b(?:ok|FAIL)\s+\S+\s+[\d.]+s\b"
+)
+
+
+def _output_text(output: Any) -> str:
+    """The hook's output as searchable text. JSON writes a newline as backslash-n,
+    which would glue an "n" to the first word of every line."""
+    if isinstance(output, str):
+        return output
+    return re.sub(r"\\[nrt]", " ", json.dumps(output, default=str))
+
+
 def looks_failed(output: Any) -> bool:
     """True only when the test output carries a CLEAR failure marker. Ambiguous
     or empty output → False (the gate blocks on 'did not run', not on a fuzzy
     pass/fail read, so a real green run is never false-blocked)."""
-    text = output if isinstance(output, str) else json.dumps(output, default=str)
-    return bool(_FAIL_MARKERS.search(text or ""))
+    return bool(_FAIL_MARKERS.search(_output_text(output)))
 
 
 def is_verification_subtask(subtask: dict[str, Any]) -> bool:
@@ -281,7 +307,13 @@ def _append(spec_dir: Path | str, entry: dict[str, Any]) -> None:
 
 
 def record_test_run(spec_dir: Path | str, command: str, output: Any) -> None:
-    """Append one recorded test-command execution. Best-effort; never raises."""
+    """Append one recorded test-command execution. Best-effort; never raises.
+
+    A runner that was not found ran no test, so nothing is recorded.
+    """
+    text = _output_text(output)
+    if _RUNNER_MISSING.search(text) and not _TEST_SUMMARY.search(text):
+        return
     _append(
         spec_dir,
         {

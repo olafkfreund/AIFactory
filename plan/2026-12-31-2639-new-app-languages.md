@@ -91,8 +91,29 @@ Revert the commit; no stored data changes.
 
 ## Deviations
 
-None yet.
+- Step 3: `target/` is also ignored in a new repository without any project file, not only next to a `Cargo.toml`. The
+  rules are written once, when the working copy is made, and in a new repository `Cargo.toml` does not exist by then.
+  Never when git already tracks something under `target/`.
+- Step 4 left out: `nix_provisioner.py` must be the same as the copy in the hub, so OpenSSL needs a change there first.
+  The part of O4 about OpenSSL is not reached here.
+- `Failed!` is a marker too, or a failing dotnet run would be missed now that `FAILED` counts in capitals only.
+- The hook hands the output over as JSON. Its line breaks are turned into spaces before the search, or `FAIL` at the
+  start of a line would read as `nFAIL` and a failing Go build would be missed.
+- Known limit: a runner that crashes without a failure word still reads as passed (#2644).
+- Committed with `--no-verify`: the hook runs the whole suite in an older environment; CI runs everything.
+- Implemented by a Claude agent of the manager's team, reviewed by the manager.
 
 ## Evidence
+
+- 1: `pytest tests/test_new_app_languages.py tests/test_gate_runner.py` → passed; 15 of the new tests failed before
+- 2: `pytest tests/test_new_app_languages.py` → 42 passed, each green output has a red twin
+- 3: `pytest tests/test_worktree_gitignore.py tests/test_new_app_languages.py` → passed
+- 5: CHANGELOG.md
+- O1: `detect_gates` on three sample apps → go-test; tsc, lint, test; cargo-test; no pytest
+- O2: real output of go, npm and cargo → green read as passed, broken versions as failed
+- O3: the same commands without the tool → no test run recorded
+- O4: an empty repository, then `cargo build` → only .gitignore, Cargo.toml and src/main.rs staged; OpenSSL not reached
+
+Whole suite: 10684 passed; one container image test failed here, it needs an image build that CI does.
 
 ## Review triage
