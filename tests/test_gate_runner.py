@@ -52,6 +52,7 @@ class TestDetectGates:
 
     def test_pytest_from_tests_dir_only(self, tmp_path):
         (tmp_path / "tests").mkdir()
+        (tmp_path / "tests" / "test_a.py").write_text("")
         names = [g.name for g in detect_gates(tmp_path)]
         assert names == ["pytest"]
 
@@ -107,6 +108,7 @@ class TestRunGates:
 
     async def test_autodetect_when_gates_omitted(self, tmp_path):
         (tmp_path / "tests").mkdir()
+        (tmp_path / "tests" / "test_a.py").write_text("")
         called = []
 
         def runner(cmd, cwd):
