@@ -19,5 +19,5 @@ Quick Start:
 See README.md for full documentation.
 """
 
-__version__ = "3.30.2"
+__version__ = "3.30.3"
 __author__ = "Magestic AI Team"
