@@ -35,6 +35,7 @@ from typing import TYPE_CHECKING
 
 from core.child_env import child_env
 from core.nix_env import _PY_PROJECT_MARKERS, nix_in_image
+from core.nix_provisioner import DEFAULT_NIXPKGS
 
 if TYPE_CHECKING:
     from core.factory_sandbox import RunResult
@@ -506,14 +507,56 @@ def _kube_runner(image: str) -> Callable[[list[str], Path], tuple[int | None, st
     return run
 
 
-def _nix_wrap(command: list[str], *, mount: str = "/work") -> list[str]:
+# #2647: the gate container is root because Nix writes /nix, and root reads every
+# file, so a right "mode 000 gives an error" test failed. Nix stays root; the
+# command ($1) runs as the owner of the worktree ($2), so a checkout never changes
+# hands, or as 65532 when that is root. Only what root left there is handed over.
+# HOME moves too. nix develop's TMPDIR is root's alone, and a shellHook may have
+# put paths under it (GOCACHE), so that folder is handed over rather than left.
+_AS_GATE_USER = f"""\
+if [ "$(id -u)" = 0 ]; then
+  p=$(nix build --no-link --print-out-paths 2>/dev/null \\
+    {DEFAULT_NIXPKGS}#util-linux.bin | head -n1)
+  u=$(stat -L -c %u "$2") g=$(stat -L -c %g "$2")
+  [ "$u" != 0 ] || u=65532 g=65532
+  t=
+  case "${{TMPDIR:-}}" in /tmp/nix-shell.*) t=$TMPDIR ;; esac
+  if [ -z "$p" ] || [ ! -x "$p/bin/setpriv" ]; then
+    why="setpriv is not available"
+  elif ! h=$(mktemp -d /tmp/gate-home.XXXXXX); then
+    why="no temporary HOME could be made"
+  elif ! chown -R "$u:$g" "$h" ${{t:+"$t"}} ||
+    ! find -H "$2" -user 0 -exec chown -h "$u:$g" {{}} +; then
+    why="root's files could not be handed to $u:$g"
+  else
+    # Tools that look the user up need an entry; the image's file is a link
+    # into the store, so it becomes a copy first.
+    if ! grep -q "^[^:]*:[^:]*:$u:" /etc/passwd; then
+      [ ! -L /etc/passwd ] ||
+        cp --remove-destination "$(readlink -f /etc/passwd)" /etc/passwd
+      echo "gate:x:$u:$g::$h:/bin/sh" >> /etc/passwd
+    fi
+    export HOME="$h" USER=gate LOGNAME=gate
+    exec "$p/bin/setpriv" --reuid="$u" --regid="$g" --clear-groups bash -c "$1"
+  fi
+  echo "[gate] $why: the command runs as root" >&2
+fi
+exec bash -c "$1"
+"""
+
+
+def _nix_wrap(
+    command: list[str], *, mount: str = "/work", in_job: bool = False
+) -> list[str]:
     """Wrap a gate command to run inside the per-task Nix dev shell (RFC-0005
-    Tier A). `nix develop path:/work#default -c bash -c "<cmd>"`. ``path:`` (not a
+    Tier A). ``in_job``: the command runs in our own gate container, where a root
+    shell hands it to a normal user (#2647); never on a host. ``path:`` (not a
     bare dir) is REQUIRED for a co-mounted git worktree — a bare ref makes nix use
     the git fetcher, which rejects the repo on a uid mismatch and ignores the
     untracked generated flake.nix (proven live in TFactory 2026-06-17).
     """
     inner = shlex.join(command)
+    script = [_AS_GATE_USER, "as-gate-user", inner, mount] if in_job else [inner]
     return [
         "nix",
         "develop",
@@ -521,7 +564,7 @@ def _nix_wrap(command: list[str], *, mount: str = "/work") -> list[str]:
         "--command",
         "bash",
         "-c",
-        inner,
+        *script,
     ]
 
 
@@ -707,7 +750,7 @@ def _nix_kube_runner(image: str) -> Callable[[list[str], Path], tuple[int | None
                         unpack_image=unpack_image,
                         store_env=_store_env(),
                     ).run(
-                        [shlex.join(_nix_wrap(argv))],
+                        [shlex.join(_nix_wrap(argv, in_job=True))],
                         timeout=GATE_TIMEOUT_SECONDS,
                     )
                 except Exception as exc:  # noqa: BLE001 - sandbox issues are gate failures
@@ -729,7 +772,7 @@ def _nix_kube_runner(image: str) -> Callable[[list[str], Path], tuple[int | None
                 data_root=data_root,
                 nix_store_pvc=nix_store_pvc,
             ).run(
-                [shlex.join(_nix_wrap(argv))],
+                [shlex.join(_nix_wrap(argv, in_job=True))],
                 workdir=str(mount_root),
                 timeout=GATE_TIMEOUT_SECONDS,
             )
