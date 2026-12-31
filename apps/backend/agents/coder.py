@@ -25,6 +25,7 @@ from core.error_utils import (
 )
 from core.file_utils import write_json_atomic
 from core.git_credentials import authed_push_url
+from core.git_retry import retry_network
 from core.git_metadata import GitMetadataChangedError, check_git_metadata
 from core.process_hardening import in_build_job
 from core.progress import requeue_unfinished_subtasks
@@ -412,10 +413,8 @@ def _checkpoint_question_branch(
         error = lfs_upload(push_run, "HEAD")
         if error:
             raise RuntimeError(f"question checkpoint LFS upload failed: {error}")
-        result = git(
-            ["push", push_url, f"HEAD:{branch}"],
-            180,
-            env=git_env,
+        result = retry_network(
+            lambda: git(["push", push_url, f"HEAD:{branch}"], 180, env=git_env)
         )
         if result.returncode:
             raise RuntimeError("question checkpoint push failed")

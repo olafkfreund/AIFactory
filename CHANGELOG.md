@@ -2,6 +2,7 @@
 
 ### Fixed
 
+- A git push or fetch of a build that fails on the network is tried again, instead of ending the run. (#2653)
 - The final checks run the project's code as a normal user, not as root. A right test for a file without permission
   no longer fails there. (#2647)
 

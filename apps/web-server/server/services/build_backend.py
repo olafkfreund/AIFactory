@@ -1294,6 +1294,13 @@ def _git(args: list[str], *, check: bool = True) -> subprocess.CompletedProcess[
         )
 
 
+def _git_fetch(args: list[str]) -> subprocess.CompletedProcess[str]:
+    """A fetch, tried again when the connection failed (#2653); the last result."""
+    from core.git_retry import retry_network  # noqa: PLC0415
+
+    return retry_network(lambda: _git(args, check=False))
+
+
 def _git_out(args: list[str]) -> str:
     """git stdout, or '' on failure (never raises — best-effort reads)."""
     r = _git(args, check=False)
@@ -1375,9 +1382,8 @@ def _refresh_to_remote_base(wt_path: Path, base_branch: str) -> None:
     only on the disposable ``wt_path`` (never the shared workspace clone), so it
     cannot race a concurrent build.
     """
-    fetch = _git(
-        ["-C", str(wt_path), "fetch", "--", "origin", f"refs/heads/{base_branch}"],
-        check=False,
+    fetch = _git_fetch(
+        ["-C", str(wt_path), "fetch", "--", "origin", f"refs/heads/{base_branch}"]
     )
     if fetch.returncode != 0:
         _log.warning(
@@ -1412,7 +1418,7 @@ def _fetch_question_wip(
         )
     branch = f"aifactory/{spec_id}"
     try:
-        _git(
+        _git_fetch(
             [
                 "-C",
                 str(wt_path),
@@ -1421,7 +1427,7 @@ def _fetch_question_wip(
                 "origin",
                 f"+refs/heads/{branch}:refs/remotes/origin/{branch}",
             ]
-        )
+        ).check_returncode()
     except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError) as exc:
         raise BuildBackendUnavailableError(
             f"Could not fetch question WIP checkpoint for {spec_id}"
@@ -1525,7 +1531,7 @@ def _populate_self_contained_worktree(
         # base head so run.py cuts the task worktree from current code.
         _refresh_to_remote_base(wt_path, base_branch)
         if source_branch:
-            _git(
+            _git_fetch(
                 [
                     "-C",
                     str(wt_path),
@@ -1534,7 +1540,7 @@ def _populate_self_contained_worktree(
                     "origin",
                     f"+refs/heads/{source_branch}:refs/remotes/origin/{source_branch}",
                 ]
-            )
+            ).check_returncode()
     _fetch_question_wip(
         wt_path, source_spec_dir, spec_id, can_resume=bool(origin and not source_branch)
     )

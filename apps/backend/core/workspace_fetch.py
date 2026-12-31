@@ -41,6 +41,7 @@ from agents.questions import (
 from core import artifact_store, process_hardening
 from core.child_env import child_env, lfs_upload
 from core.git_credentials import authed_push_url
+from core.git_retry import retry_network
 
 _log = logging.getLogger(__name__)
 
@@ -241,14 +242,16 @@ def maybe_push_workspace_branch(  # noqa: PLR0911 - one early return per refusal
             if err:
                 err = f"LFS upload: {err}"
             else:
-                res = subprocess.run(  # noqa: S603
-                    ["git", "push", push_url, f"HEAD:{branch}"],  # noqa: S607
-                    cwd=str(wt),
-                    env=git_env,
-                    capture_output=True,
-                    text=True,
-                    timeout=180,
-                    check=False,
+                res = retry_network(
+                    lambda: subprocess.run(  # noqa: S603
+                        ["git", "push", push_url, f"HEAD:{branch}"],  # noqa: S607
+                        cwd=str(wt),
+                        env=git_env,
+                        capture_output=True,
+                        text=True,
+                        timeout=180,
+                        check=False,
+                    )
                 )
                 err = (
                     (res.stdout + "\n" + res.stderr).strip()
