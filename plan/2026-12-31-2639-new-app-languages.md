@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 2639
 tiers:
   1: "standard — which checks run, with a test per language"
