@@ -156,3 +156,18 @@ def test_grantable_end_to_end_mixed_plan():
 
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])
+
+
+@pytest.mark.parametrize(
+    ("command", "tools"),
+    [
+        ("go test ./...", {"go", "gofmt"}),
+        ("cargo test", {"cargo", "rustc", "rustfmt"}),
+        ("npm test", {"npm", "npx", "node"}),
+        ("pytest -q", {"pytest"}),
+    ],
+)
+def test_a_toolchain_command_brings_its_own_tools(command, tools):
+    # #2640: in an empty repository no file tells the language yet.
+    granted, _ = grantable_commands_from_plan({"required_commands": [command]})
+    assert granted == tools

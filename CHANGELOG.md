@@ -2,6 +2,12 @@
 
 ### Fixed
 
+- The coder can compile and test Go and Rust apps: its job has both, in the versions of the final checks. (#2640)
+
+## 3.30.4 - 2026-12-31
+
+### Fixed
+
 - The final checks no longer crash on a project file with a plain list of packages. The crash threw their results
   away, and a finished, right build was refused. (#2636)
 - The check that the app serves the planned addresses runs with the app's own packages. Without them it could not
