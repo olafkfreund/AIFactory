@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 2631
 tiers:
   1: "standard — one branch in the expiry function, under the lock it already takes"
