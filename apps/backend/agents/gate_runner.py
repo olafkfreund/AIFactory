@@ -511,18 +511,21 @@ def _kube_runner(image: str) -> Callable[[list[str], Path], tuple[int | None, st
 # file, so a right "mode 000 gives an error" test failed. Nix stays root; the
 # command ($1) runs as the owner of the worktree ($2), so a checkout never changes
 # hands, or as 65532 when that is root. Only what root left there is handed over.
-# HOME and TMPDIR move too: nix develop's TMPDIR is readable by root only.
+# HOME moves too. nix develop's TMPDIR is root's alone, and a shellHook may have
+# put paths under it (GOCACHE), so that folder is handed over rather than left.
 _AS_GATE_USER = f"""\
 if [ "$(id -u)" = 0 ]; then
   p=$(nix build --no-link --print-out-paths 2>/dev/null \\
     {DEFAULT_NIXPKGS}#util-linux.bin | head -n1)
   u=$(stat -L -c %u "$2") g=$(stat -L -c %g "$2")
   [ "$u" != 0 ] || u=65532 g=65532
+  t=
+  case "${{TMPDIR:-}}" in /tmp/nix-shell.*) t=$TMPDIR ;; esac
   if [ -z "$p" ] || [ ! -x "$p/bin/setpriv" ]; then
     why="setpriv is not available"
-  elif ! h=$(mktemp -d /tmp/gate-home.XXXXXX) || ! mkdir "$h/tmp"; then
+  elif ! h=$(mktemp -d /tmp/gate-home.XXXXXX); then
     why="no temporary HOME could be made"
-  elif ! chown -R "$u:$g" "$h" ||
+  elif ! chown -R "$u:$g" "$h" ${{t:+"$t"}} ||
     ! find -H "$2" -user 0 -exec chown -h "$u:$g" {{}} +; then
     why="root's files could not be handed to $u:$g"
   else
@@ -533,8 +536,7 @@ if [ "$(id -u)" = 0 ]; then
         cp --remove-destination "$(readlink -f /etc/passwd)" /etc/passwd
       echo "gate:x:$u:$g::$h:/bin/sh" >> /etc/passwd
     fi
-    export HOME="$h" TMPDIR="$h/tmp" TMP="$h/tmp" TEMP="$h/tmp" TEMPDIR="$h/tmp"
-    export USER=gate LOGNAME=gate
+    export HOME="$h" USER=gate LOGNAME=gate
     exec "$p/bin/setpriv" --reuid="$u" --regid="$g" --clear-groups bash -c "$1"
   fi
   echo "[gate] $why: the command runs as root" >&2

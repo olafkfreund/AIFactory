@@ -43,6 +43,7 @@ def _run_as_user_script(
     command: str,
     owner: str = "0",
     broken: str = "",
+    tmpdir: str = "/tmp/nix-shell.abc",
 ):
     """Run the wrapper's script with `id`, `stat`, `find`, `chown` and co. stubbed."""
     stubs = tmp_path / "bin"
@@ -67,11 +68,21 @@ def _run_as_user_script(
         path.chmod(0o755)
     argv = _nix_wrap(["bash", "-c", command], mount=str(tmp_path / "wt"), in_job=True)
     # The script must never see this machine's /etc/passwd.
-    argv = [a.replace("/etc/passwd", str(tmp_path / "passwd")) for a in argv]
+    # Nor may it write to the real /tmp.
+    argv = [
+        a.replace("/etc/passwd", str(tmp_path / "passwd")).replace(
+            "/tmp/gate-home", str(tmp_path / "gate-home")
+        )
+        for a in argv
+    ]
     (tmp_path / "passwd").write_text("root:x:0:0::/root:/bin/sh\n")
     proc = subprocess.run(
         argv[argv.index("--command") + 1 :],
-        env={"PATH": f"{stubs}:{os.environ['PATH']}", "HOME": "/root"},
+        env={
+            "PATH": f"{stubs}:{os.environ['PATH']}",
+            "HOME": "/root",
+            "TMPDIR": tmpdir,
+        },
         capture_output=True,
         text=True,
     )
@@ -90,7 +101,8 @@ def test_nix_wrap_runs_the_command_as_the_worktree_owner(tmp_path, owner, runs_a
     )
     assert code == 7, out  # the command's own exit code
     home, tmpdir = out.split()
-    assert home != "/root" and tmpdir == f"{home}/tmp", out
+    assert home.startswith(str(tmp_path / "gate-home.")), out
+    assert tmpdir == "/tmp/nix-shell.abc", out  # a shellHook's paths stay right
     assert (tmp_path / "setpriv.log").read_text().split() == [
         f"--reuid={runs_as}",
         f"--regid={runs_as}",
@@ -98,11 +110,21 @@ def test_nix_wrap_runs_the_command_as_the_worktree_owner(tmp_path, owner, runs_a
     ]
     ids = f"{runs_as}:{runs_as}"
     owned = (tmp_path / "chown.log").read_text().split()
-    assert owned == ["-R", ids, home]  # never the whole worktree
+    assert owned == ["-R", ids, home, tmpdir]  # never the whole worktree
     handed = (tmp_path / "find.log").read_text().strip()
     assert handed == f"-H {tmp_path / 'wt'} -user 0 -exec chown -h {ids} {{}} +"
     entry = (tmp_path / "passwd").read_text().splitlines()[-1]
     assert entry == f"gate:x:{runs_as}:{runs_as}::{home}:/bin/sh"
+
+
+@pytest.mark.parametrize("tmpdir", ["/tmp", "/srv/shared", ""])
+def test_nix_wrap_hands_over_only_nix_develops_own_tmpdir(tmp_path, tmpdir):
+    code, out = _run_as_user_script(
+        tmp_path, uid="0", has_setpriv=True, command="true", tmpdir=tmpdir
+    )
+    assert code == 0, out
+    home = str(next(tmp_path.glob("gate-home.*")))
+    assert (tmp_path / "chown.log").read_text().split() == ["-R", "65532:65532", home]
 
 
 def test_nix_wrap_without_setpriv_runs_as_before_and_says_so(tmp_path):

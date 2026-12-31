@@ -83,7 +83,7 @@ Revert the merge commit.
 
 ## Evidence
 
-- 1: `pytest tests/test_gate_runner*.py tests/test_kube_sandbox.py` → 82 passed (container runs repeated on this script)
+- 1: `pytest tests/test_gate_runner*.py tests/test_kube_sandbox.py` → 85 passed (four languages rerun on this script, plus a `GOCACHE="$TMPDIR/go-build"` shellHook with `go test`)
 - 1 red: `pytest tests/test_gate_runner_nix.py` before the change → 3 failed, 30 passed
 - 1: `pytest -n 16 tests` (without `test_kubejob_build_ownership.py`, whose random test ids break collection under xdist;
   alone → 44 passed) → 10732 passed, 7 failed: 6 `tests/docker` (subprocess timeouts, load 30) and
@@ -108,3 +108,11 @@ Revert the merge commit.
 - codex r1 F5 the in-process fallback could change the host => fixed: the switch applies to gate Jobs only
 - codex r1 F6 other failures were reported as a missing setpriv => fixed: the line names what failed
 - codex r1 F7 the unit test ran the passwd part on the real machine => fixed with F5: the test uses its own file
+- codex r2: 4 findings
+- codex r2 F1 a shellHook's paths under nix develop's TMPDIR stay root's => fixed: that folder is handed to the user and
+  TMPDIR no longer moves
+- codex r2 F2 a failed setup runs the command as root => rejected: approved design, this step never stops a build; the log
+  says why, and before the change everything ran as root
+- codex r2 F3 `USER=gate` for a uid that has another name => rejected: harmless unless a tool looks up that name; our image
+  has no other entry for these uids
+- codex r2 F4 the unit test wrote to the real /tmp => fixed: its HOME is under the test's own folder
