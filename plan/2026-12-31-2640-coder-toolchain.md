@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 2640
 spec: spec/2026-12-31-2640-coder-toolchain.md
 tiers:
