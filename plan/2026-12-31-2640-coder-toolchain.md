@@ -60,5 +60,12 @@ None yet.
 ## Evidence
 
 - 1 red: `docker run aifactory:sha-2e99807-nix sh -c 'command -v go cargo'` → nothing found, exit 127
+- 1: `docker build --target build-runtime .` → built; its last step prints the five versions
+- 1: `pytest tests/test_build_image_toolchain.py` → 2 passed
+- 2: CHANGELOG.md
+- O1: `docker run` of the image, user 65532, on a Go and a Rust app → build, tests, `go vet`, `gofmt`, `cargo clippy -D warnings`, release build all pass
+- O2: the image prints Go 1.26.3 and Rust 1.95.0; the pin test compares both files
+- O3: `git diff Dockerfile` → only lines of the last stage
+- Size: 13.3 GB unpacked, 3.3 GB to download (before: 9.7 GB unpacked)
 
 ## Review triage
