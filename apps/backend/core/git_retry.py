@@ -29,9 +29,12 @@ _NETWORK_RE = re.compile(
 
 class _Result(Protocol):
     @property
-    def returncode(self) -> int: ...
+    def returncode(self) -> int:
+        """The exit code."""
+
     @property
-    def stderr(self) -> str: ...
+    def stderr(self) -> str:
+        """What git said."""
 
 
 _R = TypeVar("_R", bound=_Result)
