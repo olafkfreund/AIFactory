@@ -133,7 +133,7 @@ def detect_gates(project_dir: Path) -> list[Gate]:
                     (p / m).exists()
                     for m in (*_PY_PROJECT_MARKERS, *_REQUIREMENT_FILES)
                 )
-                or _has_python_test_harness(p)
+                or _has_python_test_below(p)
             )
         )
     )
@@ -389,6 +389,22 @@ def _has_python_test_harness(p: Path, max_depth: int = 3) -> bool:
         )
 
     return walk(p, 0)
+
+
+def _has_python_test_below(root: Path) -> bool:
+    """A Python test at any depth, outside dependency and build folders."""
+    for _, dirs, files in os.walk(root):
+        dirs[:] = [
+            d
+            for d in dirs
+            if d not in _MODULE_SKIP_DIRS and d != "venv" and not d.startswith(".")
+        ]
+        if any(
+            f.endswith(".py") and (f.startswith("test_") or f.endswith("_test.py"))
+            for f in files
+        ):
+            return True
+    return False
 
 
 def _file_contains(path: Path, needle: str) -> bool:

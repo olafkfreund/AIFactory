@@ -177,11 +177,22 @@ _TEST_RUNNER_PATTERNS: tuple[str, ...] = (
 # start: dir changes, sudo/env, VAR=val assignments, and language run-wrappers
 # (``python -m``, ``npx``, ``poetry run`` …). Applied repeatedly so
 # ``cd api && poetry run python -m pytest`` reduces to ``pytest``.
+_LAUNCHERS = (
+    "npx",
+    "poetry run",
+    "pipenv run",
+    "uv run",
+    "pdm run",
+    "hatch run",
+    "python -m",
+    "python3 -m",
+    "py -m",
+)
 _LEADING_WRAPPERS = re.compile(
     r"^\s*(cd\s+\S+|sudo|env|time|nice|"
     r"[A-Za-z_][A-Za-z0-9_]*=\S+|"
-    r"npx|poetry\s+run|pipenv\s+run|uv\s+run|pdm\s+run|hatch\s+run|"
-    r"python3?\s+-m|py\s+-m)\s+",
+    + "|".join(w.replace(" ", r"\s+") for w in _LAUNCHERS)
+    + r")\s+",
     re.IGNORECASE,
 )
 
@@ -196,6 +207,9 @@ _FAIL_MARKERS = re.compile(
     r"error: test failed|FAILURES!|BUILD FAILURE)",
     re.IGNORECASE,
 )
+# cargo's own errors, before any test: "error: ..." or "error[E0425]: ...". A tested
+# app may print such a line too, so it counts only when no test result is there.
+_BUILD_ERROR = re.compile(r"(?m)^error[\[:]")
 
 # Title/description keywords that make a subtask a verification subtask — the
 # only kind this gate governs. Anything else completes unchanged.
@@ -247,37 +261,54 @@ def is_test_command(command: str) -> bool:
     return False
 
 
-# The shell (or Python) saying the test runner itself is not there.
+# The shell saying the test runner, or what starts it, is not there.
 _RUNNERS = "|".join(
     sorted(
-        {re.escape(p.split()[0]) for p in _TEST_RUNNER_PATTERNS}
-        | {"node", "npx", "python", "python3"}
+        {re.escape(c.split()[0]) for c in (*_TEST_RUNNER_PATTERNS, *_LAUNCHERS)}
+        | {"node"}
     )
 )
 _RUNNER_MISSING = re.compile(
     rf"\b(?:ba|da)?sh: (?:(?:line )?\d+: )?(?:{_RUNNERS}): (?:command )?not found"
-    r"|No module named '?(?:pytest|unittest)\b"
 )
 # Proof that tests did run, so a "not found" line is something a test printed.
 _TEST_SUMMARY = re.compile(
     r"test result:|--- (?:FAIL|PASS)|(?<!\d)\d+\s+(?:passed|failed)|"
-    r"\b(?:ok|FAIL)\s+\S+\s+[\d.]+s\b"
+    r"\b(?:ok|FAIL)\s+\S+\s+[\d.]+s\b|\bRan \d+ tests? in\b"
 )
 
 
+def _runner_missing(command: str, text: str) -> bool:
+    """True when no test ran because the runner itself was not found."""
+    if _TEST_SUMMARY.search(text):
+        return False
+    # "No module named X" is the runner only when the command runs module X.
+    modules = re.findall(r"\b(?:python3?|py)\s+-m\s+([\w.]+)", command)
+    return bool(_RUNNER_MISSING.search(text)) or any(
+        re.search(rf"No module named '?{re.escape(m)}(?![\w.])", text) for m in modules
+    )
+
+
 def _output_text(output: Any) -> str:
-    """The hook's output as searchable text. JSON writes a newline as backslash-n,
-    which would glue an "n" to the first word of every line."""
+    """The hook's output as searchable text, with its real line breaks."""
     if isinstance(output, str):
         return output
-    return re.sub(r"\\[nrt]", " ", json.dumps(output, default=str))
+    if isinstance(output, dict):
+        output = list(output.values())
+    if isinstance(output, list):
+        return "\n".join(_output_text(part) for part in output)
+    return json.dumps(output, default=str)
 
 
 def looks_failed(output: Any) -> bool:
     """True only when the test output carries a CLEAR failure marker. Ambiguous
     or empty output → False (the gate blocks on 'did not run', not on a fuzzy
     pass/fail read, so a real green run is never false-blocked)."""
-    return bool(_FAIL_MARKERS.search(_output_text(output)))
+    text = _output_text(output)
+    return bool(
+        _FAIL_MARKERS.search(text)
+        or (_BUILD_ERROR.search(text) and not _TEST_SUMMARY.search(text))
+    )
 
 
 def is_verification_subtask(subtask: dict[str, Any]) -> bool:
@@ -311,8 +342,7 @@ def record_test_run(spec_dir: Path | str, command: str, output: Any) -> None:
 
     A runner that was not found ran no test, so nothing is recorded.
     """
-    text = _output_text(output)
-    if _RUNNER_MISSING.search(text) and not _TEST_SUMMARY.search(text):
+    if _runner_missing(command, _output_text(output)):
         return
     _append(
         spec_dir,

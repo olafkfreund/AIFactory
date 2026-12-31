@@ -146,28 +146,14 @@ _ARTIFACT_RULES: tuple[tuple[str, str], ...] = (
     (".DS_Store", ".DS_Store"),
     (".aifactory/", ".aifactory/status.json"),
 )
-# Cargo's build folder. Another kind of project may have a real folder of this name.
-_CARGO_RULE = ("target/", "target/m")
-# A new repository has no Cargo.toml yet when these rules are written, so "no
-# project file at all" counts as well.
-_OTHER_PROJECT_FILES = (
-    "package.json",
-    "go.mod",
-    "pyproject.toml",
-    "requirements.txt",
-    "setup.py",
-    "setup.cfg",
-    "pom.xml",
-    "build.gradle",
-    "build.gradle.kts",
-    "build.sbt",
-    "Package.swift",
-)
+# Cargo's build folder is ignored by its own path only: another folder named
+# target/ (web/src/target) is source.
+_CARGO_PATTERN = re.compile(r"/(?:[^*?\[\]\\\n]+/)?target/")
 
 
-def _cargo_rule_applies(path: Path) -> bool:
-    """A Cargo.toml anywhere (a workspace may sit in a subfolder) or no project
-    file yet, and git tracks nothing under a ``target/`` folder."""
+def _cargo_rules(path: Path) -> tuple[tuple[str, str], ...]:
+    """``(pattern, probe)`` for the target/ folder of each outermost Cargo
+    project, or of the root in a repository that has no code yet."""
 
     def files(*args: str) -> list[PurePosixPath]:
         out = subprocess.run(  # noqa: S603 - fixed argv, no shell
@@ -180,14 +166,39 @@ def _cargo_rule_applies(path: Path) -> bool:
         ).stdout
         return [PurePosixPath(os.fsdecode(f)) for f in out.split(b"\0") if f]
 
+    def is_docs(f: PurePosixPath) -> bool:
+        return (
+            f.name.upper().startswith(("README", "LICENSE"))
+            or f.suffix.lower() in (".md", ".rst")
+            or f.parts[0] == "docs"
+            or any(part.startswith(".") for part in f.parts)
+        )
+
     try:
-        tracked = files()
-        names = {f.name for f in tracked + files("--others", "--exclude-standard")}
+        manifests = files(
+            "--cached",
+            "--others",
+            "--exclude-standard",
+            "--",
+            "Cargo.toml",
+            "**/Cargo.toml",
+        )
+        folders = {m.parent for m in manifests}
+        folders = {d for d in folders if folders.isdisjoint(d.parents)}
+        if not folders:
+            if not all(is_docs(f) for f in files()):
+                return ()
+            folders = {PurePosixPath(".")}
+        rules = []
+        for folder in sorted(folders):
+            pattern = "/" + (folder / "target").as_posix() + "/"
+            if _CARGO_PATTERN.fullmatch(pattern) and not files(
+                "--", f":(literal){pattern.strip('/')}"
+            ):
+                rules.append((pattern, pattern.strip("/") + "/m"))
     except (OSError, subprocess.SubprocessError):
-        return False
-    if any("target" in f.parts[:-1] for f in tracked):
-        return False
-    return "Cargo.toml" in names or names.isdisjoint(_OTHER_PROJECT_FILES)
+        return ()
+    return tuple(rules)
 
 
 _GITIGNORE_HEADER = (
@@ -211,9 +222,7 @@ def _unignored_artifact_rules(worktree_path: Path) -> list[str]:
     """
     if not _ARTIFACT_RULES:  # pragma: no cover - defensive
         return []
-    rules = _ARTIFACT_RULES
-    if _cargo_rule_applies(Path(worktree_path)):
-        rules += (_CARGO_RULE,)
+    rules = _ARTIFACT_RULES + _cargo_rules(Path(worktree_path))
     try:
         proc = subprocess.run(
             # S607: literal "git", no shell, fixed argv — same shape as the
@@ -316,7 +325,11 @@ def commit_artifact_gitignore(path: Path) -> None:
             and (not head or added.startswith("\n"))
             and lines[0] == _GITIGNORE_HEADER
             and len(lines) > 1
-            and set(lines[1:]) <= {p for p, _ in (*_ARTIFACT_RULES, _CARGO_RULE)}
+            and all(
+                line in {p for p, _ in _ARTIFACT_RULES}
+                or _CARGO_PATTERN.fullmatch(line)
+                for line in lines[1:]
+            )
         ):
             return
         message = "aifactory: ignore build and test artifacts"

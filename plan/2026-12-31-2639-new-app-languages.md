@@ -102,11 +102,15 @@ Revert the commit; no stored data changes.
 - Known limit: a runner that crashes without a failure word still reads as passed (#2644).
 - Committed with `--no-verify`: the hook runs the whole suite in an older environment; CI runs everything.
 - Implemented by a Claude agent of the manager's team, reviewed by the manager.
+- After the review step 3 is narrower than the design: `/target/` is ignored by its own path, next to each outermost
+  `Cargo.toml`, or at the root of a repository that holds only documents. Never when git tracks something in it.
+- An `error:` line at the start of a line counts as a failure only when the output has no test result. The app under
+  test may print such a line too.
 
 ## Evidence
 
 - 1: `pytest tests/test_new_app_languages.py tests/test_gate_runner.py` → passed; 15 of the new tests failed before
-- 2: `pytest tests/test_new_app_languages.py` → 42 passed, each green output has a red twin
+- 2: `pytest tests/test_new_app_languages.py` → 79 passed, each green output has a red twin
 - 3: `pytest tests/test_worktree_gitignore.py tests/test_new_app_languages.py` → passed
 - 5: CHANGELOG.md
 - O1: `detect_gates` on three sample apps → go-test; tsc, lint, test; cargo-test; no pytest
@@ -117,3 +121,12 @@ Revert the commit; no stored data changes.
 Whole suite: 10684 passed; one container image test failed here, it needs an image build that CI does.
 
 ## Review triage
+
+- codex r1: 7 findings
+- codex r1 F1 [blocker] a cargo error before any test was recorded as passed => fixed (tests/test_new_app_languages.py)
+- codex r1 F2 [blocker] a missing module inside a test hid the failed run => fixed (tests/test_new_app_languages.py)
+- codex r1 F3 [blocker] a missing launcher (uv, poetry) counted as a passing run => fixed (tests/test_new_app_languages.py)
+- codex r1 F4 [blocker] deeply nested Python tests lost the pytest check => fixed (tests/test_new_app_languages.py)
+- codex r1 F5 [blocker] a C project was taken for an empty one => fixed (tests/test_new_app_languages.py)
+- codex r1 F6 [blocker] the rule hid other folders named target => fixed (tests/test_new_app_languages.py)
+- codex r1 F7 all file names were read for one rule => fixed (apps/backend/core/worktree.py)

@@ -7,7 +7,12 @@ import subprocess
 
 import pytest
 from agents.gate_runner import detect_gates
-from agents.test_evidence import looks_failed, read_test_evidence, record_test_run
+from agents.test_evidence import (
+    is_test_command,
+    looks_failed,
+    read_test_evidence,
+    record_test_run,
+)
 from core.worktree import _ensure_artifact_gitignore, commit_artifact_gitignore
 
 _MANIFESTS = {"rust": "Cargo.toml", "go": "go.mod", "ts": "package.json"}
@@ -39,12 +44,30 @@ def test_python_test_file_in_tests_folder_keeps_pytest(tmp_path):
     assert "pytest" in _names(tmp_path)
 
 
+@pytest.mark.parametrize("name", ("test_a.py", "a_test.py"))
+def test_deep_python_test_keeps_pytest(tmp_path, name):
+    deep = tmp_path / "tests" / "a" / "b" / "c" / "d"
+    deep.mkdir(parents=True)
+    (deep / name).write_text("")
+    assert "pytest" in _names(tmp_path)
+
+
+@pytest.mark.parametrize("skipped", ("node_modules", ".venv", "venv", "target"))
+def test_python_in_a_dependency_folder_under_tests_adds_no_pytest(tmp_path, skipped):
+    deep = tmp_path / "tests" / skipped / "pkg"
+    deep.mkdir(parents=True)
+    (deep / "test_a.py").write_text("")
+    assert "pytest" not in _names(tmp_path)
+
+
 _GREEN = {
     "cargo": "running 1 test\ntest it ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored\n",
     "go": "?   \texample.com/todo/cmd\t[no test files]\nok  \texample.com/todo/store\t0.004s\n",
     "vitest": " ✓ tests/a.test.ts > returns 400 when parse failed\n\n Test Files  1 passed (1)\n      Tests  1 passed (1)\n",
     "ctest": "100% tests passed, 0 tests failed out of 3\n",
     "dotnet": "Passed!  - Failed:     0, Passed:     3\n",
+    "vitest-names": " ✓ handles error: bad input\n ✓ error[0] failed case\n      Tests  2 passed (2)\n",
+    "pytest-names": "tests/test_a.py::test_error_failed PASSED\n1 passed in 0.1s\n",
 }
 _RED = {
     "cargo": "running 1 test\ntest it ... FAILED\n\ntest result: FAILED. 0 passed; 1 failed; 0 ignored\nerror: test failed, to rerun pass `--lib`\n",
@@ -56,6 +79,10 @@ _RED = {
     "vitest-count-only": "\n      Tests\n1 failed (1)\n",
     "ctest": "67% tests passed, 1 tests failed out of 3\n",
     "dotnet": "Failed!  - Failed:     1, Passed:     2\n",
+    "cargo-fetch": "    Updating crates.io index\nerror: failed to get `serde` as a dependency\n",
+    "cargo-compile": "   Compiling todo v0.1.0\nerror[E0425]: cannot find value `x`\n",
+    "cargo-build": "warning: unused\nerror: could not compile `todo` (lib test)\n",
+    "cargo-command": "error: no such command: `nextest`\n",
 }
 
 
@@ -105,6 +132,46 @@ def test_other_not_found_output_still_counts(tmp_path, output):
     assert read_test_evidence(tmp_path, "1")["ran"] is True
 
 
+@pytest.mark.parametrize(
+    "command,output",
+    [
+        (
+            "python -m pytest",
+            "Ran 1 test in 0.0s\n\nFAILED (errors=1)\nModuleNotFoundError: No module named pytest",
+        ),
+        (
+            "python -m unittest",
+            "ModuleNotFoundError: No module named 'pytest'\n\nRan 1 test in 0.000s\n\nFAILED (errors=1)\n",
+        ),
+        ("pytest -q", "E   ModuleNotFoundError: No module named 'unittest'"),
+    ],
+)
+def test_a_failed_import_in_a_run_is_a_failed_run(tmp_path, command, output):
+    record_test_run(tmp_path, command, output)
+    evidence = read_test_evidence(tmp_path, "1")
+    assert evidence["ran"] is True
+
+
+@pytest.mark.parametrize(
+    "command,missing",
+    [
+        ("uv run pytest", "uv"),
+        ("poetry run pytest", "poetry"),
+        ("pdm run pytest", "pdm"),
+        ("pipenv run pytest", "pipenv"),
+        ("hatch run pytest", "hatch"),
+        ("npx vitest run", "npx"),
+        ("pnpm test", "pnpm"),
+        ("yarn test", "yarn"),
+        ("py -m pytest", "py"),
+    ],
+)
+def test_missing_launcher_is_not_a_test_run(tmp_path, command, missing):
+    assert is_test_command(command)
+    record_test_run(tmp_path, command, f"bash: line 1: {missing}: command not found")
+    assert read_test_evidence(tmp_path, "1")["ran"] is False
+
+
 def _git(repo, *args):
     return subprocess.run(
         ["git", "-c", "user.email=a@b", "-c", "user.name=a", *args],
@@ -147,6 +214,7 @@ def test_new_repository_ignores_target_before_cargo_toml_exists(tmp_path):
 def test_other_project_keeps_its_target_folder(tmp_path, marker):
     _git(tmp_path, "init", "-q")
     (tmp_path / marker).write_text("")
+    _git(tmp_path, "add", ".")
     _ensure_artifact_gitignore(tmp_path)
     assert not _ignored(tmp_path, "target/debug/x")
 
@@ -173,8 +241,77 @@ def test_rust_block_is_committed_for_parallel_merges(tmp_path, monkeypatch):
     _git(tmp_path, "config", "user.email", "a@b")
     _git(tmp_path, "config", "user.name", "a")
     (tmp_path / "Cargo.toml").write_text("[package]\n")
-    _git(tmp_path, "add", ".")
+    (tmp_path / "x y").mkdir()
+    (tmp_path / "x y" / "Cargo.toml").write_text("[package]\n")
+    _git(tmp_path, "add", "Cargo.toml")
     _git(tmp_path, "commit", "-qm", "init")
+    (tmp_path / "x y" / "Cargo.toml").unlink()
+    (tmp_path / "core dir").mkdir()
+    (tmp_path / "core dir" / "Cargo.toml").write_text("[package]\n")
+    (tmp_path / "Cargo.toml").unlink()
+    _git(tmp_path, "add", "-A")
+    _git(tmp_path, "commit", "-qm", "move")
     _ensure_artifact_gitignore(tmp_path)
     commit_artifact_gitignore(tmp_path)
     assert _git(tmp_path, "status", "--porcelain").stdout == ""
+
+
+def _tree(repo, *files):
+    _git(repo, "init", "-q")
+    for name in files:
+        (repo / name).parent.mkdir(parents=True, exist_ok=True)
+        (repo / name).write_text("x\n")
+    _git(repo, "add", ".")
+
+
+def test_target_is_ignored_only_beside_an_outermost_cargo_toml(tmp_path):
+    _tree(tmp_path, "core/Cargo.toml", "core/member/Cargo.toml", "web/src/target/a.ts")
+    _ensure_artifact_gitignore(tmp_path)
+    assert _ignored(tmp_path, "core/target/x")
+    assert not _ignored(tmp_path, "target/x")
+    assert not _ignored(tmp_path, "web/src/target/new.ts")
+    block = (tmp_path / ".gitignore").read_text()
+    assert "/core/target/" in block and "member" not in block
+
+
+def test_root_crate_never_hides_a_source_folder_named_target(tmp_path):
+    _tree(tmp_path, "Cargo.toml")
+    _ensure_artifact_gitignore(tmp_path)
+    assert _ignored(tmp_path, "target/x")
+    assert not _ignored(tmp_path, "src/target/mod.rs")
+
+
+def test_tracked_target_of_one_crate_leaves_the_others_ignored(tmp_path):
+    _tree(tmp_path, "a/Cargo.toml", "a/target/kept", "b/Cargo.toml")
+    _ensure_artifact_gitignore(tmp_path)
+    assert not _ignored(tmp_path, "a/target/new")
+    assert _ignored(tmp_path, "b/target/x")
+
+
+@pytest.mark.parametrize("name", ("main.c", "Makefile", "CMakeLists.txt", "src/a.py"))
+def test_repository_with_other_code_gets_no_target_rule(tmp_path, name):
+    _tree(tmp_path, "README.md", name)
+    _ensure_artifact_gitignore(tmp_path)
+    assert not _ignored(tmp_path, "target/x")
+
+
+def test_new_repository_with_docs_only_gets_the_root_rule(tmp_path):
+    _tree(tmp_path, "README.md", "LICENSE", "docs/plan.txt", ".github/ci.yml")
+    _ensure_artifact_gitignore(tmp_path)
+    assert _ignored(tmp_path, "target/x")
+    assert not _ignored(tmp_path, "src/target/x")
+
+
+@pytest.mark.parametrize("folder", ("a*b", "a[1]", "q?"))
+def test_folder_with_pattern_characters_gets_no_rule(tmp_path, folder):
+    _tree(tmp_path, f"{folder}/Cargo.toml")
+    _ensure_artifact_gitignore(tmp_path)
+    assert "target" not in (tmp_path / ".gitignore").read_text()
+
+
+def test_an_error_line_the_app_prints_does_not_fail_a_run_with_results():
+    printed = "error: no such folder\n"
+    assert not looks_failed(printed + _GREEN["cargo"])
+    assert not looks_failed({"stdout": _GREEN["go"], "stderr": printed})
+    assert looks_failed(printed + _RED["cargo"])
+    assert looks_failed("error: could not compile `tally`\n")
