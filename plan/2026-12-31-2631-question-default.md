@@ -1,0 +1,114 @@
+---
+status: draft
+issue: 2631
+tiers:
+  1: "standard — one branch in the expiry function, under the lock it already takes"
+  2: "standard — one refusal in the stop route becomes a stop for a waiting task"
+  3: "light — prompt text and its copies, held together by a test"
+  4: "light — one text in the portal, with a test"
+reviewers:
+  - codex   # plan review: a build must never go on where a person's permission is needed
+  - codex   # diff review
+files:
+  - plan/2026-12-31-2631-question-default.md
+  - apps/web-server/server/services/question_answers.py
+  - apps/web-server/server/services/question_checker.py
+  - apps/web-server/server/routes/execution.py
+  - apps/web-server/tests/test_question_checker.py
+  - apps/web-server/tests/test_question_default.py
+  - apps/backend/prompts_pkg/prompt_generator.py
+  - apps/backend/prompts/coder.md
+  - apps/backend/prompts/coder_quick.md
+  - apps/backend/prompts/solo.md
+  - tests/test_ask_human_rule.py
+  - apps/frontend-web/src/lib/questions-api.ts
+  - apps/frontend-web/src/components/task-detail/NeedsInputBanner.tsx
+  - apps/frontend-web/src/components/task-detail/NeedsInputBanner.test.tsx
+  - apps/frontend-web/src/shared/i18n/locales/*/tasks.json
+  - guides/operations/damaged-task-control.md
+  - CHANGELOG.md
+dependencies: []
+---
+
+# Plan: an unanswered question continues with the coder's suggested answer
+
+## Why
+
+A coder's question has a suggested answer (`default`) and a time limit. After the limit the question only gets the
+status `expired`, and the build waits without end. A proof run stopped this way on a question that needed no
+permission, and the suggestion was right. The owner decided on 2026-12-31 that such a question continues with its
+suggestion.
+
+## Proposed outcome
+
+- **O1.** After the time limit, a question that needs no permission and has a usable suggestion is answered with it,
+  and the build goes on. The record and the message to the coder say that nobody answered.
+- **O2.** A question that needs permission, or has no usable suggestion, still waits for a person.
+- **O3.** A task that a person stopped, archived or moved while it waited is not restarted.
+- **O4.** The coder and the person see beforehand that the suggestion is used after the time limit.
+
+## Design
+
+`expire_open` already runs once a minute under the question lock. There, an overdue question gets the ordinary
+answer fields when all of these hold: `needs_approval` is false; `default` is non-blank text and, with choices, is
+one of them; the task is paused for `needs_input`; the plan has no `archivedAt`. The fields are `answered_by`
+"timeout", `channel` "timeout", `auth` "none". The checker's existing retry then delivers it like any other answer,
+so the restart has one path. If one condition fails, the question expires as today.
+
+Questions that are `expired` already follow the same rule. One such question exists on the live system (the proof
+run's), and it should continue.
+
+A paused task is not "running", so Stop answers 404 and leaves the pause. Then the suggestion would restart a build
+that a person ended. Stop therefore also ends a wait: under the question lock it moves the task to `backlog` and
+clears the pause, unless an answer is already restarting the task.
+
+Rejected: the default for permission questions (a person must decide); a new delivery path (two ways to restart).
+
+Risk: a coder leaves `needs_approval` off for a risky change. The prompt says to set it for destructive or
+irreversible changes, and that the suggestion is used without a person. The final checks and the reviewer agent
+still see the whole diff.
+
+## Done when
+
+| Outcome | Proven by | When |
+|---|---|---|
+| O1 the build goes on with the suggestion | `test_question_default.py`; the paused proof run continues | pre-merge |
+| O2 the others wait | `test_question_default.py`, `test_question_checker.py` | pre-merge |
+| O3 stopped, archived and moved tasks stay ended | `test_question_default.py` | pre-merge |
+| O4 coder and person are told | `test_ask_human_rule.py`, `NeedsInputBanner.test.tsx` | pre-merge |
+
+## Steps
+
+1. `question_answers.py` `expire_open`, `_inbox`, `AnswerIdentity`-free fields; `question_checker.py` calls it for
+   `open` and `expired` → verify by `pytest apps/web-server/tests/test_question_default.py apps/web-server/tests/test_question_checker.py`
+   Deps: none
+   Traps: read the task control before saving, as `record_answer` does; no "question waiting" notice for an answered one.
+   Skills: none
+2. `question_answers.py` `stop_waiting`; `execution.py` `stop_task` uses it before its 404 → verify by the same tests
+   Deps: 1
+   Traps: an answer that is restarting the task keeps the 404.
+   Skills: none
+3. `prompt_generator.py` both rules and the three prompt files → verify by `pytest tests/test_ask_human_rule.py tests/test_ask_human_pause.py tests/test_ask_human_tool.py`
+   Deps: none
+   Traps: the copies must be identical; `coder.py` replaces the rule in `solo.md` by exact text.
+   Skills: none
+4. Banner text, `channel` type, three languages, the guide, CHANGELOG → verify by the banner test
+   Deps: none
+   Traps: none
+   Skills: none
+
+## Tests
+
+The commands above, then the full suites in CI.
+
+## Rollback
+
+Revert the commit. Answers already recorded stay valid.
+
+## Deviations
+
+None yet.
+
+## Evidence
+
+## Review triage
