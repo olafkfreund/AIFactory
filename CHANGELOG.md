@@ -1,5 +1,7 @@
 ## [Unreleased]
 
+## 3.31.2 - 2026-12-31
+
 ### Fixed
 
 - A git push or fetch of a build that fails on the network is tried again, instead of ending the run. (#2653)
