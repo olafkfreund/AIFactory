@@ -604,7 +604,7 @@ def _recorded_hand_over(
     return url, branch, recorded
 
 
-def _push_with_lease(
+def _push_with_lease(  # noqa: PLR0913 - the pause question is one more than the limit
     repo: Path,
     remote: tuple[str, dict[str, str] | None],
     branch: str,
