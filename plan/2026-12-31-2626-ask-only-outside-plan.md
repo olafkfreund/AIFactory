@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 2626
 tiers:
   1: "light — the text of one rule and its copies, held together by a test"
