@@ -1,4 +1,4 @@
-"""Expire unanswered questions and retry durable answers in source specs."""
+"""Settle unanswered questions and retry durable answers in source specs."""
 
 from __future__ import annotations
 
@@ -74,7 +74,9 @@ class QuestionChecker:
             try:
                 if qid in pending:
                     await self._retry(spec_dir, task_id, qid)
-                elif record["status"] == "open" and await asyncio.to_thread(
+                elif record[
+                    "status"
+                ] in question_answers.ANSWERABLE and await asyncio.to_thread(
                     question_answers.expire_open, spec_dir, qid, now
                 ):
                     await asyncio.to_thread(_notify_expired)

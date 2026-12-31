@@ -21,11 +21,20 @@ FINISHED_FILES_RULE = (
     "is no reason to ask."
 )
 
+PERMISSION_RULE = (
+    "Set `needs_approval` when you ask for permission: for every change outside the "
+    "files of the whole plan and every destructive or irreversible change. Any other "
+    "question continues with your `default` when nobody answers within "
+    "`timeout_minutes`, so give the safest answer there. "
+)
+
 ASK_HUMAN_RULE = (
     "If the `ask_human` tool is available, use it and stop your turn when "
     "requirements are ambiguous or contradictory, a needed change falls outside "
     "the files of the whole plan, or a change is destructive or irreversible. Never "
-    "ask what the plan or repository already answers. " + FINISHED_FILES_RULE
+    "ask what the plan or repository already answers. "
+    + PERMISSION_RULE
+    + FINISHED_FILES_RULE
 )
 
 
@@ -36,9 +45,11 @@ def ask_human_file_rule(path: str) -> str:
         "turn without further changes. Do this when requirements are ambiguous or "
         "contradictory, a needed change falls outside the files of the whole plan, or "
         "a change is destructive or irreversible. Keys: `question` (required), `choices` (2-6 "
-        "different strings), `needs_approval` (true when you need permission), "
+        "different strings), `needs_approval` (true or false), "
         "`context`, `default`, `timeout_minutes` (1-1440); no others. Never ask what "
-        "the plan or repository already answers. " + FINISHED_FILES_RULE
+        "the plan or repository already answers. "
+        + PERMISSION_RULE
+        + FINISHED_FILES_RULE
     )
 
 

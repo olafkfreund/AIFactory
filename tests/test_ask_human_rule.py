@@ -6,6 +6,7 @@ import pytest
 from prompts_pkg.prompt_generator import (
     ASK_HUMAN_RULE,
     FINISHED_FILES_RULE,
+    PERMISSION_RULE,
     ask_human_file_rule,
     generate_subtask_prompt,
 )
@@ -28,6 +29,16 @@ def test_the_rule_keeps_its_reasons_to_ask(rule):
     ):
         assert reason in rule
     assert FINISHED_FILES_RULE in rule
+    assert PERMISSION_RULE in rule
+
+
+def test_permission_is_never_a_question_that_answers_itself():
+    # The suggestion counts when nobody answers, but not with needs_approval (#2631).
+    scope, answers_itself = PERMISSION_RULE.split("Any other question")
+    assert "`needs_approval`" in scope
+    assert "outside the files of the whole plan" in scope
+    assert "destructive or irreversible" in scope
+    assert "`default` when nobody answers" in answers_itself
 
 
 def test_a_coder_that_cannot_ask_also_fixes_the_finished_file(tmp_path):
