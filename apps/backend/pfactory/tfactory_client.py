@@ -41,6 +41,7 @@ from core import auth_preflight
 from core.child_env import child_env, lfs_upload
 from core.file_utils import write_json_atomic
 from core.git_credentials import authed_push_url
+from core.git_retry import retry_network
 from factory_common.logsafe import sanitize_log
 from factory_common.secrets import PLACEHOLDER, redact
 from trusted_plan import _safe_branch
@@ -453,14 +454,16 @@ def _remote_tip(
 ) -> str | None:
     """``origin``'s commit for ``branch``: "" if it has none, None if not readable."""
     try:
-        res = subprocess.run(  # noqa: S603
-            ["git", "ls-remote", push_url, f"refs/heads/{branch}"],  # noqa: S607
-            cwd=str(repo),
-            env=env if env is not None else child_env(),
-            capture_output=True,
-            text=True,
-            timeout=60,
-            check=False,
+        res = retry_network(
+            lambda: subprocess.run(  # noqa: S603
+                ["git", "ls-remote", push_url, f"refs/heads/{branch}"],  # noqa: S607
+                cwd=str(repo),
+                env=env if env is not None else child_env(),
+                capture_output=True,
+                text=True,
+                timeout=60,
+                check=False,
+            )
         )
     except subprocess.TimeoutExpired:
         return None
@@ -601,16 +604,18 @@ def _recorded_hand_over(
     return url, branch, recorded
 
 
-def _push_with_lease(
+def _push_with_lease(  # noqa: PLR0913 - the pause question is one more than the limit
     repo: Path,
     remote: tuple[str, dict[str, str] | None],
     branch: str,
     sha: str,
     adopted: dict[str, Any] | None,
+    held: Callable[[], object] | None = None,
 ) -> bool:
     """Push ``sha`` only over a head this task knows; True once origin shows it.
 
-    False: git reported success but origin cannot be read back. A head that is not
+    False: git reported success but origin cannot be read back, or the task was
+    held between two tries. A head that is not
     ours raises ``RemoteBranchMoved``, any other failure ``PushFailed``.
     """
     push_url, git_env = remote
@@ -624,23 +629,30 @@ def _push_with_lease(
             raise RemoteBranchMoved(branch, adopted=True)
     elif before and not _task_had_commit(repo, branch, before, sha):
         raise RemoteBranchMoved(branch)
-    try:
-        code = subprocess.run(  # noqa: S603
-            [  # noqa: S607
-                "git",
-                "push",
-                # Explicit value; "" means the branch must not exist yet.
-                f"--force-with-lease=refs/heads/{branch}:{before}",
-                "--",
-                push_url,
-                f"{sha}:refs/heads/{branch}",
-            ],
+
+    def push() -> subprocess.CompletedProcess[str]:
+        argv = [
+            "git",
+            "push",
+            # Explicit value; "" means the branch must not exist yet.
+            f"--force-with-lease=refs/heads/{branch}:{before}",
+            "--",
+            push_url,
+            f"{sha}:refs/heads/{branch}",
+        ]
+        if held and held():  # may have come while waiting for the next try
+            return subprocess.CompletedProcess(argv, 1, "", "held")
+        return subprocess.run(  # noqa: S603
+            argv,
             cwd=str(repo),
             env=git_env,
             capture_output=True,
             text=True,
             timeout=120,
-        ).returncode
+        )
+
+    try:
+        code = retry_network(push).returncode
     except subprocess.TimeoutExpired:
         code = 1
     # Verify origin actually carries the built commit: a swallowed push failure
@@ -650,7 +662,7 @@ def _push_with_lease(
         return True
     if after not in (before, None):  # moved, or deleted
         raise RemoteBranchMoved(branch, adopted=bool(adopted))
-    if after is None and code == 0:
+    if (after is None and code == 0) or (held and held()):
         return False
     raise PushFailed(branch)
 
@@ -776,7 +788,7 @@ def _git_info_and_push(  # noqa: PLR0911 - explicit push outcomes
             if held and held():  # the upload can take minutes
                 return url, None
             landed = _push_with_lease(
-                repo, (push_url, git_env), build_branch, sha, adopted
+                repo, (push_url, git_env), build_branch, sha, adopted, held
             )
         if not landed:
             _log.warning(

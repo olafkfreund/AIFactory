@@ -38,6 +38,7 @@ from core.git_metadata import (
     record_baseline,
     record_worktree_baseline,
 )
+from core.git_retry import retry_network
 
 fcntl: ModuleType | None
 try:  # pragma: no cover - platform dependent
@@ -698,10 +699,12 @@ class WorktreeManager:
             return self.base_branch
 
         with github_env(_git_env()) as env:
-            fetch = self._run_git(
-                ["fetch", "--", "origin", f"refs/heads/{self.base_branch}"],
-                timeout=_FETCH_TIMEOUT_SECONDS,
-                env=env,
+            fetch = retry_network(
+                lambda: self._run_git(
+                    ["fetch", "--", "origin", f"refs/heads/{self.base_branch}"],
+                    timeout=_FETCH_TIMEOUT_SECONDS,
+                    env=env,
+                )
             )
         if fetch.returncode != 0:
             stderr = fetch.stderr.strip()
