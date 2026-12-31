@@ -513,8 +513,10 @@ def _kube_runner(image: str) -> Callable[[list[str], Path], tuple[int | None, st
 # TMPDIR move too: nix develop's TMPDIR is readable by root only.
 _AS_GATE_USER = f"""\
 if [ "$(id -u)" = 0 ]; then
-  p=$(nix build --no-link --print-out-paths {DEFAULT_NIXPKGS}#util-linux.bin 2>/dev/null | head -n1)
-  if [ -n "$p" ] && [ -x "$p/bin/setpriv" ] && h=$(mktemp -d /tmp/gate-home.XXXXXX) && mkdir "$h/tmp" &&
+  p=$(nix build --no-link --print-out-paths 2>/dev/null \\
+    {DEFAULT_NIXPKGS}#util-linux.bin | head -n1)
+  if [ -n "$p" ] && [ -x "$p/bin/setpriv" ] &&
+    h=$(mktemp -d /tmp/gate-home.XXXXXX) && mkdir "$h/tmp" &&
     chown -R 65532:65532 "$h" "$2"; then
     # Tools that look the user up need an entry. Only an image's /etc/passwd is a
     # link (into the store); a real host's file is never edited.

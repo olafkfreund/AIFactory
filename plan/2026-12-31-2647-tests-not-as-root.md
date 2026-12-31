@@ -77,6 +77,9 @@ Revert the merge commit.
 
 - 1: `pytest tests/test_gate_runner*.py tests/test_kube_sandbox.py` → 79 passed
 - 1 red: `pytest tests/test_gate_runner_nix.py` before the change → 3 failed, 30 passed
+- 1: `pytest -n 16 tests` (without `test_kubejob_build_ownership.py`, whose random test ids break collection under xdist;
+  alone → 44 passed) → 10732 passed, 7 failed: 6 `tests/docker` (subprocess timeouts, load 30) and
+  `test_worktree_cleanup`, which passes alone
 - O1: the gates of `detect_gates` + `_nix_wrap` on a tiny app per language, `factory-runner-nix:sha-47900d1` with the pod's
   capabilities → old wrapper: the mode-000 test fails (Python 1 failed/1 passed, Go FAIL, Rust exit 101, TypeScript 1
   pass/1 fail); new: Python 3, Go ok, Rust 2, TypeScript 2 passed
