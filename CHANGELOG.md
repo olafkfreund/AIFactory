@@ -1,5 +1,7 @@
 ## [Unreleased]
 
+## 3.30.4 - 2026-12-31
+
 ### Fixed
 
 - The final checks no longer crash on a project file with a plain list of packages. The crash threw their results
