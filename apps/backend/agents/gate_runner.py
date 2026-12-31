@@ -35,6 +35,7 @@ from typing import TYPE_CHECKING
 
 from core.child_env import child_env
 from core.nix_env import _PY_PROJECT_MARKERS, nix_in_image
+from core.nix_provisioner import DEFAULT_NIXPKGS
 
 if TYPE_CHECKING:
     from core.factory_sandbox import RunResult
@@ -506,14 +507,38 @@ def _kube_runner(image: str) -> Callable[[list[str], Path], tuple[int | None, st
     return run
 
 
+# #2647: the gate container is root because Nix writes /nix, and root reads every
+# file, so a right "mode 000 gives an error" test failed. Nix stays root; the
+# command ($1) runs as 65532, the owner of the shared worktree ($2). HOME and
+# TMPDIR move too: nix develop's TMPDIR is readable by root only.
+_AS_GATE_USER = f"""\
+if [ "$(id -u)" = 0 ]; then
+  p=$(nix build --no-link --print-out-paths {DEFAULT_NIXPKGS}#util-linux.bin 2>/dev/null | head -n1)
+  if [ -n "$p" ] && [ -x "$p/bin/setpriv" ] && h=$(mktemp -d /tmp/gate-home.XXXXXX) && mkdir "$h/tmp" &&
+    chown -R 65532:65532 "$h" "$2"; then
+    # Tools that look the user up need an entry. Only an image's /etc/passwd is a
+    # link (into the store); a real host's file is never edited.
+    if [ -L /etc/passwd ] && ! grep -q ':65532:65532:' /etc/passwd; then
+      cp --remove-destination "$(readlink -f /etc/passwd)" /etc/passwd &&
+        echo "gate:x:65532:65532::$h:/bin/sh" >> /etc/passwd
+    fi
+    export HOME="$h" TMPDIR="$h/tmp" TMP="$h/tmp" TEMP="$h/tmp" TEMPDIR="$h/tmp"
+    export USER=gate LOGNAME=gate
+    exec "$p/bin/setpriv" --reuid=65532 --regid=65532 --clear-groups bash -c "$1"
+  fi
+  echo "[gate] setpriv is not available: the command runs as root" >&2
+fi
+exec bash -c "$1"
+"""
+
+
 def _nix_wrap(command: list[str], *, mount: str = "/work") -> list[str]:
     """Wrap a gate command to run inside the per-task Nix dev shell (RFC-0005
-    Tier A). `nix develop path:/work#default -c bash -c "<cmd>"`. ``path:`` (not a
+    Tier A), as a normal user when the shell is root's (#2647). ``path:`` (not a
     bare dir) is REQUIRED for a co-mounted git worktree — a bare ref makes nix use
     the git fetcher, which rejects the repo on a uid mismatch and ignores the
     untracked generated flake.nix (proven live in TFactory 2026-06-17).
     """
-    inner = shlex.join(command)
     return [
         "nix",
         "develop",
@@ -521,7 +546,10 @@ def _nix_wrap(command: list[str], *, mount: str = "/work") -> list[str]:
         "--command",
         "bash",
         "-c",
-        inner,
+        _AS_GATE_USER,
+        "as-gate-user",
+        shlex.join(command),
+        mount,
     ]
 
 

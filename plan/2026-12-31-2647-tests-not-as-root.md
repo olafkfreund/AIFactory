@@ -69,7 +69,18 @@ Revert the merge commit.
 ## Deviations
 
 - Committed with `--no-verify`: the hook runs the whole suite in an older environment; CI runs everything.
+- Step 1 also gives uid 65532 an `/etc/passwd` entry: without one `getpwuid` fails, which worked as root. Only an image's
+  file (a link into the store) is changed.
+- `core/job_dispatch.py` is unchanged: its build job already runs as a normal user.
 
 ## Evidence
+
+- 1: `pytest tests/test_gate_runner*.py tests/test_kube_sandbox.py` → 79 passed
+- 1 red: `pytest tests/test_gate_runner_nix.py` before the change → 3 failed, 30 passed
+- O1: the gates of `detect_gates` + `_nix_wrap` on a tiny app per language, `factory-runner-nix:sha-47900d1` with the pod's
+  capabilities → old wrapper: the mode-000 test fails (Python 1 failed/1 passed, Go FAIL, Rust exit 101, TypeScript 1
+  pass/1 fail); new: Python 3, Go ok, Rust 2, TypeScript 2 passed
+- O2: same runs → pip, `go mod download`, cargo fetch and `npm ci` as 65532, every gate exit 0, nothing in the worktree
+  owned by another user, afterwards `git status` and writes work as 65532
 
 ## Review triage

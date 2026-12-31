@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+import subprocess
 import sys
 from pathlib import Path
 
@@ -29,7 +31,73 @@ _NIX_ENV = {
 def test_nix_wrap_uses_path_ref():
     argv = _nix_wrap(["pytest", "-q"])
     assert argv[:3] == ["nix", "develop", "path:/work#default"], argv
-    assert argv[-3:] == ["bash", "-c", "pytest -q"], argv
+    assert argv[-2:] == ["pytest -q", "/work"], argv
+
+
+def _run_as_user_script(tmp_path, *, uid: str, has_setpriv: bool, command: str):
+    """Run the wrapper's script with `id`, `nix`, `chown` and `setpriv` stubbed."""
+    stubs = tmp_path / "bin"
+    stubs.mkdir()
+    store = tmp_path / "util-linux"
+    (store / "bin").mkdir(parents=True)
+    bodies = {
+        stubs / "id": f"echo {uid}",
+        stubs / "nix": f"echo {store}" if has_setpriv else "exit 1",
+        stubs / "chown": f'echo "$*" >> {tmp_path}/chown.log',
+    }
+    if has_setpriv:
+        bodies[store / "bin" / "setpriv"] = (
+            f'echo "$1 $2 $3" > {tmp_path}/setpriv.log; shift 3; exec "$@"'
+        )
+    for path, body in bodies.items():
+        path.write_text(f"#!/bin/sh\n{body}\n")
+        path.chmod(0o755)
+    argv = _nix_wrap(["bash", "-c", command], mount=str(tmp_path / "wt"))
+    proc = subprocess.run(
+        argv[argv.index("--command") + 1 :],
+        env={"PATH": f"{stubs}:{os.environ['PATH']}", "HOME": "/root"},
+        capture_output=True,
+        text=True,
+    )
+    return proc.returncode, proc.stdout + proc.stderr
+
+
+def test_nix_wrap_runs_the_command_as_the_worktree_owner(tmp_path):
+    """#2647: root reads every file, so a right mode-000 test failed in the gate."""
+    code, out = _run_as_user_script(
+        tmp_path,
+        uid="0",
+        has_setpriv=True,
+        command='echo "$HOME $TMPDIR"; exit 7',
+    )
+    assert code == 7, out  # the command's own exit code
+    home, tmpdir = out.split()
+    assert home != "/root" and tmpdir == f"{home}/tmp", out
+    assert (tmp_path / "setpriv.log").read_text().split() == [
+        "--reuid=65532",
+        "--regid=65532",
+        "--clear-groups",
+    ]
+    owned = (tmp_path / "chown.log").read_text().split()
+    assert owned == ["-R", "65532:65532", home, str(tmp_path / "wt")]
+
+
+def test_nix_wrap_without_setpriv_runs_as_before_and_says_so(tmp_path):
+    code, out = _run_as_user_script(
+        tmp_path, uid="0", has_setpriv=False, command='echo "$HOME"; exit 3'
+    )
+    assert code == 3, out
+    assert out.count("setpriv is not available") == 1 and "/root" in out, out
+
+
+def test_nix_wrap_leaves_a_non_root_caller_alone(tmp_path):
+    """The in-process path already runs as a normal user, who cannot setpriv."""
+    code, out = _run_as_user_script(
+        tmp_path, uid="65532", has_setpriv=True, command='echo "$HOME"'
+    )
+    assert (code, out.strip()) == (0, "/root"), out
+    assert not (tmp_path / "setpriv.log").exists()
+    assert not (tmp_path / "chown.log").exists()
 
 
 def test_nixjob_backend_selected(monkeypatch):

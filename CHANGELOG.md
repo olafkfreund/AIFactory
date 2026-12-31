@@ -2,6 +2,8 @@
 
 ### Fixed
 
+- The final checks run the project's code as a normal user, not as root. A right test for a file without permission
+  no longer fails there. (#2647)
 - The coder can compile and test Go and Rust apps: its job has both, in the versions of the final checks. (#2640)
 - A Rust, Go or TypeScript app with a `tests/` folder no longer gets a Python test check that could only fail. (#2639)
 - Passing test output with "0 failed" is no longer read as failed, and a test tool that was not found no longer
