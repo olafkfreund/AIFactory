@@ -206,7 +206,7 @@ _FAIL_MARKERS = re.compile(
     r"(?<!(?<!\d)0 )tests? failed|exit code [1-9]|exit status [1-9]|npm ERR!|"
     r"error: test failed|FAILURES!|BUILD FAILURE|errors? during collection|"
     # node --test: TAP and the spec reporter
-    r"(?m:^not ok \d|^(?:#|ℹ) fail [1-9])|"
+    r"(?m:^not ok \d|^(?:#|\u2139) fail [1-9])|"
     # cargo's own errors, before any test. By their text: the tested app may print
     # an "error: ..." line of its own in a green run.
     r"(?m-i:^error\[E\d|^error: (?:could not compile|no matching package|no such command|"
@@ -279,7 +279,7 @@ _RUNNER_MISSING = re.compile(
 _TEST_SUMMARY = re.compile(
     r"test result:|--- (?:FAIL|PASS)|(?<!\d)\d+\s+(?:passed|failed)|"
     r"\b(?:ok|FAIL)\s+\S+\s+[\d.]+s\b|\bRan \d+ tests? in\b|"
-    r"(?:#|ℹ) (?:pass|fail) \d"
+    r"(?:#|\u2139) (?:pass|fail) \d"
 )
 
 
