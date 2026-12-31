@@ -56,10 +56,10 @@ def detect_import_layout_conflicts(project_dir: Path | str) -> list[str]:
         import tomllib
 
         pyproject = tomllib.loads(pyproject_path.read_text(encoding="utf-8"))
+        # In here too: ``packages = ["app"]`` is a list, not a table (#2636).
+        if not _src_on_import_path(pyproject):
+            return []
     except Exception:  # noqa: BLE001 — best-effort; no tomllib / malformed → no-op
-        return []
-
-    if not _src_on_import_path(pyproject):
         return []
 
     src = root / "src"

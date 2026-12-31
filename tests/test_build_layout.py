@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
 from agents.build_layout import detect_import_layout_conflicts
 
 
@@ -63,3 +64,27 @@ def test_no_conflict_when_src_not_on_import_path(tmp_path: Path) -> None:
 def test_missing_pyproject_is_noop(tmp_path: Path) -> None:
     _write(tmp_path / "app.py", "app = object()\n")
     assert detect_import_layout_conflicts(tmp_path) == []
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        '[tool.setuptools]\npackages = ["pulseboard"]\n',
+        "[tool.setuptools]\npackages.find = true\n",
+        '[tool]\npytest = "x"\n',
+    ],
+)
+def test_other_forms_of_the_project_file_do_not_raise(tmp_path: Path, text: str):
+    """A list in ``packages`` is normal; it ended the whole gate step (#2636)."""
+    _write(tmp_path / "pyproject.toml", text)
+    assert detect_import_layout_conflicts(tmp_path) == []
+
+
+def test_a_list_of_packages_does_not_hide_a_conflict(tmp_path: Path):
+    _conflicted_project(tmp_path)
+    _write(
+        tmp_path / "pyproject.toml",
+        '[tool.setuptools]\npackages = ["app"]\n'
+        '[tool.pytest.ini_options]\npythonpath = ["src"]\n',
+    )
+    assert detect_import_layout_conflicts(tmp_path)

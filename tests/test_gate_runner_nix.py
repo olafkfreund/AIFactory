@@ -7,8 +7,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent.parent / "apps" / "backend"))
 
-from types import SimpleNamespace  # noqa: E402
+from types import SimpleNamespace
 
+import pytest  # noqa: E402
 from agents.gate_runner import _nix_kube_runner, _nix_wrap, _select_runner  # noqa: E402
 from core.nix_env import (  # noqa: E402
     environment_of,
@@ -444,3 +445,29 @@ def test_store_env_forwards_scoped_session_creds(monkeypatch):
         "AWS_SECRET_ACCESS_KEY": "s",
         "AWS_SESSION_TOKEN": "t",
     }
+
+
+@pytest.mark.parametrize("runner", ["_kube_runner", "_nix_kube_runner"])
+@pytest.mark.parametrize(("code", "expected"), [(77, 77), (1, 1), (0, 1), (127, 1)])
+def test_a_jobs_own_exit_code_arrives(monkeypatch, tmp_path, runner, code, expected):
+    """77 means "not checked" and was counted as a failure (#2636).
+
+    A job that did not succeed never passes, even without a code of its own, and a
+    missing tool (127) stays a failure: the lint gates would skip on it (#1742).
+    """
+    import agents.gate_runner as gr
+    import core.kube_sandbox as ks
+
+    (tmp_path / "flake.nix").write_text("{}")
+    monkeypatch.setenv("AIFACTORY_BUILD_IMAGE", "aifactory:sha-x-nix")
+    monkeypatch.setattr(gr, "_packed_workspace_for", lambda _r: "s3://b/w.tar.gz")
+
+    class FakeSandbox:
+        def __init__(self, *_a, **_k):
+            pass
+
+        def run(self, *_a, **_k):
+            return SimpleNamespace(ok=False, exit_code=code, output="")
+
+    monkeypatch.setattr(ks, "KubeJobSandbox", FakeSandbox)
+    assert getattr(gr, runner)("img")(["go", "test"], tmp_path)[0] == expected
