@@ -509,24 +509,27 @@ def _kube_runner(image: str) -> Callable[[list[str], Path], tuple[int | None, st
 
 # #2647: the gate container is root because Nix writes /nix, and root reads every
 # file, so a right "mode 000 gives an error" test failed. Nix stays root; the
-# command ($1) runs as 65532, the owner of the shared worktree ($2). HOME and
-# TMPDIR move too: nix develop's TMPDIR is readable by root only.
+# command ($1) runs as the owner of the worktree ($2), so a checkout never changes
+# hands, or as 65532 when that is root. Only what root left there is handed over.
+# HOME and TMPDIR move too: nix develop's TMPDIR is readable by root only.
 _AS_GATE_USER = f"""\
 if [ "$(id -u)" = 0 ]; then
   p=$(nix build --no-link --print-out-paths 2>/dev/null \\
     {DEFAULT_NIXPKGS}#util-linux.bin | head -n1)
+  u=$(stat -L -c %u "$2") g=$(stat -L -c %g "$2")
+  [ "$u" != 0 ] || u=65532 g=65532
   if [ -n "$p" ] && [ -x "$p/bin/setpriv" ] &&
     h=$(mktemp -d /tmp/gate-home.XXXXXX) && mkdir "$h/tmp" &&
-    chown -R 65532:65532 "$h" "$2"; then
+    chown -R "$u:$g" "$h" && find -H "$2" -user 0 -exec chown -h "$u:$g" {{}} +; then
     # Tools that look the user up need an entry. Only an image's /etc/passwd is a
     # link (into the store); a real host's file is never edited.
-    if [ -L /etc/passwd ] && ! grep -q ':65532:65532:' /etc/passwd; then
+    if [ -L /etc/passwd ] && ! grep -q "^[^:]*:[^:]*:$u:" /etc/passwd; then
       cp --remove-destination "$(readlink -f /etc/passwd)" /etc/passwd &&
-        echo "gate:x:65532:65532::$h:/bin/sh" >> /etc/passwd
+        echo "gate:x:$u:$g::$h:/bin/sh" >> /etc/passwd
     fi
     export HOME="$h" TMPDIR="$h/tmp" TMP="$h/tmp" TEMP="$h/tmp" TEMPDIR="$h/tmp"
     export USER=gate LOGNAME=gate
-    exec "$p/bin/setpriv" --reuid=65532 --regid=65532 --clear-groups bash -c "$1"
+    exec "$p/bin/setpriv" --reuid="$u" --regid="$g" --clear-groups bash -c "$1"
   fi
   echo "[gate] setpriv is not available: the command runs as root" >&2
 fi

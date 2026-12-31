@@ -71,6 +71,8 @@ Revert the merge commit.
 - Committed with `--no-verify`: the hook runs the whole suite in an older environment; CI runs everything.
 - Step 1 also gives uid 65532 an `/etc/passwd` entry: without one `getpwuid` fails, which worked as root. Only an image's
   file (a link into the store) is changed.
+- The command runs as the owner of the worktree (65532 when that is root), not always as 65532, so a checkout does not
+  change hands. Only root's files in it are given to that owner.
 - `core/job_dispatch.py` is unchanged: its build job already runs as a normal user.
 
 ## Evidence
@@ -83,6 +85,8 @@ Revert the merge commit.
 - O1: the gates of `detect_gates` + `_nix_wrap` on a tiny app per language, `factory-runner-nix:sha-47900d1` with the pod's
   capabilities → old wrapper: the mode-000 test fails (Python 1 failed/1 passed, Go FAIL, Rust exit 101, TypeScript 1
   pass/1 fail); new: Python 3, Go ok, Rust 2, TypeScript 2 passed
+- O1/O2 owner kept: the Python run with the worktree owned by 1000, by root and by 65532 → 3 passed each; afterwards
+  everything is owned by 1000, 65532 and 65532
 - O2: same runs → pip, `go mod download`, cargo fetch and `npm ci` as 65532, every gate exit 0, nothing in the worktree
   owned by another user, afterwards `git status` and writes work as 65532
 

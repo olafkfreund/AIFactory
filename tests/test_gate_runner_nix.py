@@ -34,8 +34,10 @@ def test_nix_wrap_uses_path_ref():
     assert argv[-2:] == ["pytest -q", "/work"], argv
 
 
-def _run_as_user_script(tmp_path, *, uid: str, has_setpriv: bool, command: str):
-    """Run the wrapper's script with `id`, `nix`, `chown` and `setpriv` stubbed."""
+def _run_as_user_script(
+    tmp_path, *, uid: str, has_setpriv: bool, command: str, owner: str = "0"
+):
+    """Run the wrapper's script with `id`, `stat`, `find`, `chown` and co. stubbed."""
     stubs = tmp_path / "bin"
     stubs.mkdir()
     store = tmp_path / "util-linux"
@@ -43,6 +45,8 @@ def _run_as_user_script(tmp_path, *, uid: str, has_setpriv: bool, command: str):
     bodies = {
         stubs / "id": f"echo {uid}",
         stubs / "nix": f"echo {store}" if has_setpriv else "exit 1",
+        stubs / "stat": f"echo {owner}",
+        stubs / "find": f'echo "$*" >> {tmp_path}/find.log',
         stubs / "chown": f'echo "$*" >> {tmp_path}/chown.log',
     }
     if has_setpriv:
@@ -62,24 +66,29 @@ def _run_as_user_script(tmp_path, *, uid: str, has_setpriv: bool, command: str):
     return proc.returncode, proc.stdout + proc.stderr
 
 
-def test_nix_wrap_runs_the_command_as_the_worktree_owner(tmp_path):
+@pytest.mark.parametrize(("owner", "runs_as"), [("0", "65532"), ("1000", "1000")])
+def test_nix_wrap_runs_the_command_as_the_worktree_owner(tmp_path, owner, runs_as):
     """#2647: root reads every file, so a right mode-000 test failed in the gate."""
     code, out = _run_as_user_script(
         tmp_path,
         uid="0",
         has_setpriv=True,
         command='echo "$HOME $TMPDIR"; exit 7',
+        owner=owner,
     )
     assert code == 7, out  # the command's own exit code
     home, tmpdir = out.split()
     assert home != "/root" and tmpdir == f"{home}/tmp", out
     assert (tmp_path / "setpriv.log").read_text().split() == [
-        "--reuid=65532",
-        "--regid=65532",
+        f"--reuid={runs_as}",
+        f"--regid={runs_as}",
         "--clear-groups",
     ]
+    ids = f"{runs_as}:{runs_as}"
     owned = (tmp_path / "chown.log").read_text().split()
-    assert owned == ["-R", "65532:65532", home, str(tmp_path / "wt")]
+    assert owned == ["-R", ids, home]  # never the whole worktree
+    handed = (tmp_path / "find.log").read_text().strip()
+    assert handed == f"-H {tmp_path / 'wt'} -user 0 -exec chown -h {ids} {{}} +"
 
 
 def test_nix_wrap_without_setpriv_runs_as_before_and_says_so(tmp_path):
