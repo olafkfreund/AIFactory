@@ -15,11 +15,16 @@ This approach:
 import json
 from pathlib import Path
 
+FINISHED_FILES_RULE = (
+    "If your work shows a bug in a file of a subtask that is already completed, fix "
+    "it there with a small change and a test; do not ask for that."
+)
+
 ASK_HUMAN_RULE = (
     "If the `ask_human` tool is available, use it and stop your turn when "
     "requirements are ambiguous or contradictory, a needed change falls outside "
-    "the plan's files, or a change is destructive or irreversible. Never ask what "
-    "the plan or repository already answers."
+    "the files of the whole plan, or a change is destructive or irreversible. Never "
+    "ask what the plan or repository already answers. " + FINISHED_FILES_RULE
 )
 
 
@@ -28,11 +33,11 @@ def ask_human_file_rule(path: str) -> str:
     return (
         f"To ask the user a question, write one JSON object to `{path}` and end your "
         "turn without further changes. Do this when requirements are ambiguous or "
-        "contradictory, a needed change falls outside the plan's files, or a change "
-        "is destructive or irreversible. Keys: `question` (required), `choices` (2-6 "
+        "contradictory, a needed change falls outside the files of the whole plan, or "
+        "a change is destructive or irreversible. Keys: `question` (required), `choices` (2-6 "
         "different strings), `needs_approval` (true when you need permission), "
         "`context`, `default`, `timeout_minutes` (1-1440); no others. Never ask what "
-        "the plan or repository already answers."
+        "the plan or repository already answers. " + FINISHED_FILES_RULE
     )
 
 
@@ -255,6 +260,7 @@ Before marking complete, verify:
 ## Important
 
 - Focus ONLY on this subtask - don't modify unrelated code
+- {FINISHED_FILES_RULE}
 - If verification fails, FIX IT before committing
 - If you encounter a blocker, document it in build-progress.txt
 """)

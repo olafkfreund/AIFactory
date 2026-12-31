@@ -69,4 +69,8 @@ None yet.
 
 ## Evidence
 
+- 1: `pytest tests/test_ask_human_rule.py tests/test_ask_human_pause.py tests/test_ask_human_tool.py and the prompt tests` → 135 passed
+- O1: tests/test_ask_human_rule.py
+- O2: tests/test_ask_human_rule.py
+
 ## Review triage

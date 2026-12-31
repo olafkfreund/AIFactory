@@ -1,5 +1,10 @@
 ## [Unreleased]
 
+### Fixed
+
+- A coder that finds a bug in a file of an earlier, completed step fixes it there with a test. It no longer stops
+  the build to ask for permission. (#2626)
+
 ## 3.30.1 - 2026-12-30
 
 ### Fixed
