@@ -1,5 +1,7 @@
 ## [Unreleased]
 
+## 3.30.3 - 2026-12-31
+
 ### Fixed
 
 - A coder that finds a bug in a file of an earlier, completed step fixes it there with a test. It no longer stops
