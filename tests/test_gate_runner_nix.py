@@ -36,7 +36,13 @@ def test_nix_wrap_uses_path_ref():
 
 
 def _run_as_user_script(
-    tmp_path, *, uid: str, has_setpriv: bool, command: str, owner: str = "0", broken: str = ""
+    tmp_path,
+    *,
+    uid: str,
+    has_setpriv: bool,
+    command: str,
+    owner: str = "0",
+    broken: str = "",
 ):
     """Run the wrapper's script with `id`, `stat`, `find`, `chown` and co. stubbed."""
     stubs = tmp_path / "bin"

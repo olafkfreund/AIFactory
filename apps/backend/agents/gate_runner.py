@@ -554,10 +554,7 @@ def _nix_wrap(
     untracked generated flake.nix (proven live in TFactory 2026-06-17).
     """
     inner = shlex.join(command)
-    if in_job:
-        script = [_AS_GATE_USER, "as-gate-user", inner, mount]
-    else:
-        script = [inner]
+    script = [_AS_GATE_USER, "as-gate-user", inner, mount] if in_job else [inner]
     return [
         "nix",
         "develop",
