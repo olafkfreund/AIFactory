@@ -3,6 +3,10 @@
 ### Fixed
 
 - The coder can compile and test Go and Rust apps: its job has both, in the versions of the final checks. (#2640)
+- A Rust, Go or TypeScript app with a `tests/` folder no longer gets a Python test check that could only fail. (#2639)
+- Passing test output with "0 failed" is no longer read as failed, and a test tool that was not found no longer
+  counts as a test run. (#2639)
+- Rust build files in `target/` are no longer committed, also in a new repository. (#2639)
 
 ## 3.30.4 - 2026-12-31
 
