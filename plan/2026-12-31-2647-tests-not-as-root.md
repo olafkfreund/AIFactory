@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 2647
 coders:
   1: claude   # independent: own branch, while the manager merges and releases
