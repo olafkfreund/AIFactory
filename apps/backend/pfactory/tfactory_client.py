@@ -610,10 +610,12 @@ def _push_with_lease(
     branch: str,
     sha: str,
     adopted: dict[str, Any] | None,
+    held: Callable[[], object] | None = None,
 ) -> bool:
     """Push ``sha`` only over a head this task knows; True once origin shows it.
 
-    False: git reported success but origin cannot be read back. A head that is not
+    False: git reported success but origin cannot be read back, or the task was
+    held between two tries. A head that is not
     ours raises ``RemoteBranchMoved``, any other failure ``PushFailed``.
     """
     push_url, git_env = remote
@@ -627,25 +629,30 @@ def _push_with_lease(
             raise RemoteBranchMoved(branch, adopted=True)
     elif before and not _task_had_commit(repo, branch, before, sha):
         raise RemoteBranchMoved(branch)
+
+    def push() -> subprocess.CompletedProcess[str]:
+        argv = [
+            "git",
+            "push",
+            # Explicit value; "" means the branch must not exist yet.
+            f"--force-with-lease=refs/heads/{branch}:{before}",
+            "--",
+            push_url,
+            f"{sha}:refs/heads/{branch}",
+        ]
+        if held and held():  # may have come while waiting for the next try
+            return subprocess.CompletedProcess(argv, 1, "", "held")
+        return subprocess.run(  # noqa: S603
+            argv,
+            cwd=str(repo),
+            env=git_env,
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+
     try:
-        code = retry_network(
-            lambda: subprocess.run(  # noqa: S603
-                [  # noqa: S607
-                    "git",
-                    "push",
-                    # Explicit value; "" means the branch must not exist yet.
-                    f"--force-with-lease=refs/heads/{branch}:{before}",
-                    "--",
-                    push_url,
-                    f"{sha}:refs/heads/{branch}",
-                ],
-                cwd=str(repo),
-                env=git_env,
-                capture_output=True,
-                text=True,
-                timeout=120,
-            )
-        ).returncode
+        code = retry_network(push).returncode
     except subprocess.TimeoutExpired:
         code = 1
     # Verify origin actually carries the built commit: a swallowed push failure
@@ -655,7 +662,7 @@ def _push_with_lease(
         return True
     if after not in (before, None):  # moved, or deleted
         raise RemoteBranchMoved(branch, adopted=bool(adopted))
-    if after is None and code == 0:
+    if (after is None and code == 0) or (held and held()):
         return False
     raise PushFailed(branch)
 
@@ -781,7 +788,7 @@ def _git_info_and_push(  # noqa: PLR0911 - explicit push outcomes
             if held and held():  # the upload can take minutes
                 return url, None
             landed = _push_with_lease(
-                repo, (push_url, git_env), build_branch, sha, adopted
+                repo, (push_url, git_env), build_branch, sha, adopted, held
             )
         if not landed:
             _log.warning(

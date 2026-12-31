@@ -210,6 +210,21 @@ def test_the_build_is_handed_over_to_a_server_that_was_down(flaky_server, servic
     assert flaky_server.refuse[0] == 0
 
 
+def test_a_task_paused_between_two_tries_is_not_pushed(flaky_server):
+    sha = _commit(flaky_server.clone, "a.py")
+    flaky_server.refuse[:] = [1, "service=git-receive-pack"]
+    landed = tfactory_client._push_with_lease(
+        flaky_server.clone,
+        (flaky_server.url, None),
+        "aifactory/1",
+        sha,
+        None,
+        lambda: flaky_server.refuse[0] == 0,  # paused once the first try failed
+    )
+    assert landed is False
+    assert _git("-C", flaky_server.bare, "branch", "--list", "aifactory/1").stdout == ""
+
+
 def test_a_push_that_landed_and_lost_its_answer_counts(flaky_server, waits):
     sha = _commit(flaky_server.clone, "a.py")
     flaky_server.lose[0] = 1

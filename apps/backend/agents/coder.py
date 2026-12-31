@@ -25,8 +25,8 @@ from core.error_utils import (
 )
 from core.file_utils import write_json_atomic
 from core.git_credentials import authed_push_url
-from core.git_retry import retry_network
 from core.git_metadata import GitMetadataChangedError, check_git_metadata
+from core.git_retry import retry_network
 from core.process_hardening import in_build_job
 from core.progress import requeue_unfinished_subtasks
 from phase_config import (
