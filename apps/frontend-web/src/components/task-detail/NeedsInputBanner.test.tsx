@@ -102,6 +102,13 @@ describe('NeedsInputBanner', () => {
     expect(await screen.findByText('Suggested: UTC')).toBeInTheDocument();
   });
 
+  it('does not promise a blank suggestion', async () => {
+    vi.mocked(fetch).mockResolvedValueOnce(ok({ ...list, questions: [{ ...list.questions[0], default: ' ', choices: null }] }));
+    render(<NeedsInputBanner taskId={list.task_id} />);
+    expect(await screen.findByText(list.questions[0].question)).toBeInTheDocument();
+    expect(screen.queryByText(new RegExp(en.needsInput.suggestedUsed))).not.toBeInTheDocument();
+  });
+
   it('translates a 409 and refetches the list', async () => {
     vi.mocked(fetch).mockResolvedValueOnce(ok(list)).mockResolvedValueOnce(failure(409)).mockResolvedValueOnce(ok(list));
     render(<NeedsInputBanner taskId={list.task_id} />);

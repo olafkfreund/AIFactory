@@ -121,7 +121,8 @@ Revert the commit. Answers already recorded stay valid.
 
 ## Deviations
 
-None yet.
+- Step 2: Stop leaves a wait that includes an open permission question, because the portal shows such a question only
+  while the task is paused. Nothing restarts that task by itself.
 
 ## Evidence
 
@@ -143,3 +144,9 @@ None yet.
 - codex-plan r1 F4 [blocker] permission to widen the scope can answer itself => fixed (plan/2026-12-31-2631-question-default.md)
 - codex-plan r1 F5 TFactory is told a person typed the suggestion => fixed (plan/2026-12-31-2631-question-default.md)
 - codex-plan r1 F6 the live check cannot be pre-merge => fixed (plan/2026-12-31-2631-question-default.md)
+- codex-diff r1: 5 findings
+- codex-diff r1 F1 [blocker] Stop hides an open permission question => fixed (apps/web-server/server/services/question_answers.py)
+- codex-diff r1 F2 [blocker] Stop follows a linked spec folder into another project => fixed (apps/web-server/server/routes/execution.py)
+- codex-diff r1 F3 an old suggestion reaches a later run => fixed (apps/web-server/server/services/question_answers.py)
+- codex-diff r1 F4 Stop moves a finished task back => fixed (apps/web-server/server/services/question_answers.py)
+- codex-diff r1 F5 the banner promises a blank suggestion => fixed (apps/frontend-web/src/components/task-detail/NeedsInputBanner.tsx)

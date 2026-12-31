@@ -364,16 +364,39 @@ def _launch_lock(spec_dir: Path) -> Iterator[bool]:
         yield True
 
 
+def _launching(record: dict[str, Any]) -> bool:
+    return "_launch_claimed_at" in record and record.get("delivery") == "inboxed"
+
+
+def _retire_suggestions(directory: Path, records: list[dict[str, Any]]) -> None:
+    """A suggestion for an ended run is not passed on to a later one (#2631)."""
+    if any(_launching(record) for record in records):
+        return  # the start under way may have stamped its new run already
+    for record in records:
+        if (
+            record.get("channel") == TIMEOUT
+            and record.get("delivery") in ("answered", "inboxed")
+            and record["run_id"] != _attempt(directory.parent)
+        ):
+            record["delivery"] = "launched"
+            _save(directory, record)
+
+
 def stop_waiting(spec_dir: Path) -> bool:
     """End a wait for an answer: nothing restarts the task by itself afterwards."""
     if review_reason(spec_dir) != "needs_input":
         return False
     with _lock(spec_dir):
-        if review_reason(spec_dir) != "needs_input" or any(
-            "_launch_claimed_at" in record and record.get("delivery") == "inboxed"
+        control = task_control.read_control(spec_dir)
+        waits = (control.get("status"), review_reason(spec_dir))
+        if waits != ("human_review", "needs_input") or any(
+            # An answer restarts the task, or only a person can: the portal shows a
+            # permission question only while the task is paused.
+            _launching(record)
+            or (record["needs_approval"] and record["status"] in ANSWERABLE)
             for record in list_records(spec_dir)
         ):
-            return False  # no wait, or an answer is restarting the task
+            return False
         task_control.write_control(
             spec_dir,
             status="backlog",
@@ -479,6 +502,7 @@ async def _start(
 def _prepare_delivery(spec_dir: Path, qid: str) -> list[dict[str, Any]]:
     with _lock(spec_dir) as directory:
         records = list(list_records(spec_dir, strict=True))
+        _retire_suggestions(directory, records)
         target = read_record(spec_dir, qid)
         if target["status"] != "answered" or target.get("delivery") == "launched":
             return []
@@ -653,7 +677,10 @@ async def _admit_delivery(  # noqa: PLR0912 - one branch per start outcome
         current_answers = {
             qid: record["answer_id"] for qid, record in fresh_batch.items()
         }
-        if current_answers != batch_ids or any(
+        # Stopped, moved, archived or held since the suggestion counted (#2631).
+        suggested = any(r.get("channel") == TIMEOUT for r in fresh_batch.values())
+        ended = suggested and not _may_continue(spec_dir)
+        if (ended or current_answers != batch_ids) or any(
             _blocks_launch(record)
             or (
                 record["id"] not in batch_ids
@@ -663,10 +690,6 @@ async def _admit_delivery(  # noqa: PLR0912 - one branch per start outcome
             for record in records
         ):
             return
-        if any(
-            record.get("channel") == TIMEOUT for record in fresh_batch.values()
-        ) and not _may_continue(spec_dir):
-            return  # stopped, moved, archived or held since the suggestion counted
         claim = fresh_batch[claim["id"]]
         batch = [fresh_batch[qid] for qid in batch_ids]
         _retire_launched_answers(spec_dir, records)

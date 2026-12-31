@@ -13,9 +13,8 @@ import pytest
 from agents.questions import ASKED_AT_FORMAT, update_question, write_question
 from fastapi import HTTPException
 from pfactory.tfactory_client import _answered_questions
-from server.routes import execution
+from server.routes import execution, questions
 from server.services import (
-    agent_service,
     inbox_service,
     question_answers,
     question_checker,
@@ -185,7 +184,7 @@ async def test_stop_ends_the_wait_and_only_a_wait(
     )
     monkeypatch.setattr(execution, "get_agent_service", lambda: idle)
     monkeypatch.setattr(
-        execution, "_resolve_task", lambda _id: ("p", {}, spec.parents[2], spec)
+        questions, "_resolve_task", lambda _id: ("p", {}, spec.parents[2], spec)
     )
     monkeypatch.setattr(execution, "emit_task_status", AsyncMock())
     monkeypatch.setattr(execution, "audit_task_action", AsyncMock())
@@ -211,6 +210,56 @@ def test_stop_leaves_an_answer_that_restarts_the_task(spec: Path) -> None:
     )
     assert question_answers.stop_waiting(spec) is False
     assert task_control.read_control(spec)["reviewReason"] == "needs_input"
+
+
+def test_stop_leaves_a_permission_question_answerable(spec: Path) -> None:
+    _ask(spec, needs_approval=True)
+    assert question_answers.stop_waiting(spec) is False
+    assert task_control.read_control(spec)["reviewReason"] == "needs_input"
+
+
+def test_stop_leaves_a_finished_task_finished(spec: Path) -> None:
+    _ask(spec)
+    _status_only(spec)
+    assert question_answers.stop_waiting(spec) is False
+    assert task_control.read_control(spec)["status"] == "done"
+
+
+async def test_stop_does_not_follow_a_link_to_another_project(
+    spec: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    other = tmp_path / "other"
+    link = other / ".aifactory" / "specs" / "001-task"
+    link.parent.mkdir(parents=True)
+    link.symlink_to(spec, target_is_directory=True)
+    monkeypatch.setattr(questions, "_resolve_task", lambda _id: ("p", {}, other, link))
+    idle = SimpleNamespace(
+        is_queued_anywhere=AsyncMock(return_value=False),
+        is_running_anywhere=AsyncMock(return_value=False),
+    )
+    monkeypatch.setattr(execution, "get_agent_service", lambda: idle)
+    _ask(spec)
+    with pytest.raises(HTTPException):
+        await execution.stop_task(TASK_ID, {})
+    assert task_control.read_control(spec)["reviewReason"] == "needs_input"
+
+
+async def test_a_later_run_does_not_get_an_old_suggestion(
+    spec: Path, start: AsyncMock
+) -> None:
+    old = _ask(spec)
+    await _tick()
+    _stop(spec)
+    later = "b" * 32
+    (spec / ".question_attempt").write_text(later)
+    task_control.write_control(spec, status="human_review", review_reason="needs_input")
+    new = _ask(spec, run_id=later)
+    question_answers.record_answer(spec, new, {"answer": "Skip"}, PERSON)
+    await _tick(2)
+    texts = [message["text"] for message in inbox_service.list_messages(spec)]
+    assert len(texts) == 1 and f"Question {new}" in texts[0]
+    assert question_answers.read_record(spec, old)["delivery"] == "launched"
+    start.assert_awaited_once()
 
 
 async def test_tfactory_is_told_who_answered(spec: Path) -> None:

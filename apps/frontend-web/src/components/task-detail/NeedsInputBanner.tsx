@@ -74,7 +74,7 @@ export function NeedsInputBanner({ taskId, rejected = false }: { taskId: string;
       <p className="text-sm">{q.question}</p>
       {q.context && <p className="text-xs text-muted-foreground">{q.context}</p>}
       {rejected ? q.note && <p className="text-sm">{t('needsInput.rejectedNote', { note: q.note })}</p> : <>
-      {q.default && <p className="text-xs text-muted-foreground">{t('needsInput.suggested', { suggestion: q.default })}{!q.needs_approval && (!q.choices || q.choices.includes(q.default)) && ` ${t('needsInput.suggestedUsed')}`}</p>}
+      {q.default && <p className="text-xs text-muted-foreground">{t('needsInput.suggested', { suggestion: q.default })}{!q.needs_approval && q.default.trim() && (!q.choices || q.choices.includes(q.default)) && ` ${t('needsInput.suggestedUsed')}`}</p>}
       {q.needs_approval ? <div className="space-y-2">
         <input aria-label={t('needsInput.note')} className="w-full rounded border border-input bg-background px-3 py-2 text-sm" value={answers[q.id] ?? ''} onChange={(event) => setAnswers({ ...answers, [q.id]: event.target.value })} />
         <div className="flex gap-2">

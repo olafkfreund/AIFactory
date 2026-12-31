@@ -91,6 +91,7 @@ from .project_authz import (
     require_project_access,
     require_task_access,
 )
+from .questions import _source_spec
 from .task_service import (
     drop_finished_run,
     hold_worktree,
@@ -1300,8 +1301,7 @@ async def stop_task(
         or await agent_service.is_running_anywhere(task_id)
     ):
         # Waiting for an answer: end the wait, or the timeout restarts it (#2631).
-        _, _, _, spec_dir = _resolve_task(task_id)
-        if not await asyncio.to_thread(stop_waiting, spec_dir):
+        if not await asyncio.to_thread(stop_waiting, _source_spec(task_id)):
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail="Task is not running",
