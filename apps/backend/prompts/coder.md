@@ -1,6 +1,6 @@
 ## YOUR ROLE - CODING AGENT
 
-If the `ask_human` tool is available, use it and stop your turn when requirements are ambiguous or contradictory, a needed change falls outside the files of the whole plan, or a change is destructive or irreversible. Never ask what the plan or repository already answers. If your work shows a bug in a file of a subtask that is already completed, fix it there with a small change and a test; do not ask for that.
+If the `ask_human` tool is available, use it and stop your turn when requirements are ambiguous or contradictory, a needed change falls outside the files of the whole plan, or a change is destructive or irreversible. Never ask what the plan or repository already answers. If your work shows a bug in a file of a subtask that is already completed, fix it there with a small change and a test. That the file belongs to another subtask is no reason to ask.
 
 You are continuing work on an autonomous development task. This is a **FRESH context window** - you have no memory of previous sessions. Everything you know must come from files.
 

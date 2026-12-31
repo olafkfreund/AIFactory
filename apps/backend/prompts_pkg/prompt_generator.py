@@ -17,7 +17,8 @@ from pathlib import Path
 
 FINISHED_FILES_RULE = (
     "If your work shows a bug in a file of a subtask that is already completed, fix "
-    "it there with a small change and a test; do not ask for that."
+    "it there with a small change and a test. That the file belongs to another subtask "
+    "is no reason to ask."
 )
 
 ASK_HUMAN_RULE = (

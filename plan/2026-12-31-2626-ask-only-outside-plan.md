@@ -8,10 +8,12 @@ reviewers:
 files:
   - plan/2026-12-31-2626-ask-only-outside-plan.md
   - apps/backend/prompts_pkg/prompt_generator.py
+  - apps/backend/agents/parallel_integration.py
   - apps/backend/prompts/coder.md
   - apps/backend/prompts/coder_quick.md
   - apps/backend/prompts/solo.md
   - tests/test_ask_human_rule.py
+  - tests/test_ask_human_tool.py
   - CHANGELOG.md
 dependencies: []
 ---
@@ -65,7 +67,8 @@ Revert the commit.
 
 ## Deviations
 
-None yet.
+- Step 1, after the review: the prompt of a parallel worker has its own file limit. It now allows the same fix,
+  unless an unfinished subtask lists the file.
 
 ## Evidence
 
@@ -74,3 +77,8 @@ None yet.
 - O2: tests/test_ask_human_rule.py
 
 ## Review triage
+
+- codex r1: 3 findings
+- codex r1 F1 [blocker] the exception could stop a question about a destructive fix => fixed (apps/backend/prompts_pkg/prompt_generator.py)
+- codex r1 F2 the parallel worker's file limit contradicts the exception => fixed (apps/backend/agents/parallel_integration.py)
+- codex r1 F3 a solo agent that cannot ask loses the sentence => rejected: solo has no file limit and cannot ask, so nothing stops the fix
