@@ -72,7 +72,8 @@ Revert the commit.
 
 ## Deviations
 
-None yet.
+- Step 2: `_job_code` returns the job's code, but 1 for a missing tool (127). With `res.exit_code or 1` a missing
+  linter would have become "skipped" (found in the diff review).
 
 ## Evidence
 
@@ -85,3 +86,6 @@ None yet.
 - O3: `pytest tests/test_gate_runner_nix.py` → 77 arrives, a job without a code fails
 
 ## Review triage
+
+- codex-diff r1: 1 finding
+- codex-diff r1 F1 a missing linter (127) in a job counts as skipped instead of failed => fixed (`_job_code`, two test cases)

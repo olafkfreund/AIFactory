@@ -448,11 +448,12 @@ def test_store_env_forwards_scoped_session_creds(monkeypatch):
 
 
 @pytest.mark.parametrize("runner", ["_kube_runner", "_nix_kube_runner"])
-@pytest.mark.parametrize(("code", "expected"), [(77, 77), (1, 1), (0, 1)])
+@pytest.mark.parametrize(("code", "expected"), [(77, 77), (1, 1), (0, 1), (127, 1)])
 def test_a_jobs_own_exit_code_arrives(monkeypatch, tmp_path, runner, code, expected):
     """77 means "not checked" and was counted as a failure (#2636).
 
-    A job that did not succeed never passes, even without a code of its own.
+    A job that did not succeed never passes, even without a code of its own, and a
+    missing tool (127) stays a failure: the lint gates would skip on it (#1742).
     """
     import agents.gate_runner as gr
     import core.kube_sandbox as ks

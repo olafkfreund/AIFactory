@@ -31,9 +31,13 @@ import tomllib
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from core.child_env import child_env
 from core.nix_env import nix_in_image
+
+if TYPE_CHECKING:
+    from core.factory_sandbox import RunResult
 
 logger = logging.getLogger(__name__)
 
@@ -441,6 +445,13 @@ def _sandbox_runner(image: str) -> Callable[[list[str], Path], tuple[int | None,
     return run
 
 
+def _job_code(res: RunResult) -> int:
+    """The gate's own exit code, but a missing tool (127) or a job without a code is 1."""
+    if res.ok:
+        return 0
+    return 1 if res.exit_code in (0, 127) else res.exit_code
+
+
 def _kube_runner(image: str) -> Callable[[list[str], Path], tuple[int | None, str]]:
     """Run a gate as an ephemeral k8s Job (#68 in-cluster backend). Same contract.
 
@@ -464,7 +475,7 @@ def _kube_runner(image: str) -> Callable[[list[str], Path], tuple[int | None, st
             )
         except Exception as exc:  # noqa: BLE001 - sandbox issues are gate failures, never crashes
             return 1, f"kube-sandbox error: {exc}"
-        return (0 if res.ok else res.exit_code or 1), res.output[-_OUTPUT_TAIL_CHARS:]
+        return _job_code(res), res.output[-_OUTPUT_TAIL_CHARS:]
 
     return run
 
@@ -675,9 +686,7 @@ def _nix_kube_runner(image: str) -> Callable[[list[str], Path], tuple[int | None
                     )
                 except Exception as exc:  # noqa: BLE001 - sandbox issues are gate failures
                     return 1, f"nix-kube-sandbox error: {exc}"
-                return (0 if res.ok else res.exit_code or 1), res.output[
-                    -_OUTPUT_TAIL_CHARS:
-                ]
+                return _job_code(res), res.output[-_OUTPUT_TAIL_CHARS:]
             # No object store configured: run the dev shell in-process. The
             # build image may lack the toolchain closure (#1524), in which case
             # this fails with a readable reason rather than a bare exit 1.
@@ -700,7 +709,7 @@ def _nix_kube_runner(image: str) -> Callable[[list[str], Path], tuple[int | None
             )
         except Exception as exc:  # noqa: BLE001 - sandbox issues are gate failures
             return 1, f"nix-kube-sandbox error: {exc}"
-        return (0 if res.ok else res.exit_code or 1), res.output[-_OUTPUT_TAIL_CHARS:]
+        return _job_code(res), res.output[-_OUTPUT_TAIL_CHARS:]
 
     return run
 
