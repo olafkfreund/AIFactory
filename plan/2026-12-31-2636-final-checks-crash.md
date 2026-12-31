@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 2636
 tiers:
   1: "light — one call moves into the existing guard, with a regression test"
@@ -13,6 +13,7 @@ files:
   - tests/test_build_layout.py
   - tests/test_gate_project_packages.py
   - tests/test_gate_runner_nix.py
+  - CHANGELOG.md
 dependencies: []
 ---
 
