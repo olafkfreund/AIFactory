@@ -16,6 +16,8 @@ files:
   - apps/web-server/server/routes/execution.py
   - apps/web-server/tests/test_question_checker.py
   - apps/web-server/tests/test_question_default.py
+  - apps/backend/pfactory/tfactory_client.py
+  - tests/*tfactory*.py
   - apps/backend/prompts_pkg/prompt_generator.py
   - apps/backend/prompts/coder.md
   - apps/backend/prompts/coder_quick.md
@@ -51,9 +53,14 @@ suggestion.
 
 `expire_open` already runs once a minute under the question lock. There, an overdue question gets the ordinary
 answer fields when all of these hold: `needs_approval` is false; `default` is non-blank text and, with choices, is
-one of them; the task is paused for `needs_input`; the plan has no `archivedAt`. The fields are `answered_by`
+one of them; the question belongs to the task's latest run (`.question_attempt`); and the task may continue: status
+`human_review`, reason `needs_input`, no `archivedAt` in the plan, no content-scan hold (`scan_held`). The fields are `answered_by`
 "timeout", `channel` "timeout", `auth` "none". The checker's existing retry then delivers it like any other answer,
-so the restart has one path. If one condition fails, the question expires as today.
+so the restart has one path. `_admit_delivery` checks "may continue" once more, under the lock, for a batch with a
+suggested answer: a person may archive or move the task between the two. If a condition fails, the question expires
+as today.
+
+The hand-over to TFactory lists answers as "Typed by a person". A suggested answer says there that nobody answered.
 
 Questions that are `expired` already follow the same rule. One such question exists on the live system (the proof
 run's), and it should continue.
@@ -64,23 +71,26 @@ clears the pause, unless an answer is already restarting the task.
 
 Rejected: the default for permission questions (a person must decide); a new delivery path (two ways to restart).
 
-Risk: a coder leaves `needs_approval` off for a risky change. The prompt says to set it for destructive or
-irreversible changes, and that the suggestion is used without a person. The final checks and the reviewer agent
+Known limit, as for a person's answer today: a task archived in the instant between the last check and the start.
+
+Risk: a coder leaves `needs_approval` off when it asks for permission. Both rules say to set it for every change
+outside the files of the whole plan and every destructive or irreversible change, and that the suggestion is used
+without a person otherwise. The final checks and the reviewer agent
 still see the whole diff.
 
 ## Done when
 
 | Outcome | Proven by | When |
 |---|---|---|
-| O1 the build goes on with the suggestion | `test_question_default.py`; the paused proof run continues | pre-merge |
+| O1 the build goes on with the suggestion | `test_question_default.py`: a stored expired question is answered and the start is called | pre-merge |
 | O2 the others wait | `test_question_default.py`, `test_question_checker.py` | pre-merge |
 | O3 stopped, archived and moved tasks stay ended | `test_question_default.py` | pre-merge |
 | O4 coder and person are told | `test_ask_human_rule.py`, `NeedsInputBanner.test.tsx` | pre-merge |
 
 ## Steps
 
-1. `question_answers.py` `expire_open`, `_inbox`, `AnswerIdentity`-free fields; `question_checker.py` calls it for
-   `open` and `expired` → verify by `pytest apps/web-server/tests/test_question_default.py apps/web-server/tests/test_question_checker.py`
+1. `question_answers.py` `expire_open`, `_inbox`, `_admit_delivery`; `question_checker.py` calls `expire_open` for
+   `open` and `expired`; `tfactory_client.py` `_answered_questions` → verify by `pytest apps/web-server/tests/test_question_default.py apps/web-server/tests/test_question_checker.py`
    Deps: none
    Traps: read the task control before saving, as `record_answer` does; no "question waiting" notice for an answered one.
    Skills: none
@@ -97,6 +107,10 @@ still see the whole diff.
    Traps: none
    Skills: none
 
+## Post-merge
+
+1. After the release: the paused proof run's question gets the suggested answer and its build starts again.
+
 ## Tests
 
 The commands above, then the full suites in CI.
@@ -112,3 +126,11 @@ None yet.
 ## Evidence
 
 ## Review triage
+
+- codex-plan r1: 6 findings
+- codex-plan r1 F1 [blocker] an archive or move between the answer and the start is not seen => fixed (plan/2026-12-31-2631-question-default.md)
+- codex-plan r1 F2 [blocker] a content-scan hold is not checked => fixed (plan/2026-12-31-2631-question-default.md)
+- codex-plan r1 F3 an old suggestion survives a Stop into the next run => fixed (plan/2026-12-31-2631-question-default.md); a late rejection after a move behaves the same today and stays
+- codex-plan r1 F4 [blocker] permission to widen the scope can answer itself => fixed (plan/2026-12-31-2631-question-default.md)
+- codex-plan r1 F5 TFactory is told a person typed the suggestion => fixed (plan/2026-12-31-2631-question-default.md)
+- codex-plan r1 F6 the live check cannot be pre-merge => fixed (plan/2026-12-31-2631-question-default.md)
