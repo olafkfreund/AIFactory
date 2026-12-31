@@ -1,0 +1,64 @@
+---
+status: draft
+issue: 2640
+spec: spec/2026-12-31-2640-coder-toolchain.md
+tiers:
+  1: "heavy — changes what every build job runs"
+  2: "light — changelog"
+reviewers:
+  - codex   # diff review, another provider than the implementer
+files:
+  - plan/2026-12-31-2640-coder-toolchain.md
+  - spec/2026-12-31-2640-coder-toolchain.md
+  - intent/2026-12-31-2640-coder-toolchain.md
+  - Dockerfile
+  - tests/test_build_image_toolchain.py
+  - CHANGELOG.md
+dependencies: []
+---
+
+# Plan: Go and Rust in the build image
+
+The coder's job gets Go and Rust from the nixpkgs revision that the final checks use. One `RUN` in the last stage of
+the `Dockerfile`, as root, with `--max-jobs 0` (ready, signed packages only), a garbage collection root, links in
+`/usr/local/bin`, and `/nix/var` given back to user 65532. The web service's image does not change.
+
+## Done when
+
+| Outcome | Proven by | When |
+|---|---|---|
+| O1 the tools work as the job's user | Go and Rust samples in the built image as user 65532 | pre-merge |
+| O1 the same in the cluster | the same samples in a pod with the released image | post-merge |
+| O2 same versions | `tests/test_build_image_toolchain.py` compares the pins | pre-merge |
+| O3 only the last stage changes | the diff | pre-merge |
+
+## Steps
+
+1. `Dockerfile`, after the two `COPY --from=...factory-runner-nix` lines; correct the comments that say nothing in the
+   image needs a language; test for the pin → verify by the build and the samples
+   Deps: none
+   Traps: the `RUN` must stay before `USER nonroot`; the smoke test at the end must still pass
+2. `CHANGELOG.md`
+   Deps: 1
+
+## Post-merge
+
+1. The image workflow is green, the new tag is pinned, and the samples run in the cluster.
+
+## Tests
+
+`pytest tests/test_build_image_toolchain.py`; the image built from the last stage; both samples.
+
+## Rollback
+
+Set `AIFACTORY_BUILD_IMAGE` back to the previous tag in factory-gitops, then revert the commit.
+
+## Deviations
+
+None yet.
+
+## Evidence
+
+- 1 red: `docker run aifactory:sha-2e99807-nix sh -c 'command -v go cargo'` → nothing found, exit 127
+
+## Review triage
