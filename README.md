@@ -3,7 +3,7 @@
 
 # AIFactory
 
-**Spec-Driven Development for AI agents — plan, code, ship.**
+**Turns approved work into a code change on its own Git branch.**
 
 [![CI](https://github.com/olafkfreund/AIFactory/actions/workflows/ci.yml/badge.svg?branch=dev)](https://github.com/olafkfreund/AIFactory/actions/workflows/ci.yml)
 [![Docs](https://img.shields.io/badge/docs-aifactory.freundcloud.com-fabd2f)](https://aifactory.freundcloud.com/)
@@ -17,56 +17,34 @@
 [Roadmap](https://aifactory.freundcloud.com/roadmap) ·
 [Contributing](https://aifactory.freundcloud.com/contributing)
 
-**New here? Start at the docs → [aifactory.freundcloud.com](https://aifactory.freundcloud.com)** — guided demo, screenshots, architecture, and the full getting-started guide.
 
 </div>
 
 ---
 
-## What it is
+<img src="https://factory.freundcloud.com/assets/showcase/aifactory-steps.webp" alt="An AIFactory task with 13 of 13 steps completed and an open pull request" width="880">
 
-AIFactory turns GitHub issues into shipping code via a coordinated **planner / coder / QA** agent pipeline. You bring an issue (or a one-line task description) — AIFactory writes a spec, plans the work, codes it in an isolated git worktree, validates against the spec's acceptance criteria, and hands you back a merge-ready branch.
+<sub>From the run of 30 December 2026: a finished build with its 13 steps.</sub>
 
-It also runs standalone or as the **build node of the Factory line**: [PFactory](https://pfactory.freundcloud.com/) plans and governs the work and emits a signed Task Contract; **AIFactory builds it**; [TFactory](https://tfactory.freundcloud.com/) verifies the result against the declared acceptance criteria and the deployed URL; CFactory watches all four. The contract that was approved is the contract AIFactory builds.
+**In:** an approved plan from PFactory, an issue, or a task entered in the portal.<br>
+**Out:** a branch with the change, and a pull request when the project is set up for it.<br>
+**A person decides:** to review the change and to merge it. When the coder asks something that needs permission, the build
+waits for an answer.
 
-You watch the whole thing happen live in the **Agent Console** — read-only by default, one-click Attach when you want to drive — or open the task in **Mission Control**, a full-page three-pane workspace (plan · live activity + console · preview / files / review). See [`docs/docs/concepts/mission-control-workspace.md`](docs/docs/concepts/mission-control-workspace.md).
+## Part of Factory
 
-> **Where we are (July 2026, v3.6.x)** — recent work on top of the enterprise and
-> MCP shipsets:
->
-> - **Autonomous plan→build→verify handoff (RFC-0008)** — a PFactory→AIFactory
->   plan build now opens the PR *and* auto-hands off to TFactory for verification,
->   not just the from-issue path. One opt-out (`AIFACTORY_INTAKE_AUTO_HANDOFF`),
->   no-op unless `TFACTORY_BASE_URL` is set.
-> - **Per-stage cost-aware model routing (RFC-0014)** — each stage routes to a
->   `small` / `mid` / `frontier` tier instead of paying frontier prices
->   everywhere, with the difficulty tier as a capability floor. Measured 55%
->   cost cut at the same token volume. Non-default runtimes (codex, ollama,
->   agent swarms) are gated behind an operator allowlist (`AIFACTORY_RUNTIMES`).
-> - **Provider coder CLIs baked into the image (#791)** — claude-code / codex /
->   gemini are baked into the runtime image at build time, so the control-plane
->   boot never npm-installs them and a slow registry can't stall a rollout.
-> - **Graphify code-graph cache (#804)** — the Tree-sitter code graph is cached
->   in MinIO keyed by repo + commit, so a cache hit skips the rebuild; still
->   opt-in behind `AIFACTORY_GRAPHIFY_ENABLED`.
-> - **Real OS sandbox around agent bash (#363)** — bwrap binds the worktree
->   read-write and everything else read-only, enabled by default in the chart,
->   pure passthrough where bwrap is absent. Sandbox-escape corpus tests run live.
-> - **Parallel build executor + per-worker observability** — independent subtasks
->   build concurrently, each worker's tokens, cost, and progress tracked and shown
->   live; honest completion accounting (a failed plan-load no longer reads as a
->   successful build).
-> - **Factory-line integration** — AIFactory ingests a signed Task Contract (with
->   the planned acceptance criteria) from PFactory and hands the built branch plus
->   its deployed URL to TFactory, which verifies it with visible screenshot and
->   recording evidence. One correlation key threads the whole run.
-> - **Delegation (#92)** — hand the coder phase off to **GitHub Copilot Coding Agent** or **GitLab Duo Workflow** while AIFactory keeps the planning and governance. Hybrid only: the planner runs on Claude, the structured plan lands as a comment on the issue, then the provider's agent codes. See [`docs/docs/concepts/delegation.md`](docs/docs/concepts/delegation.md).
-> - **Portal-managed Git clones (#82)** — point the portal at a Git URL, it clones into a workspace root (laptop default `~/.aifactory/workspaces/`, Helm-templated PVC on K8s). Stored Personal Access Tokens encrypted at rest. Required for SaaS / Kubernetes deployments. See [`docs/docs/concepts/portal-clones.md`](docs/docs/concepts/portal-clones.md).
-> - **Scoped MCP API keys (#154)** — replace the host-wide admin token at `~/.aifactory/.token` with per-developer scope-gated `acw_` keys. Mint via **Settings → API Keys**, drop in `$AIFACTORY_MCP_KEY`, done. Legacy admin token still works as a wildcard fallback. See [`docs/docs/concepts/mcp-stdio-keys.md`](docs/docs/concepts/mcp-stdio-keys.md).
->
-> Also current: a large catalog of **MCP tools** across stdio + remote HTTP+SSE transports, the **`/handover` skill** for Claude Code, **default MCP servers** that auto-enable per project, and **Remote Control** for `claude.ai/code` on any device.
->
-> See [`guides/HANDOVER_WORKFLOW.md`](guides/HANDOVER_WORKFLOW.md) for the developer flow, [`guides/CLAUDE_CODE_MCP_TOOLS.md`](guides/CLAUDE_CODE_MCP_TOOLS.md) for the stdio tool catalog, and [`guides/REMOTE_MCP_SERVER.md`](guides/REMOTE_MCP_SERVER.md) for the HTTP+SSE server (Cursor / Continue.dev / non-Claude clients).
+[Factory](https://factory.freundcloud.com/) is an open, self-hosted pipeline that takes a card on a board through a
+reviewed plan, code and independently run tests, with a person approving at the gates.
+[One run](https://factory.freundcloud.com/one-run/) follows a real card from start to end, with what worked and what did
+not.
+
+| Service | Its job |
+|---|---|
+| [PFactory](https://github.com/olafkfreund/PFactory) | Plans. Turns a brief into a plan with tasks, reviews it and waits for a person to approve. |
+| **AIFactory** | Codes. Builds the approved plan on its own branch and opens a pull request. |
+| [TFactory](https://github.com/olafkfreund/TFactory) | Tests. Writes and runs its own tests against the build, apart from the coder. |
+| [CFactory](https://github.com/olafkfreund/CFactory) | The cockpit. A board of cards; each card shows its plan, code and test stage. |
+| [RFactory](https://github.com/olafkfreund/RFactory) | The voice way in. A bot that joins team calls and runs standups from the board. |
 
 ## Enterprise v1.1 (May 28, 2026 — Epic #35)
 
@@ -90,7 +68,7 @@ AIFactory ships **7 major enterprise features** — multi-tenant isolation, obse
 
 - **Spec-first, not vibe-first.** Every agent run starts from a written, reviewable spec with acceptance criteria. Plans are editable before code is written.
 - **Multi-provider by design.** Pick a model per phase. Plan with Claude Opus, code with a cheap local Ollama qwen3, validate with Sonnet. Anthropic / OpenAI / Ollama / Gemini / Codex / any OpenAI-compatible endpoint.
-- **MCP control plane.** 27 tools across two transports let any MCP-aware editor inspect and direct AIFactory. The `/handover` skill turns "this is bigger than I thought" into an autonomous overnight run with one keystroke. **Scope-gated per-developer keys** in v1.1 mean shared hosts and SaaS deployments don't hand out admin power.
+- **MCP control plane.** 27 tools across two transports let any MCP-aware editor inspect and direct AIFactory. The `/handover` skill turns "this is bigger than I thought" into an overnight run with one keystroke. **Scope-gated per-developer keys** in v1.1 mean shared hosts and SaaS deployments don't hand out admin power.
 - **Provider-agent delegation.** On GitHub repos, AIFactory can hand the coder phase off to **Copilot Coding Agent**; on GitLab, to **Duo Workflow**. AIFactory still authors the spec + plan; the provider's agent does the typing. Cuts Claude spend ~10× for delegated tasks.
 - **Portal-managed clones.** Point AIFactory at a Git URL and it clones into a workspace PVC (on K8s) or a configurable workspace root (on laptops). Stored PATs are encrypted at rest. Required for SaaS / Kubernetes installs.
 - **Infra-aware out of the box.** A catalog of default MCP servers (Kubernetes, AWS, Azure, GitHub) auto-enables per project when markers + credentials line up. Read-only by default, audit-logged, CVE-aware version pins.
@@ -132,27 +110,9 @@ The repo also ships a scripted end-to-end demo that exercises the whole pipeline
 ./scripts/demo.sh
 ```
 
-It seeds 3 GitHub issues, registers the demo repo with your portal, imports the issues as backlog tasks, prompts you to drive Claude Code from the terminal, then kicks off an autonomous build — all in about 90 seconds. Pass `--yolo` to skip the Enter-prompts between steps.
+It seeds 3 GitHub issues, registers the demo repo with your portal, imports the issues as backlog tasks, prompts you to drive Claude Code from the terminal, then starts a build — all in about 90 seconds. Pass `--yolo` to skip the Enter-prompts between steps.
 
 Walkthrough with screenshots + browser-side video: **[Demo →](https://aifactory.freundcloud.com/demo)**
-
-## Screenshots
-
-<table>
-  <tr>
-    <td><img src="docs/static/img/screenshots/03-kanban.png" alt="Kanban board" /></td>
-    <td><img src="docs/static/img/screenshots/09-live-agent-console.png" alt="Live Agent Console" /></td>
-  </tr>
-  <tr>
-    <td><img src="docs/static/img/screenshots/06-task-detail-plan.png" alt="Plan review" /></td>
-    <td><img src="docs/static/img/screenshots/12-settings-llm-providers.png" alt="LLM provider settings" /></td>
-  </tr>
-  <tr>
-    <td colspan="2"><img src="docs/static/img/screenshots/13-settings-mcp-servers.png" alt="Settings → MCP Servers tab — the new default-MCP-server catalog (Epic #100) showing per-project auto-enable status" /></td>
-  </tr>
-</table>
-
-> Screenshots are auto-captured by `scripts/capture-screenshots.ts` — refresh them with `npm -w apps/frontend-web run capture-screenshots`.
 
 ## Documentation
 
