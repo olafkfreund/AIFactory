@@ -47,7 +47,9 @@ def build_job_manifest(
     memory: str = "2Gi",
     # #1425: the other half of a concurrency slot. Same limit-not-request
     # reasoning as JobSpec.ephemeral_storage_limit — see it for the arithmetic.
-    ephemeral_storage: str = "2Gi",
+    # The toolchain is fetched into the container: a small Rust tool peaks at
+    # 2100 MiB, so 2Gi evicted every Rust check (#2658).
+    ephemeral_storage: str = "6Gi",
     ttl_seconds: int = 120,
     timeout: int = 600,
     repo_pvc: str | None = None,
@@ -353,13 +355,17 @@ def _exit_code_from_pod(pod: object, *, job_succeeded: bool) -> tuple[bool, int]
 
 
 def _pod_state_summary(pod: Any) -> str:
-    """Pod phase + each container's waiting/terminated reason, or "" (#1737).
+    """Pod phase and reason + each container's waiting/terminated reason, or "" (#1737).
 
     Read before the Job is deleted so a timeout names the phase it died in
     (image pull, init, run). Diagnostics only: never raises.
     """
     try:
         parts = [f"pod {pod.status.phase}"] if pod.status.phase is not None else []
+        # An eviction is written here; its containers only say "Error" (#2658).
+        if reason := getattr(pod.status, "reason", None):
+            message = getattr(pod.status, "message", None) or ""
+            parts.append(f"{reason} ({message[:200]})")
         statuses = (pod.status.init_container_statuses or []) + (
             pod.status.container_statuses or []
         )

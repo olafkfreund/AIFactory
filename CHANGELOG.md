@@ -1,5 +1,10 @@
 ## [Unreleased]
 
+### Fixed
+
+- The final checks of a Rust project get enough disk (6Gi instead of 2Gi) and are no longer evicted. When Kubernetes
+  evicts a check, its output now says why. (#2658)
+
 ## 3.31.2 - 2026-12-31
 
 ### Fixed
