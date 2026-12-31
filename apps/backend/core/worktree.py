@@ -171,7 +171,9 @@ def _cargo_rules(path: Path) -> tuple[tuple[str, str], ...]:
             f.name.upper().startswith(("README", "LICENSE"))
             or f.suffix.lower() in (".md", ".rst")
             or f.parts[0] == "docs"
-            or any(part.startswith(".") for part in f.parts)
+            or f.name.startswith(".")
+            # settings in a hidden folder; a script in .github/actions is code
+            or (f.parts[0].startswith(".") and f.suffix in (".yml", ".yaml", ".json"))
         )
 
     try:

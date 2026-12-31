@@ -204,12 +204,15 @@ _FAIL_MARKERS = re.compile(
     r"((?-i:\bFAILED\b|\bFAIL\b|Failed!)|(?<!\d)0*[1-9]\d*\s+failed|--- FAIL|"
     r"AssertionError|Traceback \(most recent call last\)|"
     r"(?<!(?<!\d)0 )tests? failed|exit code [1-9]|exit status [1-9]|npm ERR!|"
-    r"error: test failed|FAILURES!|BUILD FAILURE)",
+    r"error: test failed|FAILURES!|BUILD FAILURE|errors? during collection|"
+    # node --test: TAP and the spec reporter
+    r"(?m:^not ok \d|^(?:#|ℹ) fail [1-9])|"
+    # cargo's own errors, before any test. By their text: the tested app may print
+    # an "error: ..." line of its own in a green run.
+    r"(?m-i:^error\[E\d|^error: (?:could not compile|no matching package|no such command|"
+    r"manifest path|package ID|failed to (?:get|load|parse|read|select|download))))",
     re.IGNORECASE,
 )
-# cargo's own errors, before any test: "error: ..." or "error[E0425]: ...". A tested
-# app may print such a line too, so it counts only when no test result is there.
-_BUILD_ERROR = re.compile(r"(?m)^error[\[:]")
 
 # Title/description keywords that make a subtask a verification subtask — the
 # only kind this gate governs. Anything else completes unchanged.
@@ -270,11 +273,13 @@ _RUNNERS = "|".join(
 )
 _RUNNER_MISSING = re.compile(
     rf"\b(?:ba|da)?sh: (?:(?:line )?\d+: )?(?:{_RUNNERS}): (?:command )?not found"
+    rf"|\benv: \W?(?:{_RUNNERS})\W?: No such file"
 )
 # Proof that tests did run, so a "not found" line is something a test printed.
 _TEST_SUMMARY = re.compile(
     r"test result:|--- (?:FAIL|PASS)|(?<!\d)\d+\s+(?:passed|failed)|"
-    r"\b(?:ok|FAIL)\s+\S+\s+[\d.]+s\b|\bRan \d+ tests? in\b"
+    r"\b(?:ok|FAIL)\s+\S+\s+[\d.]+s\b|\bRan \d+ tests? in\b|"
+    r"(?:#|ℹ) (?:pass|fail) \d"
 )
 
 
@@ -304,11 +309,7 @@ def looks_failed(output: Any) -> bool:
     """True only when the test output carries a CLEAR failure marker. Ambiguous
     or empty output → False (the gate blocks on 'did not run', not on a fuzzy
     pass/fail read, so a real green run is never false-blocked)."""
-    text = _output_text(output)
-    return bool(
-        _FAIL_MARKERS.search(text)
-        or (_BUILD_ERROR.search(text) and not _TEST_SUMMARY.search(text))
-    )
+    return bool(_FAIL_MARKERS.search(_output_text(output)))
 
 
 def is_verification_subtask(subtask: dict[str, Any]) -> bool:

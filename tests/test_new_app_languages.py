@@ -315,3 +315,44 @@ def test_an_error_line_the_app_prints_does_not_fail_a_run_with_results():
     assert not looks_failed({"stdout": _GREEN["go"], "stderr": printed})
     assert looks_failed(printed + _RED["cargo"])
     assert looks_failed("error: could not compile `tally`\n")
+
+
+@pytest.mark.parametrize(
+    "output",
+    [
+        "ModuleNotFoundError: No module named 'x'\n1 error during collection\n",
+        "not ok 1 - example\n# pass 0\n# fail 1\n",
+        "✖ example (1.2ms)\nℹ pass 3\nℹ fail 1\n",
+        _GREEN["cargo"] + "error: manifest path `missing/Cargo.toml` does not exist\n",
+        "error: no such command: `tset`\n",
+    ],
+    ids=["collection", "tap", "node-spec", "second-cargo-call", "cargo-command"],
+)
+def test_more_red_output_reads_as_failed(output):
+    assert [looks_failed(o) for o in _shapes(output)] == [True, True]
+
+
+def test_green_node_output_with_an_error_line_reads_as_passed():
+    out = "error: invalid input\n✔ refuses bad input (2ms)\nℹ pass 1\nℹ fail 0\n"
+    assert not looks_failed(out)
+    assert not looks_failed("ok 1 - a\n# pass 1\n# fail 0\n")
+
+
+def test_a_runner_env_cannot_find_is_no_test_run(tmp_path):
+    record_test_run(
+        tmp_path,
+        "env PATH=/none pytest -q",
+        "env: ‘pytest’: No such file or directory\n",
+    )
+    assert read_test_evidence(tmp_path, "1")["ran"] is False
+
+
+def test_code_in_a_hidden_folder_is_code(tmp_path):
+    _git(tmp_path, "init", "-q")
+    action = tmp_path / ".github" / "actions" / "build"
+    action.mkdir(parents=True)
+    (tmp_path / "README.md").write_text("x\n")
+    (action / "index.js").write_text("x\n")
+    _git(tmp_path, "add", ".")
+    _ensure_artifact_gitignore(tmp_path)
+    assert not _ignored(tmp_path, "target/board.js")
