@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 2640
 intent: intent/2026-12-31-2640-coder-toolchain.md
 ---
