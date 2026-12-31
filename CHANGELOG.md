@@ -1,5 +1,7 @@
 ## [Unreleased]
 
+## 3.31.0 - 2026-12-31
+
 ### Fixed
 
 - The coder can compile and test Go and Rust apps: its job has both, in the versions of the final checks. (#2640)
