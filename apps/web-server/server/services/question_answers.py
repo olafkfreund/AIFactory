@@ -30,6 +30,7 @@ from fastapi import HTTPException, Request
 from pfactory.tfactory_client import _QUESTIONS_MAX, handed_over_answers
 
 from . import inbox_service, task_control
+from .question_guards import scan_held
 from .tfactory_route import tfactory_route
 
 if TYPE_CHECKING:
@@ -39,6 +40,7 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 ANSWERABLE = ("open", "expired")
+TIMEOUT = "timeout"  # nobody answered: the coder's own suggestion counts (#2631)
 APPROVAL_DETAIL = "approval requires a person in the portal"
 CLAIM_GRACE_SECONDS = 300
 ANSWER_LIMIT = 4000
@@ -260,13 +262,61 @@ def expires_at(record: dict[str, Any]) -> str:
     )
 
 
+def _may_continue(spec_dir: Path) -> bool:
+    """The task still waits for this answer and for nothing else."""
+    control = task_control.read_control(spec_dir)
+    if (
+        control.get("status") != "human_review"
+        or review_reason(spec_dir) != "needs_input"
+        or scan_held(spec_dir, control)
+    ):
+        return False
+    try:
+        plan = json.loads(
+            (spec_dir / "implementation_plan.json").read_text(encoding="utf-8")
+        )
+    except FileNotFoundError:
+        return True
+    return isinstance(plan, dict) and "archivedAt" not in plan
+
+
+def _suggestion_counts(spec_dir: Path, record: dict[str, Any]) -> bool:
+    default, choices = record["default"], record["choices"]
+    return (
+        record["needs_approval"] is False
+        and bool(default and default.strip())
+        and (choices is None or default in choices)
+        # A Stop ends the wait: its questions do not answer a later run's pause.
+        and record["run_id"] == _attempt(spec_dir)
+        and _may_continue(spec_dir)
+    )
+
+
 def expire_open(spec_dir: Path, qid: str, now: datetime) -> bool:
-    """Expire a still-overdue question and claim its one notice under the lock."""
+    """Settle a still-overdue question under the lock; True: send its one notice.
+
+    The coder's suggestion answers it where no person is needed (#2631).
+    """
     with _lock(spec_dir) as directory:
         record = read_record(spec_dir, qid)
-        if record["status"] != "open":
+        if record["status"] not in ANSWERABLE:
             return False
         if datetime.fromisoformat(expires_at(record)) >= now:
+            return False
+        if _suggestion_counts(spec_dir, record):
+            record.update(
+                answer=record["default"],
+                status="answered",
+                delivery="answered",
+                answer_id=f"a-{uuid.uuid4().hex[:12]}",
+                answered_by=TIMEOUT,
+                channel=TIMEOUT,
+                auth="none",
+                answered_at=now.strftime(ASKED_AT_FORMAT),
+            )
+            _save(directory, record)
+            return False
+        if record["status"] == "expired":
             return False
         notify = "_expiry_notified_at" not in record
         record.setdefault("_expiry_notified_at", now.strftime(ASKED_AT_FORMAT))
@@ -288,6 +338,8 @@ def _inbox(directory: Path, record: dict[str, Any]) -> None:
         raise ValueError("invalid source inbox path")
     if record["needs_approval"]:
         reply = f"Decision: {record['decision']}\nNote: {record.get('note') or ''}"
+    elif record.get("channel") == TIMEOUT:
+        reply = f"Nobody answered in time. Go on with your own suggestion: {record['answer']}"
     else:
         reply = f"Answer: {record['answer']}"
     inbox_service.enqueue(
@@ -310,6 +362,49 @@ def _launch_lock(spec_dir: Path) -> Iterator[bool]:
             yield False
             return
         yield True
+
+
+def _launching(record: dict[str, Any]) -> bool:
+    return "_launch_claimed_at" in record and record.get("delivery") == "inboxed"
+
+
+def _retire_suggestions(directory: Path, records: list[dict[str, Any]]) -> None:
+    """A suggestion for an ended run is not passed on to a later one (#2631)."""
+    if any(_launching(record) for record in records):
+        return  # the start under way may have stamped its new run already
+    for record in records:
+        if (
+            record.get("channel") == TIMEOUT
+            and record.get("delivery") in ("answered", "inboxed")
+            and record["run_id"] != _attempt(directory.parent)
+        ):
+            record["delivery"] = "launched"
+            _save(directory, record)
+
+
+def stop_waiting(spec_dir: Path) -> bool:
+    """End a wait for an answer: nothing restarts the task by itself afterwards."""
+    if review_reason(spec_dir) != "needs_input":
+        return False
+    with _lock(spec_dir):
+        control = task_control.read_control(spec_dir)
+        waits = (control.get("status"), review_reason(spec_dir))
+        if waits != ("human_review", "needs_input") or any(
+            # An answer restarts the task, or only a person can: the portal shows a
+            # permission question only while the task is paused.
+            _launching(record)
+            or (record["needs_approval"] and record["status"] in ANSWERABLE)
+            for record in list_records(spec_dir)
+        ):
+            return False
+        task_control.write_control(
+            spec_dir,
+            status="backlog",
+            clear_review_reason=True,
+            updated_by="web_user",
+        )
+        _review_state(spec_dir, reason=None)
+        return True
 
 
 def _attempt(spec_dir: Path) -> str | None:
@@ -407,6 +502,7 @@ async def _start(
 def _prepare_delivery(spec_dir: Path, qid: str) -> list[dict[str, Any]]:
     with _lock(spec_dir) as directory:
         records = list(list_records(spec_dir, strict=True))
+        _retire_suggestions(directory, records)
         target = read_record(spec_dir, qid)
         if target["status"] != "answered" or target.get("delivery") == "launched":
             return []
@@ -581,7 +677,10 @@ async def _admit_delivery(  # noqa: PLR0912 - one branch per start outcome
         current_answers = {
             qid: record["answer_id"] for qid, record in fresh_batch.items()
         }
-        if current_answers != batch_ids or any(
+        # Stopped, moved, archived or held since the suggestion counted (#2631).
+        suggested = any(r.get("channel") == TIMEOUT for r in fresh_batch.values())
+        ended = suggested and not _may_continue(spec_dir)
+        if (ended or current_answers != batch_ids) or any(
             _blocks_launch(record)
             or (
                 record["id"] not in batch_ids

@@ -26,7 +26,8 @@ Recover, which rebuilds the plan.
    through MCP or the API; the portal has no button for it). The fixer needs
    the task's local worktree; without one the call answers 409.
 4. With `needs_input`, answer every open or expired question in the portal; the
-   last answer clears the pause.
+   last answer clears the pause. A question that needs no permission and has a
+   suggested answer gets that answer by itself after its time limit.
 5. If there is no such question, nothing in the portal clears `needs_input`.
    Once you have decided the task may continue, change the reason to
    `plan_review` and approve the plan in the portal.

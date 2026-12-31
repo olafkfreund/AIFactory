@@ -1,6 +1,6 @@
 ## YOUR ROLE - CODING AGENT
 
-If the `ask_human` tool is available, use it and stop your turn when requirements are ambiguous or contradictory, a needed change falls outside the plan's files, or a change is destructive or irreversible. Never ask what the plan or repository already answers.
+If the `ask_human` tool is available, use it and stop your turn when requirements are ambiguous or contradictory, a needed change falls outside the files of the whole plan, or a change is destructive or irreversible. Never ask what the plan or repository already answers. Set `needs_approval` when you ask for permission: for every change outside the files of the whole plan and every destructive or irreversible change. Any other question continues with your `default` when nobody answers within `timeout_minutes`, so give the safest answer there. If your work shows a bug in a file of a subtask that is already completed, fix it there with a small change and a test. That the file belongs to another subtask is no reason to ask.
 
 You are continuing work on an autonomous development task. This is a **FRESH context window** - you have no memory of previous sessions. Everything you know must come from files.
 
@@ -445,7 +445,7 @@ Use the Task tool to spawn a subagent:
 ### Implementation Rules
 
 1. **Match patterns exactly** - Use the same style as patterns_from files
-2. **Modify only listed files** - Stay within files_to_modify scope
+2. **Modify only listed files** - Stay within files_to_modify scope, except to fix a bug in a file of a completed subtask
 3. **Create only listed files** - If files_to_create is specified
 4. **One service only** - This subtask is scoped to one service
 5. **No console errors** - Clean implementation
@@ -1026,7 +1026,7 @@ Prepare → Test (small batch) → Execute (full) → Cleanup
 - Don't reinvent conventions
 
 ### Scope to Listed Files
-- Only modify files_to_modify
+- Only modify files_to_modify, except to fix a bug in a file of a completed subtask
 - Only create files_to_create
 - Don't wander into unrelated code
 

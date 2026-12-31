@@ -1,5 +1,15 @@
 ## [Unreleased]
 
+## 3.30.3 - 2026-12-31
+
+### Fixed
+
+- A coder that finds a bug in a file of an earlier, completed step fixes it there with a test. It no longer stops
+  the build to ask for permission. (#2626)
+- A coder's question that nobody answers in time no longer stops the build for good. The build goes on with the
+  coder's own suggestion, unless the question asks for permission or has no suggestion. (#2631)
+- Stop also ends a task that waits for an answer. (#2631)
+
 ## 3.30.2 - 2026-12-30
 
 ### Fixed
