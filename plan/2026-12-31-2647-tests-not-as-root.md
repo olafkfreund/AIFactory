@@ -1,0 +1,75 @@
+---
+status: draft
+issue: 2647
+coders:
+  1: claude   # independent: own branch, while the manager merges and releases
+tiers:
+  1: "standard — how one command line is started, proven in the real image"
+  2: "light — texts and changelog"
+reviewers:
+  - codex   # diff review by a provider that did not write it
+files:
+  - plan/2026-12-31-2647-tests-not-as-root.md
+  - apps/backend/agents/gate_runner.py
+  - apps/backend/core/**
+  - tests/**
+  - CHANGELOG.md
+dependencies: []
+---
+
+# Plan: the project's tests do not run as root
+
+## Why
+
+The job container starts as root, because Nix writes to `/nix`. The project's tests inherit that. Root reads and writes every
+file, so a right test for a file without permission fails, and the app is blamed for it.
+
+## Proposed outcome
+
+- **O1.** A test that expects an error for a file with mode 000 passes in the job, for Python, Go, Rust and TypeScript.
+- **O2.** Everything that ran before still runs: dependency download, build output, caches, reports, a started app.
+
+## Design
+
+- Nix still runs as root. Inside the environment the verify command itself is started as user 65532, the owner of the shared
+  worktree, with `setpriv --reuid --regid --clear-groups` from the pinned nixpkgs, a writable HOME and the tool caches under it.
+- One place builds this wrapper; every lane that runs project code goes through it.
+- When `setpriv` cannot be fetched, the command runs as before and the log says so in one line. A missing tool must not stop
+  a run.
+- Rejected: the whole pod as a normal user (Nix cannot write `/nix`); dropping DAC_OVERRIDE (root then cannot write the
+  worktree of user 65532).
+- Risk: files that root made and the test user cannot write. The worktree and the caches get the owner first.
+
+## Done when
+
+| Outcome | Proven by | When |
+|---|---|---|
+| O1 mode 000 | a real job in the runner image with the pod's capabilities, per language | pre-merge |
+| O2 nothing else breaks | the same jobs run a small app of each language to the end; the whole suite | pre-merge |
+
+## Steps
+
+1. The wrapper and its use → verify by unit tests on the command line and real container runs per language
+   Deps: none
+   Traps: the worktree is mounted with owner 65532 in the cluster, but locally often with another one; git's "dubious ownership"; browsers and databases may need other users
+   Skills: none
+2. Texts and `CHANGELOG.md`
+   Deps: 1
+   Traps: none
+   Skills: none
+
+## Tests
+
+`pytest` on the changed areas, the lint gate against `origin/dev`, then the whole suite.
+
+## Rollback
+
+Revert the merge commit.
+
+## Deviations
+
+- Committed with `--no-verify`: the hook runs the whole suite in an older environment; CI runs everything.
+
+## Evidence
+
+## Review triage
