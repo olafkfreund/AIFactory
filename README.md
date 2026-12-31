@@ -28,7 +28,7 @@
 
 **In:** an approved plan from PFactory, an issue, or a task entered in the portal.<br>
 **Out:** a branch with the change, and a pull request when the project is set up for it.<br>
-**A person decides:** to review the change and to merge it. When the coder asks something that needs permission, the build
+**A person decides:** to review the change and to merge it, unless automatic merging of low-risk changes is switched on. When the coder asks something that needs permission, the build
 waits for an answer.
 
 ## Part of Factory
@@ -41,7 +41,7 @@ not.
 | Service | Its job |
 |---|---|
 | [PFactory](https://github.com/olafkfreund/PFactory) | Plans. Turns a brief into a plan with tasks, reviews it and waits for a person to approve. |
-| **AIFactory** | Codes. Builds the approved plan on its own branch and opens a pull request. |
+| **AIFactory** | Codes. Builds the approved plan on its own branch and can open a pull request. |
 | [TFactory](https://github.com/olafkfreund/TFactory) | Tests. Writes and runs its own tests against the build, apart from the coder. |
 | [CFactory](https://github.com/olafkfreund/CFactory) | The cockpit. A board of cards; each card shows its plan, code and test stage. |
 | [RFactory](https://github.com/olafkfreund/RFactory) | The voice way in. A bot that joins team calls and runs standups from the board. |
