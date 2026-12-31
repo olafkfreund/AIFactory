@@ -1,5 +1,12 @@
 ## [Unreleased]
 
+## 3.31.1 - 2026-12-31
+
+### Fixed
+
+- The final checks run the project's code as a normal user, not as root. A right test for a file without permission
+  no longer fails there. (#2647)
+
 ## 3.31.0 - 2026-12-31
 
 ### Fixed
