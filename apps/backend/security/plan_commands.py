@@ -135,6 +135,7 @@ PLAN_GRANTABLE_COMMANDS: frozenset[str] = frozenset(
         # Rust
         "cargo",
         "rustc",
+        "rustfmt",
         "gofmt",
         # Go
         "go",
@@ -153,6 +154,14 @@ PLAN_GRANTABLE_COMMANDS: frozenset[str] = frozenset(
         "task",
     }
 )
+
+# A plan names `go test`; the coder also formats. In an empty repository no file
+# tells the language yet, so these come with the command that does (#2640).
+_COMPANIONS: dict[str, frozenset[str]] = {
+    "go": frozenset({"gofmt"}),
+    "cargo": frozenset({"rustc", "rustfmt"}),
+    "npm": frozenset({"npx", "node"}),
+}
 
 # Plan locations (relative to a subtask or the plan root) whose VALUE is a shell
 # command string we should parse for command names.
@@ -254,4 +263,7 @@ def sanitize_command_names(names: Iterable[str]) -> tuple[set[str], list[str]]:
 
 def grantable_commands_from_plan(plan: dict) -> tuple[set[str], list[str]]:
     """Convenience: extract + sanitize in one call. Returns (granted, rejected)."""
-    return sanitize_command_names(extract_command_names(plan))
+    granted, rejected = sanitize_command_names(extract_command_names(plan))
+    for name in tuple(granted):
+        granted |= _COMPANIONS.get(name, frozenset())
+    return granted, rejected
