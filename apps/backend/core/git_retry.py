@@ -1,4 +1,4 @@
-"""Try a git command again when the connection to the server failed (AIFactory#2653, as TFactory#2062)."""
+"""Try a git command again when the connection to the server failed (#2653, TFactory#2062)."""
 
 from __future__ import annotations
 

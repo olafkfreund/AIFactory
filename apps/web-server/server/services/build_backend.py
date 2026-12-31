@@ -1298,7 +1298,11 @@ def _git_fetch(args: list[str]) -> subprocess.CompletedProcess[str]:
     """A fetch, tried again when the connection failed (#2653); the last result."""
     from core.git_retry import retry_network  # noqa: PLC0415
 
-    return retry_network(lambda: _git(args, check=False))
+    # Annotated: from here mypy sees the helper's result as Any.
+    result: subprocess.CompletedProcess[str] = retry_network(
+        lambda: _git(args, check=False)
+    )
+    return result
 
 
 def _git_out(args: list[str]) -> str:
