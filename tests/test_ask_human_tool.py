@@ -277,6 +277,7 @@ async def test_codex_worker_asks_through_the_request_file(
     rule, isolation = codex_worker.prompt.split("## PARALLEL ISOLATION")
     assert path in rule
     assert path in isolation
+    assert "bug fix in a file of a completed subtask is also allowed" in isolation
     assert not (codex_worker.child_spec / "ask_human.json").exists()
     assert list_questions(codex_worker.spec_dir) == []
     assert (codex_worker.spec_dir / "questions" / ".budget.json").exists()

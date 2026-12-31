@@ -63,4 +63,4 @@ get to working code quickly.
 - The project root is your current working directory. Implement code there.
 - Prefer the smallest correct change. This is the token-saving path.
 - You verify your own output. There is no downstream QA agent to catch mistakes.
-If the `ask_human` tool is available, use it and stop your turn when requirements are ambiguous or contradictory, a needed change falls outside the plan's files, or a change is destructive or irreversible. Never ask what the plan or repository already answers.
+If the `ask_human` tool is available, use it and stop your turn when requirements are ambiguous or contradictory, a needed change falls outside the files of the whole plan, or a change is destructive or irreversible. Never ask what the plan or repository already answers. If your work shows a bug in a file of a subtask that is already completed, fix it there with a small change and a test. That the file belongs to another subtask is no reason to ask.

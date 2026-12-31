@@ -689,6 +689,9 @@ async def run_parallel_coding_phase(
                 "conflicts that slow the whole build down:\n"
                 "- ONLY create/edit the files for THIS subtask"
                 + (f": {', '.join(_own)}.\n" if _own else ".\n")
+                + "- A bug fix in a file of a completed subtask is also allowed, unless "
+                "a subtask that is not completed in implementation_plan.json lists "
+                "that file.\n"
                 + "- Do NOT edit shared files (pyproject.toml / requirements, "
                 "app/main.py or other app entrypoints, package __init__.py exports, "
                 "or lock files). Dependency additions and app wiring are handled by "
