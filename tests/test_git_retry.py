@@ -6,24 +6,29 @@ import os
 import subprocess
 import sys
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
-sys.path.insert(0, str(Path(__file__).parent.parent / "apps" / "backend"))
+_APPS = Path(__file__).parent.parent / "apps"
+sys.path[:0] = [str(_APPS / "backend"), str(_APPS / "web-server")]
 
 from core import git_retry  # noqa: E402
 from core.git_retry import retry_network  # noqa: E402
 from core.worktree import WorktreeError, WorktreeManager  # noqa: E402
 from pfactory import tfactory_client  # noqa: E402
+from server.services import pr_endgame  # noqa: E402
 
 
 @pytest.fixture(autouse=True)
 def waits(monkeypatch):
     seen: list[int] = []
-    monkeypatch.setattr(git_retry.time, "sleep", seen.append)
+    # The module's own name for `time`: subprocess sleeps too while it waits.
+    fake = SimpleNamespace(sleep=seen.append, monotonic=time.monotonic)
+    monkeypatch.setattr(git_retry, "time", fake)
     return seen
 
 
@@ -228,3 +233,25 @@ def test_a_second_try_refused_by_its_own_lease_counts(monkeypatch, waits):
         is True
     )
     assert waits == [2]
+
+
+@pytest.mark.parametrize("failing", ["fetch", "push", "ls-remote"])
+def test_the_push_before_the_pr_is_tried_again(tmp_path, waits, failing):
+    calls: list[str] = []
+
+    def runner(argv, _cwd=None):
+        verb = argv[1] if argv[0] == "git" else ""
+        calls.append(verb)
+        if verb == failing and calls.count(verb) < 3:
+            return pr_endgame.CmdResult(128, "", "Could not resolve host: github.com")
+        out = "abc\trefs/heads/aifactory/1" if verb == "ls-remote" else ""
+        return pr_endgame.CmdResult(0, out, "")
+
+    assert pr_endgame.push_branch(
+        worktree=tmp_path,
+        branch="aifactory/1",
+        base="main",
+        expected_head="abc",
+        runner=runner,
+    )
+    assert calls.count(failing) == 3 and waits == [2, 5]

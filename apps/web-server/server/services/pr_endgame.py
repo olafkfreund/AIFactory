@@ -82,6 +82,15 @@ class CmdResult:
     def ok(self) -> bool:
         return self.rc == 0
 
+    # The names retry_network reads (#2653).
+    @property
+    def returncode(self) -> int:
+        return self.rc
+
+    @property
+    def stderr(self) -> str:
+        return self.err
+
 
 Runner = Callable[[list[str], "str | None"], CmdResult]
 
@@ -894,6 +903,7 @@ def push_branch(
     False for an unsafe branch name, or when origin does not hold
     ``expected_head`` afterwards. Without it a failed push is only logged.
     """
+    from core.git_retry import retry_network  # noqa: PLC0415
     from trusted_plan import _safe_branch  # noqa: PLC0415
 
     if not _safe_branch(branch) or not _safe_branch(base) or branch == base:
@@ -910,9 +920,17 @@ def push_branch(
     # fall through to the existing behaviour. `branch:branch` (non-force) creates
     # the local ref on the packed path where none exists; a divergent local ref
     # just declines the fast-forward, which is fine.
-    fetch = runner(
-        ["git", "fetch", "--", "origin", f"refs/heads/{branch}:refs/heads/{branch}"],
-        str(worktree),
+    fetch = retry_network(
+        lambda: runner(
+            [
+                "git",
+                "fetch",
+                "--",
+                "origin",
+                f"refs/heads/{branch}:refs/heads/{branch}",
+            ],
+            str(worktree),
+        )
     )
     if not fetch.ok:
         logger.info(
@@ -922,26 +940,30 @@ def push_branch(
             (fetch.err or fetch.out)[:200],
         )
 
-    push = push_with_lfs(
-        [
-            "git",
-            "push",
-            "-u",
-            "--",
-            "origin",
-            f"{expected_head or f'refs/heads/{branch}'}:refs/heads/{branch}",
-        ],
-        branch,
-        str(worktree),
-        runner,
+    push = retry_network(
+        lambda: push_with_lfs(
+            [
+                "git",
+                "push",
+                "-u",
+                "--",
+                "origin",
+                f"{expected_head or f'refs/heads/{branch}'}:refs/heads/{branch}",
+            ],
+            branch,
+            str(worktree),
+            runner,
+        )
     )
     if not push.ok and "up-to-date" not in (push.err + push.out).lower():
         logger.warning("[pr-endgame] git push failed: %s", push.err[:300])
         # keep going — the branch may already be pushed
 
     if expected_head is not None:
-        remote = runner(
-            ["git", "ls-remote", "origin", f"refs/heads/{branch}"], str(worktree)
+        remote = retry_network(
+            lambda: runner(
+                ["git", "ls-remote", "origin", f"refs/heads/{branch}"], str(worktree)
+            )
         )
         if not remote.ok or remote.out.split()[0:1] != [expected_head]:
             logger.warning(
