@@ -79,8 +79,13 @@ Revert the merge commit. Nothing is stored.
 
 ## Deviations
 
-None yet.
+`tests/test_runner_image_workflows.py` does not exist in this repository. `tests/docker/test_p0_supply_chain.py` was run only for its workflow check (`-k test_release_workflow_signs_with_cosign` → passed): its other tests build the Docker image.
 
 ## Evidence
+
+- 1 red: `pytest tests/test_release_scripts.py` with the new tests before the fix → 9 failed, 27 passed
+- 1: `pytest tests/test_release_scripts.py` → 36 passed; the script is byte-equal to PFactory's at d6668627
+- 2: `test_one_release_runs_at_a_time_in_the_whole_repository` → passed (in the 36)
+- 3: `git diff CHANGELOG.md` → one Fixed entry
 
 ## Review triage

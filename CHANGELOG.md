@@ -2,6 +2,8 @@
 
 ### Fixed
 
+- A rerun of an old release can no longer tag or push it over a newer one, and only one release runs at a time.
+  Only plain `x.y.z` versions are released. (#2670)
 - The reviewer rejects an app that breaks a requirement stated anywhere in the spec, not only in the numbered
   acceptance criteria. (#2663)
 - A test run that exits non-zero now counts as failed in the test evidence, also when it prints no failure word.
