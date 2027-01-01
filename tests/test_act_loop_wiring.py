@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
 
 from agents.act_loop_hooks import _write_halt, read_halt_reason
 from agents.mutation_ledger import MutationLedger
@@ -88,3 +90,26 @@ def test_token_ceiling_halts_and_start_run_resets(tmp_path: Path, monkeypatch):
     assert read_halt_reason(tmp_path) is None
     monkeypatch.setenv("AIFACTORY_RUN_TOKEN_CEILING", "0")
     assert not h.charge_tokens(tmp_path, {"input_tokens": 10**9})
+
+
+def test_failed_bash_commands_reach_the_evidence_hook(tmp_path: Path, monkeypatch):
+    """#2644: the CLI reports a non-zero exit on PostToolUseFailure only."""
+    from agents.act_loop_hooks import test_evidence_posttool_hook as evidence_hook
+    from core.client import create_client
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    (tmp_path / "project").mkdir()
+    with (
+        patch("core.client.ClaudeSDKClient") as sdk,
+        patch("core.client.require_auth_token", return_value="sk-ant-oat01-test"),
+        patch("core.client.HookMatcher", SimpleNamespace),
+    ):
+        create_client(
+            project_dir=tmp_path / "project",
+            spec_dir=tmp_path,
+            model="claude-sonnet-5-6",
+            agent_type="coder",
+        )
+    options = sdk.call_args.kwargs["options"]
+    hooks = [h for m in options.hooks["PostToolUseFailure"] for h in m.hooks]
+    assert evidence_hook in hooks

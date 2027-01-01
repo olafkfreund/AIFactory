@@ -99,4 +99,12 @@ None yet.
 
 ## Evidence
 
+- 1 red: `pytest tests/test_test_evidence_gate.py tests/test_act_loop_wiring.py tests/test_new_app_languages.py` → 10 failed, 114 passed
+- 1: `pytest tests/test_test_evidence_gate.py tests/test_act_loop_wiring.py tests/test_new_app_languages.py` → 124 passed
+- 2: `pytest tests/test_test_evidence_gate.py tests/test_act_loop_wiring.py tests/test_new_app_languages.py` → 124 passed (wiring test)
+- 3: CHANGELOG.md
+- O1: `pytest tests/test_test_evidence_gate.py tests/test_act_loop_wiring.py tests/test_new_app_languages.py` → 124 passed
+- O2: `pytest tests/test_test_evidence_gate.py tests/test_act_loop_wiring.py tests/test_new_app_languages.py` → 124 passed
+- O3: `pytest tests/test_test_evidence_gate.py tests/test_act_loop_wiring.py tests/test_new_app_languages.py` → 124 passed
+
 ## Review triage

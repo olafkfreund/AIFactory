@@ -338,10 +338,14 @@ def _append(spec_dir: Path | str, entry: dict[str, Any]) -> None:
         )
 
 
-def record_test_run(spec_dir: Path | str, command: str, output: Any) -> None:
+def record_test_run(
+    spec_dir: Path | str, command: str, output: Any, exit_code: int | None = None
+) -> None:
     """Append one recorded test-command execution. Best-effort; never raises.
 
     A runner that was not found ran no test, so nothing is recorded.
+    A non-zero ``exit_code`` is a failure whatever was printed (#2644). Exit 0
+    still reads the text: ``pytest | tail`` and ``|| true`` exit 0 over a red run.
     """
     if _runner_missing(command, _output_text(output)):
         return
@@ -350,7 +354,7 @@ def record_test_run(spec_dir: Path | str, command: str, output: Any) -> None:
         {
             "ts": round(time.time(), 3),
             "command": command[:500],
-            "failed": looks_failed(output),
+            "failed": exit_code not in (None, 0) or looks_failed(output),
         },
     )
 
