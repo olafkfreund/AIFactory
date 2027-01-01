@@ -1,5 +1,5 @@
 ---
-status: approved
+status: draft
 issue: 2666
 spec: spec/2027-01-01-2666-long-build-push.md
 tiers:
@@ -15,6 +15,8 @@ reviewers:
   - codex (plan)   # done, see the triage
   - codex (diff)   # another provider; security and delivery
 files:
+  - docs/docs/compliance/autonomy-matrix.md
+  - docs/static/compliance/autonomy-matrix.json
   - tests/test_qa_rejected_not_completed.py
   - tests/test_github_env.py
   - apps/backend/core/git_retry.py
