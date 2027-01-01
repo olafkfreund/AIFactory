@@ -64,4 +64,11 @@ None yet.
 
 ## Evidence
 
+- 1: `pytest tests/rmux/test_session.py` → 13 passed
+- 1 red: same command before the fix → 1 failed, the writer was still there
+- O1: same test
+- 2: `pytest tests/helm -n 20` → 241 passed, three times
+- 2 red: same command before the fix → 10 failed, then 1 failed
+- O2: same runs
+
 ## Review triage

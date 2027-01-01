@@ -1,5 +1,9 @@
 ## [Unreleased]
 
+### Fixed
+
+- A terminal session that nobody watched no longer leaves a process behind when it ends. (#2668)
+
 ## 3.31.3 - 2027-01-01
 
 ### Fixed
