@@ -11,7 +11,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent.parent / "apps" / "backend"))
 
 from types import SimpleNamespace
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest  # noqa: E402
 from agents.gate_runner import (  # noqa: E402
@@ -657,6 +657,12 @@ def test_a_python_outside_requires_python_fails_the_gate(tmp_path: Path):
     assert "requires-python '<3.0'" in proc.stderr
 
 
+def _nix_gates(monkeypatch) -> None:
+    monkeypatch.setenv("AIFACTORY_SANDBOX_GATES", "1")
+    monkeypatch.setenv("AIFACTORY_SANDBOX_IMAGE", "img:latest")
+    monkeypatch.setenv("AIFACTORY_SANDBOX_BACKEND", "nixjob")
+
+
 def _done_build(tmp_path: Path, toolchain: str) -> Path:
     env = {**_NIX_ENV, "toolchain": {"python": toolchain}}
     plan = {
@@ -680,11 +686,11 @@ def test_an_unavailable_python_ends_the_run_before_coding(
 ):
     from agents.coder import _environment_refused
 
-    monkeypatch.setenv("AIFACTORY_SANDBOX_BACKEND", "nixjob")
+    _nix_gates(monkeypatch)
     status = MagicMock()
-    plan = {"environment": {**_NIX_ENV, "toolchain": {"python": toolchain}}}
+    spec = _done_build(tmp_path, toolchain)
 
-    assert _environment_refused(plan, tmp_path, status) is refused
+    assert _environment_refused(spec, spec, status) is refused
     assert status.update.called is refused
 
 
@@ -698,7 +704,7 @@ async def test_an_unavailable_python_is_a_failed_check_not_a_skip(
     async def must_not_run(*_a, **_kw):
         raise AssertionError("gates ran on another Python")
 
-    monkeypatch.setenv("AIFACTORY_SANDBOX_BACKEND", "nixjob")
+    _nix_gates(monkeypatch)
     monkeypatch.setattr(gate_runner, "run_gates", must_not_run)
     spec = _done_build(tmp_path, "3.9")
 
@@ -718,7 +724,7 @@ async def test_a_stand_in_patch_is_named_in_the_gate_evidence(
     async def ran(*_a, **_kw):
         return []
 
-    monkeypatch.setenv("AIFACTORY_SANDBOX_BACKEND", "nixjob")
+    _nix_gates(monkeypatch)
     monkeypatch.setattr(gate_runner, "run_gates", ran)
     spec = _done_build(tmp_path, "3.12.4")
 
@@ -727,3 +733,129 @@ async def test_a_stand_in_patch_is_named_in_the_gate_evidence(
     line = "Python 3.12.4 was asked for; the pinned nixpkgs has 3.12.13"
     assert line in (spec / ".trailing_gates_done").read_text()
     assert line in capsys.readouterr().out.replace("\n", " ")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("passed", [True, False])
+async def test_the_note_does_not_change_what_the_evidence_says(
+    tmp_path: Path, monkeypatch, passed: bool
+):
+    import agents.gate_runner as gate_runner
+    from agents.coder import _run_trailing_gates_if_build_complete
+
+    async def ran(*_a, **_kw):
+        return [gate_runner.GateResult("pytest", passed=passed, exit_code=0)]
+
+    _nix_gates(monkeypatch)
+    monkeypatch.setattr(gate_runner, "run_gates", ran)
+    spec = _done_build(tmp_path, "3.12.4")
+
+    await _run_trailing_gates_if_build_complete(spec, spec)
+
+    evidence = gate_runner.trailing_gate_evidence(spec, spec)
+    assert gate_runner.evidence_shows_an_executed_gate(evidence)
+    assert gate_runner.gate_outcomes_include_a_failure(evidence) is not passed
+    assert "3.12.4 was asked for" in (spec / ".trailing_gates_done").read_text()
+
+
+@pytest.mark.asyncio
+async def test_a_changed_version_makes_the_cached_result_stale(
+    tmp_path: Path, monkeypatch
+):
+    import agents.gate_runner as gate_runner
+    from agents.coder import _run_trailing_gates_if_build_complete
+
+    runs = []
+
+    async def ran(*_a, **_kw):
+        runs.append(1)
+        return [gate_runner.GateResult("pytest", passed=True, exit_code=0)]
+
+    _nix_gates(monkeypatch)
+    monkeypatch.setattr(gate_runner, "run_gates", ran)
+    spec = _done_build(tmp_path, "3.12")
+    await _run_trailing_gates_if_build_complete(spec, spec)
+    await _run_trailing_gates_if_build_complete(spec, spec)
+    assert len(runs) == 1
+
+    _done_build(tmp_path, "3.13")
+
+    assert gate_runner.trailing_gate_evidence(spec, spec) is None
+    await _run_trailing_gates_if_build_complete(spec, spec)
+    assert len(runs) == 2
+
+
+@pytest.mark.parametrize(
+    "missing", ["AIFACTORY_SANDBOX_GATES", "AIFACTORY_SANDBOX_IMAGE"]
+)
+def test_a_host_build_is_never_refused_for_nix(
+    tmp_path: Path, monkeypatch, missing: str
+):
+    from agents.coder import _environment_refused, _gate_environment
+
+    _nix_gates(monkeypatch)
+    monkeypatch.delenv(missing)
+    spec = _done_build(tmp_path, "3.9")
+
+    assert not _environment_refused(spec, spec, MagicMock())
+    assert _gate_environment(spec, spec) == (None, None)
+
+
+def test_a_refused_resume_exits_as_failed(tmp_path: Path):
+    from cli.build_commands import _exit_if_unfinished
+
+    with pytest.raises(SystemExit) as exc:
+        _exit_if_unfinished(_done_build(tmp_path, "3.9"), "environment_refused")
+
+    assert exc.value.code == 1
+
+
+def test_a_finished_build_with_a_refused_version_fails_without_review(
+    tmp_path: Path, monkeypatch
+):
+    """#2649: no review, every step done. No QA, no finalization, exit 1."""
+    from cli import build_commands
+
+    _nix_gates(monkeypatch)
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("AIFACTORY_AUTH_PREFLIGHT", "off")
+    monkeypatch.setenv("AIFACTORY_MODEL_REGISTRY_ENFORCE", "off")
+    monkeypatch.delenv("AIFACTORY_SOLO_MODE", raising=False)
+    spec = tmp_path / ".aifactory" / "specs" / "001"
+    spec.mkdir(parents=True)
+    _done_build(spec, "3.9")
+    (spec / "spec.md").write_text("# F\n")
+    qa = AsyncMock()
+
+    with (
+        patch("qa_loop.run_qa_validation_loop", new=qa),
+        patch("cli.utils.validate_environment", return_value=True),
+        patch("cli.utils.print_banner"),
+        patch.object(
+            build_commands,
+            "choose_workspace",
+            return_value=build_commands.WorkspaceMode.DIRECT,
+        ),
+        patch.object(
+            build_commands, "setup_workspace", return_value=(tmp_path, None, None)
+        ),
+        patch.object(build_commands, "build_is_silent_noop", return_value=False),
+        patch.object(build_commands, "_record_git_baseline_early"),
+        patch.object(build_commands, "_check_qa_git_metadata"),
+        pytest.raises(SystemExit) as exc,
+    ):
+        build_commands.handle_build_command(
+            project_dir=tmp_path,
+            spec_dir=spec,
+            model="sonnet",
+            max_iterations=1,
+            verbose=False,
+            force_isolated=False,
+            force_direct=True,
+            auto_continue=True,
+            skip_qa=False,
+            force_bypass_approval=True,
+        )
+
+    assert exc.value.code == 1
+    qa.assert_not_awaited()

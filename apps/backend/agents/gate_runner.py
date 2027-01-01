@@ -22,6 +22,8 @@ result-aggregation logic is unit-testable without spawning real processes.
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import json
 import logging
 import os
 import re
@@ -639,7 +641,7 @@ def python_stand_in(env: dict[str, Any] | None, project_dir: Path) -> str | None
         is_nix_environment,
     )
 
-    if os.environ.get("AIFACTORY_SANDBOX_BACKEND", "").lower() != "nixjob":
+    if sandbox_backend() != "nixjob":
         return None
     if env is None or not is_nix_environment(env):
         return None
@@ -829,19 +831,30 @@ def _nix_kube_runner(image: str) -> Callable[[list[str], Path], tuple[int | None
     return run
 
 
+def sandbox_backend() -> str | None:
+    """The sandbox the gates run in, or None when they are host subprocesses."""
+    if os.environ.get("AIFACTORY_SANDBOX_GATES", "").lower() not in (
+        "1",
+        "true",
+        "yes",
+    ):
+        return None
+    if not os.environ.get("AIFACTORY_SANDBOX_IMAGE", ""):
+        logger.warning(
+            "[gate] AIFACTORY_SANDBOX_GATES set but AIFACTORY_SANDBOX_IMAGE empty; using host runner"
+        )
+        return None
+    return os.environ.get("AIFACTORY_SANDBOX_BACKEND", "docker").lower()
+
+
 def _select_runner() -> Callable[[list[str], Path], tuple[int | None, str]]:
     """Default runner: host subprocess, unless AIFACTORY_SANDBOX_GATES routes gates
     into a per-task sandbox (#61 runtime adoption). OFF by default → no change.
     AIFACTORY_SANDBOX_BACKEND selects docker (host runtime) or kubejob (in-cluster).
     """
-    enabled = os.environ.get("AIFACTORY_SANDBOX_GATES", "").lower() in (
-        "1",
-        "true",
-        "yes",
-    )
-    image = os.environ.get("AIFACTORY_SANDBOX_IMAGE", "")
-    if enabled and image:
-        backend = os.environ.get("AIFACTORY_SANDBOX_BACKEND", "docker").lower()
+    backend = sandbox_backend()
+    if backend:
+        image = os.environ["AIFACTORY_SANDBOX_IMAGE"]
         if backend == "nixjob":
             logger.info(
                 "[gate] routing gates through Nix k8s Job (RFC-0005 Tier A) image %s",
@@ -855,10 +868,6 @@ def _select_runner() -> Callable[[list[str], Path], tuple[int | None, str]]:
             "[gate] routing gates through docker factory-sandbox image %s", image
         )
         return _sandbox_runner(image)
-    if enabled and not image:
-        logger.warning(
-            "[gate] AIFACTORY_SANDBOX_GATES set but AIFACTORY_SANDBOX_IMAGE empty; using host runner"
-        )
     return _default_runner
 
 
@@ -1067,7 +1076,27 @@ def _task_branch_shas(project_dir: Path, spec_name: str) -> set[str]:
     return shas
 
 
-def write_trailing_gate_marker(spec_dir: Path, gate_dir: Path, evidence: str) -> None:
+def plan_environment(spec_dir: Path) -> dict[str, Any] | None:
+    """The plan's `environment` block, as the gates read it."""
+    try:
+        text = (spec_dir / "implementation_plan.json").read_text(encoding="utf-8")
+        env = json.loads(text).get("environment")
+    except (OSError, ValueError, AttributeError):
+        return None
+    return env if isinstance(env, dict) else None
+
+
+def _environment_digest(spec_dir: Path) -> str:
+    env = plan_environment(spec_dir)
+    if env is None:
+        return "-"
+    text = json.dumps(env, sort_keys=True)
+    return hashlib.sha256(text.encode()).hexdigest()[:16]
+
+
+def write_trailing_gate_marker(
+    spec_dir: Path, gate_dir: Path, evidence: str, note: str | None = None
+) -> None:
     """Persist gate evidence bound to `gate_dir`'s current tree (#1545).
 
     The marker's first line is the tree identifier the evidence was recorded
@@ -1076,10 +1105,16 @@ def write_trailing_gate_marker(spec_dir: Path, gate_dir: Path, evidence: str) ->
     identifier still matches the CURRENT tree, so a marker copied in from a
     different build (worktree setup, web sync, a resumed build) reads as no
     evidence at all rather than a stale pass.
+
+    The same line holds a digest of the plan's environment, so a changed
+    version is not answered by an old run. ``note`` goes on its own line: the
+    readers parse outcomes out of the evidence line (#2649).
     """
     sha = _current_head_sha(gate_dir) or "-"
     marker = spec_dir / ".trailing_gates_done"
-    marker.write_text(f"{sha}\n{evidence}\n", encoding="utf-8")
+    head = f"{sha} {_environment_digest(spec_dir)}"
+    extra = f"{note}\n" if note else ""
+    marker.write_text(f"{head}\n{evidence}\n{extra}", encoding="utf-8")
 
 
 def trailing_gate_marker_is_current(
@@ -1106,7 +1141,11 @@ def trailing_gate_marker_is_current(
         text = marker.read_text(encoding="utf-8")
     except (OSError, ValueError):
         return False
-    recorded_sha = text.split("\n", 1)[0].strip()
+    head = text.split("\n", 1)[0].split()
+    recorded_sha = head[0] if head else ""
+    recorded_env = head[1] if len(head) > 1 else "-"
+    if recorded_env != _environment_digest(spec_dir):
+        return False
     if not recorded_sha or recorded_sha == "-":
         return True
     if (
@@ -1144,7 +1183,7 @@ def trailing_gate_evidence(spec_dir: Path, project_dir: Path) -> str | None:
     if not trailing_gate_marker_is_current(spec_dir, gate_dir, project_dir=project_dir):
         return None
     _, _, evidence = text.partition("\n")
-    evidence = evidence.strip()
+    evidence = evidence.strip().split("\n", 1)[0]  # not the note under it
     return evidence or None
 
 

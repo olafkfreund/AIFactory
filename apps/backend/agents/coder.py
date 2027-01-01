@@ -563,8 +563,8 @@ async def run_autonomous_agent(  # noqa: PLR0911 - distinct terminal states exit
     require_review = not solo and gates.requires_review
     # #1940: grants come only from the plan the start gate saw, not the live file.
     approved_plan = gates.approved_plan
-    if _environment_refused(approved_plan, project_dir, status_manager):
-        return None
+    if _environment_refused(spec_dir, project_dir, status_manager):
+        return "environment_refused"
 
     # #389: solo collapses plan+implement into one session, which bypasses the
     # wave dispatch. Under --parallel, author the plan first (planner session)
@@ -950,6 +950,9 @@ async def run_autonomous_agent(  # noqa: PLR0911 - distinct terminal states exit
             # Switch to coding phase after planning
             if is_planning_phase:
                 is_planning_phase = False
+                # A fresh build has its environment only now.
+                if _environment_refused(spec_dir, project_dir, status_manager):
+                    return "environment_refused"
 
                 # Copilot delegation: planner is done — return so
                 # auto_fix_service can post the enriched plan as a
@@ -1738,13 +1741,16 @@ _GATE_FAILURE_LOG_CHARS = 1200
 
 
 def _environment_refused(
-    plan: dict[str, Any] | None, project_dir: Path, status_manager: StatusManager
+    spec_dir: Path, project_dir: Path, status_manager: StatusManager
 ) -> bool:
-    """End the run before any coding when its checks could never run (#2649)."""
-    from .gate_runner import python_stand_in  # noqa: PLC0415
+    """End the run before any coding when its checks could never run (#2649).
+
+    From the live plan: the approval snapshot exists only when review is on.
+    """
+    from .gate_runner import plan_environment, python_stand_in  # noqa: PLC0415
 
     try:
-        note = python_stand_in((plan or {}).get("environment"), project_dir)
+        note = python_stand_in(plan_environment(spec_dir), project_dir)
     except ProvisionError as exc:
         print_status(f"The environment cannot be provided: {exc}", "error")
         status_manager.update(state=BuildState.ERROR)
@@ -1765,6 +1771,8 @@ def _gate_environment(spec_dir: Path, gate_dir: Path) -> tuple[str | None, str |
     """
     if os.environ.get("AIFACTORY_SANDBOX_BACKEND", "").lower() != "nixjob":
         return None, None
+    from .gate_runner import sandbox_backend
+
     note = None
     try:
         from core.nix_env import infer_environment, materialize_flake_into
@@ -1803,7 +1811,9 @@ def _gate_environment(spec_dir: Path, gate_dir: Path) -> tuple[str | None, str |
                 "warning",
             )
     except ProvisionError as exc:
-        return None, str(exc)  # a failed check: never run on another toolchain
+        if sandbox_backend() == "nixjob":  # else host gates: no Nix to refuse
+            return None, str(exc)  # a failed check: never run on another toolchain
+        print_status(f"Nix env materialize skipped: {exc}", "info")
     except Exception as exc:  # noqa: BLE001 - best-effort; gates still run
         print_status(f"Nix env materialize skipped: {exc}", "info")
     if note:
@@ -1931,7 +1941,7 @@ async def _run_trailing_gates_if_build_complete(
             )
             if found
         ]
-        summary = summarize_gates(results) + (f" ({note})" if note else "")
+        summary = summarize_gates(results)
         marker = spec_dir / "GATE_FAILURES.md"
         if failures or layout_conflicts or dep_conflicts:
             lines = [f"# Gate failures\n\nSummary: {summary}\n"]
@@ -1972,7 +1982,7 @@ async def _run_trailing_gates_if_build_complete(
             if marker.exists():
                 marker.unlink()  # clear any stale failures from a prior run
             print_status(f"Trailing gates passed: {summary}", "success")
-        write_trailing_gate_marker(spec_dir, gate_dir, summary)  # ran once (#597)
+        write_trailing_gate_marker(spec_dir, gate_dir, summary, note)  # ran once (#597)
     except Exception as exc:  # noqa: BLE001 - never break a build; QA refuses it instead
         logger.warning("Trailing gates did not run", exc_info=True)
         print_status(f"Trailing gates did not run: {exc}", "error")
