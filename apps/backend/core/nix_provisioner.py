@@ -314,7 +314,9 @@ def _needs_jest(m: Manifest) -> bool:
 
 
 # One requires-python clause, or Poetry's `^X.Y` and `~X.Y` (#4109). `.*` goes with `==` and `!=`.
-_PY_CLAUSE_RE = re.compile(r"\s*(>=|<=|>|<|==|!=|~=|~|\^)\s*([0-9]{1,4}(?:\.[0-9]{1,4}){0,2})(\.\*)?\s*")
+_PY_CLAUSE_RE = re.compile(
+    r"\s*(>=|<=|>|<|==|!=|~=|~|\^)\s*([0-9]{1,4}(?:\.[0-9]{1,4}){0,2})(\.\*)?\s*"
+)
 _PY_COMPARE = {
     ">=": operator.ge,
     "<=": operator.le,
