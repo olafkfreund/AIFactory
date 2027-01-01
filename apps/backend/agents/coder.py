@@ -1548,6 +1548,10 @@ async def run_autonomous_agent(  # noqa: PLR0911 - distinct terminal states exit
     # also calls this after the final wave; the run-once marker dedupes, and this
     # post-loop call is what reaches the SERIAL path (which has no wave). (#597)
     await _run_trailing_gates_if_build_complete(spec_dir, project_dir)
+    # A fresh solo build plans and codes in one session: too late to stop it,
+    # but not to fail the build (#2649).
+    if _environment_refused(spec_dir, project_dir, status_manager):
+        return "environment_refused"
 
     # Final summary
     content = [
@@ -1838,6 +1842,7 @@ async def _run_trailing_gates_if_build_complete(
             failing_gates,
             gate_dir_for,
             lint_gates,
+            marker_stamp,
             run_gates,
             summarize_gates,
             trailing_gate_marker_is_current,
@@ -1866,10 +1871,11 @@ async def _run_trailing_gates_if_build_complete(
         # pass (#1545).
         done_marker = spec_dir / ".trailing_gates_done"
         if done_marker.exists() and trailing_gate_marker_is_current(
-            spec_dir, gate_dir, project_dir=project_dir
+            spec_dir, gate_dir, project_dir=project_dir, same_runner=True
         ):
             return
 
+        stamp = marker_stamp(spec_dir)  # before the plan can change
         note, refusal = _gate_environment(spec_dir, gate_dir)
 
         gates = detect_gates(gate_dir)
@@ -1895,7 +1901,10 @@ async def _run_trailing_gates_if_build_complete(
         if not gates and not refusal:
             # A skipped gate must be VISIBLE, never silently treated as green. (#597)
             write_trailing_gate_marker(
-                spec_dir, gate_dir, f"no gates detected in {gate_dir}"
+                spec_dir,
+                gate_dir,
+                f"no gates detected in {gate_dir}",
+                stamp=stamp,
             )
             print_status(f"Trailing gates: none detected in {gate_dir}", "info")
             return
@@ -1982,7 +1991,7 @@ async def _run_trailing_gates_if_build_complete(
             if marker.exists():
                 marker.unlink()  # clear any stale failures from a prior run
             print_status(f"Trailing gates passed: {summary}", "success")
-        write_trailing_gate_marker(spec_dir, gate_dir, summary, note)  # ran once (#597)
+        write_trailing_gate_marker(spec_dir, gate_dir, summary, note, stamp)  # (#597)
     except Exception as exc:  # noqa: BLE001 - never break a build; QA refuses it instead
         logger.warning("Trailing gates did not run", exc_info=True)
         print_status(f"Trailing gates did not run: {exc}", "error")

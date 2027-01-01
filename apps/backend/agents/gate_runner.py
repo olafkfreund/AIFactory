@@ -639,14 +639,16 @@ def python_stand_in(env: dict[str, Any] | None, project_dir: Path) -> str | None
     from core.nix_env import (  # noqa: PLC0415
         _with_language_from_project,
         is_nix_environment,
+        repo_owns_flake,
     )
 
     if sandbox_backend() != "nixjob":
         return None
     if env is None or not is_nix_environment(env):
         return None
-    owned = (project_dir / "flake.nix").exists()
-    if owned and not Manifest.from_contract(env).provisioning_generated:
+    if repo_owns_flake(project_dir) and not (
+        Manifest.from_contract(env).provisioning_generated
+    ):
         return None
     note: str | None = python_version_note(
         _with_language_from_project(env, project_dir)
@@ -1094,8 +1096,21 @@ def _environment_digest(spec_dir: Path) -> str:
     return hashlib.sha256(text.encode()).hexdigest()[:16]
 
 
+def _effective_runner() -> str:
+    return sandbox_backend() or "host"
+
+
+def marker_stamp(spec_dir: Path) -> str:
+    """What a gate run is judged by; take it when the run is dispatched."""
+    return f"{_environment_digest(spec_dir)} {_effective_runner()}"
+
+
 def write_trailing_gate_marker(
-    spec_dir: Path, gate_dir: Path, evidence: str, note: str | None = None
+    spec_dir: Path,
+    gate_dir: Path,
+    evidence: str,
+    note: str | None = None,
+    stamp: str | None = None,
 ) -> None:
     """Persist gate evidence bound to `gate_dir`'s current tree (#1545).
 
@@ -1112,13 +1127,17 @@ def write_trailing_gate_marker(
     """
     sha = _current_head_sha(gate_dir) or "-"
     marker = spec_dir / ".trailing_gates_done"
-    head = f"{sha} {_environment_digest(spec_dir)}"
+    head = f"{sha} {stamp or marker_stamp(spec_dir)}"
     extra = f"{note}\n" if note else ""
     marker.write_text(f"{head}\n{evidence}\n{extra}", encoding="utf-8")
 
 
 def trailing_gate_marker_is_current(
-    spec_dir: Path, gate_dir: Path, *, project_dir: Path | None = None
+    spec_dir: Path,
+    gate_dir: Path,
+    *,
+    project_dir: Path | None = None,
+    same_runner: bool = False,
 ) -> bool:
     """True when the recorded marker is bound to `gate_dir`'s CURRENT HEAD.
 
@@ -1145,6 +1164,9 @@ def trailing_gate_marker_is_current(
     recorded_sha = head[0] if head else ""
     recorded_env = head[1] if len(head) > 1 else "-"
     if recorded_env != _environment_digest(spec_dir):
+        return False
+    # Only the cache asks: a reader may be a process without sandbox settings.
+    if same_runner and head[2:3] != [_effective_runner()]:
         return False
     if not recorded_sha or recorded_sha == "-":
         return True
