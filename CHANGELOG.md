@@ -1,5 +1,10 @@
 ## [Unreleased]
 
+### Fixed
+
+- The reviewer rejects an app that breaks a requirement stated anywhere in the spec, not only in the numbered
+  acceptance criteria. (#2663)
+
 ## 3.31.3 - 2027-01-01
 
 ### Fixed
