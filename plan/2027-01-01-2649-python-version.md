@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 2649
 tiers:
   1: "standard — flake generation for one language, regression tests"
