@@ -13,7 +13,7 @@ rules), not only in the numbered acceptance criteria, that you have **seen broke
 sentence of the spec, the command you ran and what it did.
 
 - "It is outside AC1-ACn", "it loses no data" and "it is an edge case" are not reasons to approve it.
-- It does not count when the spec puts it out of scope or an approved plan in the spec replaces it.
+- It does not count when the spec puts it out of scope or an approved plan replaces it in so many words.
 - If you only suspect it, test it first. If you cannot test it, write it under "Not checked".
 - Style, preferences and ideas that the spec does not ask for never block.
 
