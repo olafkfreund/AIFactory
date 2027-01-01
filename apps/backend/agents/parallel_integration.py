@@ -64,6 +64,8 @@ from .parallel_runner import PhaseRunResult, SubtaskResult, run_parallel_phase
 from .questions import (
     REQUEST_FILE,
     QuestionCheckpointError,
+    StepAnswers,
+    check_question_dir,
     clear_question_request,
     collect_question_request,
     list_questions,
@@ -498,10 +500,10 @@ async def _checkpoint_worker_question(
     # On the shared spec dir (seeding fallback) the asker is unknown.
     asker = subtask_id if child_spec_dir != spec_dir else None
     try:
-        for question in questions:
-            stamp_question(child_spec_dir, question["id"], asker)
-        stamped = {question["id"] for question in questions}
-        questions = [q for q in list_questions(child_spec_dir) if q["id"] in stamped]
+        stamped = [stamp_question(child_spec_dir, q["id"], asker) for q in questions]
+        questions = [q for q in stamped if q]
+        if len(questions) != len(stamped):
+            raise QuestionCheckpointError("a question closed before its checkpoint")
         await asyncio.to_thread(
             _checkpoint_question_branch,
             child_path,
@@ -517,6 +519,7 @@ async def _checkpoint_worker_question(
 def _write_merged_question(spec_dir: Path, question: dict[str, Any]) -> None:
     try:
         validate_question(question)
+        check_question_dir(spec_dir)
         with atomic_write(spec_dir / "questions" / f"{question['id']}.json") as stream:
             stream.write(json.dumps(question))
     except (OSError, ValueError) as exc:
@@ -538,7 +541,7 @@ async def run_parallel_coding_phase(
     gates: RunGates | None = None,
     prior_task_count: int | None = None,
     ask_human_enabled: bool = False,
-    step_answers: dict[str, str] | None = None,
+    answers: StepAnswers | None = None,
 ) -> PhaseRunResult:
     """Run one ``parallel_safe`` phase's subtasks concurrently in waves.
 
@@ -680,7 +683,7 @@ async def run_parallel_coding_phase(
                 ask_human_enabled=ask_human_enabled and sub_provider == "claude",
                 ask_human_file=file_ask,
             )
-            prompt += (step_answers or {}).get(subtask.id, "")
+            prompt += answers.blocks.get(subtask.id, "") if answers else ""
             context = load_subtask_context(child_spec_dir, child_path, subtask_dict)
             if context.get("patterns") or context.get("files_to_modify"):
                 prompt += "\n\n" + format_context_for_prompt(context)
@@ -1010,6 +1013,9 @@ async def run_parallel_coding_phase(
 
     def _on_wave(wave_num: int, wave: list[Any]) -> None:
         ids = [s.id for s in wave]
+        # Waves never return to the serial drain: route late answers here.
+        if answers:
+            answers.take_late(spec_dir, source_spec_dir)
         print(
             f"\n[parallel] Wave {wave_num}: running {len(wave)} subtask(s) "
             f"— {', '.join(ids)}"

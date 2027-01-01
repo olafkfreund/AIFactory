@@ -90,6 +90,7 @@ from .questions import (
     REQUEST_FILE,
     QuestionCheckpointError,
     QuestionPause,
+    StepAnswers,
     answered_by_step,
     clear_question_request,
     collect_question_request,
@@ -591,7 +592,7 @@ async def run_autonomous_agent(  # noqa: PLR0911 - distinct terminal states exit
     # Read before any session runs: a coder can write its spec dir (#2624).
     answers = answered_by_step(spec_dir)
     # Those answers are in the prompts: take them out of the inbox, unseen.
-    drain_inbox(spec_dir, source_spec_dir=source_spec_dir, only_qids=answers.delivered)
+    answers.take_late(spec_dir, source_spec_dir)
     prior_task_count = (
         None
         if os.environ.get(workspace_fetch.WORKSPACE_URI_ENV, "").strip()
@@ -1072,7 +1073,7 @@ async def run_autonomous_agent(  # noqa: PLR0911 - distinct terminal states exit
                         gates=gates,
                         prior_task_count=prior_task_count,
                         ask_human_enabled=ask_human_enabled,
-                        step_answers=answers.blocks,
+                        answers=answers,
                     )
                 except QuestionPause:
                     question_pause = True
@@ -1959,7 +1960,7 @@ async def _maybe_run_parallel_phase(
     gates: RunGates | None = None,
     prior_task_count: int | None = None,
     ask_human_enabled: bool = False,
-    step_answers: dict[str, str] | None = None,
+    answers: StepAnswers | None = None,
 ) -> bool:
     """Run the subtask's phase as parallel waves if it is eligible (#376).
 
@@ -2010,7 +2011,7 @@ async def _maybe_run_parallel_phase(
             gates=gates,
             prior_task_count=prior_task_count,
             ask_human_enabled=ask_human_enabled,
-            step_answers=step_answers,
+            answers=answers,
         )
 
         # A stalled phase (cycle / unresolved deps / merge failures) drops to the

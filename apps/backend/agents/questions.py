@@ -8,11 +8,13 @@ import re
 import stat
 import tempfile
 import uuid
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager, suppress
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+
+from .inbox import drain_unread
 
 RUN_FILE = ".question_run_id"
 QID_RE = re.compile(r"^q-[0-9a-f]{12}$")
@@ -133,11 +135,25 @@ def create_question(
     return True
 
 
+def _refuse_link(path: Path, is_expected: Callable[[int], bool]) -> None:
+    """Refuse a link or a special file; a missing path is fine."""
+    with suppress(FileNotFoundError):
+        if not is_expected(path.lstat().st_mode):
+            raise ValueError(f"{path.name} must not be a link or a special file")
+
+
+def check_question_dir(spec_dir: Path) -> None:
+    _refuse_link(spec_dir / "questions", stat.S_ISDIR)
+
+
 @contextmanager
 def _lock(spec_dir: Path) -> Iterator[Path]:
     directory = spec_dir / "questions"
+    # A coder can put a link here: never lock or write through one (#2624).
+    check_question_dir(spec_dir)
     directory.mkdir(parents=True, exist_ok=True)
-    with (directory / ".lock").open("a+") as lock:
+    flags = os.O_RDWR | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW
+    with os.fdopen(os.open(directory / ".lock", flags, 0o666), "a+") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         try:
             yield directory
@@ -381,9 +397,7 @@ def _check_question_files(spec_dir: Path, budget_spec_dir: Path) -> None:
         (budget_spec_dir / RUN_FILE, stat.S_ISREG),
         (budget_spec_dir / "questions" / ".budget.json", stat.S_ISREG),
     ):
-        with suppress(FileNotFoundError):
-            if not is_expected(path.lstat().st_mode):
-                raise ValueError(f"{path.name} must not be a link or a special file")
+        _refuse_link(path, is_expected)
 
 
 def collect_question_request(
@@ -455,19 +469,24 @@ def update_question(
         return record
 
 
-def stamp_question(spec_dir: Path, qid: str, subtask_id: object) -> None:
+def stamp_question(
+    spec_dir: Path, qid: str, subtask_id: object
+) -> dict[str, Any] | None:
     """Record which step asked an open question, or that nobody knows.
 
     Only the runner's value stays: whatever the coder wrote there is removed.
+    Returns the stamped record, or None when the question is no longer open.
     """
-    with _lock(spec_dir):
+    with _lock(spec_dir) as directory:
+        _refuse_link(directory / f"{qid}.json", stat.S_ISREG)
         record = read_question(spec_dir, qid)
         if record["status"] != "open":
-            return
+            return None
         record.pop("subtask_id", None)
         if _is_subtask_id(subtask_id):
             record["subtask_id"] = subtask_id
-        _atomic_json(spec_dir / "questions" / f"{qid}.json", record)
+        _atomic_json(directory / f"{qid}.json", record)
+        return record
 
 
 def _plan_subtask_ids(spec_dir: Path) -> set[str]:
@@ -516,6 +535,13 @@ class StepAnswers:
     def add(self, step: str, qid: str, entry: str) -> None:
         self.blocks[step] = f"{self.blocks.get(step, _ANSWERS_HEADER)}\n\n{entry}"
         self.delivered.add(qid)
+
+    def take_late(self, spec_dir: Path, source_spec_dir: Path | None) -> None:
+        """Take the answers waiting in the inbox; every other message stays."""
+        qids = self.delivered | self.owners.keys()
+        self.route(
+            drain_unread(spec_dir, source_spec_dir=source_spec_dir, only_qids=qids)
+        )
 
     def route(self, messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
         """Move late answers to their step's block; return the other messages."""
