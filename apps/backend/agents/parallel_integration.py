@@ -68,6 +68,7 @@ from .questions import (
     collect_question_request,
     list_questions,
     question_run_id,
+    stamp_question,
     validate_question,
 )
 from .session import run_session_guarded
@@ -472,37 +473,45 @@ def reset_subtask_status_pending(plan_path: Path, subtask_id: str) -> bool:
 
 
 async def _checkpoint_worker_question(
-    spec_dir: Path, child_spec_dir: Path, child_path: Path, *, metadata_ok: bool
-) -> dict[str, Any] | None:
+    spec_dir: Path,
+    child_spec_dir: Path,
+    child_path: Path,
+    *,
+    subtask_id: str,
+    metadata_ok: bool,
+) -> list[dict[str, Any]]:
+    """This worker's open questions, stamped with its step, after one checkpoint."""
     if not metadata_ok:
-        return None
+        return []
     run_id = question_run_id(spec_dir)
-    question = next(
-        (
-            q
-            for q in list_questions(child_spec_dir)
-            if q.get("status") == "open" and q.get("run_id") == run_id
-        ),
-        None,
-    )
-    if question is None:
-        return None
-
+    questions = [
+        q
+        for q in list_questions(child_spec_dir)
+        if q.get("status") == "open" and q.get("run_id") == run_id
+    ]
+    if not questions:
+        return []
     from .coder import (  # noqa: PLC0415 - coder imports this module
         _checkpoint_question_branch,
     )
 
+    # On the shared spec dir (seeding fallback) the asker is unknown.
+    asker = subtask_id if child_spec_dir != spec_dir else None
     try:
+        for question in questions:
+            stamp_question(child_spec_dir, question["id"], asker)
+        stamped = {question["id"] for question in questions}
+        questions = [q for q in list_questions(child_spec_dir) if q["id"] in stamped]
         await asyncio.to_thread(
             _checkpoint_question_branch,
             child_path,
             spec_dir.name,
-            question["id"],
+            questions[0]["id"],
             push=False,
         )
     except Exception as exc:
         raise QuestionCheckpointError("parallel question checkpoint failed") from exc
-    return question
+    return questions
 
 
 def _write_merged_question(spec_dir: Path, question: dict[str, Any]) -> None:
@@ -529,6 +538,7 @@ async def run_parallel_coding_phase(
     gates: RunGates | None = None,
     prior_task_count: int | None = None,
     ask_human_enabled: bool = False,
+    step_answers: dict[str, str] | None = None,
 ) -> PhaseRunResult:
     """Run one ``parallel_safe`` phase's subtasks concurrently in waves.
 
@@ -670,6 +680,7 @@ async def run_parallel_coding_phase(
                 ask_human_enabled=ask_human_enabled and sub_provider == "claude",
                 ask_human_file=file_ask,
             )
+            prompt += (step_answers or {}).get(subtask.id, "")
             context = load_subtask_context(child_spec_dir, child_path, subtask_dict)
             if context.get("patterns") or context.get("files_to_modify"):
                 prompt += "\n\n" + format_context_for_prompt(context)
@@ -851,15 +862,19 @@ async def run_parallel_coding_phase(
                 )
 
             # --- commit the subtask's work in its own worktree ---
-            question = await _checkpoint_worker_question(
-                spec_dir, child_spec_dir, child_path, metadata_ok=metadata_ok
+            questions = await _checkpoint_worker_question(
+                spec_dir,
+                child_spec_dir,
+                child_path,
+                subtask_id=subtask.id,
+                metadata_ok=metadata_ok,
             )
-            if question:
+            if questions:
                 return SubtaskResult(
                     subtask_id=subtask.id,
                     success=True,
                     worktree_name=child_name,
-                    detail={"question": question},
+                    detail={"question": questions[0], "more_questions": questions[1:]},
                 )
 
             await asyncio.to_thread(
@@ -943,7 +958,11 @@ async def run_parallel_coding_phase(
                 raise QuestionCheckpointError("parallel question merge failed")
             await _reset_to_pending(subtask.id)
         elif result.detail.get("question"):
-            _write_merged_question(spec_dir, result.detail["question"])
+            for question in (
+                result.detail["question"],
+                *result.detail.get("more_questions", []),
+            ):
+                _write_merged_question(spec_dir, question)
         return ok
 
     async def mark_complete(subtask: Any) -> bool:

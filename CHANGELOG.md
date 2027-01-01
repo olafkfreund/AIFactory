@@ -2,6 +2,10 @@
 
 - The signature checks after signing wait up to a minute for the registry, and the Release workflow can be
   rerun when the tag is on the same commit and has no release yet.
+### Fixed
+
+- The answer to a coder's question reaches the step that asked it, also in a parallel worker. A worker's second question
+  is no longer lost. (#2624)
 
 ## 3.31.3 - 2027-01-01
 
