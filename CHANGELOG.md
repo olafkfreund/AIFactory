@@ -1,5 +1,44 @@
 ## [Unreleased]
 
+## 3.31.3 - 2027-01-01
+
+### Fixed
+
+- The final checks of a Rust project get enough disk (6Gi instead of 2Gi) and are no longer evicted. When Kubernetes
+  evicts a check, its output now says why. (#2658)
+
+## 3.31.2 - 2026-12-31
+
+### Fixed
+
+- A git push or fetch of a build that fails on the network is tried again, instead of ending the run. (#2653)
+
+## 3.31.1 - 2026-12-31
+
+### Fixed
+
+- The final checks run the project's code as a normal user, not as root. A right test for a file without permission
+  no longer fails there. (#2647)
+
+## 3.31.0 - 2026-12-31
+
+### Fixed
+
+- The coder can compile and test Go and Rust apps: its job has both, in the versions of the final checks. (#2640)
+- A Rust, Go or TypeScript app with a `tests/` folder no longer gets a Python test check that could only fail. (#2639)
+- Passing test output with "0 failed" is no longer read as failed, and a test tool that was not found no longer
+  counts as a test run. (#2639)
+- Rust build files in `target/` are no longer committed, also in a new repository. (#2639)
+
+## 3.30.4 - 2026-12-31
+
+### Fixed
+
+- The final checks no longer crash on a project file with a plain list of packages. The crash threw their results
+  away, and a finished, right build was refused. (#2636)
+- The check that the app serves the planned addresses runs with the app's own packages. Without them it could not
+  look, and that counted as a failure. (#2636)
+
 ## 3.30.3 - 2026-12-31
 
 ### Fixed

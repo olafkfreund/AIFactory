@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+import os
+import subprocess
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent.parent / "apps" / "backend"))
 
-from types import SimpleNamespace  # noqa: E402
+from types import SimpleNamespace
 
+import pytest  # noqa: E402
 from agents.gate_runner import _nix_kube_runner, _nix_wrap, _select_runner  # noqa: E402
 from core.nix_env import (  # noqa: E402
     environment_of,
@@ -28,7 +31,135 @@ _NIX_ENV = {
 def test_nix_wrap_uses_path_ref():
     argv = _nix_wrap(["pytest", "-q"])
     assert argv[:3] == ["nix", "develop", "path:/work#default"], argv
-    assert argv[-3:] == ["bash", "-c", "pytest -q"], argv
+    assert argv[-3:] == ["bash", "-c", "pytest -q"], argv  # no user switch on a host
+    assert _nix_wrap(["pytest", "-q"], in_job=True)[-2:] == ["pytest -q", "/work"]
+
+
+def _run_as_user_script(
+    tmp_path,
+    *,
+    uid: str,
+    has_setpriv: bool,
+    command: str,
+    owner: str = "0",
+    broken: str = "",
+    tmpdir: str = "/tmp/nix-shell.abc",
+):
+    """Run the wrapper's script with `id`, `stat`, `find`, `chown` and co. stubbed."""
+    stubs = tmp_path / "bin"
+    stubs.mkdir()
+    store = tmp_path / "util-linux"
+    (store / "bin").mkdir(parents=True)
+    bodies = {
+        stubs / "id": f"echo {uid}",
+        stubs / "nix": f"echo {store}" if has_setpriv else "exit 1",
+        stubs / "stat": f"echo {owner}",
+        stubs / "find": f'echo "$*" >> {tmp_path}/find.log',
+        stubs / "chown": f'echo "$*" >> {tmp_path}/chown.log',
+    }
+    if has_setpriv:
+        bodies[store / "bin" / "setpriv"] = (
+            f'echo "$1 $2 $3" > {tmp_path}/setpriv.log; shift 3; exec "$@"'
+        )
+    if broken:
+        bodies[stubs / broken] = "exit 1"
+    for path, body in bodies.items():
+        path.write_text(f"#!/bin/sh\n{body}\n")
+        path.chmod(0o755)
+    argv = _nix_wrap(["bash", "-c", command], mount=str(tmp_path / "wt"), in_job=True)
+    # The script must never see this machine's /etc/passwd.
+    # Nor may it write to the real /tmp.
+    argv = [
+        a.replace("/etc/passwd", str(tmp_path / "passwd")).replace(
+            "/tmp/gate-home", str(tmp_path / "gate-home")
+        )
+        for a in argv
+    ]
+    (tmp_path / "passwd").write_text("root:x:0:0::/root:/bin/sh\n")
+    proc = subprocess.run(
+        argv[argv.index("--command") + 1 :],
+        env={
+            "PATH": f"{stubs}:{os.environ['PATH']}",
+            "HOME": "/root",
+            "TMPDIR": tmpdir,
+        },
+        capture_output=True,
+        text=True,
+    )
+    return proc.returncode, proc.stdout + proc.stderr
+
+
+@pytest.mark.parametrize(("owner", "runs_as"), [("0", "65532"), ("1000", "1000")])
+def test_nix_wrap_runs_the_command_as_the_worktree_owner(tmp_path, owner, runs_as):
+    """#2647: root reads every file, so a right mode-000 test failed in the gate."""
+    code, out = _run_as_user_script(
+        tmp_path,
+        uid="0",
+        has_setpriv=True,
+        command='echo "$HOME $TMPDIR"; exit 7',
+        owner=owner,
+    )
+    assert code == 7, out  # the command's own exit code
+    home, tmpdir = out.split()
+    assert home.startswith(str(tmp_path / "gate-home.")), out
+    assert tmpdir == "/tmp/nix-shell.abc", out  # a shellHook's paths stay right
+    assert (tmp_path / "setpriv.log").read_text().split() == [
+        f"--reuid={runs_as}",
+        f"--regid={runs_as}",
+        "--clear-groups",
+    ]
+    ids = f"{runs_as}:{runs_as}"
+    owned = (tmp_path / "chown.log").read_text().split()
+    assert owned == ["-R", ids, home, tmpdir]  # never the whole worktree
+    handed = (tmp_path / "find.log").read_text().strip()
+    assert handed == f"-H {tmp_path / 'wt'} -user 0 -exec chown -h {ids} {{}} +"
+    entry = (tmp_path / "passwd").read_text().splitlines()[-1]
+    assert entry == f"gate:x:{runs_as}:{runs_as}::{home}:/bin/sh"
+
+
+@pytest.mark.parametrize("tmpdir", ["/tmp", "/srv/shared", ""])
+def test_nix_wrap_hands_over_only_nix_develops_own_tmpdir(tmp_path, tmpdir):
+    code, out = _run_as_user_script(
+        tmp_path, uid="0", has_setpriv=True, command="true", tmpdir=tmpdir
+    )
+    assert code == 0, out
+    home = str(next(tmp_path.glob("gate-home.*")))
+    assert (tmp_path / "chown.log").read_text().split() == ["-R", "65532:65532", home]
+
+
+def test_nix_wrap_without_setpriv_runs_as_before_and_says_so(tmp_path):
+    code, out = _run_as_user_script(
+        tmp_path, uid="0", has_setpriv=False, command='echo "$HOME"; exit 3'
+    )
+    assert code == 3, out
+    assert out.count("setpriv is not available") == 1 and "/root" in out, out
+
+
+@pytest.mark.parametrize(
+    ("broken", "why"),
+    [("mktemp", "no temporary HOME"), ("find", "could not be handed to 65532")],
+)
+def test_nix_wrap_names_what_failed(tmp_path, broken, why):
+    code, out = _run_as_user_script(
+        tmp_path,
+        uid="0",
+        has_setpriv=True,
+        command="exit 4",
+        broken=broken,
+    )
+    assert code == 4, out
+    assert why in out and "setpriv" not in out, out
+    assert not (tmp_path / "setpriv.log").exists()
+
+
+def test_nix_wrap_leaves_a_non_root_caller_alone(tmp_path):
+    """A gate image that is not root cannot setpriv."""
+    code, out = _run_as_user_script(
+        tmp_path, uid="65532", has_setpriv=True, command='echo "$HOME"'
+    )
+    assert (code, out.strip()) == (0, "/root"), out
+    assert not (tmp_path / "setpriv.log").exists()
+    assert not (tmp_path / "chown.log").exists()
 
 
 def test_nixjob_backend_selected(monkeypatch):
@@ -444,3 +575,29 @@ def test_store_env_forwards_scoped_session_creds(monkeypatch):
         "AWS_SECRET_ACCESS_KEY": "s",
         "AWS_SESSION_TOKEN": "t",
     }
+
+
+@pytest.mark.parametrize("runner", ["_kube_runner", "_nix_kube_runner"])
+@pytest.mark.parametrize(("code", "expected"), [(77, 77), (1, 1), (0, 1), (127, 1)])
+def test_a_jobs_own_exit_code_arrives(monkeypatch, tmp_path, runner, code, expected):
+    """77 means "not checked" and was counted as a failure (#2636).
+
+    A job that did not succeed never passes, even without a code of its own, and a
+    missing tool (127) stays a failure: the lint gates would skip on it (#1742).
+    """
+    import agents.gate_runner as gr
+    import core.kube_sandbox as ks
+
+    (tmp_path / "flake.nix").write_text("{}")
+    monkeypatch.setenv("AIFACTORY_BUILD_IMAGE", "aifactory:sha-x-nix")
+    monkeypatch.setattr(gr, "_packed_workspace_for", lambda _r: "s3://b/w.tar.gz")
+
+    class FakeSandbox:
+        def __init__(self, *_a, **_k):
+            pass
+
+        def run(self, *_a, **_k):
+            return SimpleNamespace(ok=False, exit_code=code, output="")
+
+    monkeypatch.setattr(ks, "KubeJobSandbox", FakeSandbox)
+    assert getattr(gr, runner)("img")(["go", "test"], tmp_path)[0] == expected
