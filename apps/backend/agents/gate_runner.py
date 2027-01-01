@@ -1163,10 +1163,10 @@ def trailing_gate_marker_is_current(
     head = text.split("\n", 1)[0].split()
     recorded_sha = head[0] if head else ""
     recorded_env = head[1] if len(head) > 1 else "-"
-    if recorded_env != _environment_digest(spec_dir):
-        return False
-    # Only the cache asks: a reader may be a process without sandbox settings.
-    if same_runner and head[2:3] != [_effective_runner()]:
+    # Only the cache asks for the runner: a reader may have no sandbox settings.
+    if recorded_env != _environment_digest(spec_dir) or (
+        same_runner and head[2:3] != [_effective_runner()]
+    ):
         return False
     if not recorded_sha or recorded_sha == "-":
         return True
