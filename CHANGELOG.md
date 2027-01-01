@@ -2,6 +2,7 @@
 
 ### Fixed
 
+- Web-server tests pass when a file runs alone and in any order: each test gets its own agent service. (#2671)
 - The reviewer rejects an app that breaks a requirement stated anywhere in the spec, not only in the numbered
   acceptance criteria. (#2663)
 - A test run that exits non-zero now counts as failed in the test evidence, also when it prints no failure word.
