@@ -1,5 +1,25 @@
 ## [Unreleased]
 
+## 3.31.3 - 2027-01-01
+
+### Fixed
+
+- The final checks of a Rust project get enough disk (6Gi instead of 2Gi) and are no longer evicted. When Kubernetes
+  evicts a check, its output now says why. (#2658)
+
+## 3.31.2 - 2026-12-31
+
+### Fixed
+
+- A git push or fetch of a build that fails on the network is tried again, instead of ending the run. (#2653)
+
+## 3.31.1 - 2026-12-31
+
+### Fixed
+
+- The final checks run the project's code as a normal user, not as root. A right test for a file without permission
+  no longer fails there. (#2647)
+
 ## 3.31.0 - 2026-12-31
 
 ### Fixed
