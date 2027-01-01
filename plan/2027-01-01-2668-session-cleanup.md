@@ -72,3 +72,9 @@ None yet.
 - O2: same runs
 
 ## Review triage
+
+- codex-diff r1: 4 findings
+- codex-diff r1 F1 [blocker] a writer that starts after the unlink makes a regular file => rejected: it does so today as well; it ends by itself and leaves an empty file
+- codex-diff r1 F2 [blocker] a helm test that does not use the fixture can still render too early => fixed (tests/helm/conftest.py)
+- codex-diff r1 F3 the process check needs /proc => rejected: the service and its tests run on Linux only
+- codex-diff r1 F4 fcntl is missing on Windows => rejected: the service and its tests run on Linux only

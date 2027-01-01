@@ -120,7 +120,7 @@ def _pull_chart_deps() -> bool:
     return result.returncode == 0
 
 
-@pytest.fixture(scope="session")
+@pytest.fixture(scope="session", autouse=True)
 def _chart_deps_pulled(tmp_path_factory) -> bool:
     """Run `helm dep update` once per test run.
 
