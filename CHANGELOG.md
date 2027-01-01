@@ -1,5 +1,7 @@
 ## [Unreleased]
 
+## 3.31.3 - 2027-01-01
+
 ### Fixed
 
 - The final checks of a Rust project get enough disk (6Gi instead of 2Gi) and are no longer evicted. When Kubernetes
