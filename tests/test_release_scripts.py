@@ -166,13 +166,13 @@ def _push_tag(work: Path, *annotate: str, name: str = "v1.2.3") -> None:
     _git(work, "tag", "-d", name)  # the workflow checkout has no local tags
 
 
-def _tag_check(tmp_path: Path, work: Path, gh: str):
+def _tag_check(tmp_path: Path, work: Path, gh: str, version: str = "1.2.3"):
     env = _env(tmp_path, gh=FAKE_GH)
     output = tmp_path / "output"
     output.write_text("")
     env.update(FAKE_GH=gh, GITHUB_OUTPUT=str(output))
     run = subprocess.run(
-        ["bash", str(SCRIPTS / "check-release-tag.sh"), "1.2.3"],
+        ["bash", str(SCRIPTS / "check-release-tag.sh"), version],
         cwd=work,
         env=env,
         capture_output=True,
@@ -185,7 +185,7 @@ def _tag_check(tmp_path: Path, work: Path, gh: str):
 
 def test_tag_absent_passes(tmp_path):
     work = _repo(tmp_path)
-    _push_tag(work, name="v1.2.30")
+    _push_tag(work, name="v1.2.2")
     run, output = _tag_check(tmp_path, work, "error")
     assert (run.returncode, output) == (0, "exists=false\n"), run.stdout + run.stderr
 
@@ -294,3 +294,33 @@ def test_release_page_is_made_only_after_the_commit_is_checked_again():
     step = text.split("- name: Create GitHub release", 1)[1].split("- name:", 1)[0]
     check = step.index('check-release-tag.sh --commit-only "$V"')
     assert check < step.index('gh release create "v$V"')
+
+
+@pytest.mark.parametrize("newer", ["v1.2.4", "v1.2.20", "v1.10.0"])
+def test_a_free_tag_older_than_a_tagged_version_fails(tmp_path, newer):
+    work = _repo(tmp_path)
+    _push_tag(work, name=newer)
+    run, output = _tag_check(tmp_path, work, "error")
+    assert (run.returncode, output) == (1, ""), run.stdout + run.stderr
+    assert f"superseded by {newer}" in run.stdout
+
+
+def test_a_free_tag_newer_than_every_tag_passes(tmp_path):
+    work = _repo(tmp_path)
+    for name in ("v1.2.2", "v0.10.0", "v9.0.0-rc1"):
+        _push_tag(work, name=name)
+    run, output = _tag_check(tmp_path, work, "error")
+    assert (run.returncode, output) == (0, "exists=false\n"), run.stdout + run.stderr
+
+
+def test_one_release_runs_at_a_time_in_the_whole_repository():
+    text = (WORKFLOWS / "release.yml").read_text()
+    assert "\nconcurrency:\n  group: release\n  cancel-in-progress: false\n" in text
+
+
+@pytest.mark.parametrize("version", ["1.2.3-rc.1", "1.2.3+build", "v1.2.3", "1.2", ""])
+def test_only_a_plain_version_may_be_released(tmp_path, version):
+    work = _repo(tmp_path)
+    run, output = _tag_check(tmp_path, work, "error", version)
+    assert run.returncode != 0 and output == "", run.stdout + run.stderr
+    assert "x.y.z" in run.stdout + run.stderr

@@ -193,6 +193,8 @@ def _exit_if_unfinished(spec_dir: Path, result: str | None) -> None:
     """Exit 1 and name the open steps after a run that should have finished them."""
     from phase_event import ExecutionPhase, emit_phase  # noqa: PLC0415
 
+    if result == "environment_refused":
+        sys.exit(1)  # already reported: no QA, no finalization (#2649)
     unfinished = unfinished_build(spec_dir, capped=result == "max_iterations")
     if unfinished:
         detail = f"{len(unfinished)} step(s) not finished: {', '.join(unfinished)}"
@@ -629,7 +631,7 @@ def handle_build_command(
 
         if result == "needs_input":
             return
-        if result == "planner_failed":
+        if result in ("planner_failed", "environment_refused"):
             sys.exit(1)  # nothing is posted or assigned (#2555)
 
         # Delegation mode: planner has written implementation_plan.json and

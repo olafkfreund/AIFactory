@@ -29,11 +29,12 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import operator
 import re
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:  # only for annotations; the runtime import is the shim below
     from language_descriptors import LanguageDescriptor
@@ -121,11 +122,8 @@ def generate_lock(nixpkgs: str = DEFAULT_NIXPKGS) -> str | None:
     return json.dumps(lock, indent=2) + "\n"
 
 
-# language -> (nix python attr | node attr). Extend as the fleet grows.
-# 3.11 is NOT here (#1020): at the pin its package set cannot build pip,
-# fastapi, httpx and more ("sphinx-9.1.0 not supported for interpreter
-# python3.11"), so a 3.11 lane with those libs got a flake that could not
-# evaluate. It now installs through uv like any version the pin cannot serve.
+# The minors whose nixpkgs package set builds, so their libs come from Nix. 3.11
+# is not one (#1020); its interpreter is used with a venv instead (#4106).
 _PY_ATTR = {
     "3.12": "python312",
     "3.13": "python313",
@@ -224,6 +222,7 @@ class Manifest:
     provisioning_method: str = "nix"
     provisioning_ref: str | None = None
     provisioning_generated: bool = False
+    provisioning_committed: bool = False
 
     @classmethod
     def from_contract(cls, env: dict) -> Manifest:
@@ -239,6 +238,7 @@ class Manifest:
             provisioning_method=prov.get("method", "nix"),
             provisioning_ref=prov.get("ref"),
             provisioning_generated=bool(prov.get("generated", False)),
+            provisioning_committed=prov.get("committed") is True,
         )
 
 
@@ -284,6 +284,8 @@ def manifest_digest(env: dict, *, length: int = 16) -> str:
         "browser": _needs_browser(m),
         "nixpkgs": DEFAULT_NIXPKGS if resolve_tier(env) == "nix" else "",
     }
+    if m.provisioning_committed:
+        key["committed"] = True  # another shell; every other digest stays as it was
     blob = json.dumps(key, sort_keys=True, separators=(",", ":")).encode()
     return hashlib.sha256(blob).hexdigest()[:length]
 
@@ -311,9 +313,114 @@ def _needs_jest(m: Manifest) -> bool:
     return "jest" in hay
 
 
+# One requires-python clause, or Poetry's `^X.Y` and `~X.Y` (#4109). `.*` goes with `==` and `!=`.
+_PY_CLAUSE_RE = re.compile(
+    r"\s*(>=|<=|>|<|==|!=|~=|~|\^)\s*([0-9]{1,4}(?:\.[0-9]{1,4}){0,2})(\.\*)?\s*"
+)
+_PY_COMPARE = {
+    ">=": operator.ge,
+    "<=": operator.le,
+    ">": operator.gt,
+    "<": operator.lt,
+    "!=": operator.ne,
+}
+# `==X.Y` and `==X.Y.Z` alone say the same as the plain version.
+_PY_EXACT_RE = re.compile(r"\s*==\s*([0-9]+(?:\.[0-9]+){1,2})\s*")
+
+
+def _plain_python(wanted: Any) -> Any:
+    match = _PY_EXACT_RE.fullmatch(wanted) if isinstance(wanted, str) else None
+    return match.group(1) if match else wanted
+
+
+def _meets(version: tuple[int, ...], clause: str) -> bool:
+    """Whether a full version meets one clause; False for a text that is none."""
+    match = _PY_CLAUSE_RE.fullmatch(clause)
+    if not match:
+        return False
+    op, number, star = match.groups()
+    want = tuple(int(part) for part in number.split("."))
+    prefix = version[: len(want)] == want
+    if star:
+        return prefix if op == "==" else op == "!=" and not prefix
+    if op == "==":
+        return len(want) > 1 and prefix
+    padded = want + (0,) * (3 - len(want))
+    if op in ("~=", "^", "~"):  # this or later, within the part that is fixed
+        fixed = {"~=": len(want) - 1, "^": 1, "~": 2}[op]
+        return len(want) > 1 and version >= padded and version[:fixed] == want[:fixed]
+    return bool(_PY_COMPARE[op](version, padded))
+
+
+def _python_in_range(wanted: object) -> str | None:
+    """The first attr of the table, in its order, that meets a version range."""
+    if not isinstance(wanted, str):
+        return None
+    clauses = wanted.strip().removesuffix(",").split(",")
+    for attr, pinned in _COMMITTED_TOOLS["python"].items():
+        version = tuple(int(part) for part in pinned.split("."))
+        if all(_meets(version, clause) for clause in clauses):
+            return attr
+    return None
+
+
 def _python_attr(m: Manifest) -> str:
-    ver = m.toolchain.get("python")
-    return _PY_ATTR.get(ver or "", "python313")
+    """The pin's attr for the wanted minor; refuses what the pin does not have.
+
+    A patch pin gets the pinned patch of its minor (see ``python_version_note``).
+    The versions are those of ``_COMMITTED_TOOLS``, which a test checks against
+    the pin. Only a missing key means 3.13.
+    """
+    if "python" not in m.toolchain:
+        return "python313"
+    ver = _plain_python(m.toolchain["python"])
+    # A number is no version: it falls through to the refusal.
+    valid = isinstance(ver, str) and _VERSION_RE.fullmatch(ver)
+    minor = ver.split(".")[:2] if valid else None
+    versions = _COMMITTED_TOOLS["python"]
+    for attr, pinned in versions.items():
+        if pinned.split(".")[:2] == minor:
+            return attr
+    ranged = _python_in_range(ver)
+    if ranged:
+        return ranged
+    works = sorted(pinned.rsplit(".", 1)[0] for pinned in versions.values())
+    raise ProvisionError(
+        f"toolchain.python {ver!r} is not available. Versions that work: {', '.join(works)}"
+    )
+
+
+def _python_note(m: Manifest, nixpkgs: str) -> str | None:
+    if "python" not in m.toolchain or (m.language or "python").lower() != "python":
+        return None
+    used = _COMMITTED_TOOLS["python"][_python_attr(m)]
+    ver = _plain_python(m.toolchain["python"])
+    minor = used.rsplit(".", 1)[0]
+    if ver == minor:
+        return None
+    if nixpkgs == DEFAULT_NIXPKGS and _python_in_range(ver):
+        return None  # a met range: nothing stands in
+    # The patch in the table is only known for the default pin.
+    if nixpkgs != DEFAULT_NIXPKGS:
+        return (
+            f"Python {ver} was asked for; this nixpkgs revision's {minor} is used, "
+            "its patch release is not checked."
+        )
+    if ver == used:
+        return None
+    return f"Python {ver} was asked for; the pinned nixpkgs has {used}, which is used."
+
+
+def python_version_note(env: dict[str, Any], *, nixpkgs: str = DEFAULT_NIXPKGS) -> str | None:
+    """One line when the asked patch is not what is known to run, else None.
+
+    For a consumer's check evidence. Refuses exactly what ``generate_flake``
+    refuses for the same manifest and revision, because it renders it first.
+    """
+    generate_flake(env, nixpkgs=nixpkgs)
+    m = Manifest.from_contract(env)
+    # A committed flake locks exact versions: nothing stands in for another.
+    return None if m.provisioning_committed else _python_note(m, nixpkgs)
 
 
 # go toolchain version -> nixpkgs attr. Bare `go` tracks the pinned nixpkgs'
@@ -431,6 +538,9 @@ def _system_pkg_attrs(m: Manifest, lang: str) -> list[str]:
             attrs.append(_SYSTEM_PKG_ALIASES[package])
         elif package in _LANG_ATTRS:
             attrs.extend(_LANG_ATTRS[package])
+        elif package in ("rustc", "cargo"):
+            # The tool as named, and what a crate needs to build (#4102).
+            attrs.extend([package, "pkg-config", "openssl"])
         else:
             attrs.append(package)
     return attrs
@@ -470,8 +580,9 @@ def _system_pkg_attrs(m: Manifest, lang: str) -> list[str]:
 # an attr computed from `toolchain`, not to a fixed list.
 _LANG_ATTRS = {
     # rustc alone has no cargo; every Rust verify command in practice is
-    # `cargo test`, so the pair ships together.
-    "rust": ["rustc", "cargo"],
+    # `cargo test`, so the pair ships together. pkg-config and openssl because a
+    # dependency of a dependency may need openssl-sys, unknown to the plan (#4102).
+    "rust": ["rustc", "cargo", "pkg-config", "openssl"],
     # maven rides along for the same reason cargo does: `mvn test` is the
     # declared command far more often than a bare `javac`. gradle is NOT
     # included -- a project that wants it names it in system_packages, and
@@ -556,45 +667,210 @@ def _installed_go_env(go_ver: object) -> str:
     )
 
 
-def _installed_python_hook(py_ver: object, py_pkgs: list[str]) -> str:
-    """shellHook that installs a Python the pin does not carry, via uv."""
-    ver = _checked_version("python", py_ver)
+def _venv_python_hook(py: str, py_pkgs: list[str]) -> str:
+    """shellHook: a venv on the pin's own interpreter, with the packages from PyPI.
+
+    ``|| exit 1`` because ``nix develop`` otherwise goes on to run the command.
+    """
     bad = [p for p in py_pkgs if not _PIP_NAME_RE.fullmatch(p)]
     if bad:
         raise ProvisionError(f"python package names not installable via uv: {bad}")
-    logging.getLogger(__name__).warning(
-        "Python %s is not in _PY_ATTR; installing via uv in shellHook", ver
-    )
-    install = f"\n          uv pip install {' '.join(py_pkgs)}" if py_pkgs else ""
     return (
-        f"\n        # Python {ver} is not in nixpkgs pin; installed via uv.\n"
-        "        shellHook = ''\n"
+        "\n        shellHook = ''\n"
         '          export VIRTUAL_ENV="$PWD/.factory-venv"\n'
-        f'          uv venv --python {ver} "$PWD/.factory-venv" --allow-existing'
-        f"{install}\n"
+        "          export UV_PYTHON_DOWNLOADS=never\n"
+        f'          uv venv --python ${{pkgs.{py}}}/bin/python "$PWD/.factory-venv"'
+        " --allow-existing || exit 1\n"
+        f"          uv pip install {' '.join(py_pkgs)} || exit 1\n"
         '          export PATH="$PWD/.factory-venv/bin:$PATH"\n'
         "        '';"
     )
 
 
-def _python_toolchain(m: Manifest, project_dir: Path | str | None = None) -> tuple[str, str]:
+def _python_toolchain(
+    m: Manifest, project_dir: Path | str | None = None, nixpkgs: str = DEFAULT_NIXPKGS
+) -> tuple[str, str]:
     """(package line, shellHook) for the Python branch.
 
-    A version in _PY_ATTR gets the Nix interpreter (with its libs via
-    withPackages); one the pin does not carry gets uv and an install hook.
+    The Nix interpreter with its libs via withPackages. For 3.11 the pin's
+    package set cannot build pip, fastapi, httpx and more (#1020, "sphinx-9.1.0
+    not supported for interpreter python3.11"), so its libs go into a venv.
     """
-    py_ver = m.toolchain.get("python")
-    py_pkgs = [_PY_PKG_ALIASES.get(p, p) for p in _python_libs(m, project_dir=project_dir)]
-    if py_ver and py_ver not in _PY_ATTR:
-        return "pkgs.uv", _installed_python_hook(py_ver, py_pkgs)
     py = _python_attr(m)
+    note = _python_note(m, nixpkgs)
+    if note:
+        logging.getLogger(__name__).warning("%s", note)
+    py_pkgs = [_PY_PKG_ALIASES.get(p, p) for p in _python_libs(m, project_dir=project_dir)]
     if not py_pkgs:
         return f"pkgs.{py}", ""
+    if py not in _PY_ATTR.values():
+        return f"pkgs.{py} pkgs.uv", _venv_python_hook(py, py_pkgs)
     # Reference each attr as ``p."name"`` (quoted) rather than
     # ``with p; [ name ]`` so hyphenated attrs (pytest-cov,
     # scikit-learn) don't parse as Nix subtraction.
     joined = " ".join(f'p."{name}"' for name in py_pkgs)
     return f"(pkgs.{py}.withPackages (p: [ {joined} ]))", ""
+
+
+# An environment that is committed to the app's repository (#4091). It holds the
+# tools only: the app's packages come from the language's own lock file.
+COMMITTED_SYSTEMS = ("x86_64-linux", "aarch64-linux", "x86_64-darwin", "aarch64-darwin")
+
+# tool -> attr -> version at DEFAULT_NIXPKGS, the default first. A test compares
+# this with nixpkgs; change both together when the pin moves.
+_COMMITTED_TOOLS = {
+    "python": {
+        "python313": "3.13.13",
+        "python314": "3.14.4",
+        "python312": "3.12.13",
+        "python311": "3.11.15",
+    },
+    "node": {"nodejs_22": "22.22.3", "nodejs_24": "24.15.0"},
+    "go": {"go_1_26": "1.26.3", "go_1_25": "1.25.11"},
+    "rust": {"rustc": "1.95.0"},
+}
+# The browsers of the shell work with this version of the app's Playwright package
+# only, so the app's lock file has to name exactly this one.
+COMMITTED_PLAYWRIGHT = "1.60.0"
+_COMMITTED_ALIASES = {
+    **dict.fromkeys(("nodejs", "javascript", "typescript", "js", "ts"), "node"),
+    **dict.fromkeys(("rustc", "cargo"), "rust"),
+    "golang": "go",
+}
+# System packages that stand for a tool of the table, so the shell has one of each.
+_COMMITTED_SYSTEM_TOOLS = {
+    **dict.fromkeys(("python", "pip"), "python"),
+    **dict.fromkeys(("node", "nodejs", "npm", "jest", "vitest"), "node"),
+    **dict.fromkeys(("rust", "rustc", "cargo"), "rust"),
+    **dict.fromkeys(("go", "golang"), "go"),
+}
+_NIX_ATTR_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_-]*(\.[A-Za-z_][A-Za-z0-9_-]*)*")
+
+
+def _committed_attr(tool: str, wanted: str | None) -> str:
+    """The attr for a wanted version; refuses what the pin does not have."""
+    versions = _COMMITTED_TOOLS[tool]
+    if tool == "python":
+        wanted = _plain_python(wanted)
+    if wanted is None:
+        return next(iter(versions))
+    parts = 1 if tool == "node" else 2
+    for attr, version in versions.items():
+        if wanted in (version, ".".join(version.split(".")[:parts])):
+            return attr
+    ranged = _python_in_range(wanted) if tool == "python" else None
+    if ranged:
+        return ranged
+    raise ProvisionError(
+        f"toolchain.{tool} {wanted!r} cannot be locked. Possible: {', '.join(versions.values())}"
+    )
+
+
+def _committed_toolchain(m: Manifest) -> dict[str, str]:
+    """tool -> attr for the versions that the plan names."""
+    chosen: dict[str, str] = {}
+    for name, version in m.toolchain.items():
+        tool = _COMMITTED_ALIASES.get(name.lower(), name.lower())
+        if tool not in _COMMITTED_TOOLS:
+            raise ProvisionError(
+                f"toolchain.{name} cannot be locked. Possible: {', '.join(_COMMITTED_TOOLS)}"
+            )
+        attr = _committed_attr(tool, version)
+        if chosen.setdefault(tool, attr) != attr:
+            raise ProvisionError(f"toolchain names two versions of {tool}")
+    return chosen
+
+
+def _committed_system(m: Manifest) -> tuple[list[str], list[str]]:
+    """(tools of the table, other nixpkgs attrs) that the plan's packages and commands need."""
+    needed = [*(["node"] if _needs_browser(m) or _needs_jest(m) else [])]
+    system: list[str] = []
+    for raw in m.system_packages:
+        name = raw.lower()
+        if name in _COMMITTED_SYSTEM_TOOLS:
+            needed.append(_COMMITTED_SYSTEM_TOOLS[name])
+        elif name in _SYSTEM_PKG_ALIASES:
+            system.append(_SYSTEM_PKG_ALIASES[name])
+        elif name in _LANG_ATTRS:
+            system += _LANG_ATTRS[name]
+        elif name not in _DROP_SYSTEM_PKGS:
+            system.append(raw)  # nixpkgs names have capitals: llvmPackages.clang
+    for attr in system:
+        if not _NIX_ATTR_RE.fullmatch(attr):
+            raise ProvisionError(f"system package {attr!r} is not a nixpkgs name")
+    return needed, system
+
+
+def _committed_flake(m: Manifest, nixpkgs: str) -> str:
+    """``flake.nix`` with the tools of a plan, for COMMITTED_SYSTEMS."""
+    if m.provisioning_method != "nix":
+        raise ProvisionError("provisioning.committed needs provisioning.method nix")
+    if nixpkgs != DEFAULT_NIXPKGS:
+        raise ProvisionError("provisioning.committed needs DEFAULT_NIXPKGS: no other has a lock")
+    declared = (m.language or "python").lower()
+    lang = _COMMITTED_ALIASES.get(declared, declared)
+    if lang not in _COMMITTED_TOOLS:
+        raise ProvisionError(
+            f"the packages of {m.language!r} cannot be locked. "
+            f"Possible languages: {', '.join(_COMMITTED_TOOLS)}"
+        )
+    chosen = _committed_toolchain(m)
+    needed, system = _committed_system(m)
+    for tool in (lang, *needed):
+        chosen.setdefault(tool, _committed_attr(tool, None))
+
+    attrs = [*chosen.values(), *system]
+    if "rust" in chosen:
+        attrs += ["cargo", "pkg-config", "openssl"]  # openssl-sys, as in _LANG_ATTRS
+    env = """
+            # Never another version than the one of this shell.
+            UV_PYTHON_DOWNLOADS = "never";
+            GOTOOLCHAIN = "local";"""
+    if "python" in chosen:
+        attrs.append("uv")
+        env += f"""
+            UV_PYTHON = "${{pkgs.{chosen["python"]}}}/bin/python3";
+            # Packages with compiled code (numpy, greenlet) expect these two on Linux.
+            LD_LIBRARY_PATH = pkgs.lib.optionalString pkgs.stdenv.hostPlatform.isLinux (
+              pkgs.lib.makeLibraryPath [ pkgs.stdenv.cc.cc.lib pkgs.zlib ]
+            );"""
+    if _needs_browser(m):
+        attrs += ["playwright-test", "dejavu_fonts"]
+        env += f"""
+            # These browsers need Playwright {COMMITTED_PLAYWRIGHT} in the app's lock file.
+            PLAYWRIGHT_BROWSERS_PATH = "${{pkgs.playwright-driver.browsers}}";
+            PLAYWRIGHT_NODEJS_PATH = "${{pkgs.{chosen["node"]}}}/bin/node";
+            PLAYWRIGHT_SKIP_VALIDATE_HOST_REQUIREMENTS = "true";
+            PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD = "1";
+            FONTCONFIG_FILE = pkgs.makeFontsConf {{ fontDirectories = [ pkgs.dejavu_fonts ]; }};"""
+    packages = "\n".join(f"              pkgs.{a}" for a in dict.fromkeys(attrs))
+    systems = "\n".join(f'        "{s}"' for s in COMMITTED_SYSTEMS)
+    return f"""{{
+  description = "Tools to build, run and test this app (nix develop)";
+  # A full commit: with flake.lock, every computer gets the same tools. The app's
+  # packages are locked by its own lock file.
+  inputs.nixpkgs.url = "{nixpkgs}";
+  outputs =
+    {{ self, nixpkgs }}:
+    {{
+      devShells = nixpkgs.lib.genAttrs [
+{systems}
+      ] (
+        system:
+        let
+          pkgs = nixpkgs.legacyPackages.${{system}};
+        in
+        {{
+          default = pkgs.mkShell {{
+            packages = [
+{packages}
+            ];{env}
+          }};
+        }}
+      );
+    }};
+}}
+"""
 
 
 def generate_flake(env: dict, *, nixpkgs: str = DEFAULT_NIXPKGS, project_dir=None) -> str:
@@ -609,6 +885,8 @@ def generate_flake(env: dict, *, nixpkgs: str = DEFAULT_NIXPKGS, project_dir=Non
     _LANG_ATTRS for why that is not the same as an absent one.
     """
     m = Manifest.from_contract(env)
+    if m.provisioning_committed:
+        return _committed_flake(m, nixpkgs)
     lang = (m.language or "python").lower()
     sys_attrs = _system_pkg_attrs(m, lang)
 
@@ -646,7 +924,7 @@ def generate_flake(env: dict, *, nixpkgs: str = DEFAULT_NIXPKGS, project_dir=Non
         # python's is a `withPackages` expression, not a bare attr name.)
         sys_attrs = _LANG_ATTRS[lang] + sys_attrs
     elif lang == "python":
-        py_line, py_hook = _python_toolchain(m, project_dir)
+        py_line, py_hook = _python_toolchain(m, project_dir, nixpkgs)
         pkg_lines.append(py_line)
         env_lines += py_hook
     else:
