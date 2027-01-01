@@ -1,5 +1,6 @@
 """Durable questions from coder sessions."""
 
+import dataclasses
 import fcntl
 import json
 import os
@@ -455,11 +456,18 @@ def update_question(
 
 
 def stamp_question(spec_dir: Path, qid: str, subtask_id: object) -> None:
-    """Record which step asked an open question; the runner decides, not the agent."""
-    if _is_subtask_id(subtask_id):
-        update_question(
-            spec_dir, qid, expected_status="open", changes={"subtask_id": subtask_id}
-        )
+    """Record which step asked an open question, or that nobody knows.
+
+    Only the runner's value stays: whatever the coder wrote there is removed.
+    """
+    with _lock(spec_dir):
+        record = read_question(spec_dir, qid)
+        if record["status"] != "open":
+            return
+        record.pop("subtask_id", None)
+        if _is_subtask_id(subtask_id):
+            record["subtask_id"] = subtask_id
+        _atomic_json(spec_dir / "questions" / f"{qid}.json", record)
 
 
 def _plan_subtask_ids(spec_dir: Path) -> set[str]:
@@ -468,7 +476,7 @@ def _plan_subtask_ids(spec_dir: Path) -> set[str]:
         return {
             str(subtask["id"])
             for phase in plan["phases"]
-            for subtask in phase.get("subtasks") or phase.get("chunks") or []
+            for subtask in phase.get("subtasks", phase.get("chunks", []))
         }
     except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
         return set()
@@ -484,29 +492,66 @@ def _answer_entry(record: dict[str, Any]) -> str:
     return f"Question {record['id']}: {record['question']}\n\n{reply}\n\nEnd of answer."
 
 
-def answered_by_step(spec_dir: Path) -> tuple[dict[str, str], set[str]]:
-    """Each plan step's prompt block of answers, and the question ids it covers.
+_ANSWERS_HEADER = (
+    "\n\n## Answers to your earlier questions\n\n"
+    "You asked these while working on this step. Follow the answers and do not "
+    "ask again."
+)
+
+
+@dataclasses.dataclass
+class StepAnswers:
+    """What the runner knows about answers, held where no coder can write."""
+
+    blocks: dict[str, str] = dataclasses.field(
+        default_factory=dict
+    )  # step -> prompt block
+    owners: dict[str, str] = dataclasses.field(
+        default_factory=dict
+    )  # question id -> step
+    delivered: set[str] = dataclasses.field(
+        default_factory=set
+    )  # question ids in a block
+
+    def add(self, step: str, qid: str, entry: str) -> None:
+        self.blocks[step] = f"{self.blocks.get(step, _ANSWERS_HEADER)}\n\n{entry}"
+        self.delivered.add(qid)
+
+    def route(self, messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Move late answers to their step's block; return the other messages."""
+        others = []
+        for message in messages:
+            qid = str(message.get("qid"))
+            if qid in self.delivered:
+                continue
+            if qid in self.owners:
+                self.add(self.owners[qid], qid, str(message.get("text", "")))
+            else:
+                others.append(message)
+        return others
+
+
+def answered_by_step(spec_dir: Path) -> StepAnswers:
+    """Read who asked what, and each plan step's answers so far.
 
     Read it before any agent session: a coder can write its spec directory. Nothing
-    is consumed, so a retry or a restart gets the same block again.
+    is consumed, so a retry or a restart gets the same blocks again.
     """
     known = _plan_subtask_ids(spec_dir)
-    entries: dict[str, list[str]] = {}
-    routed: set[str] = set()
+    answers = StepAnswers()
     directory = spec_dir / "questions"
     if directory.is_symlink():
-        return {}, routed
+        return answers
     for path in sorted(directory.glob("q-*.json")):
         try:
             if not valid_qid(path.stem) or not stat.S_ISREG(path.lstat().st_mode):
                 continue
             record = json.loads(path.read_text(encoding="utf-8"))
             step = record["subtask_id"]
-            if (
-                record["id"] != path.stem
-                or record["status"] not in ("answered", "rejected")
-                or step not in known
-            ):
+            if record["id"] != path.stem or step not in known:
+                continue
+            answers.owners[path.stem] = step
+            if record["status"] not in ("answered", "rejected"):
                 continue
             # #2631: a suggestion retired with its ended run is not passed on.
             if not (
@@ -514,15 +559,8 @@ def answered_by_step(spec_dir: Path) -> tuple[dict[str, str], set[str]]:
                 and record.get("delivery") == "launched"
                 and "_launch_answer_id" not in record
             ):
-                entries.setdefault(step, []).append(_answer_entry(record))
-            routed.add(path.stem)
+                answers.add(step, path.stem, _answer_entry(record))
+            answers.delivered.add(path.stem)
         except (OSError, ValueError, KeyError, TypeError, RecursionError):
             continue
-    header = (
-        "\n\n## Answers to your earlier questions\n\n"
-        "You asked these while working on this step. Follow the answers and do not "
-        "ask again."
-    )
-    return {
-        step: "\n\n".join([header, *texts]) for step, texts in entries.items()
-    }, routed
+    return answers

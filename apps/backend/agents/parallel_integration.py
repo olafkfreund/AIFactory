@@ -491,18 +491,17 @@ async def _checkpoint_worker_question(
     ]
     if not questions:
         return []
-    # On the shared spec dir (seeding fallback) the asker is unknown.
-    if child_spec_dir != spec_dir:
-        for question in questions:
-            stamp_question(child_spec_dir, question["id"], subtask_id)
-        stamped = {question["id"] for question in questions}
-        questions = [q for q in list_questions(child_spec_dir) if q["id"] in stamped]
-
     from .coder import (  # noqa: PLC0415 - coder imports this module
         _checkpoint_question_branch,
     )
 
+    # On the shared spec dir (seeding fallback) the asker is unknown.
+    asker = subtask_id if child_spec_dir != spec_dir else None
     try:
+        for question in questions:
+            stamp_question(child_spec_dir, question["id"], asker)
+        stamped = {question["id"] for question in questions}
+        questions = [q for q in list_questions(child_spec_dir) if q["id"] in stamped]
         await asyncio.to_thread(
             _checkpoint_question_branch,
             child_path,

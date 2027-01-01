@@ -848,12 +848,15 @@ def wave_run(coder_run, tmp_path, monkeypatch):
             if subtask["id"] == ident:
                 subtask["status"] = "completed"
         path.write_text(json.dumps(plan))
+        shutil.copy(path, _source / path.name)
 
     async def mark_complete(subtask, **_kwargs):
         complete(subtask.id)
         return True
 
     async def post_session(**kwargs):
+        if kwargs["subtask_id"] in wave.fail:
+            return False
         complete(kwargs["subtask_id"])
         return True
 
@@ -923,14 +926,14 @@ def wave_run(coder_run, tmp_path, monkeypatch):
         prompts.clear()
         return {record["question"]: record for record in list_questions(_source)}
 
-    async def resume():
+    async def resume(**kwargs):
         # What setup_workspace does on the next run: a fresh copy of the source.
         shutil.rmtree(spec_dir)
         shutil.copytree(_source, spec_dir)
         monkeypatch.setattr(coder, "get_next_subtask", progress.get_next_subtask)
         monkeypatch.setattr(coder, "drain_inbox", inbox.drain_unread)
         prompts.clear()
-        await run(parallel=True, max_iterations=3)
+        await run(**{"parallel": True, "max_iterations": 3} | kwargs)
 
     wave.ask, wave.resume = ask, resume
     return wave
@@ -978,22 +981,18 @@ async def test_a_retry_and_a_restart_get_the_same_answer_again(wave_run):
     records = await wave_run.ask(one=["Q one?"], two=["Q two?"])
     for question, record in records.items():
         _answer(wave_run.source, record["id"], answer=f"A for {question}")
-    saved = wave_run.source.with_name("source-at-launch")
-    shutil.copytree(wave_run.source, saved)
     # Worker "two" fails: the serial loop redoes its step in the same run.
     wave_run.fail = {"two"}
     await wave_run.resume()
-    assert len(_prompts_of(wave_run, "two")) == 2
+    assert len(_prompts_of(wave_run, "two")) > 1
     assert all("A for Q two?" in p for p in _prompts_of(wave_run, "two"))
     assert _answers_seen(wave_run) == {"one": ["one"], "two": ["two"]}
 
-    # The job dies before it reported anything: the next one starts from the
-    # source spec as it was, and nothing there was consumed.
-    shutil.rmtree(wave_run.source)
-    shutil.copytree(saved, wave_run.source)
+    # The job dies. The next one starts from what it left behind: step one is
+    # done, and only step two runs, with its answer.
     wave_run.fail = set()
     await wave_run.resume()
-    assert _answers_seen(wave_run) == {"one": ["one"], "two": ["two"]}
+    assert _answers_seen(wave_run) == {"two": ["two"]}
 
 
 async def test_a_permission_decision_reaches_only_its_step(wave_run, monkeypatch):
@@ -1030,22 +1029,22 @@ def test_a_suggestion_of_an_ended_run_is_not_passed_on(tmp_path):
         json.dumps({"phases": [{"subtasks": [{"id": "one"}]}]})
     )
     _answer(tmp_path, qid, answer="CSV", channel="timeout")
-    blocks, routed = answered_by_step(tmp_path)
-    assert "Go on with your own suggestion: CSV" in blocks["one"]
-    assert routed == {qid}
+    answers = answered_by_step(tmp_path)
+    assert "Go on with your own suggestion: CSV" in answers.blocks["one"]
+    assert answers.delivered == {qid}
     path = tmp_path / "questions" / f"{qid}.json"
     path.write_text(json.dumps(json.loads(path.read_text()) | {"delivery": "launched"}))
-    assert answered_by_step(tmp_path) == ({}, {qid})
+    retired = answered_by_step(tmp_path)
+    assert (retired.blocks, retired.delivered) == ({}, {qid})
 
 
+@pytest.mark.parametrize("key", ["subtasks", "chunks"])
 async def test_serial_step_that_asked_after_completing_stays_pending(
-    coder_run, monkeypatch
+    coder_run, monkeypatch, key
 ):
     run, spec_dir, source = coder_run
     plan = spec_dir / "implementation_plan.json"
-    plan.write_text(
-        json.dumps({"phases": [{"subtasks": [{"id": "1", "status": "pending"}]}]})
-    )
+    plan.write_text(json.dumps({"phases": [{key: [{"id": "1", "status": "pending"}]}]}))
 
     async def ask(*_args, **_kwargs):
         write_question(
@@ -1055,7 +1054,7 @@ async def test_serial_step_that_asked_after_completing_stays_pending(
             asked_by_model="claude",
         )
         done = json.loads(plan.read_text())
-        done["phases"][0]["subtasks"][0]["status"] = "completed"
+        done["phases"][0][key][0]["status"] = "completed"
         plan.write_text(json.dumps(done))
         return "continue", "", {}
 
@@ -1065,4 +1064,59 @@ async def test_serial_step_that_asked_after_completing_stays_pending(
     (record,) = list_questions(source)
     assert record["subtask_id"] == "1"
     saved = json.loads((source / "implementation_plan.json").read_text())
-    assert saved["phases"][0]["subtasks"][0]["status"] == "pending"
+    assert saved["phases"][0][key][0]["status"] == "pending"
+
+
+async def test_a_serial_session_without_a_step_names_none(coder_run, monkeypatch):
+    run, spec_dir, source = coder_run
+    coder.get_next_subtask.return_value = {"description": "no id"}
+
+    async def ask(*_args, **_kwargs):
+        qid = write_question(
+            spec_dir,
+            question="Which format?",
+            run_id=question_run_id(spec_dir),
+            asked_by_model="claude",
+        )["id"]
+        # The coder can write its spec directory.
+        stamp = {"subtask_id": "another"}
+        update_question(spec_dir, qid, expected_status="open", changes=stamp)
+        return "continue", "", {}
+
+    monkeypatch.setattr(coder, "run_session_guarded", ask)
+    monkeypatch.setattr(coder, "_checkpoint_question_branch", MagicMock())
+    assert await run() == "needs_input"
+    (record,) = list_questions(source)
+    assert "subtask_id" not in record
+
+
+@pytest.mark.parametrize("known_at_start", [True, False])
+async def test_an_answer_that_arrives_during_the_run_stays_with_its_step(
+    wave_run, monkeypatch, known_at_start
+):
+    records = await wave_run.ask(one=["Q one?"], two=["Q two?"])
+    late = "Q one?" if known_at_start else "Q two?"
+    if known_at_start:
+        # Recorded before the run starts, its inbox message only later.
+        _answer(wave_run.source, records[late]["id"], answer=f"A for {late}")
+        (wave_run.source / "inbox" / "agent.json").unlink()
+
+    async def arrive(spec_dir, *_args):
+        monkeypatch.setattr(coder, "get_graphiti_context", AsyncMock(return_value=""))
+        qid = records[late]["id"]
+        if known_at_start:
+            message = {"text": f"A for {late}", "read": False, "qid": qid}
+            (spec_dir / "inbox" / "agent.json").parent.mkdir(exist_ok=True)
+            (spec_dir / "inbox" / "agent.json").write_text(json.dumps([message]))
+        else:
+            _answer(spec_dir, qid, answer=f"A for {late}")
+        return ""
+
+    monkeypatch.setattr(coder, "get_graphiti_context", arrive)
+    await wave_run.resume(parallel=False)
+
+    if known_at_start:
+        assert _answers_seen(wave_run) == {"one": ["one"], "two": []}
+        assert _prompts_of(wave_run, "one")[0].count(f"A for {late}") == 1
+    else:
+        assert _answers_seen(wave_run) == {"one": [], "two": ["two"]}

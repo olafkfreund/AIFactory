@@ -157,19 +157,32 @@ field on a pause that is being confirmed: restart such a task.
   agent cannot name the step. Serial and parallel use the same call.
 - A worker's further questions travel in `detail["more_questions"]`, so
   `parallel_runner.py` is unchanged.
+- Review r1: the runner keeps question id -> step in memory from the start
+  snapshot (`StepAnswers`). A later answer moves to its step's block, or is
+  dropped when already delivered. Stamps made during a run are not added: a
+  question pauses the run, so no prompt follows. An answer that arrives after its
+  step finished stays in the record and is shown to no other step.
 
 ## Evidence
 
-- 1: `pytest tests/test_questions_store.py tests/test_ask_human_pause.py tests/test_ask_human_tool.py tests/test_ask_human_rule.py tests/test_inbox_messaging.py` → 157 passed
+- 1: `pytest tests/test_questions_store.py tests/test_ask_human_pause.py tests/test_ask_human_tool.py tests/test_ask_human_rule.py tests/test_inbox_messaging.py` → 162 passed
 - 1 red: `pytest tests/test_questions_store.py` on the HEAD sources → ImportError: cannot import name 'stamp_question'
-- 2: `pytest tests/test_ask_human_tool.py tests/test_ask_human_pause.py` (in the 157) → passed
+- 2: `pytest tests/test_ask_human_tool.py tests/test_ask_human_pause.py` (in the 162) → passed
 - 2 red: `pytest tests/test_ask_human_tool.py -k "request_file or shared_spec"` on the HEAD sources → 1 failed (KeyError: 'subtask_id'), 2 passed
 - 3: `pytest apps/web-server/tests/test_question*.py apps/backend/pfactory/test_tfactory_answers.py -o asyncio_mode=auto` → 184 passed
 - 3 red: `pytest tests/test_ask_human_pause.py -k "second_question or after_completing or resumed_wave"` on the HEAD sources → 4 failed; step one saw both answers, step two none
 - 4: `CHANGELOG.md`
 - O1: `pytest tests/test_ask_human_pause.py -k resumed_wave` → both answer orders pass
-- O2: `pytest tests/test_ask_human_pause.py -k "retry_and_a_restart"` → passed (in the 157)
-- O3: `pytest tests/test_ask_human_pause.py tests/test_inbox_messaging.py` (in the 157) → passed
-- O4: `pytest tests/test_ask_human_pause.py -k second_question` → passed (in the 157)
+- O2: `pytest tests/test_ask_human_pause.py -k "retry_and_a_restart"` → passed (in the 162)
+- O3: `pytest tests/test_ask_human_pause.py tests/test_inbox_messaging.py` (in the 162) → passed
+- O4: `pytest tests/test_ask_human_pause.py -k second_question` → passed (in the 162)
+- 2 red: `pytest tests/test_ask_human_pause.py tests/test_ask_human_tool.py` with the r1 tests on commit 727347d37 → 6 failed, 71 passed (F1, F2, F3, F4)
 
 ## Review triage
+
+- codex-diff r1: 5 findings
+- codex-diff r1 F1 [blocker] an agent-written open record kept its own subtask_id when the asker was unknown => fixed (apps/backend/agents/questions.py)
+- codex-diff r1 F2 [blocker] an answer reaching the inbox after the start drain went to the next step, or was delivered twice => fixed (apps/backend/agents/questions.py)
+- codex-diff r1 F3 [blocker] a failed stamp or re-read lost the question silently => fixed (apps/backend/agents/parallel_integration.py)
+- codex-diff r1 F4 [blocker] the pause reset only subtasks, not chunks => fixed (apps/backend/agents/coder.py)
+- codex-diff r1 F5 [blocker] the restart test restored the state from before the launch => fixed (tests/test_ask_human_pause.py)

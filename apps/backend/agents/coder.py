@@ -248,7 +248,7 @@ def _write_question_pause(spec_dir: Path, target: Path, qid: str) -> None:
     # A step that asked is not done, whatever its session marked: it gets the answer.
     asked = {q.get("subtask_id") for q in _open_run_questions(spec_dir)} - {None}
     for phase in plan.get("phases", []):
-        for subtask in phase.get("subtasks", []):
+        for subtask in phase.get("subtasks", phase.get("chunks", [])):
             if subtask.get("status") == "in_progress" or subtask.get("id") in asked:
                 subtask["status"] = "pending"
     plan["status"] = "human_review"
@@ -589,9 +589,9 @@ async def run_autonomous_agent(  # noqa: PLR0911 - distinct terminal states exit
         project_dir, spec_dir.name
     )
     # Read before any session runs: a coder can write its spec dir (#2624).
-    step_answers, routed_qids = answered_by_step(spec_dir)
+    answers = answered_by_step(spec_dir)
     # Those answers are in the prompts: take them out of the inbox, unseen.
-    drain_inbox(spec_dir, source_spec_dir=source_spec_dir, only_qids=routed_qids)
+    drain_inbox(spec_dir, source_spec_dir=source_spec_dir, only_qids=answers.delivered)
     prior_task_count = (
         None
         if os.environ.get(workspace_fetch.WORKSPACE_URI_ENV, "").strip()
@@ -1072,7 +1072,7 @@ async def run_autonomous_agent(  # noqa: PLR0911 - distinct terminal states exit
                         gates=gates,
                         prior_task_count=prior_task_count,
                         ask_human_enabled=ask_human_enabled,
-                        step_answers=step_answers,
+                        step_answers=answers.blocks,
                     )
                 except QuestionPause:
                     question_pause = True
@@ -1132,9 +1132,6 @@ async def run_autonomous_agent(  # noqa: PLR0911 - distinct terminal states exit
                 ask_human_file=file_ask,
             )
             seg_user_prompt = prompt
-            answers_block = step_answers.get(subtask_id or "", "")
-            prompt += answers_block
-            seg_coordination += answers_block
 
             # Load and append relevant file context
             context = load_subtask_context(spec_dir, project_dir, next_subtask)
@@ -1177,7 +1174,13 @@ async def run_autonomous_agent(  # noqa: PLR0911 - distinct terminal states exit
         # Between-turn inbox check (#264): deliver any user messages that
         # arrived while the previous turn was running. Drained exactly-once
         # and folded into this turn's prompt as high-priority directives.
-        inbox_messages = drain_inbox(spec_dir, source_spec_dir=source_spec_dir)
+        # An answer that arrives during the run still goes only to its step.
+        inbox_messages = answers.route(
+            drain_inbox(spec_dir, source_spec_dir=source_spec_dir)
+        )
+        answers_block = answers.blocks.get(subtask_id or "", "")
+        prompt += answers_block
+        seg_coordination += answers_block
         if inbox_messages:
             _inbox_block = format_inbox_for_prompt(inbox_messages)
             prompt += "\n\n" + _inbox_block

@@ -13,9 +13,11 @@ from agents import coder, parallel_integration
 from agents.parallel_integration import _seed_child_spec
 from agents.parallel_runner import PhaseRunResult
 from agents.questions import (
+    QuestionCheckpointError,
     list_questions,
     question_run_id,
     start_question_run,
+    update_question,
     write_question,
 )
 from agents.tools_pkg import get_allowed_tools, registry
@@ -300,11 +302,18 @@ async def test_worker_on_the_shared_spec_dir_names_no_step(
     async def session(
         _client: object, _prompt: str, child_spec: Path, *_args: object, **_kw: object
     ) -> tuple[str, str, None]:
-        write_question(
+        record = write_question(
             child_spec,
             question="Which format?",
             run_id=question_run_id(child_spec),
             asked_by_model="claude",
+        )
+        # The coder can write its spec directory.
+        update_question(
+            child_spec,
+            record["id"],
+            expected_status="open",
+            changes={"subtask_id": "another"},
         )
         return "continue", "", None
 
@@ -312,6 +321,17 @@ async def test_worker_on_the_shared_spec_dir_names_no_step(
     await codex_worker.run()
     (record,) = list_questions(codex_worker.spec_dir)
     assert "subtask_id" not in record
+
+
+async def test_a_failed_stamp_ends_the_run_instead_of_losing_the_question(
+    codex_worker: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (codex_worker.spec_dir / "spec.md").write_text("spec")
+    monkeypatch.setattr(
+        parallel_integration, "stamp_question", MagicMock(side_effect=OSError)
+    )
+    with pytest.raises(QuestionCheckpointError):
+        await codex_worker.run()
 
 
 async def test_refused_worker_request_fails_the_session(
