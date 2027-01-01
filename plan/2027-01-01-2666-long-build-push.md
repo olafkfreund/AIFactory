@@ -1,5 +1,5 @@
 ---
-status: approved
+status: draft
 issue: 2666
 spec: spec/2027-01-01-2666-long-build-push.md
 tiers:
@@ -15,6 +15,7 @@ reviewers:
   - codex (plan)   # done, see the triage
   - codex (diff)   # another provider; security and delivery
 files:
+  - apps/web-server/server/services/job_state_store.py
   - docs/docs/compliance/autonomy-matrix.md
   - docs/static/compliance/autonomy-matrix.json
   - tests/test_qa_rejected_not_completed.py
@@ -201,9 +202,9 @@ started again.
   also survives a restart.
 
 - Steps 2 to 6, after the diff review: origin decides. A run is `delivered` only when the task branch on GitHub holds
-  the reported commit. Without a report (an older build image) the branch must have a commit made after the dispatch on
-  top of the start commit. The record has the dispatch time (`at`) for that, because the branch of an earlier run can
-  also contain the start commit.
+  the reported commit. Without a report (an older build image) the branch must have moved since the dispatch and contain
+  the start commit. The record has origin's commit at the dispatch (`origin_tip`) for that. If GitHub could not be asked
+  then, there is no proof: the normal tries, then `failed` with the reason. This is one more look at GitHub per start.
 - Step 4: a start, the end of a run and a delivery by hand take the same file lock. A start is refused until the earlier
   run's end is recorded, not only while it is `settling`. The Job's own run id must be the recorded one before the row
   becomes `done`.
@@ -213,6 +214,12 @@ started again.
   delegated step run after the lock is free, because the queue can start the same task again.
 - Tests outside the plan's list: `tests/test_qa_rejected_not_completed.py` expected `human_review` after a failed push.
   `tests/test_github_env.py` lists every allowed use of `runner_github_env`; the use in `branch_delivery.py` is added.
+- Step 4: the row in the job table names the run of its Job, and `mark_terminal` in `job_state_store.py` changes the row
+  only while it still runs that run. The file was not in the plan's list.
+- Step 5: a checkpoint whose report could not be written asks its question when the commit is on origin or the bundle is
+  stored. The server looks for it before the resume.
+- Limit, not changed here: Create pull request and a new start can use the shared clone at the same time. Only the
+  delivery of a kept branch takes the file lock, not the whole request. This race is older than this change.
 - Limit, not changed here: the end event has no stable id and is not stored before it is sent. A crash at the wrong
   moment can send it twice, or an unreachable CFactory can miss it until the next try. CFactory also polls.
 
@@ -222,26 +229,29 @@ A "red" line is the new tests with only the named source file put back to its ol
 
 - 1: `pytest tests/test_workspace_fetch.py` and the other files of the step → passed, part of the 605
 - 1 red: `pytest tests/test_workspace_fetch.py`, old `workspace_fetch.py` → 9 failed, 23 passed
-- 2: `pytest -o asyncio_mode=auto apps/web-server/tests/test_branch_delivery.py` → 51 passed
+- 2: `pytest -o asyncio_mode=auto apps/web-server/tests/test_branch_delivery.py` → 56 passed
 - 2 red: `pytest apps/web-server/tests/test_branch_delivery.py`, before the module → ImportError: cannot import name 'branch_delivery'
 - 2 red: `pytest apps/web-server/tests/test_branch_delivery.py`, before the fix for two servers → 2 failed, 32 passed
 - 2 red: `pytest apps/web-server/tests/test_branch_delivery.py`, before the fixes of the diff review → 17 failed, 34 passed
 - 4 red: `pytest tests/test_build_backend_kubejob.py tests/test_workspace_fetch.py tests/test_failed_build_reaches_the_task.py`, before the fixes of the diff review → 7 failed, 175 passed
-- 3: `pytest -o asyncio_mode=auto apps/web-server/tests` → 3142 passed
+- 2 red: `pytest apps/web-server/tests/test_branch_delivery.py`, before the second round of fixes → 6 failed, 50 passed
+- 4 red: `pytest tests/test_build_backend_kubejob.py`, before the second round of fixes → 3 failed
+- 5 red: `pytest tests/test_question_checkpoint_git.py`, before the second round of fixes → 2 failed
+- 3: `pytest -o asyncio_mode=auto apps/web-server/tests` → 3148 passed
 - 3 red: `pytest test_qa_gate.py test_unreadable_control.py test_branch_delivery.py`, old `completion_orchestration.py` and `agent_service.py` → 5 failed, 175 passed
-- 4: `pytest tests/test_build_backend_kubejob.py` → 139 passed
+- 4: `pytest tests/test_build_backend_kubejob.py` → 141 passed
 - 4 red: `pytest tests/test_build_backend_kubejob.py`, old `build_backend.py` → 6 failed, 130 passed
 - 4 red: `pytest apps/web-server/tests/test_branch_delivery.py`, old `agent_kubejob.py` → 2 failed, 28 passed
-- 5: `pytest tests/test_question_checkpoint_git.py` → 31 passed
+- 5: `pytest tests/test_question_checkpoint_git.py` → 33 passed
 - 5 red: `pytest tests/test_question_checkpoint_git.py`, old `coder.py` → 3 failed, 28 passed
-- 6: `pytest -o asyncio_mode=auto apps/web-server/tests/test_branch_delivery.py` → 51 passed
+- 6: `pytest -o asyncio_mode=auto apps/web-server/tests/test_branch_delivery.py` → 56 passed
 - 6 red: `pytest apps/web-server/tests/test_branch_delivery.py`, old `pr.py` → 1 failed, 29 passed
 - 7: `vitest run` on review-reason, TaskCard, task-detail and shared → 124 passed; 1 file not loaded, as without the change
 - 8: docs/docs/task-lifecycle.md
 - O1: `pytest test_branch_delivery.py -k expired_token_is_delivered` → passed
 - O2: `pytest test_branch_delivery.py -k "restart or store_timeout or without_its_report"` → passed
 - O3: `pytest test_branch_delivery.py -k final_failure` → passed
-- O4: `pytest tests/test_question_checkpoint_git.py` → 31 passed
+- O4: `pytest tests/test_question_checkpoint_git.py` → 33 passed
 - O5: `pytest test_branch_delivery.py -k "refused or not_overwritten or origin_alone"` → passed
 - O6: `pytest tests/test_workspace_fetch.py -k push_failure_kind` → 6 passed
 
@@ -276,3 +286,12 @@ A "red" line is the new tests with only the named source file put back to its ol
 - codex-diff r1 F14 a refused planning start lost the earlier record => fixed (apps/web-server/server/services/build_backend.py)
 - codex-diff r1 F15 a good build of an older image without a report would fail => fixed (apps/web-server/server/services/branch_delivery.py)
 - codex-diff r1 F16 the encoded report could be longer than the server reads => fixed (apps/backend/core/workspace_fetch.py)
+- codex-diff r2: 8 findings
+- codex-diff r2 F1 [blocker] the run was lost between the record and the row => fixed (apps/web-server/server/services/job_state_store.py)
+- codex-diff r2 F2 [blocker] an unreported checkpoint failed for good when GitHub was down at the pause => fixed (apps/web-server/server/services/branch_delivery.py)
+- codex-diff r2 F3 [blocker] a commit date was taken as proof of delivery => fixed (apps/web-server/server/services/branch_delivery.py)
+- codex-diff r2 F4 [blocker] a pushed checkpoint without its report failed the Job => fixed (apps/backend/agents/coder.py)
+- codex-diff r2 F5 Create pull request and a new start can share the clone => rejected: this race is older than this change; written as a limit
+- codex-diff r2 F6 a marker without a run id hid the next run's event => fixed (apps/web-server/server/services/completion_orchestration.py)
+- codex-diff r2 F7 a rolled-back Job lost the earlier record => fixed (apps/web-server/server/services/build_backend.py)
+- codex-diff r2 F8 files outside the approved list => fixed (plan/2027-01-01-2666-long-build-push.md)
