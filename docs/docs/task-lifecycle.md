@@ -260,6 +260,18 @@ and TFactory can thread the unit of work end to end.
   push again, so for a local build it carries no `branch` or `source_sha`. The
   event waits for the push, so it can arrive later, and a web-server restart
   during the push can lose the event of a local build.
+- **A build Job that could not push (#2666):** its GitHub token lives an hour at
+  most. The Job then keeps a git bundle of the branch in the object store
+  (`build-bundle/<run id>`) and reports that; the server pushes it with the token
+  a new Job would get (`branch_delivery.py`). Until the push is known, the task
+  stays `in_progress`, no event is sent and a new start is refused. The server
+  tries five times in about 12 minutes, also after a restart. After that the task
+  is `human_review` / `branch_push_failed` with the reason in `reviewDetail`, and
+  the event is `failed` with `halt_reason: "branch_push_failed: ..."`.
+  **Create pull request** delivers a kept branch later, after the pause check and
+  the QA gate; then a `completed` event follows. A push that GitHub refused is
+  kept too, but never repeated without a person. Nothing is kept when the Job was
+  killed, the work is over 100 MiB, or Git LFS files changed.
 - **Evidence gate (RFC-0001a):** a build may only claim a success status
   (`completed`, `passed`, `verified`, `succeeded`) if it carries proof it ran. A
   build event whose `usage.total_tokens` is 0 is downgraded to `failed` with

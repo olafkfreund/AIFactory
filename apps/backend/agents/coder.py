@@ -413,11 +413,45 @@ def _checkpoint_question_branch(
         error = lfs_upload(push_run, "HEAD")
         if error:
             raise RuntimeError(f"question checkpoint LFS upload failed: {error}")
-        result = retry_network(
-            lambda: git(["push", push_url, f"HEAD:{branch}"], 180, env=git_env)
-        )
-        if result.returncode:
-            raise RuntimeError("question checkpoint push failed")
+        try:
+            result = retry_network(
+                lambda: git(["push", push_url, f"HEAD:{branch}"], 180, env=git_env)
+            )
+            failure = (
+                f"{result.stdout}\n{result.stderr}".strip() or "git push failed"
+                if result.returncode
+                else ""
+            )
+        except subprocess.TimeoutExpired as exc:
+            failure = str(exc)
+    _report_checkpoint(project_dir, spec_id, branch, failure)
+
+
+def _report_checkpoint(
+    project_dir: Path, spec_id: str, branch: str, failure: str
+) -> None:
+    """Report the checkpoint's push to the server, or raise when its work is lost."""
+    packed = bool(os.environ.get("WORKSPACE_URI", "").strip())
+    if failure:
+        # #2666: on the packed path the branch is kept and the server delivers it.
+        if not packed or not workspace_fetch.keep_branch(
+            project_dir, spec_id, branch, failure
+        ):
+            raise RuntimeError(f"question checkpoint push failed: {failure}")
+        return
+    if not packed:
+        return
+    head = subprocess.run(
+        ["git", "rev-parse", "HEAD"],  # noqa: S607
+        cwd=project_dir,
+        env=child_env(),
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=True,
+    ).stdout.strip()
+    if not workspace_fetch.report_push(spec_id, {"pushed": head}):
+        raise RuntimeError("question checkpoint was pushed but not reported")
 
 
 def solo_session_plans_inline(solo: bool, parallel: bool) -> bool:

@@ -1,5 +1,12 @@
 ## [Unreleased]
 
+### Fixed
+
+- A build that runs longer than its GitHub token keeps its work. When the build Job cannot push, it keeps a copy of the
+  branch and the server delivers it, also after a restart. If that fails for good, the task says "Push failed" with the
+  reason, and CFactory gets a `failed` event instead of none. A stop for a question is covered too. Not covered: a Job
+  that is killed, work over 100 MiB, and changed Git LFS files. (#2666)
+
 ## 3.31.3 - 2027-01-01
 
 ### Fixed

@@ -1,0 +1,625 @@
+"""Deliver the branch of a build Job that could not push it itself (#2666).
+
+A Job gets one GitHub token, which expires after at most an hour. When its push
+fails, the Job keeps a git bundle of the branch in the object store and reports
+that. The server then pushes it with the token a new Job would get.
+
+``build_delivery.json`` in the spec dir records one run:
+
+- ``building``: the Job runs, or died before it ended well;
+- ``settling``: the Job ended, its push is not known or not delivered yet.
+  A new start is refused, and the reconcile loop tries again;
+- ``delivered`` / ``failed``: the end; ``paused``: the Job stopped for a person.
+
+``finished`` is set when the completion has run, so a restart in between makes
+the loop run it again. No file: a task from before this, or not a packed Job.
+
+The bundle is untrusted. Its branch name is never used, only compared; nothing
+is checked out; the push is never forced and never goes to a base branch.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import fcntl
+import io
+import json
+import logging
+import re
+import subprocess
+import tempfile
+import threading
+import time
+from collections.abc import Callable, Iterator
+from pathlib import Path
+from typing import Any, NamedTuple
+
+from core import artifact_store, workspace_fetch
+from core.file_utils import write_json_atomic
+from core.git_credentials import authed_push_url, use_github_token
+from core.git_retry import retry_network
+from factory_common.logsafe import sanitize_log
+from factory_common.secrets import redact
+
+from server.utils.subprocess_env import child_env, runner_github_env
+
+from .task_branch import recorded_branch
+
+_log = logging.getLogger(__name__)
+
+RECORD = "build_delivery.json"
+MARKER = "build_push_failed.json"  # the merger reads it too
+# Seconds before the next tries. Each stays under the 600 seconds after which
+# ``reap_abandoned_tasks`` calls an in_progress task dead.
+WAITS = (60, 120, 240, 300)
+STILL_DELIVERING = (
+    "The last build's branch is still being delivered to GitHub. Try again in a "
+    "few minutes."
+)
+_ONE_AT_A_TIME = threading.Lock()  # the memory of one delivery, not of many
+_MEMORY_KIB = 1 << 20  # 1 GiB for each git child
+_FILE_BLOCKS = 200 * 2048  # 200 MiB in the 512-byte blocks of ``ulimit -f``
+_SHA = re.compile(r"[0-9a-f]{40}")
+
+_SENTENCES = {
+    "expired": "The build finished, but GitHub did not accept its token.",
+    "network": "The build finished, but the connection to GitHub failed.",
+    "refused": "The build finished, but GitHub refused the push of its branch.",
+    "rejected": "The build could not push, and the server did not deliver its branch.",
+    "unknown": (
+        "The build's report of its push could not be read from the object store. "
+        "The branch may already be on GitHub."
+    ),
+}
+_NOT_KEPT = {
+    "size": " No copy was kept: the work is larger than 100 MiB.",
+    "lfs": " No copy was kept: the work has changed Git LFS files.",
+}
+
+
+class Settled(NamedTuple):
+    state: str  # none | pending | delivered | failed
+    reason: str = ""
+
+
+class DeliveryRefusedError(Exception):
+    """Trying again cannot help; the text says why."""
+
+
+class _LaterError(Exception):
+    """This try failed for now: ``kind`` is a key of ``_SENTENCES``."""
+
+    def __init__(self, kind: str, detail: str = "") -> None:
+        super().__init__(detail)
+        self.kind = kind
+
+
+# ── the record ──────────────────────────────────────────────────────────────
+
+
+def _run_id(spec_dir: Path) -> str:
+    try:
+        return (spec_dir / ".qa_evidence_run").read_text().strip()
+    except OSError:
+        return ""
+
+
+def read(spec_dir: Path) -> dict[str, Any] | None:
+    """The record, or None when there is none. A damaged one reads as unsettled."""
+    try:
+        rec = json.loads((spec_dir / RECORD).read_text("utf-8"))
+        if isinstance(rec, dict) and isinstance(rec.get("state"), str):
+            return rec
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError, RecursionError):
+        pass
+    _log.error("unreadable %s in %s", RECORD, sanitize_log(spec_dir.name))
+    return {"state": "settling", "run_id": _run_id(spec_dir)}
+
+
+def begin(spec_dir: Path, run_id: str, start_sha: str) -> Callable[[], None]:
+    """Record a new run; the returned call puts the previous one back."""
+    previous = {
+        path: path.read_bytes() if path.is_file() else None
+        for path in (spec_dir / RECORD, spec_dir / MARKER)
+    }
+
+    def undo() -> None:
+        for path, data in previous.items():
+            if data is None:
+                path.unlink(missing_ok=True)
+            else:
+                path.write_bytes(data)
+
+    write_json_atomic(
+        spec_dir / RECORD,
+        {"state": "building", "run_id": run_id, "start_sha": start_sha},
+    )
+    (spec_dir / MARKER).unlink(missing_ok=True)
+    return undo
+
+
+def forget(spec_dir: Path) -> None:
+    """A run that pushes nothing (planning only) leaves no record."""
+    for name in (RECORD, MARKER):
+        (spec_dir / name).unlink(missing_ok=True)
+
+
+def _update(spec_dir: Path, run_id: str, **fields: Any) -> None:
+    """Change the record of ``run_id``; a newer run's record is left alone."""
+    rec = read(spec_dir)
+    if rec is not None and rec.get("run_id") == run_id:
+        write_json_atomic(spec_dir / RECORD, {**rec, **fields})
+
+
+def mark_settling(spec_dir: Path) -> None:
+    """Before the job row becomes ``done``, so a restart cannot lose the end."""
+    rec = read(spec_dir)
+    if rec is not None and rec["state"] == "building":
+        _update(spec_dir, rec["run_id"], state="settling", finished=False)
+
+
+def settling(spec_dir: Path) -> bool:
+    rec = read(spec_dir)
+    return rec is not None and rec["state"] == "settling"
+
+
+def is_finished(spec_dir: Path) -> bool:
+    return bool((read(spec_dir) or {}).get("finished"))
+
+
+def unfinished(spec_dir: Path) -> bool:
+    """The Job ended and its completion has not run to the end."""
+    rec = read(spec_dir)
+    return rec is not None and rec["state"] != "building" and not is_finished(spec_dir)
+
+
+def due(spec_dir: Path) -> bool:
+    rec = read(spec_dir)
+    return unfinished(spec_dir) and float((rec or {}).get("next") or 0) <= time.time()
+
+
+def current_run(spec_dir: Path) -> str:
+    return str((read(spec_dir) or {}).get("run_id") or "")
+
+
+@contextlib.contextmanager
+def claim(spec_dir: Path) -> Iterator[bool]:
+    """True for the one server that may finish this build now.
+
+    A file lock: several servers share the volume, and a dead one's lock is free.
+    """
+    with (spec_dir / ".build_delivery.lock").open("w") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            yield False
+            return
+        except OSError:  # no locks on this volume: a second event beats a stuck build
+            _log.exception("no file lock for %s", sanitize_log(spec_dir.name))
+        yield True
+
+
+def finish(spec_dir: Path, run_id: str) -> None:
+    """The completion of ``run_id`` has run."""
+    if not settling(spec_dir):
+        _update(spec_dir, run_id, finished=True)
+
+
+# ── settling a run ──────────────────────────────────────────────────────────
+
+
+def _clean(text: str) -> str:
+    """Git's first telling line, without secrets or control characters."""
+    for raw in str(redact(text)).splitlines():
+        line = re.sub(r"[\x00-\x1f\x7f-\x9f]", " ", raw).strip()
+        if line.removeprefix("remote:").strip() and not line.startswith("To "):
+            return line[:300]
+    return ""
+
+
+def _describe(kind: str, *, kept: bool, not_kept: str = "", detail: str = "") -> str:
+    text = _SENTENCES.get(kind, _SENTENCES["rejected"])
+    if kept:
+        text += " A copy of the work is kept: Create pull request delivers it."
+    elif kind != "unknown":
+        text += _NOT_KEPT.get(not_kept, " No copy of the work was kept.")
+    line = _clean(detail)
+    return f"{text} Message: {line}" if line else text
+
+
+def _bundle_exists(spec_id: str, run_id: str) -> bool:
+    try:
+        artifact_store.ArtifactStore().get_bytes(
+            workspace_fetch.bundle_key(spec_id, run_id), max_bytes=0
+        )
+    except ValueError as exc:  # longer than 0 bytes: it is there
+        return "max_bytes" in str(exc)
+    except Exception:  # noqa: BLE001 - not there, or not readable
+        return False
+    return False
+
+
+def _report(spec_id: str, rec: dict[str, Any]) -> dict[str, Any]:
+    try:
+        report: dict[str, Any] = workspace_fetch.fetch_push_report(
+            spec_id, rec["run_id"]
+        )
+        return report
+    except Exception as exc:  # missing and unreadable are both "not known"
+        raise _LaterError("unknown") from exc
+
+
+def _delivered(spec_dir: Path, run_id: str, sha: str, **fields: Any) -> None:
+    (spec_dir / MARKER).unlink(missing_ok=True)
+    _update(spec_dir, run_id, state="delivered", sha=sha, next=0, **fields)
+
+
+def _failed(spec_dir: Path, run_id: str, reason: str, *, branch: str | None) -> Settled:
+    write_json_atomic(
+        spec_dir / MARKER,
+        {"branch": branch or "", "reason": reason, "at": str(int(time.time()))},
+    )
+    _update(spec_dir, run_id, state="failed", reason=reason, next=0)
+    return Settled("failed", reason)
+
+
+def settle(
+    project_path: Path, spec_dir: Path, spec_id: str, *, last_try: bool = False
+) -> Settled:
+    """Find out how the run's push ended, and deliver the branch when it can be.
+
+    Blocking: async callers use a thread. ``none`` means nothing is recorded
+    here, or the Job did not end well: today's path applies.
+    """
+    rec = read(spec_dir)
+    state = rec["state"] if rec else "none"
+    if rec is None or state != "settling":
+        known = state if state in ("delivered", "failed") else "none"
+        return Settled(known, str((rec or {}).get("reason") or ""))
+    run_id = str(rec.get("run_id") or "")
+    branch = recorded_branch(project_path, spec_id)
+    report: dict[str, Any] = {}
+    try:
+        report = _report(spec_id, rec)
+        if isinstance(report.get("pushed"), str):
+            sha = report["pushed"]
+        elif not report.get("kept") or report.get("kind") not in (
+            "expired",
+            "network",
+        ):
+            reason = _describe(
+                str(report.get("kind") or "refused"),
+                kept=bool(report.get("kept")),
+                not_kept=str(report.get("not_kept") or ""),
+                detail=report["reason"],
+            )
+            return _failed(spec_dir, run_id, reason, branch=branch)
+        else:
+            sha = deliver(project_path, spec_dir, spec_id, rec, report)
+    except _LaterError as exc:
+        tries = int(rec.get("tries") or 0)
+        if tries < len(WAITS) and not last_try:
+            _update(
+                spec_dir,
+                run_id,
+                # A damaged record is written whole again here.
+                state="settling",
+                tries=tries + 1,
+                next=time.time() + WAITS[tries],
+            )
+            return Settled("pending")
+        kept = bool(report.get("kept")) or _bundle_exists(spec_id, run_id)
+        reason = _describe(exc.kind, kept=kept, detail=str(exc))
+        return _failed(spec_dir, run_id, reason, branch=branch)
+    except DeliveryRefusedError as exc:
+        reason = _describe("rejected", kept=True, detail=str(exc))
+        return _failed(spec_dir, run_id, reason, branch=branch)
+    _delivered(spec_dir, run_id, sha)
+    return Settled("delivered")
+
+
+def from_marker(spec_dir: Path) -> Settled:
+    """A Job's own marker, for a run that has no record here."""
+    marker = json.loads((spec_dir / MARKER).read_text())
+    detail = str(marker.get("reason") or "")
+    kind = workspace_fetch.push_failure_kind(detail)
+    return Settled("failed", _describe(kind, kept=False, detail=detail))
+
+
+def settle_pause(project_path: Path, spec_dir: Path, spec_id: str, reason: str) -> None:
+    """A Job stopped for a person: one try now, the rest before the resume.
+
+    Only a question leaves a checkpoint; other pauses stop before any push.
+    """
+    rec = read(spec_dir)
+    if rec is None or rec["state"] != "settling":
+        return
+    run_id = str(rec.get("run_id") or "")
+    if reason != "needs_input":
+        _update(spec_dir, run_id, state="paused", finished=True)
+        return
+    settle(project_path, spec_dir, spec_id, last_try=True)
+    _update(spec_dir, run_id, checkpoint=True, finished=True)
+
+
+def require_checkpoint(project_path: Path, spec_dir: Path, spec_id: str) -> str:
+    """Before a resume: the paused run's commit, delivered. Else the reason."""
+    rec = read(spec_dir)
+    if rec is None or not rec.get("checkpoint"):
+        return ""
+    if rec["state"] != "delivered":
+        problem = deliver_kept(project_path, spec_dir, spec_id, finished=True)
+        if problem:
+            raise DeliveryRefusedError(problem)
+        rec = read(spec_dir) or {}
+    if rec.get("state") != "delivered":
+        raise DeliveryRefusedError(_SENTENCES["unknown"])
+    return str(rec.get("sha") or "")
+
+
+def deliver_kept(
+    project_path: Path,
+    spec_dir: Path,
+    spec_id: str,
+    check: Callable[[str], str | None] | None = None,
+    *,
+    finished: bool = False,
+) -> str | None:
+    """Deliver a failed run's kept branch, whatever the Job's push failed on.
+
+    None when there is nothing (left) to do, else why not. ``check`` sees the
+    imported commit before the push. The loop then runs the completion, unless
+    ``finished``.
+    """
+    rec = read(spec_dir)
+    if rec is None or rec["state"] not in ("failed", "settling"):
+        return None
+    if rec["state"] == "settling":
+        return STILL_DELIVERING
+    run_id = str(rec.get("run_id") or "")
+    report: dict[str, Any] = {}
+    with contextlib.suppress(_LaterError):
+        report = _report(spec_id, rec)
+    if isinstance(report.get("pushed"), str):
+        _delivered(spec_dir, run_id, report["pushed"], finished=finished)
+        return None
+    if not report.get("kept") and not _bundle_exists(spec_id, run_id):
+        # No report at all: the branch may be there, the caller looks for it.
+        return str(rec.get("reason") or "") if report else None
+    try:
+        sha = deliver(project_path, spec_dir, spec_id, rec, report, check)
+    except (_LaterError, DeliveryRefusedError) as exc:
+        return _clean(str(exc)) or _SENTENCES[getattr(exc, "kind", "rejected")]
+    _delivered(spec_dir, run_id, sha, finished=finished)
+    return None
+
+
+# ── the delivery itself ─────────────────────────────────────────────────────
+
+
+def _git(
+    repo: Path,
+    *args: str,
+    env: dict[str, str] | None = None,
+    stdin: Any = None,
+    limit: bool = True,
+) -> subprocess.CompletedProcess[str]:
+    """Git with a time limit and, on untrusted objects, one on memory and files.
+
+    The limits come from a shell: ``preexec_fn`` is not safe in a server with
+    threads, and the image may not have ``prlimit``.
+    """
+    try:
+        return subprocess.run(  # noqa: S603 - fixed script, arguments apart
+            [  # noqa: S607
+                "sh",
+                "-c",
+                'ulimit -v "$1" && ulimit -f "$2" && shift 2 && exec git "$@"',
+                "sh",
+                str(_MEMORY_KIB) if limit else "unlimited",
+                str(_FILE_BLOCKS) if limit else "unlimited",
+                "-C",
+                str(repo),
+                "-c",
+                "core.bigFileThreshold=16m",
+                *args,
+            ],
+            env=child_env() if env is None else env,
+            stdin=stdin if stdin is not None else subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            errors="replace",
+            timeout=300,
+            check=False,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise _LaterError("network", f"git {args[0]} timed out") from exc
+
+
+def _remote(
+    repo: Path, *args: str, env: dict[str, str]
+) -> subprocess.CompletedProcess[str]:
+    """A git call to origin; raises what its failure means."""
+    limit = args[0] == "push"  # only that one reads the bundle's objects
+    res: subprocess.CompletedProcess[str] = retry_network(
+        lambda: _git(repo, *args, env=env, limit=limit)
+    )
+    if res.returncode:
+        text = f"{res.stdout}\n{res.stderr}".strip()
+        if "non-fast-forward" in text or "fetch first" in text:
+            raise DeliveryRefusedError(
+                "origin's branch has commits that this work does not contain"
+            )
+        kind = workspace_fetch.push_failure_kind(text)
+        if kind == "refused":
+            raise DeliveryRefusedError(text)
+        raise _LaterError(kind, text)
+    return res
+
+
+def _project_git(project_path: Path, *args: str) -> str:
+    return subprocess.run(  # noqa: S603 - fixed argv, no shell
+        ["git", "-C", str(project_path), *args],  # noqa: S607
+        env=child_env(),
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    ).stdout.strip()
+
+
+def _new_repo(project_path: Path, tmp: str) -> Path:
+    """An empty bare repository that borrows the project's objects, read-only."""
+    repo = Path(tmp) / "repo.git"
+    _git(Path(tmp), "init", "-q", "--bare", "--template=", str(repo))
+    objects = _project_git(
+        project_path, "rev-parse", "--path-format=absolute", "--git-path", "objects"
+    )
+    shallow = _project_git(project_path, "rev-parse", "--is-shallow-repository")
+    if objects and shallow == "false":
+        (repo / "objects" / "info").mkdir(parents=True, exist_ok=True)
+        (repo / "objects" / "info" / "alternates").write_text(objects + "\n")
+    return repo
+
+
+def _bundle_tip(data: io.BytesIO, branch: str) -> str:
+    """Read the bundle's text header; its one commit, when it is for ``branch``."""
+    if data.readline(64) != b"# v2 git bundle\n":
+        raise DeliveryRefusedError("the kept copy is damaged")
+    tips = []
+    while (line := data.readline(4096)) != b"\n":
+        if not line.endswith(b"\n"):
+            raise DeliveryRefusedError("the kept copy is damaged")
+        if not line.startswith(b"-"):  # "-": a commit it builds on
+            tips.append(line.decode("utf-8", "replace").rstrip("\n"))
+    sha, _, ref = (tips[0] if len(tips) == 1 else "").partition(" ")
+    if ref != f"refs/heads/{branch}" or not _SHA.fullmatch(sha):
+        raise DeliveryRefusedError("the kept copy is for another branch")
+    return sha
+
+
+def _import(repo: Path, tmp: str, bundle: bytes, branch: str) -> str:
+    """Put the bundle's objects, checked, into ``repo``; its commit."""
+    data = io.BytesIO(bundle)
+    sha = _bundle_tip(data, branch)
+    pack = Path(tmp) / "pack"
+    pack.write_bytes(data.read())
+    with pack.open("rb") as stream:
+        res = _git(
+            repo,
+            "index-pack",
+            "--stdin",
+            "--fix-thin",
+            "--strict",
+            f"--max-input-size={workspace_fetch.BUNDLE_MAX_BYTES}",
+            stdin=stream,
+        )
+    if res.returncode or _git(repo, "cat-file", "-e", f"{sha}^{{commit}}").returncode:
+        raise DeliveryRefusedError(f"the kept copy is damaged: {_clean(res.stderr)}")
+    return sha
+
+
+def _task_branch(project_path: Path, spec_dir: Path, spec_id: str) -> tuple[str, str]:
+    """``(branch, base)`` from the server's own records, never from the Job."""
+    from trusted_plan import _safe_branch  # noqa: PLC0415 - backend path
+
+    branch = recorded_branch(project_path, spec_id)
+    try:
+        meta = json.loads((spec_dir / "task_metadata.json").read_text())
+    except (OSError, ValueError):
+        meta = {}
+    base = meta.get("base_branch") or meta.get("baseBranch") if meta else None
+    base = base if _safe_branch(base) else ""
+    if not _safe_branch(branch) or branch == base:
+        raise DeliveryRefusedError("the recorded branch is not a task branch")
+    return str(branch), str(base or "")
+
+
+def _runner_token(project_path: Path) -> str:
+    """The token a new Job would get, never the server's stronger one."""
+    env = runner_github_env(project_path)
+    return env.get("GITHUB_TOKEN") or env.get("GH_TOKEN") or ""
+
+
+def deliver(  # noqa: PLR0913 - one run's facts
+    project_path: Path,
+    spec_dir: Path,
+    spec_id: str,
+    rec: dict[str, Any],
+    report: dict[str, Any],
+    check: Callable[[str], str | None] | None = None,
+) -> str:
+    """Push the kept branch to origin; its commit. Raises why it cannot."""
+    store = artifact_store.ArtifactStore()
+    branch, base = _task_branch(project_path, spec_dir, spec_id)
+    url = _project_git(project_path, "remote", "get-url", "origin")
+    if not url:
+        raise DeliveryRefusedError("the project has no origin")
+    with (
+        _ONE_AT_A_TIME,
+        tempfile.TemporaryDirectory(prefix="aif-deliver-") as tmp,
+        use_github_token(lambda: _runner_token(project_path)),
+        authed_push_url(url) as (origin, env),
+    ):
+        try:
+            bundle = store.get_bytes(
+                workspace_fetch.bundle_key(spec_id, str(rec.get("run_id") or "")),
+                max_bytes=workspace_fetch.BUNDLE_MAX_BYTES,
+            )
+        except ValueError as exc:
+            raise DeliveryRefusedError("the kept copy is too large") from exc
+        except Exception as exc:
+            raise _LaterError("unknown", "the kept copy could not be read") from exc
+        repo = _new_repo(project_path, tmp)
+        ref = f"refs/heads/{branch}"
+        heads = _remote(repo, "ls-remote", "--symref", origin, "HEAD", ref, env=env)
+        if f"ref: {ref}\tHEAD" in heads.stdout:
+            raise DeliveryRefusedError("the recorded branch is not a task branch")
+        there = f"\t{ref}\n" in heads.stdout
+        fetch = [f"+{ref}:refs/remote/task"] if there else []
+        fetch += [f"+refs/heads/{base}:refs/remote/base"] if base else []
+        fetch = fetch or ["+HEAD:refs/remote/base"]
+        _remote(repo, "fetch", "-q", "--no-tags", origin, *fetch, env=env)
+        sha = _import(repo, tmp, bundle, branch)
+        if report.get("sha") not in (None, "", sha):
+            raise DeliveryRefusedError("the kept copy is not the reported commit")
+        start = str(rec.get("start_sha") or "")
+        if (
+            not _SHA.fullmatch(start)
+            or _git(repo, "merge-base", "--is-ancestor", start, sha).returncode
+        ):
+            raise DeliveryRefusedError(
+                "the work does not continue from the commit the build started at"
+            )
+        if check and (problem := check(sha)):
+            raise DeliveryRefusedError(problem)
+        # Already there, also below newer commits: an earlier try that got through.
+        if (
+            not there
+            or _git(
+                repo, "merge-base", "--is-ancestor", sha, "refs/remote/task"
+            ).returncode
+        ):
+            failed: Exception | None = None
+            try:
+                _remote(repo, "push", "-q", origin, f"{sha}:{ref}", env=env)
+            except (DeliveryRefusedError, _LaterError) as exc:
+                failed = exc  # another server may have pushed the same commit
+            after = _git(repo, "ls-remote", origin, ref, env=env)
+            if not after.stdout.startswith(sha):
+                raise failed or _LaterError(
+                    "network", "the pushed branch was not read back"
+                )
+        try:
+            store.put_bytes(
+                workspace_fetch._build_sha_key(spec_id),
+                sha.encode(),
+                "text/plain",
+                role="build",
+            )
+        except Exception as exc:
+            raise _LaterError("unknown", "the commit could not be recorded") from exc
+    _log.info("delivered the kept branch of %s at %s", sanitize_log(spec_id), sha[:12])
+    return sha

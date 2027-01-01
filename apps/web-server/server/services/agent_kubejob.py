@@ -23,6 +23,7 @@ from factory_common.logsafe import sanitize_log
 
 from server.project_registry import resolve_project_path
 from server.services import (
+    branch_delivery,
     question_guards,
     question_pause,
     review_redrive_service,
@@ -271,6 +272,29 @@ def _park_planning_only(spec_dir: Path) -> bool:
     return True
 
 
+def _job_spec_dir(job_id: str) -> Path | None:
+    project_id, _, spec_id = job_id.partition(":")
+    try:
+        return spec_dir_for(resolve_project_path(project_id), spec_id)
+    except Exception:  # noqa: BLE001 - unknown project: nothing is recorded
+        return None
+
+
+async def _settle_pause(job_id: str, pause: tuple[Path, str]) -> None:
+    """Deliver a question's checkpoint before the question is announced (#2666)."""
+    spec_dir, reason = pause
+    try:
+        await asyncio.to_thread(
+            branch_delivery.settle_pause,
+            resolve_project_path(job_id.partition(":")[0]),
+            spec_dir,
+            spec_dir.name,
+            reason,
+        )
+    except Exception:  # noqa: BLE001 - the resume tries again, or refuses
+        _log.exception("checkpoint delivery failed for %s", sanitize_log(job_id))
+
+
 @contextlib.contextmanager
 def _best_effort(step: str, job_id: str) -> Iterator[None]:
     """Log a failed bookkeeping step and go on to the next one."""
@@ -455,6 +479,33 @@ class KubejobMixin:
             )
 
     async def _on_kubejob_build_done(self, job_id: str) -> None:
+        """Finish a build once at a time, and record that it is finished (#2666)."""
+        spec_dir = _job_spec_dir(job_id)
+        run_id = branch_delivery.current_run(spec_dir) if spec_dir else ""
+        if not spec_dir or not run_id:  # nothing recorded: as before
+            await self._finish_kubejob_build(job_id)
+            return
+        with branch_delivery.claim(spec_dir) as mine:
+            # Asked again under the lock: another server may have just finished it.
+            if mine and not branch_delivery.is_finished(spec_dir):
+                await self._finish_kubejob_build(job_id)
+                branch_delivery.finish(spec_dir, run_id)
+
+    async def settle_builds(self) -> None:
+        """Finish builds whose push is not settled, or that a restart cut off (#2666)."""
+        from server.project_registry import load_projects  # noqa: PLC0415
+
+        active = await self._active_job_ids()
+        if active is None:
+            return
+        for project_id, data in load_projects().items():
+            specs = Path(data.get("path", "")) / ".aifactory" / "specs"
+            for record in sorted(specs.glob(f"*/{branch_delivery.RECORD}")):
+                job_id = f"{project_id}:{record.parent.name}"
+                if job_id not in active and branch_delivery.due(record.parent):
+                    await self._on_kubejob_build_done(job_id)
+
+    async def _finish_kubejob_build(self, job_id: str) -> None:
         """A kubejob build reached ``done`` (#852): finish it like a real build.
 
         The reaper's ``_done`` only writes the job-state row. Everything the
@@ -481,6 +532,7 @@ class KubejobMixin:
             # Any pause: nothing is posted, Start retries. Before the pause is
             # recorded, so an answer's new mark is never the one dropped (#2422).
             drop_delegation(job_id)
+            await _settle_pause(job_id, pause)
             announce = True
             try:
                 task_control.write_control(
@@ -521,6 +573,9 @@ class KubejobMixin:
                 "[AgentService] kubejob completion emit failed for %s (ignored)",
                 job_id,
             )
+        if effective == "in_progress":  # #2666: settle_builds comes back to it
+            await self._drain_queue()
+            return
         try:
             await self._record_kubejob_terminal(job_id, effective)
         except Exception:  # noqa: BLE001
@@ -769,6 +824,8 @@ class KubejobMixin:
         spec_dir = spec_dir_for(project_path, spec_id)
         if question_guards.approval_blocked(spec_dir):
             raise GatedTaskRefusedError(question_guards.APPROVAL_PENDING)
+        if branch_delivery.settling(spec_dir):  # #2666: a drain, or a late race
+            raise GatedTaskRefusedError(branch_delivery.STILL_DELIVERING)
         try:  # the drains come here without passing start_task_execution (#2474)
             refuse_tfactory_spec(spec_dir)
             # #2533: again, admitted: a hand-over may have ended meanwhile.
@@ -1188,6 +1245,7 @@ class KubejobMixin:
                 # so every ~4th tick (~60s at the default interval) is plenty.
                 tick += 1
                 if tick % 4 == 0 and kubejob_enabled():
+                    await self.settle_builds()
                     await self.reap_abandoned_tasks()
             except Exception:  # noqa: BLE001 - loop must survive a bad tick
                 _log.exception("[AgentService] kubejob reconcile tick failed")

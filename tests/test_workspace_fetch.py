@@ -247,6 +247,65 @@ def test_rejected_workflow_push_is_reported_per_run(
     assert not (cp / "build_push_failed.json").exists()
 
 
+@pytest.mark.parametrize(
+    ("message", "kind"),
+    [
+        ("remote: Invalid username or token.\nfatal: Authentication failed", "expired"),
+        ("fatal: unable to access: The requested URL returned error: 403", "refused"),
+        ("remote: Permission to a/b.git denied to x", "refused"),
+        ("remote: error: GH006: Protected branch update failed", "refused"),
+        ("fatal: unable to access: Could not resolve host: github.com", "network"),
+        ("Command '['git', 'push']' timed out after 180 seconds", "network"),
+    ],
+)
+def test_push_failure_kind(message, kind):
+    """#2666: only an expired token and the network are the server's to repeat."""
+    assert wf.push_failure_kind(message) == kind
+
+
+def _branch_with(tmp_path, monkeypatch, name, text):
+    store = a_s._fake_store()
+    monkeypatch.setattr(a_s, "ArtifactStore", lambda *a, **k: store)
+    monkeypatch.setenv("AIFACTORY_QA_RUN_ID", "a" * 32)
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    for args in (
+        ["init", "-q", "-b", "b"],
+        ["config", "user.name", "t"],
+        ["config", "user.email", "t@example.invalid"],
+    ):
+        subprocess.run(["git", *args], cwd=repo, check=True)
+    (repo / name).write_text(text)
+    subprocess.run(["git", "add", "."], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-qm", "x"], cwd=repo, check=True)
+    return repo, store
+
+
+def test_keep_branch_uploads_the_bundle_before_the_report(tmp_path, monkeypatch):
+    repo, store = _branch_with(tmp_path, monkeypatch, "a.txt", "a")
+    assert wf.keep_branch(repo, "042-x", "b", "Invalid username or token") is True
+    keys = [call["Key"] for call in store._s3.calls]
+    run = "a" * 32
+    assert keys == [wf.bundle_key("042-x", run), wf.push_report_key("042-x", run)]
+    assert wf.fetch_push_report("042-x", run)["kept"] is True
+
+
+@pytest.mark.parametrize("why", ["lfs", "size"])
+def test_keep_branch_says_why_nothing_was_kept(tmp_path, monkeypatch, why):
+    pointer = (
+        f"version https://git-lfs.github.com/spec/v1\noid sha256:{'1' * 64}\nsize 9\n"
+    )
+    repo, store = _branch_with(
+        tmp_path, monkeypatch, "a.bin", pointer if why == "lfs" else "a"
+    )
+    if why == "size":
+        monkeypatch.setattr(wf, "BUNDLE_MAX_BYTES", 1)
+    assert wf.keep_branch(repo, "042-x", "b", "Invalid username or token") is False
+    report = wf.fetch_push_report("042-x", "a" * 32)
+    assert (report["kept"], report["not_kept"]) == (False, why)
+    assert len(store._s3.calls) == 1  # the report only
+
+
 # ---------------------------------------------------------------------------
 # Usage propagation: token_usage.json from the packed Job's /work back to the
 # control plane via object storage, so CFactory shows token usage (#190).

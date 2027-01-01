@@ -116,6 +116,7 @@ from typing import Any
 from factory_common.logsafe import sanitize_log
 
 from server.error_ref import InputRejectedError
+from server.project_registry import resolve_project_path
 from server.services.task_branch import record_branch
 from server.specpath import safe_spec_component, spec_dir_for
 from server.utils.subprocess_env import (
@@ -126,7 +127,7 @@ from server.utils.subprocess_env import (
     runner_github_env,
 )
 
-from . import task_control
+from . import branch_delivery, task_control
 from .task_phase import (
     _append_parallel_flags,
     _append_quick_mode_flag,
@@ -1594,12 +1595,13 @@ def _park_unsure_job(project_path: Path, spec_id: str) -> None:
         )
 
 
-async def _create_job(
+async def _create_job(  # noqa: PLR0913 - one Job's facts
     batch: Any,
     namespace: str,
     manifest: dict[str, Any],
     project_path: Path,
     spec_id: str,
+    undo: Callable[[], None],
 ) -> None:
     """Create the run.py Job; park the card when it may exist anyway (#2496)."""
     try:
@@ -1614,7 +1616,72 @@ async def _create_job(
             and code != HTTPStatus.CONFLICT
         ):
             _park_unsure_job(project_path, spec_id)
+        else:
+            undo()  # no Job: the previous run's kept branch stays reachable
         raise
+
+
+def _record_run(
+    spec_dir: Path, run_id: str | None, start_sha: Callable[[], str]
+) -> Callable[[], None]:
+    """Record the run whose branch the server may have to deliver (#2666)."""
+    if run_id:
+        return branch_delivery.begin(spec_dir, run_id, start_sha())
+    branch_delivery.forget(spec_dir)
+    return lambda: None
+
+
+def _mark_settling(job_id: str) -> None:
+    """Before the row is ``done``: a restart then finishes the completion (#2666)."""
+    project_id, _, spec_id = job_id.partition(":")
+    try:
+        spec_dir = spec_dir_for(resolve_project_path(project_id), spec_id)
+    except Exception:  # noqa: BLE001 - unknown project: nothing to settle
+        return
+    branch_delivery.mark_settling(spec_dir)
+
+
+def _require_checkpoint(project_path: Path, spec_dir: Path, spec_id: str) -> str:
+    """The paused build's last commit, on origin; "" without a paused build."""
+    try:
+        return branch_delivery.require_checkpoint(project_path, spec_dir, spec_id)
+    except branch_delivery.DeliveryRefusedError as exc:
+        raise BuildBackendUnavailableError(
+            f"The paused build's work is not on GitHub yet: {exc}"
+        ) from exc
+
+
+def _require_contains(worktree_path: str | None, spec_id: str, sha: str) -> None:
+    """The fetched checkpoint must hold the paused build's last commit (#2666)."""
+    if not sha:
+        return
+    ref = f"refs/remotes/origin/aifactory/{spec_id}"
+    try:
+        _git(["-C", str(worktree_path), "merge-base", "--is-ancestor", sha, ref])
+    except subprocess.CalledProcessError as exc:
+        raise BuildBackendUnavailableError(
+            f"The branch on GitHub lacks the paused build's last commit {sha[:12]}"
+        ) from exc
+
+
+def _start_sha(worktree_path: str | None, project_path: Path, spec_id: str) -> str:
+    """The commit the Job's task branch starts from (#2666); "" when unknown."""
+    from .question_pause import _question_files  # noqa: PLC0415
+
+    source = spec_dir_for(project_path, spec_id)
+    try:
+        meta = json.loads((source / "task_metadata.json").read_text())
+    except (OSError, ValueError):
+        meta = {}
+    existing = meta.get("source_branch") if isinstance(meta, dict) else None
+    if not existing and _question_files(source):
+        existing = f"aifactory/{spec_id}"
+    ref = f"refs/remotes/origin/{existing}" if existing else "HEAD"
+    try:
+        return _git_out(["-C", str(worktree_path), "rev-parse", "--verify", ref]) or ""
+    except (OSError, subprocess.SubprocessError):
+        _log.warning("no start commit recorded for %s", sanitize_log(spec_id))
+        return ""
 
 
 class KubeJobBuildBackend:
@@ -1714,7 +1781,12 @@ class KubeJobBuildBackend:
             adopted = adopted_handoff(source_spec, await lookup(source_spec))
         except ValueError as exc:
             raise BuildBackendUnavailableError("Unverified adopted branch") from exc
+        # #2666: a paused build's work must be on origin before the clone is made.
+        checkpoint = await asyncio.to_thread(
+            _require_checkpoint, project_path, source_spec, spec_id
+        )
         worktree_path = populate_build_worktree(project_path, spec_id, adopted)
+        _require_contains(worktree_path, spec_id, checkpoint)
 
         # RFC-0017 #190: when the producer is ON (AIFACTORY_PACK_WORKSPACE), pack
         # the populated worktree to object storage and hand the Job its
@@ -1779,7 +1851,12 @@ class KubeJobBuildBackend:
         if owns_client:
             batch = await self._batch_api()
         try:
-            await _create_job(batch, namespace, manifest, project_path, spec_id)
+            undo = _record_run(
+                source_spec,
+                None if stop_after_planning else qa_run_id,
+                lambda: _start_sha(worktree_path, project_path, spec_id),
+            )
+            await _create_job(batch, namespace, manifest, project_path, spec_id, undo)
             try:
                 await self._store.set_worker_ref(
                     task_id,
@@ -2189,6 +2266,7 @@ class KubeJobBuildBackend:
         harmless no-op after the first.
         """
         try:
+            _mark_settling(job_id)
             await self._store.mark_terminal(job_id, "done")
             _log.info(
                 "[build_backend] build %s done (k8s Job reported succeeded)", job_id

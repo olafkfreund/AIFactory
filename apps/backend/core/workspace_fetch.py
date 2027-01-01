@@ -41,7 +41,7 @@ from agents.questions import (
 from core import artifact_store, process_hardening
 from core.child_env import child_env, lfs_upload
 from core.git_credentials import authed_push_url
-from core.git_retry import retry_network
+from core.git_retry import is_network_error, retry_network
 
 _log = logging.getLogger(__name__)
 
@@ -50,6 +50,9 @@ _QA_FILES = ("qa_evidence.json", "model_identities.json", "qa_evidence_report.md
 _QA_RUN_FILE = ".qa_evidence_run"
 _QA_RUN_ENV = "AIFACTORY_QA_RUN_ID"
 _PUSH_FAILURE_MAX_BYTES = 4 << 10
+BUNDLE_MAX_BYTES = 100 << 20
+# A pointer's only changing line; a bundle does not hold the file behind it.
+_LFS_POINTER_LINE = "^oid sha256:[0-9a-f]{64}$"
 _QUESTION_TRANSFER_MAX_BYTES = 64 << 10
 
 WORKSPACE_URI_ENV = "WORKSPACE_URI"
@@ -265,8 +268,9 @@ def maybe_push_workspace_branch(  # noqa: PLR0911 - one early return per refusal
                 )
         if err is not None:
             _log.warning("[workspace_fetch] branch push failed: %s", err)
-            _push_failure(spec_id, branch, err)
+            keep_branch(wt, spec_id, branch, err)
             return False
+        report_push(spec_id, {"pushed": sha})
         _log.info(
             "[workspace_fetch] pushed build branch %s to origin (packed path)", branch
         )
@@ -282,7 +286,7 @@ def maybe_push_workspace_branch(  # noqa: PLR0911 - one early return per refusal
         return True
     except (OSError, subprocess.SubprocessError) as exc:  # never break a green build
         _log.warning("[workspace_fetch] branch push errored: %s", exc)
-        _push_failure(spec_id, branch, str(exc))
+        keep_branch(wt, spec_id, branch, str(exc))
         return False
 
 
@@ -701,26 +705,136 @@ def _qa_evidence_key(spec_id: str, run_id: str) -> str:
     )
 
 
-def _push_failure(spec_id: str, branch: str, reason: str) -> None:
+def push_report_key(spec_id: str, run_id: str) -> str:
+    """Where this run reports its push; the name is older than the good outcome."""
+    return _qa_evidence_key(spec_id, run_id).replace(
+        "/qa-evidence/", "/build-push-failed/"
+    )
+
+
+def bundle_key(spec_id: str, run_id: str) -> str:
+    """Where this run keeps the branch it could not push (#2666)."""
+    return (
+        _qa_evidence_key(spec_id, run_id)
+        .replace("/qa-evidence/", "/build-bundle/")
+        .removesuffix(".json")
+    )
+
+
+def report_push(spec_id: str, payload: dict[str, Any]) -> bool:
+    """Tell the server how this run's push ended (#2666). Never raises."""
     try:
         from core.artifact_store import ArtifactStore  # noqa: PLC0415
 
-        payload = {
-            "branch": branch,
-            "reason": reason.encode("utf-8")[:2048].decode("utf-8", "ignore"),
-            "at": datetime.now(UTC).isoformat(),
-        }
-        key = _qa_evidence_key(spec_id, os.environ.get(_QA_RUN_ENV, "")).replace(
-            "/qa-evidence/", "/build-push-failed/"
-        )
         ArtifactStore().put_bytes(
-            key,
+            push_report_key(spec_id, os.environ.get(_QA_RUN_ENV, "")),
             json.dumps(payload).encode(),
             "application/json",
             role="build",
         )
+        return True
     except Exception as exc:  # noqa: BLE001 - keep the build's original outcome
-        _log.warning("[workspace_fetch] could not record branch push failure: %s", exc)
+        _log.warning("[workspace_fetch] could not record the branch push: %s", exc)
+        return False
+
+
+def _push_failure(spec_id: str, branch: str, reason: str, **more: Any) -> bool:
+    return report_push(
+        spec_id,
+        {
+            "branch": branch,
+            "reason": reason.encode("utf-8")[:2048].decode("utf-8", "ignore"),
+            "at": datetime.now(UTC).isoformat(),
+            **more,
+        },
+    )
+
+
+_EXPIRED_RE = re.compile(
+    r"invalid username or (?:token|password)|authentication failed|bad credentials"
+    r"|returned error: 401",
+    re.IGNORECASE,
+)
+
+
+def push_failure_kind(reason: str) -> str:
+    """``expired``, ``network`` or ``refused`` for what git said about a push."""
+    if _EXPIRED_RE.search(reason):
+        return "expired"
+    # "timed out after": subprocess.TimeoutExpired, git itself said nothing.
+    if is_network_error(reason) or "timed out after" in reason:
+        return "network"
+    return "refused"
+
+
+def _upload_bundle(wt: Path, spec_id: str, branch: str) -> tuple[str, str]:
+    """Upload the branch's new commits; ``(sha, why nothing was kept)``."""
+
+    def git(*args: str) -> str:
+        return subprocess.run(  # noqa: S603
+            ["git", *args],  # noqa: S607
+            cwd=wt,
+            env=child_env(),
+            capture_output=True,
+            text=True,
+            timeout=300,
+            check=True,
+        ).stdout.strip()
+
+    new = (f"refs/heads/{branch}", "--not", "--remotes=origin")
+    sha = git("rev-parse", "--verify", new[0])
+    if not git("rev-list", "-n1", *new):
+        return sha, "empty"
+    if git("log", "-n1", "--format=%H", "--no-textconv", "-G", _LFS_POINTER_LINE, *new):
+        return sha, "lfs"
+    with tempfile.TemporaryDirectory() as tmp:
+        bundle = Path(tmp) / "branch.bundle"
+        git("bundle", "create", "-q", str(bundle), *new)
+        if bundle.stat().st_size > BUNDLE_MAX_BYTES:
+            return sha, "size"
+        artifact_store.ArtifactStore().put_bytes(
+            bundle_key(spec_id, os.environ.get(_QA_RUN_ENV, "")),
+            bundle.read_bytes(),
+            "application/octet-stream",
+            role="build",
+        )
+    return sha, ""
+
+
+def keep_branch(wt: Path, spec_id: str, branch: str, reason: str) -> bool:
+    """Keep a branch that could not be pushed, for the server to deliver (#2666).
+
+    The bundle first, the report last: a report that says ``kept`` is true.
+    False when nothing was kept or the report did not arrive. Never raises.
+    """
+    sha, not_kept = "", "error"
+    try:
+        sha, not_kept = _upload_bundle(wt, spec_id, branch)
+    except Exception as exc:  # noqa: BLE001 - the build's outcome stays as it is
+        _log.warning("[workspace_fetch] could not keep the branch: %s", exc)
+    reported = _push_failure(
+        spec_id,
+        branch,
+        reason,
+        kind=push_failure_kind(reason),
+        kept=not not_kept,
+        not_kept=not_kept,
+        sha=sha,
+    )
+    return reported and not not_kept
+
+
+def fetch_push_report(spec_id: str, run_id: str) -> dict[str, Any]:
+    """This run's own report of its push. Raises when it cannot be read."""
+    raw = artifact_store.ArtifactStore().get_bytes(
+        push_report_key(spec_id, run_id), max_bytes=_PUSH_FAILURE_MAX_BYTES
+    )
+    report = json.loads(raw)
+    if not isinstance(report, dict) or not (
+        isinstance(report.get("pushed"), str) or isinstance(report.get("reason"), str)
+    ):
+        raise ValueError("Invalid push report")
+    return report
 
 
 def maybe_fetch_push_failure(spec_dir: str | os.PathLike[str], spec_id: str) -> bool:
@@ -731,10 +845,9 @@ def maybe_fetch_push_failure(spec_dir: str | os.PathLike[str], spec_id: str) -> 
         from core.artifact_store import ArtifactStore  # noqa: PLC0415
 
         run_id = (Path(spec_dir) / _QA_RUN_FILE).read_text().strip()
-        key = _qa_evidence_key(spec_id, run_id).replace(
-            "/qa-evidence/", "/build-push-failed/"
+        raw = ArtifactStore().get_bytes(
+            push_report_key(spec_id, run_id), max_bytes=_PUSH_FAILURE_MAX_BYTES
         )
-        raw = ArtifactStore().get_bytes(key, max_bytes=_PUSH_FAILURE_MAX_BYTES)
         marker = json.loads(raw)
         if not isinstance(marker, dict) or any(
             not isinstance(marker.get(name), str) for name in ("branch", "reason", "at")

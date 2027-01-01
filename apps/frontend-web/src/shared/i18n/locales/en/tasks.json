@@ -53,7 +53,8 @@
     "noWork": "No Work Produced",
     "handbackRefused": "TFactory refused",
     "handedToTfactory": "Sent to TFactory",
-    "reviewStalled": "Review stalled"
+    "reviewStalled": "Review stalled",
+    "branchPushFailed": "Push failed"
   },
   "needsInput": {
     "title": "Needs input",

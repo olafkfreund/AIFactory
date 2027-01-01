@@ -40,13 +40,18 @@ class _Result(Protocol):
 _R = TypeVar("_R", bound=_Result)
 
 
+def is_network_error(text: str) -> bool:
+    """True when git's message says that the connection failed."""
+    return bool(_NETWORK_RE.search(text))
+
+
 def retry_network(run: Callable[[], _R]) -> _R:
     """``run()``, at most three times while it fails on the network; the last result."""
     start = time.monotonic()
     result = run()
     for wait in _WAITS:
         stderr = result.stderr or ""
-        if result.returncode == 0 or not _NETWORK_RE.search(stderr):
+        if result.returncode == 0 or not is_network_error(stderr):
             break
         if time.monotonic() - start > _BUDGET:
             break

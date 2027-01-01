@@ -372,7 +372,7 @@ def _event_due(spec_dir: Path) -> bool:
         sent = (spec_dir / ".terminal_completion_emitted").read_text().split()[:1]
     except OSError:
         return True
-    return "".join(sent).endswith(":qa")
+    return "".join(sent).endswith((":qa", ":push"))
 
 
 async def run_terminal_completion(
@@ -410,27 +410,47 @@ async def run_terminal_completion(
 
         maybe_fetch_qa_evidence(spec_dir, spec_id)
 
-    from core.workspace_fetch import maybe_fetch_push_failure  # noqa: PLC0415
+    from . import branch_delivery  # noqa: PLC0415 - needs the backend path
 
-    if maybe_fetch_push_failure(spec_dir, spec_id):
-        marker = json.loads((spec_dir / "build_push_failed.json").read_text())
+    # #2666: where the build's branch is, delivering it when the Job could not.
+    push = await asyncio.to_thread(
+        branch_delivery.settle, project_path, spec_dir, spec_id
+    )
+    if push.state == "none":  # no record of this run: the Job's marker, as before
+        from core.workspace_fetch import maybe_fetch_push_failure  # noqa: PLC0415
+
+        if maybe_fetch_push_failure(spec_dir, spec_id):
+            push = branch_delivery.from_marker(spec_dir)
+    if push.state == "pending":
+        # Not known yet, and not a success: the reconcile loop comes back.
+        try:
+            write_control(
+                spec_dir,
+                status="in_progress",
+                clear_review_reason=True,
+                updated_by="branch_delivery",
+            )
+        except ControlUnreadableError as e:
+            logger.error("[AgentService] delivery not recorded: %s", e.detail)
+        return "in_progress"
+    if push.state == "failed":
         logger.error(
-            "[AgentService] branch push failed for %s (%s): %s",
+            "[AgentService] branch push failed for %s: %s",
             sanitize_log(spec_id),
-            sanitize_log(marker["branch"]),
-            sanitize_log(marker["reason"]),
+            sanitize_log(push.reason),
         )
         try:
             write_control(
                 spec_dir,
                 status="human_review",
                 review_reason="branch_push_failed",
+                review_detail=push.reason,
                 updated_by="web_server",
             )
         except ControlUnreadableError as e:
             logger.error("[AgentService] push failure not recorded: %s", e.detail)
         is_completed = False
-        terminal_status = "human_review"
+        terminal_status = "failed"  # #2666: CFactory reads human_review as no end
 
     # #1550: on the co-mount Job path the gate marker is written into the task
     # worktree's spec dir and nothing else brings it home (the packed path's
@@ -509,18 +529,28 @@ async def run_terminal_completion(
 
     if is_terminal:
         _completion_marker = spec_dir / ".terminal_completion_emitted"
-        # #2499: fire once, except around a QA rejection: the marker tags that
-        # event, so a different end before or after it still reaches CFactory.
-        _rejected = _qa_did_not_approve(spec_dir)
+        # #2499: fire once, except around a QA rejection or a failed push (#2666):
+        # the marker tags that event, so a different end before or after it still
+        # reaches CFactory.
+        _tag = (
+            ":push"
+            if push.state == "failed"
+            else ":qa"
+            if _qa_did_not_approve(spec_dir)
+            else ""
+        )
+        _rejected = bool(_tag)
         try:
             _sent = _completion_marker.read_text().split()[:1]
         except OSError:
             _sent = None
-        _after_rejection = "".join(_sent or []).endswith(":qa")
+        _after = "".join(_sent or []).partition(":")[2]
+        _after_rejection = _after in ("qa", "push")
         # The tag stays until "completed" has gone out: an errored run in between
         # must not stop that later approval from being announced.
-        _tag = _rejected or (_after_rejection and terminal_status != "completed")
-        _mark = f"{terminal_status}:qa" if _tag else terminal_status
+        if not _tag and _after_rejection and terminal_status != "completed":
+            _tag = f":{_after}"
+        _mark = f"{terminal_status}{_tag}"
         if _sent is None or (_sent != [_mark] and (_rejected or _after_rejection)):
             # The marker is written AFTER a confirmed delivery, never before
             # (#1407). Writing it first made it a tombstone: the first failure
@@ -535,13 +565,16 @@ async def run_terminal_completion(
                 project_id = (
                     task_id.split(":", 1)[0] if ":" in task_id else project_path.name
                 )
+                _extra: dict[str, Any] = {"published": published} if published else {}
+                if push.state == "failed":
+                    _extra["halt_reason"] = f"branch_push_failed: {push.reason}"
                 _event = emit_terminal_completion(
                     spec_dir,
                     task_id=task_id,
                     project_id=project_id,
                     spec_id=spec_id,
                     status=terminal_status,
-                    **({"published": published} if published else {}),
+                    **_extra,
                 )
                 if _event.get("_delivered", True):
                     try:

@@ -28,7 +28,12 @@ from server.specpath import spec_dir_for
 from server.utils.subprocess_env import dotenv_key_blocked, make_subprocess_env
 
 from ..config import get_settings
-from . import job_state_store, project_settings_store, task_control
+from . import (
+    branch_delivery,
+    job_state_store,
+    project_settings_store,
+    task_control,
+)
 from .agent_credential import CredentialMixin
 from .agent_emit import (
     MONITORED_RUN,
@@ -728,10 +733,18 @@ class AgentService(
 
             # Compute the control-plane status/reviewReason this checkpoint sets.
             new_review_reason: str | None = None
+            review_detail: str | None = None
             if phase_enum:
                 new_status = phase_to_status(phase_enum)
                 new_review_reason = phase_to_review_reason(phase_enum)
-                if phase_enum == TaskPhase.FAILED and is_qa_incomplete(plan):
+                if (
+                    phase_enum == TaskPhase.FAILED
+                    and control.get("reviewReason") == "branch_push_failed"
+                    and (spec_dir / "build_push_failed.json").is_file()
+                ):  # #2666: written by this run's completion, just before
+                    new_review_reason = "branch_push_failed"
+                    review_detail = control.get("reviewDetail")
+                elif phase_enum == TaskPhase.FAILED and is_qa_incomplete(plan):
                     new_review_reason = "qa_rejected"  # #2499
             else:
                 new_status = status
@@ -758,6 +771,7 @@ class AgentService(
                 spec_dir,
                 status=new_status,
                 review_reason=new_review_reason,
+                review_detail=review_detail,
                 clear_review_reason=new_review_reason is None,
                 updated_by="web_server",
             )
@@ -982,6 +996,8 @@ class AgentService(
             raise GatedTaskRefusedError(APPROVAL_PENDING)
         # #2533: Recover, approval, auto-fix and the rest, not only Start.
         refuse_while_copilot_works(spec_dir)
+        if branch_delivery.settling(spec_dir):  # #2666
+            raise GatedTaskRefusedError(branch_delivery.STILL_DELIVERING)
         if problem := subprocess_gate_refusal(spec_dir, mode):
             raise GatedTaskRefusedError(problem)
 
