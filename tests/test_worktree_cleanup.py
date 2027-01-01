@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -211,8 +212,12 @@ def test_failed_removal_is_returned_and_logged(
     path = project / ".aifactory" / "worktrees" / "tasks" / _SPEC
     admin = _orphan(project, path)
 
-    def fail_removal(target: Path) -> None:
-        assert target == admin
+    real_rmtree = worktree_cleanup.shutil.rmtree
+
+    def fail_removal(target: Path, **kwargs: Any) -> None:
+        if Path(target) != admin:  # the git credentials' own temporary folder
+            real_rmtree(target, **kwargs)
+            return
         raise OSError("cannot remove registration")
 
     monkeypatch.setattr(worktree_cleanup.shutil, "rmtree", fail_removal)
