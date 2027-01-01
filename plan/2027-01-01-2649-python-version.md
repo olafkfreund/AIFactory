@@ -1,0 +1,113 @@
+---
+status: draft
+issue: 2649
+tiers:
+  1: "standard — flake generation for one language, regression tests"
+  2: "standard — gate script, regression test"
+  3: "standard — early refusal in the coder, regression test"
+  4: "light — changelog line"
+reviewers:
+  - codex (diff)
+files:
+  - plan/2027-01-01-2649-python-version.md
+  - apps/backend/core/nix_provisioner.py
+  - apps/backend/agents/gate_runner.py
+  - apps/backend/agents/coder.py
+  - tests/test_gate_runner_nix.py
+  - tests/test_nix_env_inference.py
+  - CHANGELOG.md
+dependencies: []
+---
+
+# Plan: a Python version runs from the pin, or the build says why not
+
+## Why
+
+- The version is `environment.toolchain.python` from the contract (inferred
+  environments set none and get 3.13). `_PY_ATTR` has 3.12, 3.13, 3.14
+  (`core/nix_provisioner.py:129-133`); any other value goes to
+  `_installed_python_hook` (559-577), where `uv` downloads an interpreter that
+  cannot start in the runner image.
+- A failing shellHook does not stop `nix develop`, so the gate then runs with
+  another Python.
+- `coder.py:1810` swallows `ProvisionError` and runs the gates without the flake.
+- The gate venv (`gate_runner.py:669`) does not see `.factory-venv`.
+- When `pip install -e .` fails (for example on `requires-python`), the gate
+  installs the dependencies alone (`_python_install`) and tests on that Python.
+
+The pin `567a49d1` has python311 3.11.15, 312 3.12.13, 313 3.13.13,
+314 3.14.4, 315 3.15.0b2; no 310 or 39. 3.11 was left out of `_PY_ATTR` only
+because some of its nixpkgs libraries do not build (#1020).
+
+## Proposed outcome
+
+- **O1.** A 3.11 project's final checks run on Python 3.11, with dependencies.
+- **O2.** A patch pin whose minor is in the pin (3.12.4) runs the pinned 3.12.13, and the log and the gate evidence name both.
+- **O3.** Another minor (3.9, 3.10, 3.15) or a malformed value fails before coding, naming 3.11, 3.12, 3.13, 3.14.
+- **O4.** The checks never run on another Python without saying so, including one outside `requires-python`.
+
+## Design
+
+**Hub first:** `nix_provisioner.py` changes in the Factory hub (Factory #4106, which
+holds the version rules), then is copied here byte for byte. The copy also brings the
+hub's committed-flake code (#4091) if it is not here yet.
+
+- Ranges: `toolchain.python: ">=3.11"` is malformed and refused. A `requires-python`
+  range in `pyproject.toml` does not choose the interpreter (contract, else 3.13); the
+  gate checks the interpreter against it (`pip._vendor.packaging`) before installing,
+  and fails naming both.
+- Patch pin: `coder.py` prints `python_version_note(env)` and records it in the gate
+  results.
+- Gate venv: when `VIRTUAL_ENV` is set, write its site-packages into a `.pth`
+  file of the new venv.
+- `coder.py`: at run start, for a nix `environment` in `gates.approved_plan`,
+  call `generate_flake`; on `ProvisionError` end the run with the message.
+  At gate time (1810) `ProvisionError` is a failed check, not a skip.
+
+Risks: on 3.11 a wheel needing `libstdc++` or `libz` (numpy) may fail to import,
+with a clear error. A project whose `requires-python` excludes 3.13 and that names no
+version now fails its checks instead of passing on the wrong Python.
+
+## Done when
+
+| Outcome | Proven by | When |
+|---|---|---|
+| O1 3.11 runs | `nix develop` of a generated 3.11 flake with a dependency, through the gate script | pre-merge |
+| O2 patch pin named | test: note in the log and the gate results | pre-merge |
+| O3 clear early refusal | test of the coder check | pre-merge |
+| O4 never another Python unsaid | tests: `requires-python` mismatch and gate-time error fail | pre-merge |
+
+## Steps
+
+1. Copy `core/nix_provisioner.py` from the hub after Factory #4106 merges -> verify by `cmp` with the hub file and `pytest tests/test_gate_runner_nix.py tests/test_nix_env_inference.py`.
+   Deps: none
+   Traps: byte-identical; no local edits.
+   Skills: none
+2. `agents/gate_runner.py:628-683`: `.pth` for `VIRTUAL_ENV` and the `requires-python` check -> verify by tests running the script against temp venvs, red first.
+   Deps: none
+   Traps: the script works on a temp copy, never the build.
+   Skills: none
+3. `agents/coder.py` (about 556-596 and 1774-1885): early check, no skip on `ProvisionError`, the note -> verify by tests, red first.
+   Deps: 1
+   Traps: complexity limits.
+   Skills: none
+4. `CHANGELOG.md` line under Unreleased.
+   Deps: 1
+   Traps: none
+   Skills: none
+
+## Tests
+
+`pytest tests/test_gate_runner_nix.py tests/test_nix_env_inference.py`, ruff, and the O1 `nix develop` run.
+
+## Rollback
+
+Revert here and in the hub.
+
+## Deviations
+
+None yet.
+
+## Evidence
+
+## Review triage
