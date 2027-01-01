@@ -31,7 +31,7 @@ import tomllib
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from core.child_env import child_env
 from core.nix_env import _PY_PROJECT_MARKERS, nix_in_image
@@ -628,7 +628,7 @@ _REQUIREMENT_FILES = (
 )
 
 
-def python_stand_in(env: dict | None, project_dir: Path) -> str | None:
+def python_stand_in(env: dict[str, Any] | None, project_dir: Path) -> str | None:
     """The line naming a Python patch that stands in for the asked one, or None.
 
     Raises ProvisionError when no flake can be generated from ``env`` (#2649).
@@ -646,7 +646,10 @@ def python_stand_in(env: dict | None, project_dir: Path) -> str | None:
     owned = (project_dir / "flake.nix").exists()
     if owned and not Manifest.from_contract(env).provisioning_generated:
         return None
-    return python_version_note(_with_language_from_project(env, project_dir))
+    note: str | None = python_version_note(
+        _with_language_from_project(env, project_dir)
+    )
+    return note
 
 
 # pip does not get to say no: the `||` fallback below installs the dependencies
