@@ -26,6 +26,7 @@ import logging
 import os
 import tempfile
 import time
+from collections.abc import Collection
 from pathlib import Path
 from typing import Any
 
@@ -133,11 +134,13 @@ def drain_unread(
     spec_dir: Path,
     recipient: str = DEFAULT_RECIPIENT,
     source_spec_dir: Path | None = None,
+    only_qids: Collection[str] | None = None,
 ) -> list[dict[str, Any]]:
     """Atomically fetch unread messages and mark them read (exactly-once).
 
     Returns the messages transitioned from unread → read. Safe to call every
-    turn; returns ``[]`` when the inbox is empty or unreadable.
+    turn; returns ``[]`` when the inbox is empty or unreadable. ``only_qids``
+    leaves every message but those questions' answers unread.
     """
     inbox_path = _inbox_path(spec_dir, recipient)
     try:
@@ -145,7 +148,12 @@ def drain_unread(
             return []
         with _Lock(inbox_path), contextlib.ExitStack() as locks:
             messages = _read(inbox_path)
-            unread = [m for m in messages if not m.get("read", False)]
+            unread = [
+                m
+                for m in messages
+                if not m.get("read", False)
+                and (only_qids is None or str(m.get("qid")) in only_qids)
+            ]
             if not unread:
                 return []
             source = None

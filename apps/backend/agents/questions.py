@@ -1,5 +1,6 @@
 """Durable questions from coder sessions."""
 
+import dataclasses
 import fcntl
 import json
 import os
@@ -7,11 +8,13 @@ import re
 import stat
 import tempfile
 import uuid
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager, suppress
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+
+from .inbox import drain_unread
 
 RUN_FILE = ".question_run_id"
 QID_RE = re.compile(r"^q-[0-9a-f]{12}$")
@@ -24,6 +27,7 @@ CHOICE_MAX_LENGTH = 200
 CONTEXT_MAX_LENGTH = 4000
 DEFAULT_MAX_LENGTH = 500
 MODEL_MAX_LENGTH = 200
+SUBTASK_ID_MAX_LENGTH = 200
 TIMEOUT_MAX_MINUTES = 1440
 RUN_QUESTION_LIMIT = 3
 TASK_QUESTION_LIMIT = 10
@@ -67,6 +71,14 @@ class QuestionPause(Exception):  # noqa: N818 - runner control-flow signal
 
 class QuestionCheckpointError(RuntimeError):
     """A question cannot be safely checkpointed or transferred."""
+
+
+def _is_subtask_id(value: object) -> bool:
+    return (
+        isinstance(value, str)
+        and 0 < len(value) <= SUBTASK_ID_MAX_LENGTH
+        and value.isprintable()
+    )
 
 
 def start_question_run(spec_dir: Path) -> str:
@@ -123,11 +135,25 @@ def create_question(
     return True
 
 
+def _refuse_link(path: Path, is_expected: Callable[[int], bool]) -> None:
+    """Refuse a link or a special file; a missing path is fine."""
+    with suppress(FileNotFoundError):
+        if not is_expected(path.lstat().st_mode):
+            raise ValueError(f"{path.name} must not be a link or a special file")
+
+
+def check_question_dir(spec_dir: Path) -> None:
+    _refuse_link(spec_dir / "questions", stat.S_ISDIR)
+
+
 @contextmanager
 def _lock(spec_dir: Path) -> Iterator[Path]:
     directory = spec_dir / "questions"
+    # A coder can put a link here: never lock or write through one (#2624).
+    check_question_dir(spec_dir)
     directory.mkdir(parents=True, exist_ok=True)
-    with (directory / ".lock").open("a+") as lock:
+    flags = os.O_RDWR | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW
+    with os.fdopen(os.open(directory / ".lock", flags, 0o666), "a+") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         try:
             yield directory
@@ -187,8 +213,13 @@ def _validate_arguments(record: dict[str, Any]) -> None:
 
 def validate_question(record: object, *, run_id: str | None = None) -> dict[str, Any]:
     """Validate an open question at a transfer boundary."""
-    if not isinstance(record, dict) or record.keys() != QUESTION_FIELDS:
+    if (
+        not isinstance(record, dict)
+        or record.keys() - {"subtask_id"} != QUESTION_FIELDS
+    ):
         raise ValueError("invalid question fields")
+    if "subtask_id" in record and not _is_subtask_id(record["subtask_id"]):
+        raise ValueError("invalid question subtask id")
     if not valid_qid(record["id"]) or record["status"] != "open":
         raise ValueError("invalid question id or status")
     attempt = record["run_id"]
@@ -366,9 +397,7 @@ def _check_question_files(spec_dir: Path, budget_spec_dir: Path) -> None:
         (budget_spec_dir / RUN_FILE, stat.S_ISREG),
         (budget_spec_dir / "questions" / ".budget.json", stat.S_ISREG),
     ):
-        with suppress(FileNotFoundError):
-            if not is_expected(path.lstat().st_mode):
-                raise ValueError(f"{path.name} must not be a link or a special file")
+        _refuse_link(path, is_expected)
 
 
 def collect_question_request(
@@ -438,3 +467,126 @@ def update_question(
         record.update(changes)
         _atomic_json(spec_dir / "questions" / f"{qid}.json", record)
         return record
+
+
+def stamp_question(
+    spec_dir: Path, qid: str, subtask_id: object
+) -> dict[str, Any] | None:
+    """Record which step asked an open question, or that nobody knows.
+
+    Only the runner's value stays: whatever the coder wrote there is removed.
+    Returns the stamped record, or None when the question is no longer open.
+    """
+    with _lock(spec_dir) as directory:
+        _refuse_link(directory / f"{qid}.json", stat.S_ISREG)
+        record = read_question(spec_dir, qid)
+        if record["status"] != "open":
+            return None
+        record.pop("subtask_id", None)
+        if _is_subtask_id(subtask_id):
+            record["subtask_id"] = subtask_id
+        _atomic_json(directory / f"{qid}.json", record)
+        return record
+
+
+def _plan_subtask_ids(spec_dir: Path) -> set[str]:
+    try:
+        plan = json.loads((spec_dir / "implementation_plan.json").read_text("utf-8"))
+        return {
+            str(subtask["id"])
+            for phase in plan["phases"]
+            for subtask in phase.get("subtasks", phase.get("chunks", []))
+        }
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
+        return set()
+
+
+def _answer_entry(record: dict[str, Any]) -> str:
+    if record["needs_approval"]:
+        reply = f"Decision: {record['decision']}\nNote: {record.get('note') or ''}"
+    elif record.get("channel") == "timeout":
+        reply = f"Nobody answered in time. Go on with your own suggestion: {record['answer']}"
+    else:
+        reply = f"Answer: {record['answer']}"
+    return f"Question {record['id']}: {record['question']}\n\n{reply}\n\nEnd of answer."
+
+
+_ANSWERS_HEADER = (
+    "\n\n## Answers to your earlier questions\n\n"
+    "You asked these while working on this step. Follow the answers and do not "
+    "ask again."
+)
+
+
+@dataclasses.dataclass
+class StepAnswers:
+    """What the runner knows about answers, held where no coder can write."""
+
+    blocks: dict[str, str] = dataclasses.field(
+        default_factory=dict
+    )  # step -> prompt block
+    owners: dict[str, str] = dataclasses.field(
+        default_factory=dict
+    )  # question id -> step
+    delivered: set[str] = dataclasses.field(
+        default_factory=set
+    )  # question ids in a block
+
+    def add(self, step: str, qid: str, entry: str) -> None:
+        self.blocks[step] = f"{self.blocks.get(step, _ANSWERS_HEADER)}\n\n{entry}"
+        self.delivered.add(qid)
+
+    def take_late(self, spec_dir: Path, source_spec_dir: Path | None) -> None:
+        """Take the answers waiting in the inbox; every other message stays."""
+        qids = self.delivered | self.owners.keys()
+        self.route(
+            drain_unread(spec_dir, source_spec_dir=source_spec_dir, only_qids=qids)
+        )
+
+    def route(self, messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Move late answers to their step's block; return the other messages."""
+        others = []
+        for message in messages:
+            qid = str(message.get("qid"))
+            if qid in self.delivered:
+                continue
+            if qid in self.owners:
+                self.add(self.owners[qid], qid, str(message.get("text", "")))
+            else:
+                others.append(message)
+        return others
+
+
+def answered_by_step(spec_dir: Path) -> StepAnswers:
+    """Read who asked what, and each plan step's answers so far.
+
+    Read it before any agent session: a coder can write its spec directory. Nothing
+    is consumed, so a retry or a restart gets the same blocks again.
+    """
+    known = _plan_subtask_ids(spec_dir)
+    answers = StepAnswers()
+    directory = spec_dir / "questions"
+    if directory.is_symlink():
+        return answers
+    for path in sorted(directory.glob("q-*.json")):
+        try:
+            if not valid_qid(path.stem) or not stat.S_ISREG(path.lstat().st_mode):
+                continue
+            record = json.loads(path.read_text(encoding="utf-8"))
+            step = record["subtask_id"]
+            if record["id"] != path.stem or step not in known:
+                continue
+            answers.owners[path.stem] = step
+            if record["status"] not in ("answered", "rejected"):
+                continue
+            # #2631: a suggestion retired with its ended run is not passed on.
+            if not (
+                record.get("channel") == "timeout"
+                and record.get("delivery") == "launched"
+                and "_launch_answer_id" not in record
+            ):
+                answers.add(step, path.stem, _answer_entry(record))
+            answers.delivered.add(path.stem)
+        except (OSError, ValueError, KeyError, TypeError, RecursionError):
+            continue
+    return answers
