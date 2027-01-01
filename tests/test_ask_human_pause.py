@@ -1120,3 +1120,91 @@ async def test_an_answer_that_arrives_during_the_run_stays_with_its_step(
         assert _prompts_of(wave_run, "one")[0].count(f"A for {late}") == 1
     else:
         assert _answers_seen(wave_run) == {"one": [], "two": ["two"]}
+
+
+async def test_an_answer_that_arrives_between_two_waves_reaches_the_second(
+    wave_run, monkeypatch
+):
+    plan = wave_run.source / "implementation_plan.json"
+    data = json.loads((wave_run.spec_dir / "implementation_plan.json").read_text())
+    data["phases"][0]["subtasks"][1]["depends_on"] = ["one"]
+    plan.write_text(json.dumps(data))
+    run_id = start_question_run(wave_run.source)
+    qid = write_question(
+        wave_run.source, question="Q two?", run_id=run_id, asked_by_model="claude"
+    )["id"]
+    stamp_question(wave_run.source, qid, "two")
+
+    async def arrive(child_spec, *_args):
+        if "__w__one" in str(child_spec):
+            _answer(wave_run.spec_dir, qid, answer="A for Q two?")
+        return ""
+
+    monkeypatch.setattr(parallel_integration, "get_graphiti_context", arrive)
+    await wave_run.resume()
+
+    assert _answers_seen(wave_run) == {"one": [], "two": ["two"]}
+
+
+@pytest.mark.parametrize("link", ["directory", "record", "lock"])
+def test_stamping_writes_through_no_link(tmp_path, link):
+    spec_dir, outside = tmp_path / "spec", tmp_path / "outside"
+    qid = _question(spec_dir)
+    questions = spec_dir / "questions"
+    if link == "directory":
+        questions.rename(outside)
+        questions.symlink_to(outside)
+    else:
+        outside.mkdir()
+        name = f"{qid}.json" if link == "record" else ".lock"
+        if link == "record":
+            (questions / name).rename(outside / name)
+        else:
+            (questions / name).unlink()
+        (questions / name).symlink_to(outside / name)
+    before = {path.name: path.read_bytes() for path in outside.iterdir()}
+    with pytest.raises((OSError, ValueError)):
+        stamp_question(spec_dir, qid, "one")
+    assert {path.name: path.read_bytes() for path in outside.iterdir()} == before
+
+
+def test_a_merged_question_is_not_written_through_a_linked_directory(tmp_path):
+    source, spec_dir, outside = (tmp_path / name for name in ("a", "spec", "outside"))
+    _question(source)
+    (record,) = list_questions(source)
+    spec_dir.mkdir()
+    outside.mkdir()
+    (spec_dir / "questions").symlink_to(outside)
+    with pytest.raises(QuestionCheckpointError):
+        _write_merged_question(spec_dir, record)
+    assert list(outside.iterdir()) == []
+
+
+async def test_a_record_lost_after_its_stamp_is_still_carried(tmp_path, monkeypatch):
+    spec_dir, child = tmp_path / "spec", tmp_path / "child"
+    run_id = start_question_run(spec_dir)
+    ids = [
+        write_question(child, question=text, run_id=run_id, asked_by_model="claude")[
+            "id"
+        ]
+        for text in ("Q one?", "Q two?")
+    ]
+    stamp = parallel_integration.stamp_question
+    stamped = []
+
+    def stamp_then_lose_the_first(directory, qid, subtask_id):
+        record = stamp(directory, qid, subtask_id)
+        stamped.append(qid)
+        if len(stamped) == len(ids):
+            (directory / "questions" / f"{stamped[0]}.json").unlink()
+        return record
+
+    monkeypatch.setattr(
+        parallel_integration, "stamp_question", stamp_then_lose_the_first
+    )
+    monkeypatch.setattr(coder, "_checkpoint_question_branch", MagicMock())
+    questions = await parallel_integration._checkpoint_worker_question(
+        spec_dir, child, tmp_path, subtask_id="one", metadata_ok=True
+    )
+    assert sorted(q["id"] for q in questions) == sorted(ids)
+    assert {q["subtask_id"] for q in questions} == {"one"}
