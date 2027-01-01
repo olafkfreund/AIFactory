@@ -22,6 +22,7 @@ we don't want this layer's tests to depend on the DB hash-chain code.
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Iterator
 from pathlib import Path
 from unittest.mock import AsyncMock
 
@@ -137,9 +138,12 @@ def test_projectless_attach_requires_creator_tenant(
 
 
 @pytest.fixture
-def client(app_with_bridge) -> TestClient:
+def client(app_with_bridge) -> Iterator[TestClient]:
     app, _ = app_with_bridge
-    return TestClient(app)
+    # Entered, so all requests share one event loop, as in the server. A loop per
+    # request shares the session's asyncio.Lock across loops and can hang (#2651).
+    with TestClient(app) as test_client:
+        yield test_client
 
 
 @pytest.fixture
