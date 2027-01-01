@@ -4,6 +4,8 @@
 
 - The reviewer rejects an app that breaks a requirement stated anywhere in the spec, not only in the numbered
   acceptance criteria. (#2663)
+- A test run that exits non-zero now counts as failed in the test evidence, also when it prints no failure word.
+  Failed commands were not recorded at all, so an earlier green run stayed the last one. (#2644)
 
 ## 3.31.3 - 2027-01-01
 
