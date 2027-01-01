@@ -454,6 +454,19 @@ def test_pod_state_summary_names_phase_and_container_reasons():
     assert _pod_state_summary(SimpleNamespace()) == ""  # broken object: no raise
 
 
+def test_pod_state_summary_says_why_a_pod_was_evicted():
+    """#2658: an eviction is written at the pod; the container only says Error."""
+    from core.kube_sandbox import _pod_state_summary
+
+    pod = _stuck_pod()
+    pod.status.phase = "Failed"
+    pod.status.reason = "Evicted"
+    pod.status.message = "Pod ephemeral local storage usage exceeds the total limit"
+    out = _pod_state_summary(pod)
+    assert "pod Failed; Evicted (Pod ephemeral local storage usage exceeds" in out
+    assert "runner: waiting ErrImagePull" in out
+
+
 async def test_a_timed_out_job_names_the_pod_phase_it_died_in(monkeypatch):
     """#1737: the Job is deleted in `finally`, so the pod state must be read
     into the output before that, or the next timeout has no evidence."""
@@ -479,5 +492,6 @@ def test_gate_pod_declares_an_ephemeral_storage_limit():
     m = build_job_manifest("fsbx-abc", "ghcr.io/x/rust:1.90", ["cargo test"])
     limits = m["spec"]["template"]["spec"]["containers"][0]["resources"]["limits"]
 
-    assert limits["ephemeral-storage"] == "2Gi"
+    # A small Rust tool peaks at 2100 MiB; with 2Gi its check was evicted (#2658).
+    assert limits["ephemeral-storage"] == "6Gi"
     assert limits["memory"] == "2Gi"  # unchanged
