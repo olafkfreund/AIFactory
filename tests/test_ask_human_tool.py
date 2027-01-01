@@ -12,7 +12,12 @@ import pytest
 from agents import coder, parallel_integration
 from agents.parallel_integration import _seed_child_spec
 from agents.parallel_runner import PhaseRunResult
-from agents.questions import list_questions, start_question_run
+from agents.questions import (
+    list_questions,
+    question_run_id,
+    start_question_run,
+    write_question,
+)
 from agents.tools_pkg import get_allowed_tools, registry
 from agents.tools_pkg.models import TOOL_ASK_HUMAN
 from agents.tools_pkg.registry import create_all_tools, create_magestic_ai_mcp_server
@@ -273,6 +278,7 @@ async def test_codex_worker_asks_through_the_request_file(
     assert result.success
     assert result.detail["question"]["question"] == "Which format?"
     assert result.detail["question"]["asked_by_model"] == "gpt-5.3-codex"
+    assert result.detail["question"]["subtask_id"] == "1"
     path = "`./.aifactory/specs/001-x/ask_human.json`"
     rule, isolation = codex_worker.prompt.split("## PARALLEL ISOLATION")
     assert path in rule
@@ -281,6 +287,31 @@ async def test_codex_worker_asks_through_the_request_file(
     assert not (codex_worker.child_spec / "ask_human.json").exists()
     assert list_questions(codex_worker.spec_dir) == []
     assert (codex_worker.spec_dir / "questions" / ".budget.json").exists()
+
+
+async def test_worker_on_the_shared_spec_dir_names_no_step(
+    codex_worker: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Seeding fails, so the asker of a shared record is unknown.
+    monkeypatch.setattr(
+        parallel_integration.shutil, "copy2", MagicMock(side_effect=OSError)
+    )
+
+    async def session(
+        _client: object, _prompt: str, child_spec: Path, *_args: object, **_kw: object
+    ) -> tuple[str, str, None]:
+        write_question(
+            child_spec,
+            question="Which format?",
+            run_id=question_run_id(child_spec),
+            asked_by_model="claude",
+        )
+        return "continue", "", None
+
+    monkeypatch.setattr(parallel_integration, "run_session_guarded", session)
+    await codex_worker.run()
+    (record,) = list_questions(codex_worker.spec_dir)
+    assert "subtask_id" not in record
 
 
 async def test_refused_worker_request_fails_the_session(

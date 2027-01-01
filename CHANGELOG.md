@@ -1,5 +1,10 @@
 ## [Unreleased]
 
+### Fixed
+
+- The answer to a coder's question reaches the step that asked it, also in a parallel worker. A worker's second question
+  is no longer lost. (#2624)
+
 ## 3.31.3 - 2027-01-01
 
 ### Fixed

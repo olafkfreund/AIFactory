@@ -140,8 +140,36 @@ field on a pause that is being confirmed: restart such a task.
 
 ## Deviations
 
-None yet.
+- Step 0 (added by the manager): neither the web worktree sync nor the packed
+  Job's push can put an old question file over an answered source record. The
+  mirror copies an allowlist without `questions/`
+  (`agent_worktree_sync.py`), the Job sends only this run's open records, and
+  `create_question` never replaces a file. No fix; one guard test in
+  `apps/web-server/tests/test_question_default.py` (not in `files:`). It passes
+  without this change.
+- Inbox: instead of `skip_qids` on `has_pending` and `drain_unread`, the runner
+  marks routed answers read once at run start (`drain_unread(only_qids=...)`).
+  With `skip_qids` a run that went straight into a wave never marked them read,
+  and the web server takes that mark as proof a launch was accepted
+  (`question_answers._admitted`): after a server crash the claim stayed open and
+  held later answers back.
+- The runner's stamp replaces any `subtask_id` already in an open record, so the
+  agent cannot name the step. Serial and parallel use the same call.
+- A worker's further questions travel in `detail["more_questions"]`, so
+  `parallel_runner.py` is unchanged.
 
 ## Evidence
+
+- 1: `pytest tests/test_questions_store.py tests/test_ask_human_pause.py tests/test_ask_human_tool.py tests/test_ask_human_rule.py tests/test_inbox_messaging.py` → 157 passed
+- 1 red: `pytest tests/test_questions_store.py` on the HEAD sources → ImportError: cannot import name 'stamp_question'
+- 2: `pytest tests/test_ask_human_tool.py tests/test_ask_human_pause.py` (in the 157) → passed
+- 2 red: `pytest tests/test_ask_human_tool.py -k "request_file or shared_spec"` on the HEAD sources → 1 failed (KeyError: 'subtask_id'), 2 passed
+- 3: `pytest apps/web-server/tests/test_question*.py apps/backend/pfactory/test_tfactory_answers.py -o asyncio_mode=auto` → 184 passed
+- 3 red: `pytest tests/test_ask_human_pause.py -k "second_question or after_completing or resumed_wave"` on the HEAD sources → 4 failed; step one saw both answers, step two none
+- 4: `CHANGELOG.md`
+- O1: `pytest tests/test_ask_human_pause.py -k resumed_wave` → both answer orders pass
+- O2: `pytest tests/test_ask_human_pause.py -k "retry_and_a_restart"` → passed (in the 157)
+- O3: `pytest tests/test_ask_human_pause.py tests/test_inbox_messaging.py` (in the 157) → passed
+- O4: `pytest tests/test_ask_human_pause.py -k second_question` → passed (in the 157)
 
 ## Review triage

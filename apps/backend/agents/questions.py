@@ -24,6 +24,7 @@ CHOICE_MAX_LENGTH = 200
 CONTEXT_MAX_LENGTH = 4000
 DEFAULT_MAX_LENGTH = 500
 MODEL_MAX_LENGTH = 200
+SUBTASK_ID_MAX_LENGTH = 200
 TIMEOUT_MAX_MINUTES = 1440
 RUN_QUESTION_LIMIT = 3
 TASK_QUESTION_LIMIT = 10
@@ -67,6 +68,14 @@ class QuestionPause(Exception):  # noqa: N818 - runner control-flow signal
 
 class QuestionCheckpointError(RuntimeError):
     """A question cannot be safely checkpointed or transferred."""
+
+
+def _is_subtask_id(value: object) -> bool:
+    return (
+        isinstance(value, str)
+        and 0 < len(value) <= SUBTASK_ID_MAX_LENGTH
+        and value.isprintable()
+    )
 
 
 def start_question_run(spec_dir: Path) -> str:
@@ -187,8 +196,13 @@ def _validate_arguments(record: dict[str, Any]) -> None:
 
 def validate_question(record: object, *, run_id: str | None = None) -> dict[str, Any]:
     """Validate an open question at a transfer boundary."""
-    if not isinstance(record, dict) or record.keys() != QUESTION_FIELDS:
+    if (
+        not isinstance(record, dict)
+        or record.keys() - {"subtask_id"} != QUESTION_FIELDS
+    ):
         raise ValueError("invalid question fields")
+    if "subtask_id" in record and not _is_subtask_id(record["subtask_id"]):
+        raise ValueError("invalid question subtask id")
     if not valid_qid(record["id"]) or record["status"] != "open":
         raise ValueError("invalid question id or status")
     attempt = record["run_id"]
@@ -438,3 +452,77 @@ def update_question(
         record.update(changes)
         _atomic_json(spec_dir / "questions" / f"{qid}.json", record)
         return record
+
+
+def stamp_question(spec_dir: Path, qid: str, subtask_id: object) -> None:
+    """Record which step asked an open question; the runner decides, not the agent."""
+    if _is_subtask_id(subtask_id):
+        update_question(
+            spec_dir, qid, expected_status="open", changes={"subtask_id": subtask_id}
+        )
+
+
+def _plan_subtask_ids(spec_dir: Path) -> set[str]:
+    try:
+        plan = json.loads((spec_dir / "implementation_plan.json").read_text("utf-8"))
+        return {
+            str(subtask["id"])
+            for phase in plan["phases"]
+            for subtask in phase.get("subtasks") or phase.get("chunks") or []
+        }
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
+        return set()
+
+
+def _answer_entry(record: dict[str, Any]) -> str:
+    if record["needs_approval"]:
+        reply = f"Decision: {record['decision']}\nNote: {record.get('note') or ''}"
+    elif record.get("channel") == "timeout":
+        reply = f"Nobody answered in time. Go on with your own suggestion: {record['answer']}"
+    else:
+        reply = f"Answer: {record['answer']}"
+    return f"Question {record['id']}: {record['question']}\n\n{reply}\n\nEnd of answer."
+
+
+def answered_by_step(spec_dir: Path) -> tuple[dict[str, str], set[str]]:
+    """Each plan step's prompt block of answers, and the question ids it covers.
+
+    Read it before any agent session: a coder can write its spec directory. Nothing
+    is consumed, so a retry or a restart gets the same block again.
+    """
+    known = _plan_subtask_ids(spec_dir)
+    entries: dict[str, list[str]] = {}
+    routed: set[str] = set()
+    directory = spec_dir / "questions"
+    if directory.is_symlink():
+        return {}, routed
+    for path in sorted(directory.glob("q-*.json")):
+        try:
+            if not valid_qid(path.stem) or not stat.S_ISREG(path.lstat().st_mode):
+                continue
+            record = json.loads(path.read_text(encoding="utf-8"))
+            step = record["subtask_id"]
+            if (
+                record["id"] != path.stem
+                or record["status"] not in ("answered", "rejected")
+                or step not in known
+            ):
+                continue
+            # #2631: a suggestion retired with its ended run is not passed on.
+            if not (
+                record.get("channel") == "timeout"
+                and record.get("delivery") == "launched"
+                and "_launch_answer_id" not in record
+            ):
+                entries.setdefault(step, []).append(_answer_entry(record))
+            routed.add(path.stem)
+        except (OSError, ValueError, KeyError, TypeError, RecursionError):
+            continue
+    header = (
+        "\n\n## Answers to your earlier questions\n\n"
+        "You asked these while working on this step. Follow the answers and do not "
+        "ask again."
+    )
+    return {
+        step: "\n\n".join([header, *texts]) for step, texts in entries.items()
+    }, routed
