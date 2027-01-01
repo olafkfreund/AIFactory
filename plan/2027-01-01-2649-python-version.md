@@ -1,5 +1,5 @@
 ---
-status: approved
+status: draft
 issue: 2649
 tiers:
   1: "standard — flake generation for one language, regression tests"
@@ -9,6 +9,7 @@ tiers:
 reviewers:
   - codex (diff)
 files:
+  - .github/workflows/verification-core-drift.yml
   - apps/backend/core/nix_env.py
   - apps/backend/cli/build_commands.py
   - plan/2027-01-01-2649-python-version.md
