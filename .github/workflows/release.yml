@@ -96,16 +96,12 @@ jobs:
           fi
           echo "CHANGELOG entry for $V found."
 
-      - name: Check tag doesn't already exist
+      - name: Check the tag is free, or ours without a release
+        id: tag
         if: steps.detect.outputs.should_release == 'true'
-        run: |
-          V="${{ steps.detect.outputs.new }}"
-          if git ls-remote --exit-code --tags origin "v$V" >/dev/null 2>&1; then
-            echo "::error::Tag v$V already exists on origin."
-            echo "::error::Bump the version again or delete the tag with: git push origin :refs/tags/v$V"
-            exit 1
-          fi
-          echo "Tag v$V is available."
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: ./.github/scripts/check-release-tag.sh "${{ steps.detect.outputs.new }}"
 
       - name: Extract changelog section
         if: steps.detect.outputs.should_release == 'true'
@@ -130,7 +126,7 @@ jobs:
           echo "--------------------------"
 
       - name: Create + push tag
-        if: steps.detect.outputs.should_release == 'true'
+        if: steps.detect.outputs.should_release == 'true' && steps.tag.outputs.exists != 'true'
         run: |
           V="${{ steps.detect.outputs.new }}"
           git config user.name "github-actions[bot]"
@@ -144,6 +140,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           V="${{ steps.detect.outputs.new }}"
+          ./.github/scripts/check-release-tag.sh --commit-only "$V"
           gh release create "v$V" \
             --title "v$V" \
             --notes-file release-notes.md \
@@ -306,7 +303,7 @@ jobs:
           COSIGN_EXPERIMENTAL: "1"
         run: |
           IMAGE="ghcr.io/${{ github.repository_owner }}/aifactory@${{ steps.build.outputs.digest }}"
-          cosign verify \
+          ./.github/scripts/retry-signature-check.sh cosign verify \
             --certificate-identity-regexp "^https://github\.com/${{ github.repository_owner }}/AIFactory/" \
             --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
             "$IMAGE"

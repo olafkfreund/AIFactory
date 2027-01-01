@@ -1,5 +1,8 @@
 ## [Unreleased]
 
+- The signature checks after signing wait up to a minute for the registry, and the Release workflow can be
+  rerun when the tag is on the same commit and has no release yet.
+
 ## 3.31.3 - 2027-01-01
 
 ### Fixed
