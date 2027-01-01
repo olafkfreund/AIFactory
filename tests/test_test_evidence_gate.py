@@ -375,3 +375,114 @@ def test_http_path_extraction_covers_the_planner_shapes():
     # No path named -> the check never engages at all.
     assert http_paths({"description": "Add a half-up rounding helper"}) == []
     assert http_paths({"files_to_create": ["src/app/vat_math.py"]}) == []
+
+
+# -- #2644: the exit code, when known, decides -------------------------------
+
+_CRASH = "Error [ERR_MODULE_NOT_FOUND]: Cannot find module 'vite'"
+
+
+def _hook(spec_dir: Path, event: str = "PostToolUse", **payload) -> dict:
+    """Feed one Bash event to the evidence hook and read the window back."""
+    import asyncio
+
+    from agents import act_loop_hooks as h
+
+    h.register_session(spec_dir, spec_dir)
+    command = payload.pop("command", "npx vitest run")
+    asyncio.run(
+        h.test_evidence_posttool_hook(
+            {
+                "cwd": str(spec_dir),
+                "hook_event_name": event,
+                "tool_name": "Bash",
+                "tool_input": {"command": command},
+                **payload,
+            }
+        )
+    )
+    return read_test_evidence(spec_dir)
+
+
+def test_non_zero_exit_is_failed_whatever_it_prints(tmp_path: Path):
+    record_test_run(tmp_path, "npx vitest run", _CRASH, exit_code=1)
+    assert read_test_evidence(tmp_path)["last_failed"]
+
+
+def test_exit_zero_does_not_override_a_failure_word(tmp_path: Path):
+    record_test_run(tmp_path, "pytest | tail", "=== 1 failed ===", exit_code=0)
+    assert read_test_evidence(tmp_path)["last_failed"]
+
+
+def test_failed_bash_event_is_recorded_as_failed(tmp_path: Path):
+    ev = _hook(tmp_path, "PostToolUseFailure", error=f"Exit code 1\n{_CRASH}")
+    assert ev["ran"] and ev["last_failed"]
+
+
+def test_later_green_run_clears_a_failed_one(tmp_path: Path):
+    _hook(tmp_path, "PostToolUseFailure", error=f"Exit code 1\n{_CRASH}")
+    ev = _hook(tmp_path, tool_response={"stdout": "Tests  4 passed", "stderr": ""})
+    assert ev["runs"] == 2 and not ev["last_failed"]
+
+
+def test_timed_out_run_is_failed(tmp_path: Path):
+    ev = _hook(tmp_path, "PostToolUseFailure", error="Command timed out after 2m 0s")
+    assert ev["last_failed"]
+
+
+@pytest.mark.parametrize(
+    ("event", "payload"),
+    [
+        ("PostToolUse", {"tool_response": {"stdout": "", "backgroundTaskId": "b1"}}),
+        ("PostToolUse", {"tool_response": {"stdout": "", "interrupted": True}}),
+        ("PostToolUseFailure", {"error": "spawn /bin/bash ENOENT"}),
+        ("PostToolUseFailure", {"error": "Exit code 130", "is_interrupt": True}),
+        (
+            "PostToolUseFailure",
+            {"error": "Exit code 127\nbash: line 1: npx: command not found"},
+        ),
+    ],
+)
+def test_no_result_means_no_run(tmp_path: Path, event: str, payload: dict):
+    assert not _hook(tmp_path, event, **payload)["ran"]
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "pytest -q >/dev/null 2>&1 &",
+        "cd api && pytest -q &",
+        "pytest -q & echo started",
+        "npm test &> out.log & sleep 1",
+    ],
+)
+def test_a_run_left_in_the_background_is_not_recorded(tmp_path: Path, command: str):
+    record_test_run(tmp_path, command, {"stdout": "", "stderr": ""})
+    assert read_test_evidence(tmp_path)["ran"] is False
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "pytest -q > out.log 2>&1 & wait $!",
+        "./server & sleep 2; pytest -q",
+        "pytest -q &> out.log",
+        "pytest -q |& tail",
+        'pytest -q -k "a & b"',
+        "cd api && pytest -q 2>&1",
+    ],
+)
+def test_a_run_that_was_waited_for_is_recorded(tmp_path: Path, command: str):
+    record_test_run(tmp_path, command, "3 passed")
+    assert read_test_evidence(tmp_path)["ran"] is True
+
+
+def test_a_failure_beside_a_background_run_is_recorded(tmp_path: Path):
+    record_test_run(tmp_path, "pytest a & pytest b", "", exit_code=1)
+    assert read_test_evidence(tmp_path)["last_failed"] is True
+
+
+def test_a_runner_zsh_does_not_find_is_not_a_run(tmp_path: Path):
+    text = "Exit code 127\nzsh:1: command not found: pytest"
+    record_test_run(tmp_path, "pytest -q", text, exit_code=127)
+    assert read_test_evidence(tmp_path)["ran"] is False

@@ -25,6 +25,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -264,6 +265,26 @@ async def mutation_posttool_hook(
 
 # ── #851 test-execution evidence ─────────────────────────────────────────────
 
+_EXIT_CODE = re.compile(r"Exit code (\d+)(?:\n|$)")
+
+
+def _bash_result(input_data: dict[str, Any]) -> tuple[Any, int | None] | None:
+    """(output, exit code) of a finished Bash run, or None when it has no result."""
+    if input_data.get("hook_event_name") != "PostToolUseFailure":
+        response = input_data.get("tool_response")
+        if isinstance(response, dict) and (
+            response.get("backgroundTaskId") or response.get("interrupted")
+        ):
+            return None
+        return response, None
+    error = str(input_data.get("error") or "")
+    if "Command timed out" in error:
+        return error, 1
+    code = _EXIT_CODE.match(error)
+    if input_data.get("is_interrupt") or not code:
+        return None
+    return error, int(code.group(1))
+
 
 async def test_evidence_posttool_hook(
     input_data: dict[str, Any],
@@ -271,6 +292,9 @@ async def test_evidence_posttool_hook(
     context: Any = None,  # noqa: ARG001 — SDK hook contract; unused here
 ) -> dict[str, Any]:
     """Record every real test-command Bash run for the honest-verification gate.
+
+    Registered on PostToolUse and PostToolUseFailure: the CLI reports a non-zero
+    exit on the second one only (#2644).
 
     Tamper-evident: it captures the ACTUAL Bash execution, not the model's
     self-report. ``update_subtask_status`` then refuses to complete a
@@ -288,7 +312,9 @@ async def test_evidence_posttool_hook(
         tool_input = input_data.get("tool_input") or {}
         command = tool_input.get("command", "") if isinstance(tool_input, dict) else ""
         if command and is_test_command(command):
-            record_test_run(s.spec_dir, command, input_data.get("tool_response"))
+            result = _bash_result(input_data)
+            if result is not None:
+                record_test_run(s.spec_dir, command, *result)
     except Exception:  # noqa: BLE001 — never break the agent on a recording error
         logger.debug("test-evidence posttool hook failed", exc_info=True)
     return {}
