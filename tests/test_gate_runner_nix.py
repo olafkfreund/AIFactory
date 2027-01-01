@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import sys
@@ -10,9 +11,15 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent.parent / "apps" / "backend"))
 
 from types import SimpleNamespace
+from unittest.mock import MagicMock
 
 import pytest  # noqa: E402
-from agents.gate_runner import _nix_kube_runner, _nix_wrap, _select_runner  # noqa: E402
+from agents.gate_runner import (  # noqa: E402
+    _nix_kube_runner,
+    _nix_wrap,
+    _select_runner,
+    _with_project_packages,
+)
 from core.nix_env import (  # noqa: E402
     environment_of,
     is_nix_environment,
@@ -601,3 +608,122 @@ def test_a_jobs_own_exit_code_arrives(monkeypatch, tmp_path, runner, code, expec
 
     monkeypatch.setattr(ks, "KubeJobSandbox", FakeSandbox)
     assert getattr(gr, runner)("img")(["go", "test"], tmp_path)[0] == expected
+
+
+# -- #2649: the gate runs the Python the plan asked for, or says why not ------
+
+
+def _venv(path: Path) -> Path:
+    subprocess.run([sys.executable, "-m", "venv", str(path)], check=True)
+    return path
+
+
+def _run_gate(root: Path, command: list[str], shell_venv: Path):
+    env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+    env["VIRTUAL_ENV"] = str(shell_venv)
+    env["PATH"] = f"{shell_venv}/bin:{env['PATH']}"
+    return subprocess.run(
+        _with_project_packages(command, root),
+        cwd=root,
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+
+
+def test_the_gate_venv_sees_the_packages_of_the_shell_venv(tmp_path: Path):
+    shell = _venv(tmp_path / "shell")
+    site = next(shell.glob("lib/python*/site-packages"))
+    (site / "from_the_shell.py").write_text("")
+    app = tmp_path / "app"
+    app.mkdir()
+    (app / "requirements.txt").write_text("")
+
+    proc = _run_gate(app, ["python3", "-c", "import from_the_shell"], shell)
+
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+
+
+def test_a_python_outside_requires_python_fails_the_gate(tmp_path: Path):
+    app = tmp_path / "app"
+    app.mkdir()
+    (app / "pyproject.toml").write_text(
+        '[project]\nname = "x"\nversion = "1"\nrequires-python = "<3.0"\n'
+    )
+
+    proc = _run_gate(app, ["python3", "-c", "print('ran')"], _venv(tmp_path / "v"))
+
+    assert proc.returncode != 0 and "ran" not in proc.stdout
+    assert "requires-python '<3.0'" in proc.stderr
+
+
+def _done_build(tmp_path: Path, toolchain: str) -> Path:
+    env = {**_NIX_ENV, "toolchain": {"python": toolchain}}
+    plan = {
+        "environment": env,
+        "phases": [
+            {
+                "phase": 1,
+                "name": "p",
+                "subtasks": [{"id": "1", "description": "d", "status": "completed"}],
+            }
+        ],
+    }
+    (tmp_path / "implementation_plan.json").write_text(json.dumps(plan))
+    (tmp_path / "pyproject.toml").write_text("[tool.pytest.ini_options]\n")
+    return tmp_path
+
+
+@pytest.mark.parametrize(("toolchain", "refused"), [("3.9", True), ("3.12", False)])
+def test_an_unavailable_python_ends_the_run_before_coding(
+    tmp_path: Path, monkeypatch, toolchain: str, refused: bool
+):
+    from agents.coder import _environment_refused
+
+    monkeypatch.setenv("AIFACTORY_SANDBOX_BACKEND", "nixjob")
+    status = MagicMock()
+    plan = {"environment": {**_NIX_ENV, "toolchain": {"python": toolchain}}}
+
+    assert _environment_refused(plan, tmp_path, status) is refused
+    assert status.update.called is refused
+
+
+@pytest.mark.asyncio
+async def test_an_unavailable_python_is_a_failed_check_not_a_skip(
+    tmp_path: Path, monkeypatch
+):
+    import agents.gate_runner as gate_runner
+    from agents.coder import _run_trailing_gates_if_build_complete
+
+    async def must_not_run(*_a, **_kw):
+        raise AssertionError("gates ran on another Python")
+
+    monkeypatch.setenv("AIFACTORY_SANDBOX_BACKEND", "nixjob")
+    monkeypatch.setattr(gate_runner, "run_gates", must_not_run)
+    spec = _done_build(tmp_path, "3.9")
+
+    await _run_trailing_gates_if_build_complete(spec, spec)
+
+    assert "environment: failed" in (spec / ".trailing_gates_done").read_text()
+    assert "3.11, 3.12" in (spec / "GATE_FAILURES.md").read_text()
+
+
+@pytest.mark.asyncio
+async def test_a_stand_in_patch_is_named_in_the_gate_evidence(
+    tmp_path: Path, monkeypatch, capsys
+):
+    import agents.gate_runner as gate_runner
+    from agents.coder import _run_trailing_gates_if_build_complete
+
+    async def ran(*_a, **_kw):
+        return []
+
+    monkeypatch.setenv("AIFACTORY_SANDBOX_BACKEND", "nixjob")
+    monkeypatch.setattr(gate_runner, "run_gates", ran)
+    spec = _done_build(tmp_path, "3.12.4")
+
+    await _run_trailing_gates_if_build_complete(spec, spec)
+
+    line = "Python 3.12.4 was asked for; the pinned nixpkgs has 3.12.13"
+    assert line in (spec / ".trailing_gates_done").read_text()
+    assert line in capsys.readouterr().out.replace("\n", " ")

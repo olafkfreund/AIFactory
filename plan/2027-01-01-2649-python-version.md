@@ -106,8 +106,20 @@ Revert here and in the hub.
 
 ## Deviations
 
-None yet.
+- The note and the refusal come from one helper, `python_stand_in` in `gate_runner.py`.
+- No caller passes a nixpkgs revision: the flake and `python_version_note` both use the default pin.
+- A `ProvisionError` for anything else (an unknown language, say) is now refused the same way.
 
 ## Evidence
+
+- 1: `cmp apps/backend/core/nix_provisioner.py <hub main 5e2c402b scripts/nix_provisioner.py>` → identical
+- 2 red: `pytest tests/test_gate_runner_nix.py tests/test_nix_env_inference.py` → 6 failed, 109 passed (with the other gate test files)
+- 2: `pytest tests/test_gate_runner_nix.py tests/test_nix_env_inference.py` → 115 passed (with the other gate test files)
+- 3: `pytest tests/test_gate_runner_nix.py tests/test_nix_env_inference.py` → 115 passed
+- 4: CHANGELOG.md
+- O1: `nix develop` of a generated 3.11 flake, then the gate script with `requests` and `requires-python <3.12` → 3.11.15, 1 passed
+- O2: `pytest tests/test_gate_runner_nix.py tests/test_nix_env_inference.py` → 115 passed
+- O3: `pytest tests/test_gate_runner_nix.py tests/test_nix_env_inference.py` → 115 passed
+- O4: `pytest tests/test_gate_runner_nix.py tests/test_nix_env_inference.py` → 115 passed
 
 ## Review triage

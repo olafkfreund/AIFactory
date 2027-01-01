@@ -27,6 +27,7 @@ from core.file_utils import write_json_atomic
 from core.git_credentials import authed_push_url
 from core.git_metadata import GitMetadataChangedError, check_git_metadata
 from core.git_retry import retry_network
+from core.nix_provisioner import ProvisionError
 from core.process_hardening import in_build_job
 from core.progress import requeue_unfinished_subtasks
 from phase_config import (
@@ -562,6 +563,8 @@ async def run_autonomous_agent(  # noqa: PLR0911 - distinct terminal states exit
     require_review = not solo and gates.requires_review
     # #1940: grants come only from the plan the start gate saw, not the live file.
     approved_plan = gates.approved_plan
+    if _environment_refused(approved_plan, project_dir, status_manager):
+        return None
 
     # #389: solo collapses plan+implement into one session, which bypasses the
     # wave dispatch. Under --parallel, author the plan first (planner session)
@@ -1734,6 +1737,80 @@ def _should_require_human_review(spec_dir: Path) -> bool:
 _GATE_FAILURE_LOG_CHARS = 1200
 
 
+def _environment_refused(
+    plan: dict[str, Any] | None, project_dir: Path, status_manager: StatusManager
+) -> bool:
+    """End the run before any coding when its checks could never run (#2649)."""
+    from .gate_runner import python_stand_in  # noqa: PLC0415
+
+    try:
+        note = python_stand_in((plan or {}).get("environment"), project_dir)
+    except ProvisionError as exc:
+        print_status(f"The environment cannot be provided: {exc}", "error")
+        status_manager.update(state=BuildState.ERROR)
+        emit_phase(ExecutionPhase.FAILED, f"Environment refused: {exc}")
+        return True
+    if note:
+        print_status(note, "warning")
+    return False
+
+
+def _gate_environment(spec_dir: Path, gate_dir: Path) -> tuple[str | None, str | None]:
+    """Write the gates' flake; returns (Python note, why it cannot be written).
+
+    RFC-0005 Tier A: when gates route through the Nix Job backend, materialize
+    the per-task flake from the contract `environment` into the worktree so the
+    build runs in the SAME env TFactory verifies in (no drift). No-op for any
+    other backend or when there's no nix env.
+    """
+    if os.environ.get("AIFACTORY_SANDBOX_BACKEND", "").lower() != "nixjob":
+        return None, None
+    note = None
+    try:
+        from core.nix_env import infer_environment, materialize_flake_into
+
+        from .gate_runner import python_stand_in
+
+        cpath = spec_dir / "implementation_plan.json"
+        env = (
+            (json.loads(cpath.read_text()) or {}).get("environment")
+            if cpath.exists()
+            else None
+        )
+        # A task with no contract carries no environment, and then this
+        # wrote nothing and said nothing: no flake, so `nix develop` has
+        # nothing to enter, so the gate lane cannot supply a toolchain
+        # and the build falls back to bare shell. Infer one from the
+        # detected stack instead (#1491, #1496).
+        if not env:
+            env = infer_environment(gate_dir)
+        note = python_stand_in(env, gate_dir)  # before our own flake is there
+        if materialize_flake_into(gate_dir, env):
+            origin = (
+                "inferred from the detected stack"
+                if (env or {}).get("inferred")
+                else "from the contract"
+            )
+            print_status(
+                f"Nix env: materialized flake.nix for gates ({origin})", "info"
+            )
+        else:
+            # The silence here is what made #1491 hard to see: a build
+            # with no toolchain looked identical to one that needed none.
+            print_status(
+                "Nix env: no flake materialized — gates run without a "
+                "provisioned toolchain",
+                "warning",
+            )
+    except ProvisionError as exc:
+        return None, str(exc)  # a failed check: never run on another toolchain
+    except Exception as exc:  # noqa: BLE001 - best-effort; gates still run
+        print_status(f"Nix env materialize skipped: {exc}", "info")
+    if note:
+        print_status(note, "warning")
+    return note, None
+
+
 async def _run_trailing_gates_if_build_complete(
     spec_dir: Path, project_dir: Path
 ) -> None:
@@ -1783,50 +1860,7 @@ async def _run_trailing_gates_if_build_complete(
         ):
             return
 
-        # RFC-0005 Tier A: when gates route through the Nix Job backend,
-        # materialize the per-task flake from the contract `environment` into the
-        # worktree so the build runs in the SAME env TFactory verifies in (no
-        # drift). No-op for any other backend or when there's no nix env.
-        import os as _os
-
-        if _os.environ.get("AIFACTORY_SANDBOX_BACKEND", "").lower() == "nixjob":
-            try:
-                import json as _json
-
-                from core.nix_env import infer_environment, materialize_flake_into
-
-                cpath = spec_dir / "implementation_plan.json"
-                env = (
-                    (_json.loads(cpath.read_text()) or {}).get("environment")
-                    if cpath.exists()
-                    else None
-                )
-                # A task with no contract carries no environment, and then this
-                # wrote nothing and said nothing: no flake, so `nix develop` has
-                # nothing to enter, so the gate lane cannot supply a toolchain
-                # and the build falls back to bare shell. Infer one from the
-                # detected stack instead (#1491, #1496).
-                if not env:
-                    env = infer_environment(gate_dir)
-                if materialize_flake_into(gate_dir, env):
-                    origin = (
-                        "inferred from the detected stack"
-                        if (env or {}).get("inferred")
-                        else "from the contract"
-                    )
-                    print_status(
-                        f"Nix env: materialized flake.nix for gates ({origin})", "info"
-                    )
-                else:
-                    # The silence here is what made #1491 hard to see: a build
-                    # with no toolchain looked identical to one that needed none.
-                    print_status(
-                        "Nix env: no flake materialized — gates run without a "
-                        "provisioned toolchain",
-                        "warning",
-                    )
-            except Exception as exc:  # noqa: BLE001 - best-effort; gates still run
-                print_status(f"Nix env materialize skipped: {exc}", "info")
+        note, refusal = _gate_environment(spec_dir, gate_dir)
 
         gates = detect_gates(gate_dir)
         # #1123: the only point in a build where the tree is the tree that ships
@@ -1848,7 +1882,7 @@ async def _run_trailing_gates_if_build_complete(
         gates.extend(lint_gates(linters))  # opt-in repo lint (#1742)
 
         # Lint gates (#1742, opt-in) count here: a lint-only repo still runs.
-        if not gates:
+        if not gates and not refusal:
             # A skipped gate must be VISIBLE, never silently treated as green. (#597)
             write_trailing_gate_marker(
                 spec_dir, gate_dir, f"no gates detected in {gate_dir}"
@@ -1859,7 +1893,14 @@ async def _run_trailing_gates_if_build_complete(
             f"Running trailing gates once in {gate_dir}: {', '.join(g.name for g in gates)}",
             "info",
         )
-        results = await run_gates(gate_dir, gates)
+        if refusal:
+            results = [
+                GateResult(
+                    name="environment", passed=False, exit_code=1, output_tail=refusal
+                )
+            ]
+        else:
+            results = await run_gates(gate_dir, gates)
         # A CI linter no gate covered is recorded `skipped`, never silently absent (#1627).
         # Covered = any result with that name, so a lint gate that was skipped is not listed twice.
         ran = {r.name for r in results}
@@ -1890,7 +1931,7 @@ async def _run_trailing_gates_if_build_complete(
             )
             if found
         ]
-        summary = summarize_gates(results)
+        summary = summarize_gates(results) + (f" ({note})" if note else "")
         marker = spec_dir / "GATE_FAILURES.md"
         if failures or layout_conflicts or dep_conflicts:
             lines = [f"# Gate failures\n\nSummary: {summary}\n"]

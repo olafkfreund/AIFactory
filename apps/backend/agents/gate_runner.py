@@ -35,7 +35,7 @@ from typing import TYPE_CHECKING
 
 from core.child_env import child_env
 from core.nix_env import _PY_PROJECT_MARKERS, nix_in_image
-from core.nix_provisioner import DEFAULT_NIXPKGS
+from core.nix_provisioner import DEFAULT_NIXPKGS, Manifest, python_version_note
 
 if TYPE_CHECKING:
     from core.factory_sandbox import RunResult
@@ -628,6 +628,39 @@ _REQUIREMENT_FILES = (
 )
 
 
+def python_stand_in(env: dict | None, project_dir: Path) -> str | None:
+    """The line naming a Python patch that stands in for the asked one, or None.
+
+    Raises ProvisionError when no flake can be generated from ``env`` (#2649).
+    A repo-owned flake and any backend but the Nix one are not judged.
+    """
+    from core.nix_env import (  # noqa: PLC0415
+        _with_language_from_project,
+        is_nix_environment,
+    )
+
+    if os.environ.get("AIFACTORY_SANDBOX_BACKEND", "").lower() != "nixjob":
+        return None
+    if env is None or not is_nix_environment(env):
+        return None
+    owned = (project_dir / "flake.nix").exists()
+    if owned and not Manifest.from_contract(env).provisioning_generated:
+        return None
+    return python_version_note(_with_language_from_project(env, project_dir))
+
+
+# pip does not get to say no: the `||` fallback below installs the dependencies
+# alone and would test on a Python the project excludes (#2649).
+_REQUIRES_PYTHON = (
+    "import sys\n"
+    "from pip._vendor.packaging.specifiers import SpecifierSet\n"
+    'have = "%d.%d.%d" % sys.version_info[:3]\n'
+    "if have not in SpecifierSet(sys.argv[1]):\n"
+    '    sys.exit(f"requires-python {sys.argv[1]!r} excludes Python {have}, "\n'
+    '             "which these checks would run on")\n'
+)
+
+
 def _python_install(root: Path) -> str | None:
     """The shell command that installs a Python project's packages, or None."""
     pip = "python -m pip install -q --disable-pip-version-check"
@@ -643,6 +676,9 @@ def _python_install(root: Path) -> str | None:
     ):
         steps.append(f"{pip} -e .")  # setup.py, setup.cfg or Poetry name the packages
     if isinstance(project, dict):
+        spec = project.get("requires-python")
+        if isinstance(spec, str):
+            steps.insert(0, shlex.join(["python", "-c", _REQUIRES_PYTHON, spec]))
         extras = project.get("optional-dependencies") or {}
         groups = doc.get("dependency-groups") or {}
         names = [e for e in _TEST_GROUPS if e in extras]
@@ -666,7 +702,14 @@ def _with_project_packages(command: list[str], root: Path) -> list[str]:
     if command[0] in _PYTHON_GATES:
         install = _python_install(root)
         run = command if command[0] == "python3" else ["python", "-m", *command]
-        venv = 'python -m venv --system-site-packages "$d/venv" && . "$d/venv/bin/activate" && '
+        # A venv made from the shell's venv sees the base Python's packages, not
+        # its own: name them in a .pth file (#2649).
+        purelib = "-c \"import sysconfig; print(sysconfig.get_path('purelib'))\""
+        venv = (
+            f'outer=${{VIRTUAL_ENV:+$("$VIRTUAL_ENV/bin/python" {purelib})}} && '
+            'python -m venv --system-site-packages "$d/venv" && . "$d/venv/bin/activate" && '
+            f'{{ [ -z "$outer" ] || echo "$outer" > "$(python {purelib})/_shell.pth"; }} && '
+        )
     elif command[0] in _NODE_GATES and (root / "package.json").is_file():
         locked = (root / "package-lock.json").is_file()
         install = (
