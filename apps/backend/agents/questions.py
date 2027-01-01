@@ -153,7 +153,7 @@ def _lock(spec_dir: Path) -> Iterator[Path]:
     check_question_dir(spec_dir)
     directory.mkdir(parents=True, exist_ok=True)
     flags = os.O_RDWR | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW
-    with os.fdopen(os.open(directory / ".lock", flags, 0o666), "a+") as lock:
+    with os.fdopen(os.open(directory / ".lock", flags, 0o600), "a+") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         try:
             yield directory

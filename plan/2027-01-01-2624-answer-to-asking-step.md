@@ -140,6 +140,8 @@ field on a pause that is being confirmed: restart such a task.
 
 ## Deviations
 
+- CodeQL (py/overly-permissive-file) on the combined PR: the lock file is created
+  with mode 0600, like the question files next to it.
 - Step 0 (added by the manager): neither the web worktree sync nor the packed
   Job's push can put an old question file over an answered source record. The
   mirror copies an allowlist without `questions/`
