@@ -1,5 +1,5 @@
 ---
-status: approved
+status: draft
 issue: 2666
 spec: spec/2027-01-01-2666-long-build-push.md
 tiers:
@@ -15,6 +15,8 @@ reviewers:
   - codex (plan)   # done, see the triage
   - codex (diff)   # another provider; security and delivery
 files:
+  - apps/backend/core/git_retry.py
+  - tests/test_build_backend_kubejob.py
   - intent/2027-01-01-2666-long-build-push.md
   - spec/2027-01-01-2666-long-build-push.md
   - plan/2027-01-01-2666-long-build-push.md
@@ -174,9 +176,52 @@ started again.
 
 ## Deviations
 
-None yet.
+- Step 1: the test for a network message is shared with `retry_network`, so `apps/backend/core/git_retry.py` got a small
+  public function, `is_network_error`. The file was not in the plan's list.
+- Step 4: the dispatch tests are in `tests/test_build_backend_kubejob.py`, where the fake cluster is. The file was not in
+  the plan's list.
+- Step 4: up to six server pods share the task's folder, so a guard in one process is not enough against a double
+  completion. A file lock in the task's folder (`.build_delivery.lock`) does it. Checked in factory-gitops cdd6bd43:
+  the folder is on the volume `aifactory-data`, `local-path` and `ReadWriteOnce`. Such a volume is a directory on one
+  node, so all server pods run on that node, under one kernel, and `flock` holds between them. Not tested in the live
+  cluster. On a volume without file locks the build goes on without the lock and logs an error; then a second end
+  event is possible. If the volume moves to another storage class, check this again.
+- Step 2: when a push fails, the server looks at origin again. If the commit is there, another server was faster, and
+  the delivery counts as done. Create pull request delivers without the file lock, so this can happen today.
+- Step 2: "one delivery at a time" holds for each server pod, not for all pods together.
+- Step 2: the memory and file size limits apply to the git calls that read the bundle and to the push. `ls-remote` and
+  the fetch from origin have only the time limit.
+- Step 4: the record has one more state, `paused`, and the fields `checkpoint` and `finished`. They tell a question
+  from a finished build, and a delivered build from one whose completion still has to run.
+- Step 6: the request does not start the completion itself. The loop that looks for unfinished builds runs it, so it
+  also survives a restart.
 
 ## Evidence
+
+A "red" line is the new tests with only the named source file put back to its old state.
+
+- 1: `pytest tests/test_workspace_fetch.py` and the other files of the step → passed, part of the 605
+- 1 red: `pytest tests/test_workspace_fetch.py`, old `workspace_fetch.py` → 9 failed, 23 passed
+- 2: `pytest -o asyncio_mode=auto apps/web-server/tests/test_branch_delivery.py` → 34 passed
+- 2 red: `pytest apps/web-server/tests/test_branch_delivery.py`, before the module → ImportError: cannot import name 'branch_delivery'
+- 2 red: `pytest apps/web-server/tests/test_branch_delivery.py`, before the fix for two servers → 2 failed, 32 passed
+- 3: `pytest -o asyncio_mode=auto apps/web-server/tests` → 3125 passed
+- 3 red: `pytest test_qa_gate.py test_unreadable_control.py test_branch_delivery.py`, old `completion_orchestration.py` and `agent_service.py` → 5 failed, 175 passed
+- 4: `pytest tests/test_build_backend_kubejob.py` → 136 passed
+- 4 red: `pytest tests/test_build_backend_kubejob.py`, old `build_backend.py` → 6 failed, 130 passed
+- 4 red: `pytest apps/web-server/tests/test_branch_delivery.py`, old `agent_kubejob.py` → 2 failed, 28 passed
+- 5: `pytest tests/test_question_checkpoint_git.py` → 31 passed
+- 5 red: `pytest tests/test_question_checkpoint_git.py`, old `coder.py` → 3 failed, 28 passed
+- 6: `pytest -o asyncio_mode=auto apps/web-server/tests/test_branch_delivery.py` → 34 passed
+- 6 red: `pytest apps/web-server/tests/test_branch_delivery.py`, old `pr.py` → 1 failed, 29 passed
+- 7: `vitest run` on review-reason, TaskCard, task-detail and shared → 124 passed; 1 file not loaded, as without the change
+- 8: docs/docs/task-lifecycle.md
+- O1: `pytest test_branch_delivery.py -k expired_token_is_delivered` → passed
+- O2: `pytest test_branch_delivery.py -k "restart or store_timeout or without_its_report"` → passed
+- O3: `pytest test_branch_delivery.py -k final_failure` → passed
+- O4: `pytest tests/test_question_checkpoint_git.py` → 31 passed
+- O5: `pytest test_branch_delivery.py -k "refused or not_overwritten or origin_alone"` → passed
+- O6: `pytest tests/test_workspace_fetch.py -k push_failure_kind` → 6 passed
 
 ## Review triage
 
