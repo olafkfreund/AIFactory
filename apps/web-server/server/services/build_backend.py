@@ -1625,20 +1625,29 @@ def _record_run(
     spec_dir: Path, run_id: str | None, start_sha: Callable[[], str]
 ) -> Callable[[], None]:
     """Record the run whose branch the server may have to deliver (#2666)."""
-    if run_id:
-        return branch_delivery.begin(spec_dir, run_id, start_sha())
-    branch_delivery.forget(spec_dir)
-    return lambda: None
+    return branch_delivery.begin(spec_dir, run_id, start_sha() if run_id else "")
 
 
-def _mark_settling(job_id: str) -> None:
-    """Before the row is ``done``: a restart then finishes the completion (#2666)."""
+def _job_run_id(job: Any) -> str:
+    """The run a Job was made for, from its own environment; "" when unknown."""
+    try:
+        env = job.spec.template.spec.containers[0].env or []
+    except (AttributeError, IndexError, TypeError):
+        return ""
+    return next((str(e.value) for e in env if e.name == "AIFACTORY_QA_RUN_ID"), "")
+
+
+def _mark_settling(job_id: str, run_id: str) -> bool:
+    """Before the row is ``done``: a restart then finishes the completion (#2666).
+
+    False when the Job that ended is not the run the row now stands for.
+    """
     project_id, _, spec_id = job_id.partition(":")
     try:
         spec_dir = spec_dir_for(resolve_project_path(project_id), spec_id)
     except Exception:  # noqa: BLE001 - unknown project: nothing to settle
-        return
-    branch_delivery.mark_settling(spec_dir)
+        return True
+    return branch_delivery.mark_settling(spec_dir, run_id)
 
 
 def _require_checkpoint(project_path: Path, spec_dir: Path, spec_id: str) -> str:
@@ -2039,8 +2048,8 @@ class KubeJobBuildBackend:
 
     async def _resolve_row_ref(
         self, batch: Any, row: dict[str, Any], *, now: float | None = None
-    ) -> tuple[str, str, str, bool] | None:
-        """``(job_name, namespace, outcome, reconstructed)`` for one active row.
+    ) -> tuple[str, str, str, bool, str] | None:
+        """``(job_name, namespace, outcome, reconstructed, run_id)`` for one row.
 
         Returns ``None`` when the row must be left alone this pass.
 
@@ -2085,7 +2094,7 @@ class KubeJobBuildBackend:
                 return None
         if reconstructed and job is not None:
             await self._repair_worker_ref(row["job_id"], job_name, namespace)
-        return job_name, namespace, outcome, reconstructed
+        return job_name, namespace, outcome, reconstructed, _job_run_id(job)
 
     async def reap_vanished_jobs(
         self,
@@ -2123,7 +2132,7 @@ class KubeJobBuildBackend:
                 resolved = await self._resolve_row_ref(batch, row, now=now)
                 if resolved is None:
                     continue
-                job_name, namespace, outcome, reconstructed = resolved
+                job_name, namespace, outcome, reconstructed, run_id = resolved
 
                 # #857: reconcile from the Job's OWN status. The Job cannot write
                 # its job-state row (mark_terminal lives only in the control
@@ -2132,7 +2141,7 @@ class KubeJobBuildBackend:
                 # GC'd the Job and the branch below marked it failed. The kubelet
                 # already told us the answer; take it.
                 if outcome == "succeeded":
-                    await self._done(job_id)
+                    await self._done(job_id, run_id)
                     continue
                 if outcome == "failed":
                     await self._fail(
@@ -2258,7 +2267,7 @@ class KubeJobBuildBackend:
                 if api is not None:
                     await api.close()
 
-    async def _done(self, job_id: str) -> None:
+    async def _done(self, job_id: str, run_id: str = "") -> None:
         """Mark a build done from the Job's own success (#857).
 
         The counterpart to :meth:`_fail`. Idempotent via the store, so observing
@@ -2266,7 +2275,8 @@ class KubeJobBuildBackend:
         harmless no-op after the first.
         """
         try:
-            _mark_settling(job_id)
+            if not _mark_settling(job_id, run_id):
+                return  # the row stays; the next tick looks again
             await self._store.mark_terminal(job_id, "done")
             _log.info(
                 "[build_backend] build %s done (k8s Job reported succeeded)", job_id

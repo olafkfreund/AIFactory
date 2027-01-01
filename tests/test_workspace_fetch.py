@@ -290,6 +290,14 @@ def test_keep_branch_uploads_the_bundle_before_the_report(tmp_path, monkeypatch)
     assert wf.fetch_push_report("042-x", run)["kept"] is True
 
 
+def test_report_of_a_message_that_json_makes_longer_is_readable(tmp_path, monkeypatch):
+    repo, _ = _branch_with(tmp_path, monkeypatch, "a.txt", "a")
+    assert wf.keep_branch(repo, "042-x", "b", "\x01" * 4000)
+    report = wf.fetch_push_report("042-x", "a" * 32)
+    assert report["kept"] is True
+    assert report["reason"]
+
+
 @pytest.mark.parametrize("why", ["lfs", "size"])
 def test_keep_branch_says_why_nothing_was_kept(tmp_path, monkeypatch, why):
     pointer = (

@@ -263,8 +263,11 @@ and TFactory can thread the unit of work end to end.
 - **A build Job that could not push (#2666):** its GitHub token lives an hour at
   most. The Job then keeps a git bundle of the branch in the object store
   (`build-bundle/<run id>`) and reports that; the server pushes it with the token
-  a new Job would get (`branch_delivery.py`). Until the push is known, the task
-  stays `in_progress`, no event is sent and a new start is refused. The server
+  a new Job would get (`branch_delivery.py`). Origin decides: a build counts as
+  delivered only when the task branch on GitHub holds its commit, whatever the
+  Job reported. Until the push is known, the task
+  stays `in_progress`, no event is sent and a new start is refused,
+  until the earlier build's end is recorded too. The server
   tries five times in about 12 minutes, also after a restart. After that the task
   is `human_review` / `branch_push_failed` with the reason in `reviewDetail`, and
   the event is `failed` with `halt_reason: "branch_push_failed: ..."`.

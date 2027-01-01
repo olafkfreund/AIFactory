@@ -739,15 +739,16 @@ def report_push(spec_id: str, payload: dict[str, Any]) -> bool:
 
 
 def _push_failure(spec_id: str, branch: str, reason: str, **more: Any) -> bool:
-    return report_push(
-        spec_id,
-        {
-            "branch": branch,
-            "reason": reason.encode("utf-8")[:2048].decode("utf-8", "ignore"),
-            "at": datetime.now(UTC).isoformat(),
-            **more,
-        },
-    )
+    payload = {
+        "branch": branch,
+        "reason": reason.encode("utf-8")[:2048].decode("utf-8", "ignore"),
+        "at": datetime.now(UTC).isoformat(),
+        **more,
+    }
+    # JSON can make a character six bytes long; a longer report is not read.
+    while len(json.dumps(payload)) > _PUSH_FAILURE_MAX_BYTES and payload["reason"]:
+        payload["reason"] = payload["reason"][: len(payload["reason"]) // 2]
+    return report_push(spec_id, payload)
 
 
 _EXPIRED_RE = re.compile(

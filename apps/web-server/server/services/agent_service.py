@@ -996,7 +996,7 @@ class AgentService(
             raise GatedTaskRefusedError(APPROVAL_PENDING)
         # #2533: Recover, approval, auto-fix and the rest, not only Start.
         refuse_while_copilot_works(spec_dir)
-        if branch_delivery.settling(spec_dir):  # #2666
+        if branch_delivery.unfinished(spec_dir):  # #2666
             raise GatedTaskRefusedError(branch_delivery.STILL_DELIVERING)
         if problem := subprocess_gate_refusal(spec_dir, mode):
             raise GatedTaskRefusedError(problem)

@@ -864,7 +864,9 @@ async def test_dispatch_records_the_run_to_deliver(tmp_path, monkeypatch):
         task_id="p:s1", project_path=project, spec_id="s1", batch=_FakeBatch()
     )
     head = _sp.check_output(["git", "rev-parse", "HEAD"], cwd=project, text=True)  # noqa: S607
-    assert json.loads((spec / "build_delivery.json").read_text()) == {
+    record = json.loads((spec / "build_delivery.json").read_text())
+    assert record.pop("at") > 0
+    assert record == {
         "state": "building",
         "run_id": (spec / ".qa_evidence_run").read_text(),
         "start_sha": head.strip(),
@@ -885,8 +887,11 @@ async def test_planning_only_dispatch_records_no_run(tmp_path, monkeypatch):
     assert not (spec / "build_delivery.json").exists()
 
 
+@pytest.mark.parametrize("planning", [False, True])
 @pytest.mark.parametrize(("status", "kept"), [(403, True), (500, False)])
-async def test_refused_job_keeps_the_previous_run(tmp_path, monkeypatch, status, kept):
+async def test_refused_job_keeps_the_previous_run(
+    tmp_path, monkeypatch, status, kept, planning
+):
     """No Job for sure (403): the earlier build's kept branch stays reachable."""
     project, spec, backend, _ = await _packed(tmp_path, monkeypatch)
     old = '{"state": "failed", "run_id": "old"}'
@@ -899,9 +904,14 @@ async def test_refused_job_keeps_the_previous_run(tmp_path, monkeypatch, status,
     monkeypatch.setattr(batch, "create_namespaced_job", refuse)
     with pytest.raises(_ApiError):
         await backend.dispatch(
-            task_id="p:s1", project_path=project, spec_id="s1", batch=batch
+            task_id="p:s1",
+            project_path=project,
+            spec_id="s1",
+            batch=batch,
+            stop_after_planning=planning,
         )
-    assert ((spec / "build_delivery.json").read_text() == old) is kept
+    record = spec / "build_delivery.json"
+    assert (record.is_file() and record.read_text() == old) is kept
 
 
 async def test_done_is_settling_before_the_row_is_done(tmp_path, monkeypatch):
@@ -918,6 +928,36 @@ async def test_done_is_settling_before_the_row_is_done(tmp_path, monkeypatch):
     monkeypatch.setattr(store, "mark_terminal", mark)
     await backend._done("p:s1")
     assert seen == ["settling"]
+
+
+async def test_end_of_another_runs_job_leaves_the_row(tmp_path, monkeypatch):
+    """#2666: an earlier Job of this task, seen after a new start was recorded."""
+    _, spec, backend, store = await _packed(tmp_path, monkeypatch)
+    (spec / "build_delivery.json").write_text('{"state": "building", "run_id": "new"}')
+    name = bb._reconstructed_ref("p:s1")[0]
+    batch = _FakeBatch(existing={name}, statuses={name: (1, 0)}, owners={name: "p:s1"})
+    read = batch.read_namespaced_job
+    run = ["old"]
+
+    async def with_env(job_name: str, namespace: str) -> Any:
+        job = await read(job_name, namespace)
+        env = [SimpleNamespace(name="AIFACTORY_QA_RUN_ID", value=run[0])]
+        pod = SimpleNamespace(containers=[SimpleNamespace(env=env)])
+        job.spec = SimpleNamespace(template=SimpleNamespace(spec=pod))
+        return job
+
+    monkeypatch.setattr(batch, "read_namespaced_job", with_env)
+    await store.set_worker_ref(
+        "p:s1", {"kind": "k8s-job", "namespace": "factory", "job_name": name}
+    )
+    for run[0], state, recorded in (
+        ("old", "running", "building"),
+        ("new", "done", "settling"),
+    ):
+        await backend.reap_vanished_jobs(batch=batch)
+        assert (await store.get_state("p:s1"))["lifecycle_state"] == state
+        rec = json.loads((spec / "build_delivery.json").read_text())
+        assert rec["state"] == recorded
 
 
 async def test_resume_refuses_a_branch_without_the_checkpoint(tmp_path, monkeypatch):

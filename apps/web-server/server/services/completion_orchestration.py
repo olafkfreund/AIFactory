@@ -366,13 +366,24 @@ async def _publish_build(  # noqa: PLR0913 - run_terminal_completion's own input
     return named
 
 
-def _event_due(spec_dir: Path) -> bool:
-    """True while this build's "completed" event has not gone out."""
+def _sent_event(spec_dir: Path, run_id: str) -> str | None:
+    """The event this run has sent, as the marker names it (#2666: per run).
+
+    A marker without a run id is from before, or of a build without a record.
+    """
     try:
-        sent = (spec_dir / ".terminal_completion_emitted").read_text().split()[:1]
+        words = (spec_dir / ".terminal_completion_emitted").read_text().split()
     except OSError:
-        return True
-    return "".join(sent).endswith((":qa", ":push"))
+        return None
+    if run_id and words[2:] and words[2] != run_id:
+        return None
+    return "".join(words[:1])
+
+
+def _event_due(spec_dir: Path, run_id: str) -> bool:
+    """True while this build's "completed" event has not gone out."""
+    sent = _sent_event(spec_dir, run_id)
+    return sent is None or sent.endswith((":qa", ":push"))
 
 
 async def run_terminal_completion(
@@ -412,6 +423,7 @@ async def run_terminal_completion(
 
     from . import branch_delivery  # noqa: PLC0415 - needs the backend path
 
+    run_id = branch_delivery.current_run(spec_dir)
     # #2666: where the build's branch is, delivering it when the Job could not.
     push = await asyncio.to_thread(
         branch_delivery.settle, project_path, spec_dir, spec_id
@@ -517,7 +529,7 @@ async def run_terminal_completion(
     # #2518: the branch is on the remote before the event names it. This awaits,
     # so it stays ahead of the marker check below (two callers, one event).
     published: dict[str, Any] = {}
-    if is_terminal and is_completed and _event_due(spec_dir):
+    if is_terminal and is_completed and _event_due(spec_dir, run_id):
         published = await _publish_build(
             spec_dir,
             project_path,
@@ -540,18 +552,15 @@ async def run_terminal_completion(
             else ""
         )
         _rejected = bool(_tag)
-        try:
-            _sent = _completion_marker.read_text().split()[:1]
-        except OSError:
-            _sent = None
-        _after = "".join(_sent or []).partition(":")[2]
+        _sent = _sent_event(spec_dir, run_id)
+        _after = (_sent or "").partition(":")[2]
         _after_rejection = _after in ("qa", "push")
         # The tag stays until "completed" has gone out: an errored run in between
         # must not stop that later approval from being announced.
         if not _tag and _after_rejection and terminal_status != "completed":
             _tag = f":{_after}"
         _mark = f"{terminal_status}{_tag}"
-        if _sent is None or (_sent != [_mark] and (_rejected or _after_rejection)):
+        if _sent is None or (_sent != _mark and (_rejected or _after_rejection)):
             # The marker is written AFTER a confirmed delivery, never before
             # (#1407). Writing it first made it a tombstone: the first failure
             # -- transient or not -- permanently suppressed every later attempt,
@@ -579,7 +588,7 @@ async def run_terminal_completion(
                 if _event.get("_delivered", True):
                     try:
                         _completion_marker.write_text(
-                            f"{_mark} {datetime.now(UTC).isoformat()}"
+                            f"{_mark} {datetime.now(UTC).isoformat()} {run_id}"
                         )
                     except OSError as e:
                         logger.warning(

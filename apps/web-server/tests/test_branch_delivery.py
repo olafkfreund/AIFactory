@@ -8,15 +8,17 @@ from __future__ import annotations
 import asyncio
 import errno
 import hashlib
+import io
 import json
 import logging
 import os
 import subprocess
 import threading
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 import server.services.branch_delivery as bd
@@ -68,7 +70,12 @@ class Store:
     def get_bytes(self, *a: Any, **k: Any) -> Any:
         if self.down:
             raise TimeoutError("object store timed out")
-        return self.real.get_bytes(*a, **k)
+        try:
+            return self.real.get_bytes(*a, **k)
+        except KeyError as exc:  # as S3 says it
+            missing = OSError("no such key")
+            missing.response = {"Error": {"Code": "NoSuchKey"}}  # type: ignore[attr-defined]
+            raise missing from exc
 
 
 class World:
@@ -192,7 +199,7 @@ def test_unreadable_report_fails_at_last_and_says_it_may_be_on_github(
     world: World,
 ) -> None:
     commit(world.wt, "work.txt")
-    world.job_ends(refusal=None)
+    world.job_ends()
     world.store.down = True
     states = []
     for _ in range(len(bd.WAITS) + 1):
@@ -256,6 +263,88 @@ def test_two_servers_push_the_same_commit_at_once(
     monkeypatch.setattr(bd, "_git", raced)
     assert world.settle().state == "delivered"
     assert world.remote() == head
+
+
+# ── origin decides ──────────────────────────────────────────────────────────
+
+
+def _forget_report(world: World) -> None:
+    key = workspace_fetch.push_report_key(SPEC, RUN)
+    del world.store.real._s3.objects[(world.store.real.config.bucket, key)]
+
+
+@pytest.mark.parametrize("claimed", ["", "not a commit", "f" * 40])
+def test_reported_push_counts_only_when_origin_has_it(
+    world: World, claimed: str
+) -> None:
+    commit(world.wt, "work.txt")
+    world.job_ends(refusal=None)
+    world.report(pushed=claimed)
+    for _ in bd.WAITS:
+        assert world.settle().state == "pending"
+    last = world.settle()
+    assert last.state == "failed"
+    assert "does not have that commit" in last.reason
+
+
+def test_reported_push_below_newer_commits_counts(world: World) -> None:
+    head = commit(world.wt, "work.txt")
+    world.job_ends(refusal=None)
+    commit(world.wt, "later.txt")
+    git(world.wt, "push", "-q", str(world.origin), f"HEAD:{BRANCH}")
+    assert world.settle().state == "delivered"
+    assert world.record()["sha"] == head
+
+
+def test_older_image_without_a_report_is_delivered_by_origin(world: World) -> None:
+    head = commit(world.wt, "work.txt")
+    world.job_ends(refusal=None)
+    _forget_report(world)
+    assert world.settle().state == "delivered"
+    assert world.record()["sha"] == head
+
+
+def test_branch_of_an_earlier_run_is_not_this_runs_work(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("GIT_COMMITTER_DATE", "2026-01-01T00:00:00Z")
+    commit(world.wt, "old.txt")
+    world.job_ends(refusal=None)
+    _forget_report(world)
+    assert world.settle().state == "pending"
+
+
+def test_token_that_cannot_be_made_now_is_tried_again(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    commit(world.wt, "work.txt")
+    world.job_ends()
+    with monkeypatch.context() as down:
+        down.setattr(bd, "runner_github_env", Mock(side_effect=RuntimeError("503")))
+        assert world.settle().state == "pending"
+    assert world.settle().state == "delivered"
+
+
+def test_by_hand_an_unreadable_store_is_not_an_empty_one(world: World) -> None:
+    commit(world.wt, "work.txt")
+    world.job_ends("permission denied")
+    world.settle()
+    world.store.down = True
+    text = bd.deliver_kept(world.project, world.spec_dir, SPEC)
+    assert text is not None
+    assert "could not be read from the object store" in text
+
+
+def test_bundle_header_is_bounded() -> None:
+    sha = "1" * 40
+    tip = f"{sha} refs/heads/{BRANCH}\n"
+    two = io.BytesIO(f"# v2 git bundle\n{tip}{tip}not a header line".encode())
+    with pytest.raises(bd.DeliveryRefusedError, match="more than one branch"):
+        bd._bundle_tip(two, BRANCH)
+    many = io.BytesIO(b"# v2 git bundle\n" + f"-{sha} x\n".encode() * 20000)
+    with pytest.raises(bd.DeliveryRefusedError, match="damaged"):
+        bd._bundle_tip(many, BRANCH)
+    assert many.tell() < 100_000
 
 
 # ── O5: what is refused ─────────────────────────────────────────────────────
@@ -510,36 +599,6 @@ def test_resume_is_refused_while_the_checkpoint_is_missing(world: World) -> None
         bd.require_checkpoint(world.project, world.spec_dir, SPEC)
 
 
-@pytest.mark.asyncio
-async def test_checkpoint_is_on_origin_when_the_question_is_announced(
-    world: World, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    head = commit(world.wt, "wip.txt")
-    world.job_ends()
-    monkeypatch.setattr(agent_kubejob, "resolve_project_path", lambda _p: world.project)
-    monkeypatch.setattr(
-        agent_kubejob,
-        "_kubejob_review_reason",
-        AsyncMock(return_value=(world.spec_dir, "needs_input")),
-    )
-    seen: list[str] = []
-    monkeypatch.setattr(
-        question_pause, "on_question_open", lambda _j: seen.append(world.remote())
-    )
-    monkeypatch.setattr(
-        agent_kubejob, "_report_orphaned_worktrees", AsyncMock(return_value=None)
-    )
-    svc = AgentService()
-    monkeypatch.setattr(svc, "_release_task_credential", lambda *_a: None)
-    for name in ("_safe_emit_task_status", "_record_kubejob_terminal"):
-        monkeypatch.setattr(svc, name, AsyncMock())
-    for name in ("_report_kubejob_usage", "_active_job_ids", "_drain_queue"):
-        monkeypatch.setattr(svc, name, AsyncMock(return_value=set()))
-    await svc._on_kubejob_build_done(f"p:{SPEC}")
-    assert seen == [head]
-    assert not bd.unfinished(world.spec_dir)
-
-
 def test_other_pause_asks_for_no_checkpoint(world: World) -> None:
     bd.mark_settling(world.spec_dir)  # the Job stopped before any push
     bd.settle_pause(world.project, world.spec_dir, SPEC, "plan_review")
@@ -666,63 +725,263 @@ async def test_new_start_is_refused_until_settled_also_after_a_restart(
             )
 
 
-@pytest.mark.asyncio
-async def test_two_servers_send_one_end_event(
-    world: World, events: list[Any], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """flock belongs to the open file, so two services here act as two pods."""
-    head = commit(world.wt, "work.txt")
-    world.job_ends()
+Pods = Callable[..., AgentService]
+
+
+@pytest.fixture
+def pod(world: World, monkeypatch: pytest.MonkeyPatch) -> Pods:
+    """Makes servers that finish a build for real, apart from their surroundings."""
     monkeypatch.setattr(agent_kubejob, "resolve_project_path", lambda _p: world.project)
-
-    async def complete(_job_id: str) -> None:
-        await _complete(world)
-
-    pods = [AgentService(), AgentService()]
-    for svc in pods:
-        monkeypatch.setattr(svc, "_finish_kubejob_build", complete)
-    await asyncio.gather(*(s._on_kubejob_build_done(f"p:{SPEC}") for s in pods))
-    await pods[1]._on_kubejob_build_done(f"p:{SPEC}")  # and once more, later
-    assert [e[0] for e in events] == ["completed"]
-    assert world.remote() == head
-
-
-def test_volume_without_file_locks_does_not_block_a_build(
-    world: World, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    def unsupported(*_a: Any) -> None:
-        raise OSError(errno.ENOLCK, "No locks available")
-
-    monkeypatch.setattr("fcntl.flock", unsupported)
-    with bd.claim(world.spec_dir) as mine:
-        assert mine
-
-
-@pytest.mark.asyncio
-async def test_loop_finishes_what_a_restart_interrupted(
-    world: World, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    head = commit(world.wt, "work.txt")
-    world.job_ends()
     monkeypatch.setattr(
         "server.project_registry.load_projects",
         lambda: {"p": {"path": str(world.project)}},
     )
-    svc = AgentService.__new__(AgentService)
-    done: list[str] = []
+    monkeypatch.setattr(agent_kubejob, "_report_orphaned_worktrees", AsyncMock())
 
-    async def on_done(job_id: str) -> None:
-        done.append(job_id)
-        world.settle()
-        bd.finish(world.spec_dir, RUN)
+    def make(pause: str | None = None) -> AgentService:
+        found = (world.spec_dir, pause) if pause else None
+        monkeypatch.setattr(
+            agent_kubejob, "_kubejob_review_reason", AsyncMock(return_value=found)
+        )
+        svc = AgentService()
 
-    monkeypatch.setattr(svc, "_finish_kubejob_build", on_done, raising=False)
-    monkeypatch.setattr(svc, "_active_job_ids", AsyncMock(return_value=set()))
+        async def record(_job_id: str, status: str) -> None:
+            shown = "human_review" if status == "completed" else status
+            write_control(world.spec_dir, status=shown)
+
+        async def complete(_job_id: str) -> str:
+            return await _complete(world)
+
+        monkeypatch.setattr(svc, "_release_task_credential", lambda *_a: None)
+        monkeypatch.setattr(svc, "_emit_kubejob_terminal_completion", complete)
+        monkeypatch.setattr(svc, "_record_kubejob_terminal", record)
+        for name in ("_safe_emit_task_status", "_report_kubejob_usage", "_drain_queue"):
+            monkeypatch.setattr(svc, name, AsyncMock())
+        monkeypatch.setattr(svc, "_active_job_ids", AsyncMock(return_value=set()))
+        return svc
+
+    write_control(world.spec_dir, status="in_progress")
+    return make
+
+
+JOB = f"p:{SPEC}"
+
+
+@pytest.mark.asyncio
+async def test_loop_finishes_what_a_restart_interrupted(
+    world: World, events: list[Any], pod: Pods
+) -> None:
+    head = commit(world.wt, "work.txt")
+    world.job_ends()
+    svc = pod()
     with bd.claim(world.spec_dir) as mine:  # another server finishes it now
         assert mine
         await svc.settle_builds()
-        assert done == []
+        assert events == []
     await svc.settle_builds()
     await svc.settle_builds()
-    assert done == [f"p:{SPEC}"]
+    assert [e[0] for e in events] == ["completed"]
     assert world.remote() == head
+
+
+@pytest.mark.asyncio
+async def test_two_servers_send_one_end_event(
+    world: World, events: list[Any], pod: Pods
+) -> None:
+    """flock belongs to the open file, so two services here act as two pods."""
+    head = commit(world.wt, "work.txt")
+    world.job_ends()
+    pods = [pod(), pod()]
+    await asyncio.gather(*(s._on_kubejob_build_done(JOB) for s in pods))
+    await pods[1]._on_kubejob_build_done(JOB)  # and once more, later
+    assert [e[0] for e in events] == ["completed"]
+    assert world.remote() == head
+
+
+@pytest.mark.asyncio
+async def test_each_run_sends_its_own_end_event(
+    world: World, events: list[Any], pod: Pods
+) -> None:
+    for number, run in enumerate((RUN, "b" * 32)):
+        world.dispatch(run)
+        commit(world.wt, f"work{number}.txt")
+        world.job_ends(refusal=None)
+        await pod()._on_kubejob_build_done(JOB)
+        await _complete(world)  # the second caller within one run
+    assert [e[0] for e in events] == ["completed", "completed"]
+
+
+@pytest.mark.asyncio
+async def test_without_a_working_lock_the_end_waits(
+    world: World, events: list[Any], pod: Pods, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    commit(world.wt, "work.txt")
+    world.job_ends()
+
+    def unsupported(*_a: Any) -> None:
+        raise OSError(errno.ENOLCK, "No locks available")
+
+    with monkeypatch.context() as broken:
+        broken.setattr("fcntl.flock", unsupported)
+        await pod()._on_kubejob_build_done(JOB)
+        assert events == []
+        assert bd.unfinished(world.spec_dir)
+        assert world.remote() == ""
+    await pod()._on_kubejob_build_done(JOB)
+    assert [e[0] for e in events] == ["completed"]
+
+
+def test_lock_file_is_private_and_never_follows_a_link(
+    world: World, tmp_path: Path
+) -> None:
+    lock = world.spec_dir / ".build_delivery.lock"
+    with bd.claim(world.spec_dir) as mine:
+        assert mine
+    assert lock.stat().st_mode & 0o777 == 0o600
+    lock.unlink()
+    other = tmp_path / "other"
+    other.write_text("keep me")
+    lock.symlink_to(other)
+    with bd.claim(world.spec_dir) as mine:
+        assert not mine
+    assert other.read_text() == "keep me"
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("events")
+async def test_start_waits_until_the_last_run_is_finished(
+    world: World, pod: Pods
+) -> None:
+    commit(world.wt, "work.txt")
+    world.job_ends()
+    svc = pod()
+    assert world.settle().state == "delivered"  # the completion has not run
+    with pytest.raises(GatedTaskRefusedError, match="still being delivered"):
+        await svc.start_task_execution(JOB, world.project, SPEC)
+    await svc._on_kubejob_build_done(JOB)
+    assert not bd.unfinished(world.spec_dir)
+
+
+@pytest.mark.asyncio
+async def test_start_and_delivery_by_hand_take_the_same_lock(
+    world: World, pod: Pods, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    commit(world.wt, "work.txt")
+    world.job_ends("permission denied")
+    world.settle()
+    bd.finish(world.spec_dir, RUN)
+    svc = pod()
+    monkeypatch.setattr(svc, "_kubejob_backend_enabled", lambda: True)
+    monkeypatch.setattr(agent_kubejob, "backend_config_error", lambda *_a: None)
+    dispatched = AsyncMock()
+    monkeypatch.setattr(svc, "_dispatch_build_job", dispatched)
+    start = {"task_id": JOB, "project_path": world.project, "spec_id": SPEC}
+    with bd.claim(world.spec_dir):
+        text = bd.deliver_kept(world.project, world.spec_dir, SPEC)
+        assert text == bd.STILL_DELIVERING
+        with pytest.raises(GatedTaskRefusedError, match="still being delivered"):
+            await svc._start_build_unit(**start)
+    dispatched.assert_not_awaited()
+    assert world.remote() == ""
+    await svc._start_build_unit(**start)
+    dispatched.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("events")
+async def test_run_is_not_finished_when_its_status_was_not_written(
+    world: World, pod: Pods, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    commit(world.wt, "work.txt")
+    world.job_ends()
+    svc = pod()
+    monkeypatch.setattr(
+        svc, "_record_kubejob_terminal", AsyncMock(side_effect=OSError("disk full"))
+    )
+    await svc._on_kubejob_build_done(JOB)
+    assert bd.unfinished(world.spec_dir)
+    world.due()
+    await pod().settle_builds()
+    assert not bd.unfinished(world.spec_dir)
+    assert read_control(world.spec_dir)["status"] == "human_review"
+
+
+@pytest.mark.asyncio
+async def test_unexpected_error_is_never_a_completed_build(
+    world: World, events: list[Any], pod: Pods, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    commit(world.wt, "work.txt")
+    world.job_ends()
+
+    def broken(*_a: Any, **_k: Any) -> str:
+        raise RuntimeError("bug")
+
+    monkeypatch.setattr(bd, "deliver", broken)
+    svc = pod()
+    await svc._on_kubejob_build_done(JOB)
+    assert read_control(world.spec_dir)["status"] == "in_progress"
+    assert events == []
+    for _ in bd.WAITS:
+        world.due()
+        await svc.settle_builds()
+    assert [e[0] for e in events] == ["failed"]
+
+
+@pytest.mark.asyncio
+async def test_error_in_the_completion_itself_is_tried_again(
+    world: World, pod: Pods, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    commit(world.wt, "work.txt")
+    world.job_ends()
+    svc = pod()
+    monkeypatch.setattr(
+        svc,
+        "_emit_kubejob_terminal_completion",
+        AsyncMock(side_effect=RuntimeError("bug")),
+    )
+    for _ in bd.WAITS:
+        await svc._on_kubejob_build_done(JOB)
+        assert read_control(world.spec_dir)["status"] == "in_progress"
+    await svc._on_kubejob_build_done(JOB)
+    assert read_control(world.spec_dir)["status"] == "failed"
+
+
+# ── a pause, in the right order ─────────────────────────────────────────────
+
+
+@pytest.mark.asyncio
+async def test_checkpoint_is_on_origin_when_the_question_is_announced(
+    world: World, pod: Pods, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    head = commit(world.wt, "wip.txt")
+    world.job_ends()
+    seen: list[Any] = []
+
+    def announced(_job_id: str) -> None:
+        rec = world.record()
+        seen.append((world.remote(), rec["checkpoint"], bool(rec.get("finished"))))
+
+    monkeypatch.setattr(question_pause, "on_question_open", announced)
+    await pod("needs_input")._on_kubejob_build_done(JOB)
+    assert seen == [(head, True, False)]
+    assert not bd.unfinished(world.spec_dir)
+
+
+@pytest.mark.asyncio
+async def test_pause_that_was_not_written_is_written_later(
+    world: World, pod: Pods, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    commit(world.wt, "wip.txt")
+    world.job_ends()
+    monkeypatch.setattr(question_pause, "on_question_open", lambda _j: None)
+    svc = pod("needs_input")
+    with monkeypatch.context() as broken:
+        full = Mock(side_effect=OSError("disk full"))
+        broken.setattr(agent_kubejob.task_control, "write_control", full)
+        await svc._on_kubejob_build_done(JOB)
+    assert bd.unfinished(world.spec_dir)
+    assert world.record()["checkpoint"] is True  # a resume cannot miss it
+    world.due()
+    await svc.settle_builds()
+    assert read_control(world.spec_dir)["reviewReason"] == "needs_input"
+    assert not bd.unfinished(world.spec_dir)
