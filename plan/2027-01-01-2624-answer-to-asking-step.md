@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 2624
 spec: spec/2027-01-01-2624-answer-to-asking-step.md
 tiers:
