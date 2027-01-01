@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 2644
 tiers:
   1: "standard — new branch in the evidence gate, regression tests"
