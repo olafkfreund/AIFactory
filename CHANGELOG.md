@@ -6,6 +6,8 @@
   rerun when the tag is on the same commit and has no release yet.
 - The answer to a coder's question reaches the step that asked it, also in a parallel worker. A worker's second question
   is no longer lost. (#2624)
+- The reviewer rejects an app that breaks a requirement stated anywhere in the spec, not only in the numbered
+  acceptance criteria. (#2663)
 
 ## 3.31.3 - 2027-01-01
 
