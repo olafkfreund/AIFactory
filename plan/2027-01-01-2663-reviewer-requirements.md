@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 2663
 tiers:
   1: "standard — changes when the reviewer rejects; text in two prompts, with a test that both carry the rule"
