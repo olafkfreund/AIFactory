@@ -1120,6 +1120,7 @@ def create_client(
         mutation_pretool_hook,
         precompact_summary_hook,
         register_session,
+        test_evidence_posttool_hook,
     )
 
     register_session(project_dir, spec_dir)
@@ -1156,6 +1157,7 @@ def create_client(
             "PostToolUseFailure": [
                 # RFC-0021 Phase 3: count normalised tool errors per spec.
                 HookMatcher(hooks=[make_failure_hook(spec_dir / "memory")]),
+                HookMatcher(hooks=[test_evidence_posttool_hook]),
             ],
             "PreCompact": [
                 # #475 refresh the structured active-task summary at the
