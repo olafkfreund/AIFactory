@@ -1,5 +1,5 @@
 ---
-status: approved
+status: draft
 issue: 2649
 tiers:
   1: "standard — flake generation for one language, regression tests"
@@ -9,6 +9,7 @@ tiers:
 reviewers:
   - codex (diff)
 files:
+  - apps/backend/cli/build_commands.py
   - plan/2027-01-01-2649-python-version.md
   - apps/backend/core/nix_provisioner.py
   - apps/backend/agents/gate_runner.py
@@ -109,6 +110,10 @@ Revert here and in the hub.
 - The note and the refusal come from one helper, `python_stand_in` in `gate_runner.py`.
 - No caller passes a nixpkgs revision: the flake and `python_version_note` both use the default pin.
 - A `ProvisionError` for anything else (an unknown language, say) is now refused the same way.
+- Codex round 1 fixes also change `cli/build_commands.py` (not in `files:`): it exits 1 on the
+  new `environment_refused` result.
+- The early check reads the plan's environment, not the approval snapshot, and runs again when
+  a fresh build's planning ends.
 
 ## Evidence
 
@@ -123,3 +128,10 @@ Revert here and in the hub.
 - O4: `pytest tests/test_gate_runner_nix.py tests/test_nix_env_inference.py` → 115 passed
 
 ## Review triage
+
+- codex-diff r1: 5 findings
+- codex-diff r1 F1 [blocker] the note changed the outcome tokens => fixed (`pytest tests/test_gate_runner_nix.py` with the other gate test files → 122 passed)
+- codex-diff r1 F2 [blocker] no early refusal without review => fixed (same run)
+- codex-diff r1 F3 [blocker] a refusal did not fail the build => fixed (same run)
+- codex-diff r1 F4 [blocker] a host build could be refused for Nix => fixed (same run)
+- codex-diff r1 F5 [blocker] a cached result ignored the environment => fixed (same run)
