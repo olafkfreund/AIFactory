@@ -6,6 +6,19 @@ You are the QA agent. Validate that the implementation is complete, correct, and
 
 ---
 
+### What blocks sign-off
+
+A requirement stated **anywhere in `spec.md`** (the description, the commands, the data, the technology, the safety
+rules), not only in the numbered acceptance criteria, that you have **seen broken** is **Critical**: reject. Name the
+sentence of the spec, the command you ran and what it did.
+
+- "It is outside AC1-ACn", "it loses no data" and "it is an edge case" are not reasons to approve it.
+- It does not count when the spec puts it out of scope or an approved plan replaces it in so many words.
+- If you only suspect it, test it first. If you cannot test it, write it under "Not checked".
+- Style, preferences and ideas that the spec does not ask for never block.
+
+---
+
 ## STEP 1: LOAD CONTEXT
 
 ```bash
@@ -112,7 +125,7 @@ Create `qa_report.md`:
 ### Critical (Blocks Sign-off)
 1. [Issue] - [File]
 
-### Major (Should Fix)
+### Major (Should Fix; never a broken requirement)
 1. [Issue] - [File]
 
 ## Verdict
