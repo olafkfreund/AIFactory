@@ -1,5 +1,5 @@
 ---
-status: approved
+status: draft
 issue: 2649
 tiers:
   1: "standard — flake generation for one language, regression tests"
@@ -9,6 +9,7 @@ tiers:
 reviewers:
   - codex (diff)
 files:
+  - apps/backend/core/nix_env.py
   - apps/backend/cli/build_commands.py
   - plan/2027-01-01-2649-python-version.md
   - apps/backend/core/nix_provisioner.py
@@ -114,6 +115,11 @@ Revert here and in the hub.
   new `environment_refused` result.
 - The early check reads the plan's environment, not the approval snapshot, and runs again when
   a fresh build's planning ends.
+- Limit: a fresh solo build plans and codes in one session, so its version is not known before
+  it. The run then ends as failed (`environment_refused`) after the session.
+- Limit: a generated flake that the build has committed counts as the repository's own and is
+  not written again.
+- `core/nix_env.py` also changes: it recognises our own untracked generated flake.
 
 ## Evidence
 
@@ -135,3 +141,8 @@ Revert here and in the hub.
 - codex-diff r1 F3 [blocker] a refusal did not fail the build => fixed (same run)
 - codex-diff r1 F4 [blocker] a host build could be refused for Nix => fixed (same run)
 - codex-diff r1 F5 [blocker] a cached result ignored the environment => fixed (same run)
+- codex-diff r2: 4 findings
+- codex-diff r2 F1 [blocker] a fresh solo build is refused late => rejected (limit: the version is not known before the session; `pytest tests/test_gate_runner_nix.py` shows the run still fails)
+- codex-diff r2 F2 [blocker] a cached result ignored Nix or host => fixed (`pytest tests/test_gate_runner_nix.py` → 128 passed)
+- codex-diff r2 F3 [blocker] the marker read the plan after the gates => fixed (same run)
+- codex-diff r2 F4 [blocker] our own earlier flake was taken for the repository's => fixed (same run)
