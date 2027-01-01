@@ -60,7 +60,8 @@ Revert the commit.
 
 ## Deviations
 
-None yet.
+- `tests/test_worktree_cleanup.py` is changed too: it replaced `shutil.rmtree` for everybody, so it failed when an earlier
+  test had left a GitHub token in the environment.
 
 ## Evidence
 
