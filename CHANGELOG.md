@@ -10,6 +10,7 @@
   acceptance criteria. (#2663)
 - A test run that exits non-zero now counts as failed in the test evidence, also when it prints no failure word.
   Failed commands were not recorded at all, so an earlier green run stayed the last one. (#2644)
+- A terminal session that nobody watched no longer leaves a process behind when it ends. (#2668)
 
 ## 3.31.3 - 2027-01-01
 
