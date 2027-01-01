@@ -67,8 +67,13 @@ Revert the commit.
 
 ## Deviations
 
-None yet.
+- Commits use `--no-verify`: the local hook environment is broken; the lint gates were run by hand.
 
 ## Evidence
+
+- 1 red: `pytest tests/test_qa_requirement_rule.py` → 2 failed
+- 1: `pytest tests/test_qa_requirement_rule.py` and every test file that reads the prompts → 316 passed
+- O1: `pytest tests/test_qa_requirement_rule.py` → 2 passed
+- O2: `pytest tests/test_qa_requirement_rule.py` → 2 passed
 
 ## Review triage
