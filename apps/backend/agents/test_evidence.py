@@ -177,11 +177,22 @@ _TEST_RUNNER_PATTERNS: tuple[str, ...] = (
 # start: dir changes, sudo/env, VAR=val assignments, and language run-wrappers
 # (``python -m``, ``npx``, ``poetry run`` …). Applied repeatedly so
 # ``cd api && poetry run python -m pytest`` reduces to ``pytest``.
+_LAUNCHERS = (
+    "npx",
+    "poetry run",
+    "pipenv run",
+    "uv run",
+    "pdm run",
+    "hatch run",
+    "python -m",
+    "python3 -m",
+    "py -m",
+)
 _LEADING_WRAPPERS = re.compile(
     r"^\s*(cd\s+\S+|sudo|env|time|nice|"
     r"[A-Za-z_][A-Za-z0-9_]*=\S+|"
-    r"npx|poetry\s+run|pipenv\s+run|uv\s+run|pdm\s+run|hatch\s+run|"
-    r"python3?\s+-m|py\s+-m)\s+",
+    + "|".join(w.replace(" ", r"\s+") for w in _LAUNCHERS)
+    + r")\s+",
     re.IGNORECASE,
 )
 
@@ -189,10 +200,17 @@ _LEADING_WRAPPERS = re.compile(
 # run from being reported complete — ambiguous output is treated as a pass so the
 # gate never false-blocks a real green run on a heuristic.
 _FAIL_MARKERS = re.compile(
-    r"(\bFAILED\b|\bFAIL\b|\d+\s+failed|--- FAIL|"
+    # FAIL/FAILED in capitals only, and a count of zero failures is a pass.
+    r"((?-i:\bFAILED\b|\bFAIL\b|Failed!)|(?<!\d)0*[1-9]\d*\s+failed|--- FAIL|"
     r"AssertionError|Traceback \(most recent call last\)|"
-    r"tests? failed|exit code [1-9]|exit status [1-9]|npm ERR!|"
-    r"error: test failed|FAILURES!|BUILD FAILURE)",
+    r"(?<!(?<!\d)0 )tests? failed|exit code [1-9]|exit status [1-9]|npm ERR!|"
+    r"error: test failed|FAILURES!|BUILD FAILURE|errors? during collection|"
+    # node --test: TAP and the spec reporter
+    r"(?m:^not ok \d|^(?:#|\u2139) fail [1-9])|"
+    # cargo's own errors, before any test. By their text: the tested app may print
+    # an "error: ..." line of its own in a green run.
+    r"(?m-i:^error\[E\d|^error: (?:could not compile|no matching package|no such command|"
+    r"manifest path|package ID|failed to (?:get|load|parse|read|select|download))))",
     re.IGNORECASE,
 )
 
@@ -246,12 +264,52 @@ def is_test_command(command: str) -> bool:
     return False
 
 
+# The shell saying the test runner, or what starts it, is not there.
+_RUNNERS = "|".join(
+    sorted(
+        {re.escape(c.split()[0]) for c in (*_TEST_RUNNER_PATTERNS, *_LAUNCHERS)}
+        | {"node"}
+    )
+)
+_RUNNER_MISSING = re.compile(
+    rf"\b(?:ba|da)?sh: (?:(?:line )?\d+: )?(?:{_RUNNERS}): (?:command )?not found"
+    rf"|\benv: \W?(?:{_RUNNERS})\W?: No such file"
+)
+# Proof that tests did run, so a "not found" line is something a test printed.
+_TEST_SUMMARY = re.compile(
+    r"test result:|--- (?:FAIL|PASS)|(?<!\d)\d+\s+(?:passed|failed)|"
+    r"\b(?:ok|FAIL)\s+\S+\s+[\d.]+s\b|\bRan \d+ tests? in\b|"
+    r"(?:#|\u2139) (?:pass|fail) \d"
+)
+
+
+def _runner_missing(command: str, text: str) -> bool:
+    """True when no test ran because the runner itself was not found."""
+    if _TEST_SUMMARY.search(text):
+        return False
+    # "No module named X" is the runner only when the command runs module X.
+    modules = re.findall(r"\b(?:python3?|py)\s+-m\s+([\w.]+)", command)
+    return bool(_RUNNER_MISSING.search(text)) or any(
+        re.search(rf"No module named '?{re.escape(m)}(?![\w.])", text) for m in modules
+    )
+
+
+def _output_text(output: Any) -> str:
+    """The hook's output as searchable text, with its real line breaks."""
+    if isinstance(output, str):
+        return output
+    if isinstance(output, dict):
+        output = list(output.values())
+    if isinstance(output, list):
+        return "\n".join(_output_text(part) for part in output)
+    return json.dumps(output, default=str)
+
+
 def looks_failed(output: Any) -> bool:
     """True only when the test output carries a CLEAR failure marker. Ambiguous
     or empty output → False (the gate blocks on 'did not run', not on a fuzzy
     pass/fail read, so a real green run is never false-blocked)."""
-    text = output if isinstance(output, str) else json.dumps(output, default=str)
-    return bool(_FAIL_MARKERS.search(text or ""))
+    return bool(_FAIL_MARKERS.search(_output_text(output)))
 
 
 def is_verification_subtask(subtask: dict[str, Any]) -> bool:
@@ -281,7 +339,12 @@ def _append(spec_dir: Path | str, entry: dict[str, Any]) -> None:
 
 
 def record_test_run(spec_dir: Path | str, command: str, output: Any) -> None:
-    """Append one recorded test-command execution. Best-effort; never raises."""
+    """Append one recorded test-command execution. Best-effort; never raises.
+
+    A runner that was not found ran no test, so nothing is recorded.
+    """
+    if _runner_missing(command, _output_text(output)):
+        return
     _append(
         spec_dir,
         {

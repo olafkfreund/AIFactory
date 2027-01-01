@@ -26,7 +26,7 @@ import time
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from types import ModuleType
 from typing import Any, Literal
 
@@ -38,6 +38,7 @@ from core.git_metadata import (
     record_baseline,
     record_worktree_baseline,
 )
+from core.git_retry import retry_network
 
 fcntl: ModuleType | None
 try:  # pragma: no cover - platform dependent
@@ -146,6 +147,63 @@ _ARTIFACT_RULES: tuple[tuple[str, str], ...] = (
     (".DS_Store", ".DS_Store"),
     (".aifactory/", ".aifactory/status.json"),
 )
+# Cargo's build folder is ignored by its own path only: another folder named
+# target/ (web/src/target) is source.
+_CARGO_PATTERN = re.compile(r"/(?:[^*?\[\]\\\n]+/)?target/")
+
+
+def _cargo_rules(path: Path) -> tuple[tuple[str, str], ...]:
+    """``(pattern, probe)`` for the target/ folder of each outermost Cargo
+    project, or of the root in a repository that has no code yet."""
+
+    def files(*args: str) -> list[PurePosixPath]:
+        out = subprocess.run(  # noqa: S603 - fixed argv, no shell
+            ["git", "ls-files", "-z", *args],  # noqa: S607
+            cwd=str(path),
+            capture_output=True,
+            check=True,
+            env=_git_env(),
+            timeout=_GIT_CHECK_IGNORE_TIMEOUT_SECONDS,
+        ).stdout
+        return [PurePosixPath(os.fsdecode(f)) for f in out.split(b"\0") if f]
+
+    def is_docs(f: PurePosixPath) -> bool:
+        return (
+            f.name.upper().startswith(("README", "LICENSE"))
+            or f.suffix.lower() in (".md", ".rst")
+            or f.parts[0] == "docs"
+            or f.name.startswith(".")
+            # settings in a hidden folder; a script in .github/actions is code
+            or (f.parts[0].startswith(".") and f.suffix in (".yml", ".yaml", ".json"))
+        )
+
+    try:
+        manifests = files(
+            "--cached",
+            "--others",
+            "--exclude-standard",
+            "--",
+            "Cargo.toml",
+            "**/Cargo.toml",
+        )
+        folders = {m.parent for m in manifests}
+        folders = {d for d in folders if folders.isdisjoint(d.parents)}
+        if not folders:
+            if not all(is_docs(f) for f in files()):
+                return ()
+            folders = {PurePosixPath(".")}
+        rules = []
+        for folder in sorted(folders):
+            pattern = "/" + (folder / "target").as_posix() + "/"
+            if _CARGO_PATTERN.fullmatch(pattern) and not files(
+                "--", f":(literal){pattern.strip('/')}"
+            ):
+                rules.append((pattern, pattern.strip("/") + "/m"))
+    except (OSError, subprocess.SubprocessError):
+        return ()
+    return tuple(rules)
+
+
 _GITIGNORE_HEADER = (
     "# Build / test artifacts (auto-added by AIFactory so parallel waves merge cleanly)"
 )
@@ -167,6 +225,7 @@ def _unignored_artifact_rules(worktree_path: Path) -> list[str]:
     """
     if not _ARTIFACT_RULES:  # pragma: no cover - defensive
         return []
+    rules = _ARTIFACT_RULES + _cargo_rules(Path(worktree_path))
     try:
         proc = subprocess.run(
             # S607: literal "git", no shell, fixed argv — same shape as the
@@ -174,7 +233,7 @@ def _unignored_artifact_rules(worktree_path: Path) -> list[str]:
             # ignored") is a normal answer, not a failure.
             ["git", "check-ignore", "--no-index", "--stdin"],  # noqa: S607
             cwd=str(worktree_path),
-            input="\n".join(probe for _, probe in _ARTIFACT_RULES),
+            input="\n".join(probe for _, probe in rules),
             capture_output=True,
             text=True,
             check=False,
@@ -183,16 +242,16 @@ def _unignored_artifact_rules(worktree_path: Path) -> list[str]:
         )
     except (OSError, subprocess.SubprocessError) as exc:
         logger.debug("check-ignore unavailable in %s: %s", worktree_path, exc)
-        return [pattern for pattern, _ in _ARTIFACT_RULES]
+        return [pattern for pattern, _ in rules]
     # 0 = some path is ignored, 1 = none are; anything else (128: not a repo) is
     # an answer we did not get, so assume nothing is covered.
     if proc.returncode not in (0, 1):
         logger.debug(
             "check-ignore failed in %s: %s", worktree_path, proc.stderr.strip()[:200]
         )
-        return [pattern for pattern, _ in _ARTIFACT_RULES]
+        return [pattern for pattern, _ in rules]
     ignored = set(proc.stdout.splitlines())
-    return [pattern for pattern, probe in _ARTIFACT_RULES if probe not in ignored]
+    return [pattern for pattern, probe in rules if probe not in ignored]
 
 
 def _ensure_artifact_gitignore(worktree_path: Path) -> None:
@@ -269,7 +328,11 @@ def commit_artifact_gitignore(path: Path) -> None:
             and (not head or added.startswith("\n"))
             and lines[0] == _GITIGNORE_HEADER
             and len(lines) > 1
-            and set(lines[1:]) <= {pattern for pattern, _ in _ARTIFACT_RULES}
+            and all(
+                line in {p for p, _ in _ARTIFACT_RULES}
+                or _CARGO_PATTERN.fullmatch(line)
+                for line in lines[1:]
+            )
         ):
             return
         message = "aifactory: ignore build and test artifacts"
@@ -636,10 +699,12 @@ class WorktreeManager:
             return self.base_branch
 
         with github_env(_git_env()) as env:
-            fetch = self._run_git(
-                ["fetch", "--", "origin", f"refs/heads/{self.base_branch}"],
-                timeout=_FETCH_TIMEOUT_SECONDS,
-                env=env,
+            fetch = retry_network(
+                lambda: self._run_git(
+                    ["fetch", "--", "origin", f"refs/heads/{self.base_branch}"],
+                    timeout=_FETCH_TIMEOUT_SECONDS,
+                    env=env,
+                )
             )
         if fetch.returncode != 0:
             stderr = fetch.stderr.strip()

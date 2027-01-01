@@ -550,9 +550,26 @@ WORKDIR /home/projects/MagesticAI/apps/web-server
 # bumped by factory-runners' CD after signing). Nothing in this image runs a
 # language `nix develop`: the build Job is not nix-develop wrapped
 # (build_backend.py, nix_develop=False) and gates run in their own Job (#1525).
-# Bumping this digest would add ~1.7 GB of toolchains here for no reader.
+# So the coder's own commands see this image's PATH only: see the RUN below.
 COPY --from=ghcr.io/olafkfreund/factory-runner-nix:latest@sha256:28c94cf7552f81dcf24c556ae74a5220b84eb1ebe9e9bb6e58d67c346d143e1e /nix/store /nix/store
 COPY --from=ghcr.io/olafkfreund/factory-runner-nix:latest@sha256:28c94cf7552f81dcf24c556ae74a5220b84eb1ebe9e9bb6e58d67c346d143e1e --chown=65532:65532 /nix/var /nix/var
+
+# Go and Rust for the coder's own commands (#2640): without them it can neither
+# compile nor test what it writes, nor create go.sum or Cargo.lock. The revision is
+# DEFAULT_NIXPKGS (core/nix_provisioner.py), so the coder and the gates use the same
+# versions; tests/test_build_image_toolchain.py keeps the two equal.
+# --max-jobs 0: ready, signed packages only. The out-links are garbage collection roots.
+RUN set -e; export HOME=/tmp/nix-root; mkdir -p "$HOME"; \
+    nixpkgs=github:NixOS/nixpkgs/567a49d1913ce81ac6e9582e3553dd90a955875f; \
+    /nix/var/nix/profiles/default/bin/nix \
+      --extra-experimental-features "nix-command flakes" \
+      --option build-users-group "" --option sandbox false \
+      build --max-jobs 0 --out-link /nix/var/nix/gcroots/coder \
+      "$nixpkgs#go" "$nixpkgs#rustc" "$nixpkgs#cargo" "$nixpkgs#clippy" "$nixpkgs#rustfmt"; \
+    for out in /nix/var/nix/gcroots/coder*; do \
+      ln -s "$(readlink -f "$out")"/bin/* /usr/local/bin/; \
+    done; \
+    chown -R 65532:65532 /nix/var; rm -rf "$HOME"
 
 # Browser evidence (screencasts + screenshots) for the coder image only -- the
 # API server in the `runtime` stage has no use for a browser and should not
@@ -604,6 +621,7 @@ ENV PATH="/nix/var/nix/profiles/default/bin:${PATH}" \
 # Build-time smoke: nix is on PATH AND nonroot can open the db / read the store
 # (validates the /nix/var chown + world-readable store via a pure eval).
 RUN nix --version && [ "$(nix eval --expr '1 + 1')" = "2" ]
+RUN go version && cargo --version && rustc --version && cargo clippy --version && cargo fmt --version
 
 ENTRYPOINT []
 CMD ["/home/projects/MagesticAI/.venv/bin/python", "-m", "server.main"]
