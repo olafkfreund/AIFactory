@@ -108,3 +108,7 @@ None yet.
 - O3: `pytest tests/test_test_evidence_gate.py tests/test_act_loop_wiring.py tests/test_new_app_languages.py` → 124 passed
 
 ## Review triage
+
+- codex-diff r1: 2 findings
+- codex-diff r1 F1 [blocker] a test started with `&` counted as passed before it ended => fixed (apps/backend/agents/test_evidence.py)
+- codex-diff r1 F2 the wording of zsh for a missing runner was not known => fixed (apps/backend/agents/test_evidence.py)

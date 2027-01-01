@@ -445,3 +445,44 @@ def test_timed_out_run_is_failed(tmp_path: Path):
 )
 def test_no_result_means_no_run(tmp_path: Path, event: str, payload: dict):
     assert not _hook(tmp_path, event, **payload)["ran"]
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "pytest -q >/dev/null 2>&1 &",
+        "cd api && pytest -q &",
+        "pytest -q & echo started",
+        "npm test &> out.log & sleep 1",
+    ],
+)
+def test_a_run_left_in_the_background_is_not_recorded(tmp_path: Path, command: str):
+    record_test_run(tmp_path, command, {"stdout": "", "stderr": ""})
+    assert read_test_evidence(tmp_path)["ran"] is False
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "pytest -q > out.log 2>&1 & wait $!",
+        "./server & sleep 2; pytest -q",
+        "pytest -q &> out.log",
+        "pytest -q |& tail",
+        'pytest -q -k "a & b"',
+        "cd api && pytest -q 2>&1",
+    ],
+)
+def test_a_run_that_was_waited_for_is_recorded(tmp_path: Path, command: str):
+    record_test_run(tmp_path, command, "3 passed")
+    assert read_test_evidence(tmp_path)["ran"] is True
+
+
+def test_a_failure_beside_a_background_run_is_recorded(tmp_path: Path):
+    record_test_run(tmp_path, "pytest a & pytest b", "", exit_code=1)
+    assert read_test_evidence(tmp_path)["last_failed"] is True
+
+
+def test_a_runner_zsh_does_not_find_is_not_a_run(tmp_path: Path):
+    text = "Exit code 127\nzsh:1: command not found: pytest"
+    record_test_run(tmp_path, "pytest -q", text, exit_code=127)
+    assert read_test_evidence(tmp_path)["ran"] is False
