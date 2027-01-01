@@ -356,3 +356,17 @@ def test_backend_reader_tolerates_corrupt_file(spec_dir: Path):
     inbox_path.write_text("{ this is not valid json")
     assert agent_inbox.drain_unread(spec_dir) == []
     assert agent_inbox.has_pending(spec_dir) is False
+
+
+def test_backend_reader_can_take_only_some_answers(spec_dir: Path):
+    """Routed answers leave the inbox; every other message stays (#2624)."""
+    inbox_service.enqueue(
+        spec_dir, text="routed", question_answer=("q-000000000001", "a-000000000001")
+    )
+    inbox_service.enqueue(spec_dir, text="run the linter")
+
+    agent_inbox.drain_unread(spec_dir, only_qids={"q-000000000001"})
+
+    drained = agent_inbox.drain_unread(spec_dir)
+    assert [m["text"] for m in drained] == ["run the linter"]
+    assert agent_inbox.has_pending(spec_dir) is False
