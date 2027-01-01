@@ -86,8 +86,9 @@ def repo_owns_flake(project_dir: Path) -> bool:
     try:
         if _GENERATED_HEADER not in flake.read_text(encoding="utf-8")[:200]:
             return True
-        tracked = subprocess.run(
-            ["git", "-C", str(project_dir), "ls-files", "--error-unmatch", _FLAKE],
+        # literal "git", no shell, fixed argv; only the directory varies
+        tracked = subprocess.run(  # noqa: S603
+            ["git", "-C", str(project_dir), "ls-files", "--error-unmatch", _FLAKE],  # noqa: S607
             capture_output=True,
             timeout=30,
             check=False,

@@ -29,6 +29,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import operator
 import re
 import tomllib
 from dataclasses import dataclass, field
@@ -312,6 +313,55 @@ def _needs_jest(m: Manifest) -> bool:
     return "jest" in hay
 
 
+# One requires-python clause, or Poetry's `^X.Y` and `~X.Y` (#4109). `.*` goes with `==` and `!=`.
+_PY_CLAUSE_RE = re.compile(r"\s*(>=|<=|>|<|==|!=|~=|~|\^)\s*([0-9]{1,4}(?:\.[0-9]{1,4}){0,2})(\.\*)?\s*")
+_PY_COMPARE = {
+    ">=": operator.ge,
+    "<=": operator.le,
+    ">": operator.gt,
+    "<": operator.lt,
+    "!=": operator.ne,
+}
+# `==X.Y` and `==X.Y.Z` alone say the same as the plain version.
+_PY_EXACT_RE = re.compile(r"\s*==\s*([0-9]+(?:\.[0-9]+){1,2})\s*")
+
+
+def _plain_python(wanted: Any) -> Any:
+    match = _PY_EXACT_RE.fullmatch(wanted) if isinstance(wanted, str) else None
+    return match.group(1) if match else wanted
+
+
+def _meets(version: tuple[int, ...], clause: str) -> bool:
+    """Whether a full version meets one clause; False for a text that is none."""
+    match = _PY_CLAUSE_RE.fullmatch(clause)
+    if not match:
+        return False
+    op, number, star = match.groups()
+    want = tuple(int(part) for part in number.split("."))
+    prefix = version[: len(want)] == want
+    if star:
+        return prefix if op == "==" else op == "!=" and not prefix
+    if op == "==":
+        return len(want) > 1 and prefix
+    padded = want + (0,) * (3 - len(want))
+    if op in ("~=", "^", "~"):  # this or later, within the part that is fixed
+        fixed = {"~=": len(want) - 1, "^": 1, "~": 2}[op]
+        return len(want) > 1 and version >= padded and version[:fixed] == want[:fixed]
+    return bool(_PY_COMPARE[op](version, padded))
+
+
+def _python_in_range(wanted: object) -> str | None:
+    """The first attr of the table, in its order, that meets a version range."""
+    if not isinstance(wanted, str):
+        return None
+    clauses = wanted.strip().removesuffix(",").split(",")
+    for attr, pinned in _COMMITTED_TOOLS["python"].items():
+        version = tuple(int(part) for part in pinned.split("."))
+        if all(_meets(version, clause) for clause in clauses):
+            return attr
+    return None
+
+
 def _python_attr(m: Manifest) -> str:
     """The pin's attr for the wanted minor; refuses what the pin does not have.
 
@@ -321,14 +371,17 @@ def _python_attr(m: Manifest) -> str:
     """
     if "python" not in m.toolchain:
         return "python313"
-    ver = m.toolchain["python"]
-    # A range or a number is no version: it falls through to the refusal.
+    ver = _plain_python(m.toolchain["python"])
+    # A number is no version: it falls through to the refusal.
     valid = isinstance(ver, str) and _VERSION_RE.fullmatch(ver)
     minor = ver.split(".")[:2] if valid else None
     versions = _COMMITTED_TOOLS["python"]
     for attr, pinned in versions.items():
         if pinned.split(".")[:2] == minor:
             return attr
+    ranged = _python_in_range(ver)
+    if ranged:
+        return ranged
     works = sorted(pinned.rsplit(".", 1)[0] for pinned in versions.values())
     raise ProvisionError(
         f"toolchain.python {ver!r} is not available. Versions that work: {', '.join(works)}"
@@ -339,10 +392,12 @@ def _python_note(m: Manifest, nixpkgs: str) -> str | None:
     if "python" not in m.toolchain or (m.language or "python").lower() != "python":
         return None
     used = _COMMITTED_TOOLS["python"][_python_attr(m)]
-    ver = m.toolchain["python"]
+    ver = _plain_python(m.toolchain["python"])
     minor = used.rsplit(".", 1)[0]
     if ver == minor:
         return None
+    if nixpkgs == DEFAULT_NIXPKGS and _python_in_range(ver):
+        return None  # a met range: nothing stands in
     # The patch in the table is only known for the default pin.
     if nixpkgs != DEFAULT_NIXPKGS:
         return (
@@ -693,12 +748,17 @@ _NIX_ATTR_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_-]*(\.[A-Za-z_][A-Za-z0-9_-]*)*"
 def _committed_attr(tool: str, wanted: str | None) -> str:
     """The attr for a wanted version; refuses what the pin does not have."""
     versions = _COMMITTED_TOOLS[tool]
+    if tool == "python":
+        wanted = _plain_python(wanted)
     if wanted is None:
         return next(iter(versions))
     parts = 1 if tool == "node" else 2
     for attr, version in versions.items():
         if wanted in (version, ".".join(version.split(".")[:parts])):
             return attr
+    ranged = _python_in_range(wanted) if tool == "python" else None
+    if ranged:
+        return ranged
     raise ProvisionError(
         f"toolchain.{tool} {wanted!r} cannot be locked. Possible: {', '.join(versions.values())}"
     )
