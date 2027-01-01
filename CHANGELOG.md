@@ -2,6 +2,15 @@
 
 ### Fixed
 
+- The reviewer rejects an app that breaks a requirement stated anywhere in the spec, not only in the numbered
+  acceptance criteria. (#2663)
+- A test run that exits non-zero now counts as failed in the test evidence, also when it prints no failure word.
+  Failed commands were not recorded at all, so an earlier green run stayed the last one. (#2644)
+- The signature checks after signing wait up to a minute for the registry, and the Release workflow can be
+  rerun when the tag is on the same commit and has no release yet.
+- The answer to a coder's question reaches the step that asked it, also in a parallel worker. A worker's second question
+  is no longer lost. (#2624)
+- A terminal session that nobody watched no longer leaves a process behind when it ends. (#2668)
 - A build that runs longer than its GitHub token keeps its work. When the build Job cannot push, it keeps a copy of the
   branch and the server delivers it, also after a restart. If that fails for good, the task says "Push failed" with the
   reason, and CFactory gets a `failed` event instead of none. A stop for a question is covered too. Not covered: a Job

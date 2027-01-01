@@ -11,6 +11,7 @@ suite for the rest of the codebase.
 
 from __future__ import annotations
 
+import fcntl
 import os
 import shutil
 import subprocess
@@ -101,20 +102,7 @@ def kubectl_available() -> bool:
     return True
 
 
-@pytest.fixture(scope="session")
-def _chart_deps_pulled() -> bool:
-    """Run `helm dep update` once per session.
-
-    Required since Epic #35 #38 PR-3 added the LiteLLM sub-chart
-    dependency — `helm template` fails immediately on a chart with
-    unfilled dependencies, regardless of whether the test toggles
-    that sub-chart on. Skips when helm itself isn't on PATH so the
-    suite still passes on workstations without a Kubernetes setup.
-    """
-    if not _binary_available("helm"):
-        return False
-    if not CHART_DIR.is_dir():
-        return False
+def _pull_chart_deps() -> bool:
     result = subprocess.run(
         ["helm", "dep", "update", str(CHART_DIR)],
         capture_output=True,
@@ -130,6 +118,33 @@ def _chart_deps_pulled() -> bool:
             f" {result.stderr[-500:]}"
         )
     return result.returncode == 0
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _chart_deps_pulled(tmp_path_factory) -> bool:
+    """Run `helm dep update` once per test run.
+
+    Required since Epic #35 #38 PR-3 added the LiteLLM sub-chart
+    dependency — `helm template` fails immediately on a chart with
+    unfilled dependencies, regardless of whether the test toggles
+    that sub-chart on. Skips when helm itself isn't on PATH so the
+    suite still passes on workstations without a Kubernetes setup.
+
+    Parallel workers share the chart folder: one pulls and the others wait, or
+    they would render while ``charts/`` is being replaced (#2668).
+    """
+    if not _binary_available("helm"):
+        return False
+    if not CHART_DIR.is_dir():
+        return False
+    if "PYTEST_XDIST_WORKER" not in os.environ:
+        return _pull_chart_deps()
+    done = tmp_path_factory.getbasetemp().parent / "chart-deps"
+    with done.with_suffix(".lock").open("w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if not done.exists():
+            done.write_text("ok" if _pull_chart_deps() else "failed")
+        return done.read_text() == "ok"
 
 
 @pytest.fixture

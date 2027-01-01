@@ -90,10 +90,13 @@ from .questions import (
     REQUEST_FILE,
     QuestionCheckpointError,
     QuestionPause,
+    StepAnswers,
+    answered_by_step,
     clear_question_request,
     collect_question_request,
     create_question,
     question_run_id,
+    stamp_question,
     start_question_run,
 )
 from .route_wiring import route_wiring_gate
@@ -243,9 +246,11 @@ def _write_question_review(spec_dir: Path, qid: str) -> None:
 def _write_question_pause(spec_dir: Path, target: Path, qid: str) -> None:
     plan_file = spec_dir / "implementation_plan.json"
     plan = json.loads(plan_file.read_text()) if plan_file.exists() else {"phases": []}
+    # A step that asked is not done, whatever its session marked: it gets the answer.
+    asked = {q.get("subtask_id") for q in _open_run_questions(spec_dir)} - {None}
     for phase in plan.get("phases", []):
-        for subtask in phase.get("subtasks", []):
-            if subtask.get("status") == "in_progress":
+        for subtask in phase.get("subtasks", phase.get("chunks", [])):
+            if subtask.get("status") == "in_progress" or subtask.get("id") in asked:
                 subtask["status"] = "pending"
     plan["status"] = "human_review"
     plan["reviewReason"] = "needs_input"
@@ -618,6 +623,10 @@ async def run_autonomous_agent(  # noqa: PLR0911 - distinct terminal states exit
     ask_human_enabled = is_tools_available() and _can_ask_human(
         project_dir, spec_dir.name
     )
+    # Read before any session runs: a coder can write its spec dir (#2624).
+    answers = answered_by_step(spec_dir)
+    # Those answers are in the prompts: take them out of the inbox, unseen.
+    answers.take_late(spec_dir, source_spec_dir)
     prior_task_count = (
         None
         if os.environ.get(workspace_fetch.WORKSPACE_URI_ENV, "").strip()
@@ -1098,6 +1107,7 @@ async def run_autonomous_agent(  # noqa: PLR0911 - distinct terminal states exit
                         gates=gates,
                         prior_task_count=prior_task_count,
                         ask_human_enabled=ask_human_enabled,
+                        answers=answers,
                     )
                 except QuestionPause:
                     question_pause = True
@@ -1199,7 +1209,13 @@ async def run_autonomous_agent(  # noqa: PLR0911 - distinct terminal states exit
         # Between-turn inbox check (#264): deliver any user messages that
         # arrived while the previous turn was running. Drained exactly-once
         # and folded into this turn's prompt as high-priority directives.
-        inbox_messages = drain_inbox(spec_dir, source_spec_dir=source_spec_dir)
+        # An answer that arrives during the run still goes only to its step.
+        inbox_messages = answers.route(
+            drain_inbox(spec_dir, source_spec_dir=source_spec_dir)
+        )
+        answers_block = answers.blocks.get(subtask_id or "", "")
+        prompt += answers_block
+        seg_coordination += answers_block
         if inbox_messages:
             _inbox_block = format_inbox_for_prompt(inbox_messages)
             prompt += "\n\n" + _inbox_block
@@ -1372,7 +1388,9 @@ async def run_autonomous_agent(  # noqa: PLR0911 - distinct terminal states exit
         if question_refusal is not None:
             print_status(f"Question not recorded: {question_refusal}", "warning")
 
-        if _open_run_questions(spec_dir):
+        if asked := _open_run_questions(spec_dir):
+            for question in asked:
+                stamp_question(spec_dir, question["id"], subtask_id)
             _pause_for_question(project_dir, spec_dir, source_spec_dir, status_manager)
             return "needs_input"
 
@@ -1976,6 +1994,7 @@ async def _maybe_run_parallel_phase(
     gates: RunGates | None = None,
     prior_task_count: int | None = None,
     ask_human_enabled: bool = False,
+    answers: StepAnswers | None = None,
 ) -> bool:
     """Run the subtask's phase as parallel waves if it is eligible (#376).
 
@@ -2026,6 +2045,7 @@ async def _maybe_run_parallel_phase(
             gates=gates,
             prior_task_count=prior_task_count,
             ask_human_enabled=ask_human_enabled,
+            answers=answers,
         )
 
         # A stalled phase (cycle / unresolved deps / merge failures) drops to the

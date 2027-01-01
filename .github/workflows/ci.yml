@@ -626,7 +626,9 @@ jobs:
       - name: Pytest rmux acceptance (unit + integration round-trip)
         env:
           CI: "true"
-        run: apps/backend/.venv/bin/pytest tests/rmux/ -v
+        # A limit per test, so a hang names its test (#2651). `thread`, because a
+        # signal only stops the main thread, which then waits for stuck workers.
+        run: apps/backend/.venv/bin/pytest tests/rmux/ -v --timeout=60 --timeout-method=thread
 
   evidence-acceptance:
     name: evidence (P7 acceptance)
