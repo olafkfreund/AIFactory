@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 2666
 intent: intent/2027-01-01-2666-long-build-push.md
 ---
