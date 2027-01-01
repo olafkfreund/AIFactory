@@ -491,9 +491,12 @@ def _fallback_transcript(task_logger: Any, block_type: str, block: Any) -> None:
         )
 
 
+_MAX_REPORT_CHARS = 40_000
+
+
 def _report_for_verdict(report: str) -> str:
     """The report, and for a very long one its start and its end with the verdict."""
-    if len(report) <= 40_000:
+    if len(report) <= _MAX_REPORT_CHARS:
         return report
     return f"{report[:10_000]}\n\n[part of the report left out]\n\n{report[-30_000:]}"
 
@@ -562,7 +565,8 @@ async def _run_tool_fallback(  # noqa: PLR0913 - fallback session context
     fallback_prompt = f"""You are a QA file updater. A separate QA reviewer agent has already analyzed the code and produced the following analysis. Your ONLY job is to:
 
 1. Read the analysis below
-2. Record the reviewer's own verdict (the SIGN-OFF line). Never replace it with your own. No clear verdict, or a requirement of the spec that the reviewer saw broken, is REJECTED
+2. Record the reviewer's own verdict (the SIGN-OFF line). Never replace it with your own.
+   No clear verdict, or a requirement of the spec that the reviewer saw broken, is REJECTED
 3. Update the file `{spec_dir}/implementation_plan.json` with the appropriate `qa_signoff` object
 
 ## QA Analysis from Reviewer
