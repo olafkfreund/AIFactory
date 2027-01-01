@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import sys
@@ -10,9 +11,15 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent.parent / "apps" / "backend"))
 
 from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest  # noqa: E402
-from agents.gate_runner import _nix_kube_runner, _nix_wrap, _select_runner  # noqa: E402
+from agents.gate_runner import (  # noqa: E402
+    _nix_kube_runner,
+    _nix_wrap,
+    _select_runner,
+    _with_project_packages,
+)
 from core.nix_env import (  # noqa: E402
     environment_of,
     is_nix_environment,
@@ -601,3 +608,386 @@ def test_a_jobs_own_exit_code_arrives(monkeypatch, tmp_path, runner, code, expec
 
     monkeypatch.setattr(ks, "KubeJobSandbox", FakeSandbox)
     assert getattr(gr, runner)("img")(["go", "test"], tmp_path)[0] == expected
+
+
+# -- #2649: the gate runs the Python the plan asked for, or says why not ------
+
+
+def _venv(path: Path) -> Path:
+    subprocess.run([sys.executable, "-m", "venv", str(path)], check=True)
+    return path
+
+
+def _run_gate(root: Path, command: list[str], shell_venv: Path):
+    env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+    env["VIRTUAL_ENV"] = str(shell_venv)
+    env["PATH"] = f"{shell_venv}/bin:{env['PATH']}"
+    return subprocess.run(
+        _with_project_packages(command, root),
+        cwd=root,
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+
+
+def test_the_gate_venv_sees_the_packages_of_the_shell_venv(tmp_path: Path):
+    shell = _venv(tmp_path / "shell")
+    site = next(shell.glob("lib/python*/site-packages"))
+    (site / "from_the_shell.py").write_text("")
+    app = tmp_path / "app"
+    app.mkdir()
+    (app / "requirements.txt").write_text("")
+
+    proc = _run_gate(app, ["python3", "-c", "import from_the_shell"], shell)
+
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+
+
+def test_a_python_outside_requires_python_fails_the_gate(tmp_path: Path):
+    app = tmp_path / "app"
+    app.mkdir()
+    (app / "pyproject.toml").write_text(
+        '[project]\nname = "x"\nversion = "1"\nrequires-python = "<3.0"\n'
+    )
+
+    proc = _run_gate(app, ["python3", "-c", "print('ran')"], _venv(tmp_path / "v"))
+
+    assert proc.returncode != 0 and "ran" not in proc.stdout
+    assert "requires-python '<3.0'" in proc.stderr
+
+
+def _nix_gates(monkeypatch) -> None:
+    monkeypatch.setenv("AIFACTORY_SANDBOX_GATES", "1")
+    monkeypatch.setenv("AIFACTORY_SANDBOX_IMAGE", "img:latest")
+    monkeypatch.setenv("AIFACTORY_SANDBOX_BACKEND", "nixjob")
+
+
+def _done_build(tmp_path: Path, toolchain: str) -> Path:
+    env = {**_NIX_ENV, "toolchain": {"python": toolchain}}
+    plan = {
+        "environment": env,
+        "phases": [
+            {
+                "phase": 1,
+                "name": "p",
+                "subtasks": [{"id": "1", "description": "d", "status": "completed"}],
+            }
+        ],
+    }
+    (tmp_path / "implementation_plan.json").write_text(json.dumps(plan))
+    (tmp_path / "pyproject.toml").write_text("[tool.pytest.ini_options]\n")
+    return tmp_path
+
+
+@pytest.mark.parametrize(("toolchain", "refused"), [("3.9", True), ("3.12", False)])
+def test_an_unavailable_python_ends_the_run_before_coding(
+    tmp_path: Path, monkeypatch, toolchain: str, refused: bool
+):
+    from agents.coder import _environment_refused
+
+    _nix_gates(monkeypatch)
+    status = MagicMock()
+    spec = _done_build(tmp_path, toolchain)
+
+    assert _environment_refused(spec, spec, status) is refused
+    assert status.update.called is refused
+
+
+@pytest.mark.asyncio
+async def test_an_unavailable_python_is_a_failed_check_not_a_skip(
+    tmp_path: Path, monkeypatch
+):
+    import agents.gate_runner as gate_runner
+    from agents.coder import _run_trailing_gates_if_build_complete
+
+    async def must_not_run(*_a, **_kw):
+        raise AssertionError("gates ran on another Python")
+
+    _nix_gates(monkeypatch)
+    monkeypatch.setattr(gate_runner, "run_gates", must_not_run)
+    spec = _done_build(tmp_path, "3.9")
+
+    await _run_trailing_gates_if_build_complete(spec, spec)
+
+    assert "environment: failed" in (spec / ".trailing_gates_done").read_text()
+    assert "3.11, 3.12" in (spec / "GATE_FAILURES.md").read_text()
+
+
+@pytest.mark.asyncio
+async def test_a_stand_in_patch_is_named_in_the_gate_evidence(
+    tmp_path: Path, monkeypatch, capsys
+):
+    import agents.gate_runner as gate_runner
+    from agents.coder import _run_trailing_gates_if_build_complete
+
+    async def ran(*_a, **_kw):
+        return []
+
+    _nix_gates(monkeypatch)
+    monkeypatch.setattr(gate_runner, "run_gates", ran)
+    spec = _done_build(tmp_path, "3.12.4")
+
+    await _run_trailing_gates_if_build_complete(spec, spec)
+
+    line = "Python 3.12.4 was asked for; the pinned nixpkgs has 3.12.13"
+    assert line in (spec / ".trailing_gates_done").read_text()
+    assert line in capsys.readouterr().out.replace("\n", " ")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("passed", [True, False])
+async def test_the_note_does_not_change_what_the_evidence_says(
+    tmp_path: Path, monkeypatch, passed: bool
+):
+    import agents.gate_runner as gate_runner
+    from agents.coder import _run_trailing_gates_if_build_complete
+
+    async def ran(*_a, **_kw):
+        return [gate_runner.GateResult("pytest", passed=passed, exit_code=0)]
+
+    _nix_gates(monkeypatch)
+    monkeypatch.setattr(gate_runner, "run_gates", ran)
+    spec = _done_build(tmp_path, "3.12.4")
+
+    await _run_trailing_gates_if_build_complete(spec, spec)
+
+    evidence = gate_runner.trailing_gate_evidence(spec, spec)
+    assert gate_runner.evidence_shows_an_executed_gate(evidence)
+    assert gate_runner.gate_outcomes_include_a_failure(evidence) is not passed
+    assert "3.12.4 was asked for" in (spec / ".trailing_gates_done").read_text()
+
+
+@pytest.mark.asyncio
+async def test_a_changed_version_makes_the_cached_result_stale(
+    tmp_path: Path, monkeypatch
+):
+    import agents.gate_runner as gate_runner
+    from agents.coder import _run_trailing_gates_if_build_complete
+
+    runs = []
+
+    async def ran(*_a, **_kw):
+        runs.append(1)
+        return [gate_runner.GateResult("pytest", passed=True, exit_code=0)]
+
+    _nix_gates(monkeypatch)
+    monkeypatch.setattr(gate_runner, "run_gates", ran)
+    spec = _done_build(tmp_path, "3.12")
+    await _run_trailing_gates_if_build_complete(spec, spec)
+    await _run_trailing_gates_if_build_complete(spec, spec)
+    assert len(runs) == 1
+
+    _done_build(tmp_path, "3.13")
+
+    assert gate_runner.trailing_gate_evidence(spec, spec) is None
+    await _run_trailing_gates_if_build_complete(spec, spec)
+    assert len(runs) == 2
+
+
+@pytest.mark.parametrize(
+    "missing", ["AIFACTORY_SANDBOX_GATES", "AIFACTORY_SANDBOX_IMAGE"]
+)
+def test_a_host_build_is_never_refused_for_nix(
+    tmp_path: Path, monkeypatch, missing: str
+):
+    from agents.coder import _environment_refused, _gate_environment
+
+    _nix_gates(monkeypatch)
+    monkeypatch.delenv(missing)
+    spec = _done_build(tmp_path, "3.9")
+
+    assert not _environment_refused(spec, spec, MagicMock())
+    assert _gate_environment(spec, spec) == (None, None)
+
+
+def test_a_refused_resume_exits_as_failed(tmp_path: Path):
+    from cli.build_commands import _exit_if_unfinished
+
+    with pytest.raises(SystemExit) as exc:
+        _exit_if_unfinished(_done_build(tmp_path, "3.9"), "environment_refused")
+
+    assert exc.value.code == 1
+
+
+def test_a_finished_build_with_a_refused_version_fails_without_review(
+    tmp_path: Path, monkeypatch
+):
+    """#2649: no review, every step done. No QA, no finalization, exit 1."""
+    from cli import build_commands
+
+    _nix_gates(monkeypatch)
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("AIFACTORY_AUTH_PREFLIGHT", "off")
+    monkeypatch.setenv("AIFACTORY_MODEL_REGISTRY_ENFORCE", "off")
+    monkeypatch.delenv("AIFACTORY_SOLO_MODE", raising=False)
+    spec = tmp_path / ".aifactory" / "specs" / "001"
+    spec.mkdir(parents=True)
+    _done_build(spec, "3.9")
+    (spec / "spec.md").write_text("# F\n")
+    qa = AsyncMock()
+
+    with (
+        patch("qa_loop.run_qa_validation_loop", new=qa),
+        patch("cli.utils.validate_environment", return_value=True),
+        patch("cli.utils.print_banner"),
+        patch.object(
+            build_commands,
+            "choose_workspace",
+            return_value=build_commands.WorkspaceMode.DIRECT,
+        ),
+        patch.object(
+            build_commands, "setup_workspace", return_value=(tmp_path, None, None)
+        ),
+        patch.object(build_commands, "build_is_silent_noop", return_value=False),
+        patch.object(build_commands, "_record_git_baseline_early"),
+        patch.object(build_commands, "_check_qa_git_metadata"),
+        pytest.raises(SystemExit) as exc,
+    ):
+        build_commands.handle_build_command(
+            project_dir=tmp_path,
+            spec_dir=spec,
+            model="sonnet",
+            max_iterations=1,
+            verbose=False,
+            force_isolated=False,
+            force_direct=True,
+            auto_continue=True,
+            skip_qa=False,
+            force_bypass_approval=True,
+        )
+
+    assert exc.value.code == 1
+    qa.assert_not_awaited()
+
+
+def _counting_gates(monkeypatch, during=None) -> list[int]:
+    import agents.gate_runner as gate_runner
+
+    runs: list[int] = []
+
+    async def ran(*_a, **_kw):
+        runs.append(1)
+        if during:
+            during()
+        return [gate_runner.GateResult("pytest", passed=True, exit_code=0)]
+
+    monkeypatch.setattr(gate_runner, "run_gates", ran)
+    return runs
+
+
+@pytest.mark.asyncio
+async def test_a_host_result_is_not_reused_for_a_nix_run(tmp_path: Path, monkeypatch):
+    import agents.gate_runner as gate_runner
+    from agents.coder import _run_trailing_gates_if_build_complete
+
+    runs = _counting_gates(monkeypatch)
+    spec = _done_build(tmp_path, "3.12")
+    monkeypatch.delenv("AIFACTORY_SANDBOX_GATES", raising=False)
+    await _run_trailing_gates_if_build_complete(spec, spec)
+    _nix_gates(monkeypatch)
+    await _run_trailing_gates_if_build_complete(spec, spec)
+    await _run_trailing_gates_if_build_complete(spec, spec)
+
+    assert len(runs) == 2
+    # Readers in another process (web server) have no sandbox settings.
+    monkeypatch.delenv("AIFACTORY_SANDBOX_GATES")
+    assert gate_runner.trailing_gate_evidence(spec, spec)
+
+
+@pytest.mark.asyncio
+async def test_a_plan_edited_during_the_gates_is_not_stamped_on_the_result(
+    tmp_path: Path, monkeypatch
+):
+    import agents.gate_runner as gate_runner
+    from agents.coder import _run_trailing_gates_if_build_complete
+
+    _nix_gates(monkeypatch)
+    spec = _done_build(tmp_path, "3.12")
+    _counting_gates(monkeypatch, during=lambda: _done_build(tmp_path, "3.13"))
+
+    await _run_trailing_gates_if_build_complete(spec, spec)
+
+    assert gate_runner.trailing_gate_evidence(spec, spec) is None
+
+
+def _git(project: Path, *args: str) -> None:
+    subprocess.run(["git", "-C", str(project), *args], check=True, capture_output=True)
+
+
+def _plan_env(python: str) -> dict:
+    return {
+        "language": "python",
+        "toolchain": {"python": python},
+        "provisioning": {"method": "nix", "generated": False},
+    }
+
+
+def test_our_own_earlier_flake_is_written_again(tmp_path: Path, monkeypatch):
+    from agents.gate_runner import python_stand_in
+    from core.nix_env import materialize_flake_into
+    from core.nix_provisioner import ProvisionError
+
+    _nix_gates(monkeypatch)
+    _git(tmp_path, "init", "-q")
+    flake = tmp_path / "flake.nix"
+    materialize_flake_into(tmp_path, _plan_env("3.12"))
+    first = flake.read_text()
+
+    materialize_flake_into(tmp_path, _plan_env("3.11"))
+
+    assert flake.read_text() != first
+    with pytest.raises(ProvisionError):
+        python_stand_in(_plan_env("3.9"), tmp_path)
+
+
+@pytest.mark.parametrize("ours", [False, True])
+def test_a_flake_the_repository_owns_stays(tmp_path: Path, monkeypatch, ours: bool):
+    from agents.gate_runner import python_stand_in
+    from core.nix_env import materialize_flake_into
+
+    _nix_gates(monkeypatch)
+    _git(tmp_path, "init", "-q")
+    flake = tmp_path / "flake.nix"
+    if ours:  # generated once, then committed to the repository
+        materialize_flake_into(tmp_path, _plan_env("3.12"))
+        _git(tmp_path, "add", "flake.nix")
+    else:
+        flake.write_text("{ outputs = _: { }; }\n")
+    text = flake.read_text()
+
+    materialize_flake_into(tmp_path, _plan_env("3.11"))
+
+    assert flake.read_text() == text
+    assert python_stand_in(_plan_env("3.9"), tmp_path) is None
+
+
+@pytest.mark.asyncio
+async def test_a_version_planned_in_the_only_session_still_fails_the_run(
+    tmp_path: Path, monkeypatch
+):
+    """A fresh solo build has its plan only after the session that also codes."""
+    import agents.coder as coder
+
+    sys.path.insert(0, str(Path(__file__).parent))
+    from test_solo_mode import _make_spec, _run_one_turn
+
+    _nix_gates(monkeypatch)
+    spec = _make_spec(tmp_path)
+
+    async def gates_after_the_session(*_a, **_kw):
+        _done_build(spec, "3.9")
+
+    real, results = coder.run_autonomous_agent, []
+
+    async def spy(**kwargs):
+        results.append(await real(**kwargs))
+
+    monkeypatch.setattr(
+        coder, "_run_trailing_gates_if_build_complete", gates_after_the_session
+    )
+    monkeypatch.setattr(coder, "run_autonomous_agent", spy)
+
+    await _run_one_turn(spec, tmp_path, next_subtask={"id": "1", "description": "d"})
+
+    assert results == ["environment_refused"]

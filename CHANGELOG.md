@@ -2,6 +2,12 @@
 
 ### Fixed
 
+- A Python 3.11 project's final checks run on 3.11 from the pinned nixpkgs. A version the pin does not have ends
+  the build before coding and names the ones that work; an exact patch runs the pinned one and says so. The checks
+  fail when their Python is outside the project's `requires-python`, and see the packages of the shell. (#2649)
+
+### Fixed
+
 - The reviewer rejects an app that breaks a requirement stated anywhere in the spec, not only in the numbered
   acceptance criteria. (#2663)
 - A test run that exits non-zero now counts as failed in the test evidence, also when it prints no failure word.

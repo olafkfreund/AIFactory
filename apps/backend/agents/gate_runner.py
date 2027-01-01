@@ -22,6 +22,8 @@ result-aggregation logic is unit-testable without spawning real processes.
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import json
 import logging
 import os
 import re
@@ -31,11 +33,11 @@ import tomllib
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from core.child_env import child_env
 from core.nix_env import _PY_PROJECT_MARKERS, nix_in_image
-from core.nix_provisioner import DEFAULT_NIXPKGS
+from core.nix_provisioner import DEFAULT_NIXPKGS, Manifest, python_version_note
 
 if TYPE_CHECKING:
     from core.factory_sandbox import RunResult
@@ -628,6 +630,44 @@ _REQUIREMENT_FILES = (
 )
 
 
+def python_stand_in(env: dict[str, Any] | None, project_dir: Path) -> str | None:
+    """The line naming a Python patch that stands in for the asked one, or None.
+
+    Raises ProvisionError when no flake can be generated from ``env`` (#2649).
+    A repo-owned flake and any backend but the Nix one are not judged.
+    """
+    from core.nix_env import (  # noqa: PLC0415
+        _with_language_from_project,
+        is_nix_environment,
+        repo_owns_flake,
+    )
+
+    if sandbox_backend() != "nixjob":
+        return None
+    if env is None or not is_nix_environment(env):
+        return None
+    if repo_owns_flake(project_dir) and not (
+        Manifest.from_contract(env).provisioning_generated
+    ):
+        return None
+    note: str | None = python_version_note(
+        _with_language_from_project(env, project_dir)
+    )
+    return note
+
+
+# pip does not get to say no: the `||` fallback below installs the dependencies
+# alone and would test on a Python the project excludes (#2649).
+_REQUIRES_PYTHON = (
+    "import sys\n"
+    "from pip._vendor.packaging.specifiers import SpecifierSet\n"
+    'have = "%d.%d.%d" % sys.version_info[:3]\n'
+    "if have not in SpecifierSet(sys.argv[1]):\n"
+    '    sys.exit(f"requires-python {sys.argv[1]!r} excludes Python {have}, "\n'
+    '             "which these checks would run on")\n'
+)
+
+
 def _python_install(root: Path) -> str | None:
     """The shell command that installs a Python project's packages, or None."""
     pip = "python -m pip install -q --disable-pip-version-check"
@@ -643,6 +683,9 @@ def _python_install(root: Path) -> str | None:
     ):
         steps.append(f"{pip} -e .")  # setup.py, setup.cfg or Poetry name the packages
     if isinstance(project, dict):
+        spec = project.get("requires-python")
+        if isinstance(spec, str):
+            steps.insert(0, shlex.join(["python", "-c", _REQUIRES_PYTHON, spec]))
         extras = project.get("optional-dependencies") or {}
         groups = doc.get("dependency-groups") or {}
         names = [e for e in _TEST_GROUPS if e in extras]
@@ -666,7 +709,14 @@ def _with_project_packages(command: list[str], root: Path) -> list[str]:
     if command[0] in _PYTHON_GATES:
         install = _python_install(root)
         run = command if command[0] == "python3" else ["python", "-m", *command]
-        venv = 'python -m venv --system-site-packages "$d/venv" && . "$d/venv/bin/activate" && '
+        # A venv made from the shell's venv sees the base Python's packages, not
+        # its own: name them in a .pth file (#2649).
+        purelib = "-c \"import sysconfig; print(sysconfig.get_path('purelib'))\""
+        venv = (
+            f'outer=${{VIRTUAL_ENV:+$("$VIRTUAL_ENV/bin/python" {purelib})}} && '
+            'python -m venv --system-site-packages "$d/venv" && . "$d/venv/bin/activate" && '
+            f'{{ [ -z "$outer" ] || echo "$outer" > "$(python {purelib})/_shell.pth"; }} && '
+        )
     elif command[0] in _NODE_GATES and (root / "package.json").is_file():
         locked = (root / "package-lock.json").is_file()
         install = (
@@ -783,19 +833,30 @@ def _nix_kube_runner(image: str) -> Callable[[list[str], Path], tuple[int | None
     return run
 
 
+def sandbox_backend() -> str | None:
+    """The sandbox the gates run in, or None when they are host subprocesses."""
+    if os.environ.get("AIFACTORY_SANDBOX_GATES", "").lower() not in (
+        "1",
+        "true",
+        "yes",
+    ):
+        return None
+    if not os.environ.get("AIFACTORY_SANDBOX_IMAGE", ""):
+        logger.warning(
+            "[gate] AIFACTORY_SANDBOX_GATES set but AIFACTORY_SANDBOX_IMAGE empty; using host runner"
+        )
+        return None
+    return os.environ.get("AIFACTORY_SANDBOX_BACKEND", "docker").lower()
+
+
 def _select_runner() -> Callable[[list[str], Path], tuple[int | None, str]]:
     """Default runner: host subprocess, unless AIFACTORY_SANDBOX_GATES routes gates
     into a per-task sandbox (#61 runtime adoption). OFF by default → no change.
     AIFACTORY_SANDBOX_BACKEND selects docker (host runtime) or kubejob (in-cluster).
     """
-    enabled = os.environ.get("AIFACTORY_SANDBOX_GATES", "").lower() in (
-        "1",
-        "true",
-        "yes",
-    )
-    image = os.environ.get("AIFACTORY_SANDBOX_IMAGE", "")
-    if enabled and image:
-        backend = os.environ.get("AIFACTORY_SANDBOX_BACKEND", "docker").lower()
+    backend = sandbox_backend()
+    if backend:
+        image = os.environ["AIFACTORY_SANDBOX_IMAGE"]
         if backend == "nixjob":
             logger.info(
                 "[gate] routing gates through Nix k8s Job (RFC-0005 Tier A) image %s",
@@ -809,10 +870,6 @@ def _select_runner() -> Callable[[list[str], Path], tuple[int | None, str]]:
             "[gate] routing gates through docker factory-sandbox image %s", image
         )
         return _sandbox_runner(image)
-    if enabled and not image:
-        logger.warning(
-            "[gate] AIFACTORY_SANDBOX_GATES set but AIFACTORY_SANDBOX_IMAGE empty; using host runner"
-        )
     return _default_runner
 
 
@@ -1021,7 +1078,40 @@ def _task_branch_shas(project_dir: Path, spec_name: str) -> set[str]:
     return shas
 
 
-def write_trailing_gate_marker(spec_dir: Path, gate_dir: Path, evidence: str) -> None:
+def plan_environment(spec_dir: Path) -> dict[str, Any] | None:
+    """The plan's `environment` block, as the gates read it."""
+    try:
+        text = (spec_dir / "implementation_plan.json").read_text(encoding="utf-8")
+        env = json.loads(text).get("environment")
+    except (OSError, ValueError, AttributeError):
+        return None
+    return env if isinstance(env, dict) else None
+
+
+def _environment_digest(spec_dir: Path) -> str:
+    env = plan_environment(spec_dir)
+    if env is None:
+        return "-"
+    text = json.dumps(env, sort_keys=True)
+    return hashlib.sha256(text.encode()).hexdigest()[:16]
+
+
+def _effective_runner() -> str:
+    return sandbox_backend() or "host"
+
+
+def marker_stamp(spec_dir: Path) -> str:
+    """What a gate run is judged by; take it when the run is dispatched."""
+    return f"{_environment_digest(spec_dir)} {_effective_runner()}"
+
+
+def write_trailing_gate_marker(
+    spec_dir: Path,
+    gate_dir: Path,
+    evidence: str,
+    note: str | None = None,
+    stamp: str | None = None,
+) -> None:
     """Persist gate evidence bound to `gate_dir`'s current tree (#1545).
 
     The marker's first line is the tree identifier the evidence was recorded
@@ -1030,14 +1120,24 @@ def write_trailing_gate_marker(spec_dir: Path, gate_dir: Path, evidence: str) ->
     identifier still matches the CURRENT tree, so a marker copied in from a
     different build (worktree setup, web sync, a resumed build) reads as no
     evidence at all rather than a stale pass.
+
+    The same line holds a digest of the plan's environment, so a changed
+    version is not answered by an old run. ``note`` goes on its own line: the
+    readers parse outcomes out of the evidence line (#2649).
     """
     sha = _current_head_sha(gate_dir) or "-"
     marker = spec_dir / ".trailing_gates_done"
-    marker.write_text(f"{sha}\n{evidence}\n", encoding="utf-8")
+    head = f"{sha} {stamp or marker_stamp(spec_dir)}"
+    extra = f"{note}\n" if note else ""
+    marker.write_text(f"{head}\n{evidence}\n{extra}", encoding="utf-8")
 
 
 def trailing_gate_marker_is_current(
-    spec_dir: Path, gate_dir: Path, *, project_dir: Path | None = None
+    spec_dir: Path,
+    gate_dir: Path,
+    *,
+    project_dir: Path | None = None,
+    same_runner: bool = False,
 ) -> bool:
     """True when the recorded marker is bound to `gate_dir`'s CURRENT HEAD.
 
@@ -1060,7 +1160,14 @@ def trailing_gate_marker_is_current(
         text = marker.read_text(encoding="utf-8")
     except (OSError, ValueError):
         return False
-    recorded_sha = text.split("\n", 1)[0].strip()
+    head = text.split("\n", 1)[0].split()
+    recorded_sha = head[0] if head else ""
+    recorded_env = head[1] if len(head) > 1 else "-"
+    if recorded_env != _environment_digest(spec_dir):
+        return False
+    # Only the cache asks: a reader may be a process without sandbox settings.
+    if same_runner and head[2:3] != [_effective_runner()]:
+        return False
     if not recorded_sha or recorded_sha == "-":
         return True
     if (
@@ -1098,7 +1205,7 @@ def trailing_gate_evidence(spec_dir: Path, project_dir: Path) -> str | None:
     if not trailing_gate_marker_is_current(spec_dir, gate_dir, project_dir=project_dir):
         return None
     _, _, evidence = text.partition("\n")
-    evidence = evidence.strip()
+    evidence = evidence.strip().split("\n", 1)[0]  # not the note under it
     return evidence or None
 
 
