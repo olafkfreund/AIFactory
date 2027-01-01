@@ -129,11 +129,15 @@ def read(spec_dir: Path) -> dict[str, Any] | None:
 
 
 def begin(
-    spec_dir: Path, run_id: str | None, start_sha: str = ""
+    spec_dir: Path,
+    run_id: str | None,
+    start_sha: str = "",
+    tip: str | None = None,
 ) -> Callable[[], None]:
     """Record a new run; the returned call puts the previous one back.
 
     Without a ``run_id`` the run pushes nothing (planning only): no record.
+    ``tip`` is ``origin_tip`` before the Job exists.
     """
     previous = {
         path: path.read_bytes() if path.is_file() else None
@@ -154,7 +158,7 @@ def begin(
                 "state": "building",
                 "run_id": run_id,
                 "start_sha": start_sha,
-                "at": int(time.time()),
+                "origin_tip": tip,
             },
         )
     else:
@@ -454,9 +458,15 @@ def _deliver_kept(
             sha = _landed(project_path, spec_dir, spec_id, rec, report["pushed"])
         elif report.get("kept") or _bundle_exists(spec_id, run_id):
             sha = deliver(project_path, spec_dir, spec_id, rec, report, check)
+        elif report:
+            return str(rec.get("reason") or "")
         else:
-            # No report at all: the branch may be there, the caller looks for it.
-            return str(rec.get("reason") or "") if report else None
+            try:
+                sha = _landed(project_path, spec_dir, spec_id, rec, None)
+            except _LaterError:
+                if finished:  # a resume needs the commit
+                    raise
+                return None  # the branch may be there, the caller looks for it
     except (_LaterError, DeliveryRefusedError) as exc:
         return _clean(str(exc)) or _SENTENCES[getattr(exc, "kind", "rejected")]
     _delivered(spec_dir, run_id, sha, finished=finished)
@@ -472,6 +482,7 @@ def _git(
     env: dict[str, str] | None = None,
     stdin: Any = None,
     limit: bool = True,
+    timeout: int = 300,
 ) -> subprocess.CompletedProcess[str]:
     """Git with a time limit and, on untrusted objects, one on memory and files.
 
@@ -498,7 +509,7 @@ def _git(
             capture_output=True,
             text=True,
             errors="replace",
-            timeout=300,
+            timeout=timeout,
             check=False,
         )
     except subprocess.TimeoutExpired as exc:
@@ -634,6 +645,21 @@ def _contains(repo: Path, tip: str, sha: str) -> bool:
     return not _git(repo, "merge-base", "--is-ancestor", sha, tip).returncode
 
 
+def origin_tip(project_path: Path, spec_dir: Path, spec_id: str) -> str | None:
+    """Origin's task branch now: its commit, "" without one, None when not known."""
+    try:
+        branch, _ = _task_branch(project_path, spec_dir, spec_id)
+        ref = f"refs/heads/{branch}"
+        with _origin(project_path) as (repo, origin, env):
+            res = _git(repo, "ls-remote", origin, ref, env=env, limit=False, timeout=30)
+    except Exception:  # noqa: BLE001 - a start does not depend on it
+        res = None
+    if res is None or res.returncode:
+        _log.warning("origin's branch of %s is not known", sanitize_log(spec_id))
+        return None
+    return res.stdout[:40]
+
+
 def _landed(
     project_path: Path,
     spec_dir: Path,
@@ -644,7 +670,7 @@ def _landed(
     """This run's commit on origin's task branch; ``_LaterError`` when not there.
 
     ``pushed`` is what the Job reported. Without a report (an older image) the
-    branch must have a commit made since the dispatch, on top of the start commit.
+    branch must have moved since the dispatch and contain the start commit.
     """
     branch, _ = _task_branch(project_path, spec_dir, spec_id)
     ref = f"refs/heads/{branch}"
@@ -661,13 +687,14 @@ def _landed(
             raise _LaterError("unknown", str(exc)) from exc
         if want and tip and _contains(repo, tip, want):
             return want
-        if pushed is None and tip and start not in ("", tip):
-            made = _git(repo, "log", "-1", "--format=%ct", tip).stdout.strip()
-            since = rec.get("at")
-            recent = since and made.isdigit() and int(made) >= since
-            if recent and _contains(repo, tip, start):
-                return tip
-    raise _LaterError("unknown" if pushed is None else "missing")
+        before = rec.get("origin_tip")
+        moved = bool(tip) and before is not None and tip != before
+        if pushed is None and moved and start and _contains(repo, tip, start):
+            return tip
+    if pushed is not None:
+        raise _LaterError("missing")
+    unsure = "the branch before this build is not known" if before is None else ""
+    raise _LaterError("unknown", unsure)
 
 
 def deliver(  # noqa: PLR0913 - one run's facts

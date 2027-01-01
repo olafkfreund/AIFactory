@@ -105,6 +105,7 @@ class World:
         record_branch(self.project, SPEC, BRANCH)
         (self.spec_dir / ".qa_evidence_run").write_text(run)
         bd.begin(self.spec_dir, run, self.start)
+        bd._update(self.spec_dir, run, origin_tip=self.remote())
         os.environ["AIFACTORY_QA_RUN_ID"] = run
 
     def refuse(self, message: str | None) -> None:
@@ -304,14 +305,38 @@ def test_older_image_without_a_report_is_delivered_by_origin(world: World) -> No
     assert world.record()["sha"] == head
 
 
-def test_branch_of_an_earlier_run_is_not_this_runs_work(
-    world: World, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setenv("GIT_COMMITTER_DATE", "2026-01-01T00:00:00Z")
-    commit(world.wt, "old.txt")
+def test_branch_of_an_earlier_run_is_not_this_runs_work(world: World) -> None:
+    commit(world.wt, "earlier.txt")
+    git(world.wt, "push", "-q", str(world.origin), f"HEAD:{BRANCH}")
+    world.dispatch()  # the same start commit, and a fresh commit date on origin
+    world.job_ends()
+    world.store.real._s3.objects.clear()
+    assert world.settle().state == "pending"
+
+
+def test_no_report_and_no_known_tip_is_no_proof(world: World) -> None:
+    bd._update(world.spec_dir, RUN, origin_tip=None)  # GitHub was down at the start
+    commit(world.wt, "work.txt")
     world.job_ends(refusal=None)
     _forget_report(world)
-    assert world.settle().state == "pending"
+    for _ in bd.WAITS:
+        assert world.settle().state == "pending"
+    last = world.settle()
+    assert last.state == "failed"
+    assert "before this build is not known" in last.reason
+
+
+def test_tip_of_origin_at_dispatch(world: World) -> None:
+    def tip() -> str | None:
+        found: str | None = bd.origin_tip(world.project, world.spec_dir, SPEC)
+        return found
+
+    assert tip() == ""
+    head = commit(world.wt, "work.txt")
+    git(world.wt, "push", "-q", str(world.origin), f"HEAD:{BRANCH}")
+    assert tip() == head
+    world.origin.rename(world.origin.with_name("away"))
+    assert tip() is None
 
 
 def test_token_that_cannot_be_made_now_is_tried_again(
@@ -599,6 +624,19 @@ def test_resume_is_refused_while_the_checkpoint_is_missing(world: World) -> None
         bd.require_checkpoint(world.project, world.spec_dir, SPEC)
 
 
+def test_unreported_checkpoint_is_looked_for_again_at_the_resume(world: World) -> None:
+    head = commit(world.wt, "wip.txt")
+    world.job_ends(refusal=None)
+    _forget_report(world)
+    away = world.origin.with_name("away")
+    world.origin.rename(away)  # GitHub is down at the pause
+    bd.settle_pause(world.project, world.spec_dir, SPEC, "needs_input")
+    with pytest.raises(bd.DeliveryRefusedError):
+        bd.require_checkpoint(world.project, world.spec_dir, SPEC)
+    away.rename(world.origin)
+    assert bd.require_checkpoint(world.project, world.spec_dir, SPEC) == head
+
+
 def test_other_pause_asks_for_no_checkpoint(world: World) -> None:
     bd.mark_settling(world.spec_dir)  # the Job stopped before any push
     bd.settle_pause(world.project, world.spec_dir, SPEC, "plan_review")
@@ -809,6 +847,31 @@ async def test_each_run_sends_its_own_end_event(
         await pod()._on_kubejob_build_done(JOB)
         await _complete(world)  # the second caller within one run
     assert [e[0] for e in events] == ["completed", "completed"]
+
+
+@pytest.mark.asyncio
+async def test_marker_from_before_does_not_hide_this_runs_event(
+    world: World, events: list[Any], pod: Pods
+) -> None:
+    old = "completed 2026-12-01T00:00:00+00:00"
+    (world.spec_dir / ".terminal_completion_emitted").write_text(old)
+    commit(world.wt, "work.txt")
+    world.job_ends()
+    await pod()._on_kubejob_build_done(JOB)
+    assert [e[0] for e in events] == ["completed"]
+
+
+@pytest.mark.asyncio
+async def test_end_of_an_older_job_does_not_finish_this_run(
+    world: World, events: list[Any], pod: Pods
+) -> None:
+    commit(world.wt, "work.txt")
+    world.job_ends()
+    await pod()._on_kubejob_build_done(JOB, "c" * 32)
+    assert events == []
+    assert bd.unfinished(world.spec_dir)
+    await pod()._on_kubejob_build_done(JOB, RUN)
+    assert [e[0] for e in events] == ["completed"]
 
 
 @pytest.mark.asyncio

@@ -297,3 +297,30 @@ def test_checkpoint_that_cannot_be_kept_fails_with_the_reason(
     monkeypatch.setattr(store, "put_bytes", down)
     with pytest.raises(RuntimeError, match="Invalid username or token"):
         _checkpoint_question_branch(repo, SPEC, QID)
+
+
+@pytest.mark.parametrize("refused", [False, True])
+def test_checkpoint_without_its_report_still_asks_the_question(
+    repos: tuple[Path, Path],
+    store: artifact_store.ArtifactStore,
+    monkeypatch: pytest.MonkeyPatch,
+    refused: bool,
+) -> None:
+    """The commit is on origin, or its bundle is stored: no work is lost."""
+    repo, origin = repos
+    if refused:
+        _refuse_pushes(origin)
+    real = store.put_bytes
+
+    def no_reports(key: str, *args: object, **kwargs: object) -> object:
+        if "build-push-failed" in key:
+            raise TimeoutError
+        return real(key, *args, **kwargs)
+
+    monkeypatch.setattr(store, "put_bytes", no_reports)
+    _checkpoint_question_branch(repo, SPEC, QID)
+    head = _git(repo, "rev-parse", "HEAD").stdout.strip()
+    if refused:
+        assert store.get_bytes(workspace_fetch.bundle_key(SPEC, "a" * 32))
+    else:
+        assert _git(origin, "rev-parse", BRANCH).stdout.strip() == head

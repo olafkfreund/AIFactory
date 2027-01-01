@@ -806,14 +806,15 @@ def keep_branch(wt: Path, spec_id: str, branch: str, reason: str) -> bool:
     """Keep a branch that could not be pushed, for the server to deliver (#2666).
 
     The bundle first, the report last: a report that says ``kept`` is true.
-    False when nothing was kept or the report did not arrive. Never raises.
+    False when nothing was kept. Without its report the server still finds the
+    bundle. Never raises.
     """
     sha, not_kept = "", "error"
     try:
         sha, not_kept = _upload_bundle(wt, spec_id, branch)
     except Exception as exc:  # noqa: BLE001 - the build's outcome stays as it is
         _log.warning("[workspace_fetch] could not keep the branch: %s", exc)
-    reported = _push_failure(
+    _push_failure(
         spec_id,
         branch,
         reason,
@@ -822,7 +823,7 @@ def keep_branch(wt: Path, spec_id: str, branch: str, reason: str) -> bool:
         not_kept=not_kept,
         sha=sha,
     )
-    return reported and not not_kept
+    return not not_kept
 
 
 def fetch_push_report(spec_id: str, run_id: str) -> dict[str, Any]:

@@ -456,7 +456,8 @@ def _report_checkpoint(
         check=True,
     ).stdout.strip()
     if not workspace_fetch.report_push(spec_id, {"pushed": head}):
-        raise RuntimeError("question checkpoint was pushed but not reported")
+        # The commit is on origin: the server looks there before the resume.
+        logger.warning("question checkpoint was pushed but not reported")
 
 
 def solo_session_plans_inline(solo: bool, parallel: bool) -> bool:

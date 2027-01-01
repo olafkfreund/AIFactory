@@ -369,13 +369,13 @@ async def _publish_build(  # noqa: PLR0913 - run_terminal_completion's own input
 def _sent_event(spec_dir: Path, run_id: str) -> str | None:
     """The event this run has sent, as the marker names it (#2666: per run).
 
-    A marker without a run id is from before, or of a build without a record.
+    Only a build without a record accepts a marker that names no run.
     """
     try:
         words = (spec_dir / ".terminal_completion_emitted").read_text().split()
     except OSError:
         return None
-    if run_id and words[2:] and words[2] != run_id:
+    if run_id and words[2:3] != [run_id]:
         return None
     return "".join(words[:1])
 

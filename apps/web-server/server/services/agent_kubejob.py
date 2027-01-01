@@ -579,16 +579,25 @@ class KubejobMixin:
                 exc_info=True,
             )
 
-    async def _on_kubejob_build_done(self, job_id: str) -> None:
-        """Finish a build once at a time, and record that it is finished (#2666)."""
+    async def _on_kubejob_build_done(self, job_id: str, ended: str = "") -> None:
+        """Finish a build once at a time, and record that it is finished (#2666).
+
+        ``ended`` is the run of the Job that ended; a newer run is left alone.
+        """
         spec_dir = _job_spec_dir(job_id)
         run_id = branch_delivery.current_run(spec_dir) if spec_dir else ""
+        if ended and run_id not in ("", ended):
+            return
         if not spec_dir or not run_id:  # nothing recorded: as before
             end = await _finish_build(self, job_id, None, "")
         else:
             with branch_delivery.claim(spec_dir) as mine:
                 # Asked again under the lock: another server may have finished it.
-                if not mine or branch_delivery.is_finished(spec_dir):
+                if (
+                    not mine
+                    or branch_delivery.is_finished(spec_dir)
+                    or branch_delivery.current_run(spec_dir) != run_id
+                ):
                     return
                 end = await _finish_build(self, job_id, spec_dir, run_id)
         # After the lock: the queue may start this very task again.
