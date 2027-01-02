@@ -553,7 +553,11 @@ exec bash -c "$1"
 
 
 def _nix_wrap(
-    command: list[str], *, mount: str = "/work", in_job: bool = False
+    command: list[str],
+    *,
+    mount: str = "/work",
+    in_job: bool = False,
+    frozen: bool = False,
 ) -> list[str]:
     """Wrap a gate command to run inside the per-task Nix dev shell (RFC-0005
     Tier A). ``in_job``: the command runs in our own gate container, where a root
@@ -561,6 +565,7 @@ def _nix_wrap(
     bare dir) is REQUIRED for a co-mounted git worktree — a bare ref makes nix use
     the git fetcher, which rejects the repo on a uid mismatch and ignores the
     untracked generated flake.nix (proven live in TFactory 2026-06-17).
+    ``frozen``: refuse an outdated flake.lock, Nix would update it in memory (#2692).
     """
     inner = shlex.join(command)
     script = [_AS_GATE_USER, "as-gate-user", inner, mount] if in_job else [inner]
@@ -568,6 +573,7 @@ def _nix_wrap(
         "nix",
         "develop",
         f"path:{mount}#default",
+        *(["--no-update-lock-file"] if frozen else []),
         "--command",
         "bash",
         "-c",
@@ -831,6 +837,7 @@ def _nix_kube_runner(
     """
     from core.kube_sandbox import KubeJobSandbox, repo_is_mountable
 
+    frozen = bool(locked) or job_only  # the app's own lock is delivered
     repo_pvc = os.environ.get("AIFACTORY_SANDBOX_REPO_PVC", "aifactory-data") or None
     data_root = os.environ.get("AIFACTORY_DATA_ROOT", "/home/nonroot/.aifactory")
     # RFC-0016 #197: opt-in warm /nix/store PVC so the toolchain closure persists
@@ -890,7 +897,7 @@ def _nix_kube_runner(
                         unpack_image=unpack_image,
                         store_env=_store_env(),
                     ).run(
-                        [shlex.join(_nix_wrap(argv, in_job=True))],
+                        [shlex.join(_nix_wrap(argv, in_job=True, frozen=frozen))],
                         timeout=GATE_TIMEOUT_SECONDS,
                     )
                 except Exception as exc:  # noqa: BLE001 - sandbox issues are gate failures
@@ -911,7 +918,9 @@ def _nix_kube_runner(
                 mount_root,
             )
             return _default_runner(
-                _nix_wrap(argv, mount=str(mount_root)), mount_root, tail=tail
+                _nix_wrap(argv, mount=str(mount_root), frozen=frozen),
+                mount_root,
+                tail=tail,
             )
         try:
             res = KubeJobSandbox(
@@ -920,7 +929,7 @@ def _nix_kube_runner(
                 data_root=data_root,
                 nix_store_pvc=nix_store_pvc,
             ).run(
-                [shlex.join(_nix_wrap(argv, in_job=True))],
+                [shlex.join(_nix_wrap(argv, in_job=True, frozen=frozen))],
                 workdir=str(mount_root),
                 timeout=GATE_TIMEOUT_SECONDS,
             )
