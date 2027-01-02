@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 2691
 tiers:
   1: "standard — which environment the checks of a new app use, with regression tests"
