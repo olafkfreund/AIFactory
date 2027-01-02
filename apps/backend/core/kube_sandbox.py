@@ -398,7 +398,12 @@ def _api_outage(exc: Exception) -> bool:
     status: int | None = getattr(exc, "status", None)
     if status:
         return status == _HTTP_TOO_MANY or status >= _HTTP_SERVER_ERROR
-    lost = (OSError, aiohttp.ClientConnectionError, aiohttp.ClientPayloadError)
+    lost = (
+        ConnectionError,
+        TimeoutError,
+        aiohttp.ClientConnectionError,
+        aiohttp.ClientPayloadError,
+    )
     return isinstance(exc, lost) and not isinstance(exc, aiohttp.ClientSSLError)
 
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import sys
 from pathlib import Path
 
@@ -511,8 +512,13 @@ def _lane_with(monkeypatch, *, calls=None, **errors):
     import sys
     import types
 
-    calls: dict[str, int] = {} if calls is None else calls
-    monkeypatch.setattr(kube_sandbox, "_API_WAITS", (0, 0, 0))
+    calls = {} if calls is None else calls
+    slept = calls["slept"] = []
+
+    async def sleep(seconds):
+        slept.append(seconds)
+
+    monkeypatch.setattr(kube_sandbox.asyncio, "sleep", sleep)
 
     def method(name, value):
         queue = list(errors.get(name, ()))
@@ -569,6 +575,7 @@ def test_a_short_api_outage_does_not_change_the_result(monkeypatch, call, error)
     assert result.ok, result
     assert "3 passed" in result.output
     assert calls[call] == 3
+    assert calls["slept"] == [1, 2]
 
 
 def test_a_repeated_create_that_finds_its_own_job_has_succeeded(monkeypatch):
@@ -585,10 +592,45 @@ def test_a_refused_create_is_reported_at_once(monkeypatch, status):
 
 
 def test_an_outage_that_lasts_is_reported(monkeypatch):
-    calls: dict[str, int] = {}
+    calls: dict = {}
     with pytest.raises(_ApiError, match="500"):
         _lane_with(monkeypatch, calls=calls, create=[_ApiError(500)] * 9)
-    assert calls["create"] == 4  # one try, and one after each wait
+    assert calls["create"] == 6
+    assert calls["slept"] == [1, 2, 4, 8, 15]
+
+
+def test_an_outage_at_the_last_status_read_keeps_the_job_reason(monkeypatch):
+    """The read after the loop is the only one that sees a Job fail in the last wait."""
+    failed = SimpleNamespace(
+        succeeded=None,
+        failed=1,
+        conditions=[
+            SimpleNamespace(type="Failed", status="True", reason="DeadlineExceeded")
+        ],
+    )
+    answers = [
+        SimpleNamespace(status=SimpleNamespace(succeeded=None, failed=None)),
+        _ApiError(503),
+        SimpleNamespace(status=failed),
+    ]
+
+    class _Batch:
+        async def read_namespaced_job(self, name, namespace):
+            answer = answers.pop(0)
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+
+    async def sleep(_seconds):
+        return None
+
+    monkeypatch.setattr(kube_sandbox.asyncio, "sleep", sleep)
+    ok, reason = asyncio.run(
+        kube_sandbox.KubeJobSandbox._poll_job(_Batch(), "j", "ns", 3)
+    )
+
+    assert not ok
+    assert reason == "DeadlineExceeded"
 
 
 def test_a_bad_address_or_certificate_is_not_an_outage():
@@ -601,4 +643,5 @@ def test_a_bad_address_or_certificate_is_not_an_outage():
     bad = aiohttp.ClientConnectorCertificateError(key, ssl.CertificateError("name"))
     assert not kube_sandbox._api_outage(bad)
     assert not kube_sandbox._api_outage(aiohttp.InvalidURL("x"))
+    assert not kube_sandbox._api_outage(PermissionError("token file"))
     assert kube_sandbox._api_outage(aiohttp.ServerDisconnectedError())

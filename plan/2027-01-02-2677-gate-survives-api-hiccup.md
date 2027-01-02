@@ -55,6 +55,11 @@ Revert the commit.
 ## Evidence
 
 - 1 red: `pytest tests/test_kube_sandbox.py` → 15 failed, 24 passed in 2.38s
-- 1: `pytest tests/test_kube_sandbox.py` → 39 passed
+- 1: `pytest tests/test_kube_sandbox.py` → 40 passed
 
 ## Review triage
+
+- codex r1: 3 findings
+- codex r1 F1 the tests replace the production waits => fixed (tests/test_kube_sandbox.py)
+- codex r1 F2 a local credential file error is retried as an outage => fixed (apps/backend/core/kube_sandbox.py)
+- codex r1 F3 no test for an outage at the last status read => fixed (tests/test_kube_sandbox.py)
