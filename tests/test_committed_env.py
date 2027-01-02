@@ -16,6 +16,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent / "apps" / "backend"))
 
 from agents import coder, committed_env, gate_runner  # noqa: E402
 from agents.committed_env import LockError, commit_files, write_locks  # noqa: E402
+from core.contract_trust import record_hold
 from core.nix_env import materialize_flake_into  # noqa: E402
 from core.nix_provisioner import ProvisionError, generate_lock  # noqa: E402
 
@@ -215,6 +216,78 @@ def test_a_refused_environment_keeps_the_last_flake(repo):
     with pytest.raises(ProvisionError):
         materialize_flake_into(repo, _env("cobol"))
     assert (repo / "flake.nix").read_text() == before
+
+
+def _planned_here(path: Path, env: dict) -> None:
+    """AIFactory planned it: the contract has the environment, its own plan has none."""
+    (path / "context").mkdir()
+    contract = {"contract_version": "2", "environment": env}
+    (path / "context" / "task_contract.json").write_text(json.dumps(contract))
+    (path / "implementation_plan.json").write_text(json.dumps({"feature": "x"}))
+
+
+def test_the_contract_asks_also_when_the_plan_is_our_own(repo, job, spec):
+    """Proof run 16: the coder's own flake, no lock, and nothing committed (#2691)."""
+    job.add("uv", "echo x > uv.lock")
+    path = spec(None)
+    _planned_here(path, _env())
+    (repo / "flake.nix").write_text("{ outputs = _: { }; }\n")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-qm", "the coder's flake")
+
+    assert coder._gate_environment(path, repo) == (None, None)
+
+    assert _git(repo, "show", "HEAD:flake.lock") == generate_lock()
+    assert "Made by Factory" in _git(repo, "show", "HEAD:flake.nix")
+    assert _git(repo, "status", "--porcelain") == ""
+
+
+def test_a_contract_without_a_committed_one_changes_nothing(repo, spec):
+    path = spec(None)
+    env = _env()
+    env["provisioning"] = {"method": "nix", "generated": True}
+    _planned_here(path, env)
+    assert gate_runner.plan_environment(path) is None
+
+
+def test_a_held_contract_does_not_choose_the_environment(repo, spec, monkeypatch):
+    """The coder can edit its copy of the contract; the server's verdict decides."""
+    path = spec(None)
+    _planned_here(path, _env())
+    with monkeypatch.context() as verdict:
+        verdict.setenv("AIFACTORY_TRUSTED_CONTRACT", "hold")
+        assert gate_runner.plan_environment(path) is None
+        held = gate_runner.marker_stamp(path)
+    # Other processes have no verdict; the build noted the hold in the plan.
+    record_hold(path, "contract held")
+    assert gate_runner.plan_environment(path) is None
+    assert gate_runner.marker_stamp(path) == held
+
+
+def test_a_dangling_lock_link_does_not_give_up_the_apps_flake(repo):
+    (repo / "flake.nix").write_text("{ outputs = _: { }; }\n")
+    (repo / "flake.lock").symlink_to("gone")
+    assert materialize_flake_into(repo, _env())
+    assert (repo / "flake.nix").read_text() == "{ outputs = _: { }; }\n"
+
+
+def test_old_evidence_does_not_cover_a_fix_on_the_task_branch(repo, spec):
+    """QA works in the task worktree, where origin may still have the older commit."""
+    path = spec(_env())
+    _git(repo, "checkout", "-qb", f"aifactory/{path.name}")
+    old = _git(repo, "rev-parse", "HEAD").strip()
+    _git(repo, "update-ref", f"refs/remotes/origin/aifactory/{path.name}", old)
+    gate_runner.write_trailing_gate_marker(path, repo, "tests:passed")
+    current = gate_runner.trailing_gate_marker_is_current
+    assert current(path, repo, project_dir=repo)
+    _git(repo, "commit", "-q", "--allow-empty", "-m", "fix")
+    assert not current(path, repo, project_dir=repo)
+    # A merger whose checkout is behind origin: the evidence is about the newer commit.
+    gate_runner.write_trailing_gate_marker(path, repo, "tests:passed")
+    new = _git(repo, "rev-parse", "HEAD").strip()
+    _git(repo, "update-ref", f"refs/remotes/origin/aifactory/{path.name}", new)
+    _git(repo, "reset", "-q", "--hard", old)
+    assert current(path, repo, project_dir=repo)
 
 
 def test_host_checks_get_no_files(repo, spec, monkeypatch):

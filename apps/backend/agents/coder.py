@@ -1833,12 +1833,7 @@ def _gate_environment(spec_dir: Path, gate_dir: Path) -> tuple[str | None, str |
 
         from .gate_runner import python_stand_in
 
-        cpath = spec_dir / "implementation_plan.json"
-        env = (
-            (json.loads(cpath.read_text()) or {}).get("environment")
-            if cpath.exists()
-            else None
-        )
+        env = plan_environment(spec_dir)
         # A task with no contract carries no environment, and then this
         # wrote nothing and said nothing: no flake, so `nix develop` has
         # nothing to enter, so the gate lane cannot supply a toolchain
