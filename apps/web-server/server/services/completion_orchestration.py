@@ -931,8 +931,9 @@ async def run_terminal_completion(
                                             }
 
                                         # A commit a pause held back is only pushed.
-                                        before = _head(tree)[1]
-                                        if not _pr_box.pop("unpushed", False):
+                                        unpushed = _pr_box.pop("unpushed", None)
+                                        before = unpushed or _head(tree)[1]
+                                        if not unpushed:
                                             _aio.run(
                                                 apply_correction(
                                                     spec_dir,
@@ -957,7 +958,7 @@ async def run_terminal_completion(
                                                 why,
                                             )
                                             return False
-                                        _pr_box["unpushed"] = True
+                                        _pr_box["unpushed"] = before
                                         push = pr_endgame.push_with_lfs(
                                             ["git", "push", "origin", "HEAD"],
                                             "HEAD",

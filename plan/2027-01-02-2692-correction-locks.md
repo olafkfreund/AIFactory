@@ -79,11 +79,13 @@ Revert the commit.
 
 - `tests/test_watcher_fixer_worktree.py` was not in the file list: the watcher's test is there. `tests/test_committed_env.py`
   did not need a change.
+- From the second review: the refusal and the setting aside are one step that a cancellation cannot part, the checkout runs no
+  filter of the repository, and a task branch that got another commit meanwhile is not pushed.
 
 ## Evidence
 
 - 1 red: `pytest tests/test_correction_locks.py` with the old `correction.py` → 8 failed, 1 passed
-- 1: the four test groups of CI → 10986, 44, 535 and 3157 passed
+- 1: the four test groups of CI → 10992, 44, 535 and 3157 passed
 - 2: `pytest tests/test_gate_runner_nix.py tests/test_committed_env.py` → passed
 - O1: tests/test_correction_locks.py
 - O1: tests/test_watcher_fixer_worktree.py
@@ -102,3 +104,10 @@ Revert the commit.
 - codex-diff r1 F5 the watcher pushed a newer commit unchecked after a pause => fixed (apps/web-server/server/services/completion_orchestration.py)
 - codex-diff r1 F6 a correction could add a Dockerfile => fixed (apps/backend/qa/correction.py)
 - codex-diff r1 F7 setting aside blocked the event loop => fixed (apps/backend/qa/correction.py)
+- codex-diff r2: 6 findings
+- codex-diff r2 F1 [blocker] a filter of the repository could run during the checkout => fixed (apps/backend/qa/correction.py)
+- codex-diff r2 F2 [blocker] a refused fix stayed on the branch after a cancellation => fixed (apps/backend/qa/correction.py)
+- codex-diff r2 F3 [blocker] the watcher forgot where to go back to after a pause => fixed (apps/web-server/server/services/completion_orchestration.py)
+- codex-diff r2 F4 [blocker] a commit made in the meantime was pushed unchecked => fixed (apps/backend/qa/correction.py)
+- codex-diff r2 F5 a second cancellation ended the wait => fixed (apps/backend/qa/correction.py)
+- codex-diff r2 F6 a folder was made before the link check => fixed (apps/backend/qa/correction.py)

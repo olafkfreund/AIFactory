@@ -166,6 +166,40 @@ async def test_unsaved_edits_stay_out_of_the_lock(
     assert "env-" not in _git(tree, "worktree", "list")  # the checkout is gone
 
 
+def test_a_commit_made_in_the_meantime_is_not_pushed(
+    app: tuple[Path, Path, Path, Any],
+) -> None:
+    spec, tree, remote, nix_job = app
+    base = _git(remote, "rev-parse", BRANCH)
+    nix_job.add("uv", f"{LOCK}; git -C {tree} commit -q --allow-empty -m other")
+    (tree / "pyproject.toml").write_text(FIX)
+
+    assert not correction.land_correction(spec, tree)
+
+    assert _git(remote, "rev-parse", BRANCH) == base
+
+
+@pytest.mark.asyncio
+async def test_a_cancelled_hand_back_without_a_lock_is_set_aside(
+    app: tuple[Path, Path, Path, Any],
+    report: AsyncMock,  # noqa: F811
+) -> None:
+    spec, tree, _remote, nix_job = app
+    base = _git(tree, "rev-parse", "HEAD")
+    nix_job.add("uv", f"touch {spec}/started; sleep 1; exit 1")
+
+    task = asyncio.create_task(correction._run_fixer_bg(spec))
+    while not (spec / "started").exists():
+        await asyncio.sleep(0.02)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    assert _git(tree, "rev-parse", "HEAD") == base
+    assert _git(tree, "show", f"{_kept(spec.parents[2])}:pyproject.toml") == FIX
+    report.assert_not_awaited()
+
+
 @pytest.mark.asyncio
 async def test_a_cancelled_fixer_ends_after_its_lock_step() -> None:
     started, release = threading.Event(), threading.Event()
@@ -176,9 +210,10 @@ async def test_a_cancelled_fixer_ends_after_its_lock_step() -> None:
 
     task = asyncio.create_task(correction.in_thread(step))
     await asyncio.to_thread(started.wait, 5)
-    task.cancel()
-    await asyncio.sleep(0.05)
-    assert not task.done()
+    for _ in range(2):  # an impatient caller cancels again
+        task.cancel()
+        await asyncio.sleep(0.05)
+        assert not task.done()
     release.set()
     with pytest.raises(asyncio.CancelledError):
         await task

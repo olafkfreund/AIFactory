@@ -85,11 +85,18 @@ async def in_thread(fn: Callable[..., _T], *args: Any, **kwargs: Any) -> _T:
     """Run ``fn`` in a thread. A cancellation waits for it: it still writes to the
     task branch, and the caller's claim must last that long (#2692)."""
     work = asyncio.ensure_future(asyncio.to_thread(fn, *args, **kwargs))
-    try:
-        return await asyncio.shield(work)
-    except asyncio.CancelledError:
-        await asyncio.wait([work])
-        raise
+    cancelled = None
+    while True:
+        try:
+            result = await asyncio.shield(work)
+            break
+        except asyncio.CancelledError as exc:
+            if work.done():  # the event loop itself ends
+                raise
+            cancelled = exc
+    if cancelled:
+        raise cancelled
+    return result
 
 
 async def publish_correction(  # noqa: PLR0911, PLR0912, PLR0915 - distinct refusal and retry outcomes
@@ -194,13 +201,9 @@ async def publish_correction(  # noqa: PLR0911, PLR0912, PLR0915 - distinct refu
                 "fix: apply TFactory correction",
                 *spec,
             )
-        why = (
-            _IS_PAUSED
-            if paused
-            else await in_thread(_not_pushed, spec_dir, project_dir)
-        )
-        if why:
-            await in_thread(_hold_paused, spec_dir, project_dir, branch, keep_from, why)
+        if await in_thread(
+            _held_back, spec_dir, project_dir, branch, keep_from, paused=paused
+        ):
             return False
         head = git("rev-parse", "HEAD").stdout.strip()
         url = git("remote", "get-url", "origin").stdout.strip()
@@ -440,11 +443,7 @@ def land_correction(
                 *(spec if paths is not None else []),
             )
         # #2515: without ``push`` the PR watcher pushes itself.
-        if push and (why := _not_pushed(spec_dir, tree)):
-            if keep_from:
-                _hold_paused(spec_dir, tree, branch, keep_from, why)
-            else:
-                _log.warning("held back; the fix stays unpushed in %s", tree)
+        if push and _held_back(spec_dir, tree, branch, keep_from, in_clone=False):
             return False
         if push and "origin" in git("remote").split():
             with authed_push_url(git("remote", "get-url", "origin")) as (url, env):
@@ -479,6 +478,7 @@ def environment_refused(spec_dir: Path, tree: Path) -> str | None:
     """
     from agents.committed_env import (  # noqa: PLC0415 - heavy imports
         LockError,
+        _git,
         commit_environment,
         is_committed,
     )
@@ -497,7 +497,8 @@ def environment_refused(spec_dir: Path, tree: Path) -> str | None:
         return None
 
     def git(cwd: Path, *args: str) -> str:
-        done = _git_run(cwd, "-c", "core.hooksPath=/dev/null", *args)
+        # With the pins: a filter of the repository must not run here.
+        done = _git(cwd, "-c", "core.hooksPath=/dev/null", *args)
         if done.returncode:
             raise LockError(f"git {args[0]} failed: {done.stderr.strip()}")
         return done.stdout.strip()
@@ -506,13 +507,16 @@ def environment_refused(spec_dir: Path, tree: Path) -> str | None:
     project = _project_dir_for(spec_dir)
     copy = project / folder / f"env-{uuid4().hex[:8]}"
     try:
-        copy.parent.mkdir(parents=True, exist_ok=True)
         if copy.parent.resolve() != project.resolve() / folder:
             raise LockError(f"{folder} is a symbolic link")
-        git(tree, "worktree", "add", "-q", "--detach", str(copy), "HEAD")
+        copy.parent.mkdir(parents=True, exist_ok=True)
+        fix = git(tree, "rev-parse", "HEAD")
+        git(tree, "worktree", "add", "-q", "--detach", str(copy), fix)
         materialize_flake_into(copy, env)
         image = os.environ["AIFACTORY_SANDBOX_IMAGE"]
         commit_environment(env, copy, _nix_kube_runner(image, tail=0, job_only=True))
+        if git(tree, "rev-parse", "HEAD") != fix:
+            raise LockError("the task branch got another commit in the meantime")
         git(tree, "merge", "-q", "--ff-only", git(copy, "rev-parse", "HEAD"))
     except Exception as exc:  # noqa: BLE001 - any doubt holds the fix back
         _log.warning("a correction is held back: its lock files cannot be made")
@@ -532,6 +536,24 @@ def _not_pushed(spec_dir: Path, tree: Path) -> str | None:
         return _IS_PAUSED
     why = environment_refused(spec_dir, tree)
     return why or (_IS_PAUSED if _paused(spec_dir) else None)
+
+
+def _held_back(  # noqa: PLR0913 - one call with the refusal
+    spec_dir: Path,
+    tree: Path,
+    branch: str,
+    base: str | None,
+    *,
+    paused: bool = False,
+    in_clone: bool = True,
+) -> bool:
+    """Set a fix aside that may not be pushed. One step: a cancellation never parts it."""
+    why = _IS_PAUSED if paused else _not_pushed(spec_dir, tree)
+    if why and (base or in_clone):
+        _hold_paused(spec_dir, tree, branch, base, why)
+    elif why:
+        _log.warning("held back; the fix stays unpushed in %s", tree)
+    return why is not None
 
 
 def _hold_paused(
