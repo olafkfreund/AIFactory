@@ -422,7 +422,7 @@ export function Insights({ projectId, onNavigate }: InsightsProps) {
             {/* Metrics badge — shown after response completes */}
             {lastMetrics && status.phase === 'complete' && (
               <div className="flex justify-end">
-                <span className="inline-flex items-center gap-1.5 rounded-full bg-muted/50 px-2.5 py-1 text-[11px] text-muted-foreground">
+                <span className="inline-flex items-center gap-1.5 rounded-full bg-muted/50 px-2.5 py-1 text-xs text-muted-foreground">
                   {lastMetrics.tokensPerSecond > 0 && (
                     <span className="font-medium">{lastMetrics.tokensPerSecond} tok/s</span>
                   )}
@@ -486,6 +486,7 @@ export function Insights({ projectId, onNavigate }: InsightsProps) {
               onClick={handleSend}
               disabled={!inputValue.trim()}
               className="self-end"
+              aria-label="Send message"
             >
               <Send className="h-4 w-4" />
             </Button>
@@ -697,7 +698,7 @@ function ToolUsageHistory({ tools }: ToolUsageHistoryProps) {
           })}
         </span>
         <span>{tools.length} tool{tools.length !== 1 ? 's' : ''} used</span>
-        <span className="text-[10px]">{expanded ? '▲' : '▼'}</span>
+        <span className="text-xs">{expanded ? '▲' : '▼'}</span>
       </button>
 
       {expanded && (

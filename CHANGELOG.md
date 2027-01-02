@@ -2,6 +2,7 @@
 
 ### Fixed
 
+- UI: the Settings header shows the project name, not the pod path; opening Chat no longer saves an empty session; small badges use the caption size; toggles and chat buttons have names; board card titles and Preferences descriptions wrap. (#2198)
 - The reviewer rejects an app that breaks a requirement stated anywhere in the spec, not only in the numbered
   acceptance criteria. (#2663)
 - A test run that exits non-zero now counts as failed in the test evidence, also when it prints no failure word.

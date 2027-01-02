@@ -120,6 +120,7 @@ class InsightsService:
             str, asyncio.Task
         ] = {}  # projectId -> running asyncio task
         self._sessions: dict[str, InsightsSession] = {}  # Cache
+        self._drafts: dict[Path, InsightsSession] = {}  # shown, not saved yet
 
     def _get_sessions_dir(self, project_path: Path) -> Path:
         """Get the directory for storing insight sessions."""
@@ -215,7 +216,7 @@ class InsightsService:
     def get_current_session(
         self, project_path: Path, project_id: str
     ) -> InsightsSession:
-        """Get or create the current session for a project."""
+        """The current session, or an unsaved draft the first message will save."""
         current_file = self._get_current_session_file(project_path)
 
         if current_file.exists():
@@ -224,7 +225,9 @@ class InsightsService:
             if session:
                 return session
 
-        return self.create_session(project_path, project_id)
+        if project_path not in self._drafts:
+            self._drafts[project_path] = self._new_session(project_id)
+        return self._drafts[project_path]
 
     # Default model config for new sessions
     DEFAULT_MODEL_CONFIG = {
@@ -233,15 +236,17 @@ class InsightsService:
         "thinkingLevel": "medium",
     }
 
-    def create_session(self, project_path: Path, project_id: str) -> InsightsSession:
-        """Create a new session."""
-        session = InsightsSession(
+    def _new_session(self, project_id: str) -> InsightsSession:
+        return InsightsSession(
             id=str(uuid.uuid4()),
             project_id=project_id,
             title="New Session",
             model_config=dict(self.DEFAULT_MODEL_CONFIG),
         )
 
+    def create_session(self, project_path: Path, project_id: str) -> InsightsSession:
+        """Create a new session."""
+        session = self._new_session(project_id)
         self._save_session(project_path, session)
 
         current_file = self._get_current_session_file(project_path)
@@ -329,6 +334,10 @@ class InsightsService:
         self, project_path: Path, session_id: str, model_config: dict
     ) -> bool:
         """Update model config for a session."""
+        draft = self._drafts.get(project_path)
+        if draft and draft.id == session_id:
+            draft.model_config = model_config
+            return True
         session = self._load_session(project_path, session_id)
         if session:
             session.model_config = model_config
@@ -394,6 +403,9 @@ class InsightsService:
             session.title = message[:50] + ("..." if len(message) > 50 else "")
 
         self._save_session(project_path, session)
+        if self._drafts.get(project_path) is session:
+            del self._drafts[project_path]
+            self._get_current_session_file(project_path).write_text(session.id)
 
         # Build conversation history for stateless providers
         conversation_history = [

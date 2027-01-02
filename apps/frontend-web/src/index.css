@@ -190,3 +190,15 @@ body {
 @media (prefers-reduced-motion: reduce) {
   .log-entry-in { animation: none; }
 }
+
+/* AIFactory#2198: in a narrow column the badge and age wrap away and the title
+   takes two lines. Kept here: shell.css is vendored from the hub. */
+.f-card__row { flex-wrap: wrap; }
+.f-card__row > .f-card__title,
+.f-card__row > .f-card__open {
+  flex: 1 1 10rem;
+  white-space: normal;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+}
