@@ -16,7 +16,7 @@ from typing import Any
 from core.nix_env import is_ours, with_mark
 from ui import print_status
 
-from .committed_env import _git, lock_place
+from .committed_env import LockError, _git, commit_files, lock_place
 from .gate_runner import detect_gates, locked_steps
 
 SETTING = "AIFACTORY_APP_CI"
@@ -172,3 +172,15 @@ def write_app_files(env: dict[str, Any], root: Path) -> list[str]:
     if kept:
         print_status(f"Left as they are: {', '.join(sorted(kept))}", "info")
     return written
+
+
+def commit_app_files(env: dict[str, Any], root: Path) -> list[str]:
+    """Write and commit the files; an error here never fails the build."""
+    try:
+        names = write_app_files(env, root)
+        if names:
+            commit_files(root, names)
+    except (LockError, OSError, ValueError) as exc:
+        print_status(f"No container for the app: {exc}", "warning")
+        return []
+    return names

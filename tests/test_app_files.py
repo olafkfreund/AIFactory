@@ -204,7 +204,9 @@ def _commit(root: Path, monkeypatch) -> list[str]:
         return ["uv.lock"]
 
     monkeypatch.setattr(committed_env, "write_locks", locks)
-    return committed_env.commit_environment(_env("python"), root, lambda *_: (0, ""))
+    env = _env("python")
+    names = committed_env.commit_environment(env, root, lambda *_: (0, ""))
+    return names + app_files.commit_app_files(env, root)
 
 
 def test_the_build_commits_them(tmp_path, ci, monkeypatch):

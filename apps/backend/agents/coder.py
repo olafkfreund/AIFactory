@@ -76,6 +76,7 @@ from ui import (
 )
 
 from .act_loop_hooks import charge_tokens, start_run
+from .app_files import commit_app_files
 from .base import AUTO_CONTINUE_DELAY_SECONDS, HUMAN_INTERVENTION_FILE
 from .build_report import write_build_report
 from .committed_env import (
@@ -1868,6 +1869,7 @@ def _gate_environment(spec_dir: Path, gate_dir: Path) -> tuple[str | None, str |
                 os.environ["AIFACTORY_SANDBOX_IMAGE"], tail=0, job_only=True
             )
             names = commit_environment(env, gate_dir, run)
+            names += commit_app_files(env, gate_dir)
             print_status(f"Committed {', '.join(names)}", "info")
     except LockError as exc:
         return None, str(exc)
