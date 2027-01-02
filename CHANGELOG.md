@@ -1,5 +1,7 @@
 ## [Unreleased]
 
+## 3.32.1 - 2027-01-02
+
 ### Fixed
 
 - A gate that runs as a Job survives a short outage of the cluster's API server: failed calls are tried again for about
