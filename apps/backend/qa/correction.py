@@ -181,6 +181,12 @@ async def publish_correction(  # noqa: PLR0911, PLR0912, PLR0915 - distinct refu
                 *spec,
             )
         head = git("rev-parse", "HEAD").stdout.strip()
+        if not paused:
+            why = await asyncio.to_thread(environment_refused, spec_dir, project_dir)
+            if why:
+                _hold_paused(spec_dir, project_dir, branch, keep_from, why)
+                return False
+            head = git("rev-parse", "HEAD").stdout.strip()
         # #2579: asked again right before the push; the pause may be newer.
         if paused or _paused(spec_dir):
             _hold_paused(spec_dir, project_dir, branch, keep_from)
@@ -418,6 +424,12 @@ def land_correction(
                 "fix: apply requested changes",
                 *(spec if paths is not None else []),
             )
+        if push and not _paused(spec_dir):
+            why = environment_refused(spec_dir, tree)
+            if why:
+                if keep_from:
+                    _hold_paused(spec_dir, tree, branch, keep_from, why)
+                return False
         # #2515: without ``push`` the PR watcher pushes itself.
         if push and _paused(spec_dir):
             if keep_from:
@@ -451,8 +463,29 @@ def land_correction(
         return False
 
 
-def _hold_paused(spec_dir: Path, tree: Path, branch: str, base: str | None) -> None:
-    """Keep a paused task's fix, push nothing and say so on the task (#2579).
+def environment_refused(spec_dir: Path, tree: Path) -> str | None:
+    """Make the app's committed locks fit the fix; why it must be held back, or None (#2692)."""
+    from agents.coder import _gate_environment  # noqa: PLC0415 - heavy import
+    from agents.committed_env import is_committed  # noqa: PLC0415
+    from agents.gate_runner import plan_environment  # noqa: PLC0415
+
+    if not is_committed(plan_environment(spec_dir)):
+        return None
+    _, refused = _gate_environment(spec_dir, tree)
+    if refused is None:
+        return None
+    _log.warning("a correction is held back: its lock files cannot be made")
+    return f"The app's environment cannot be committed ({refused})"
+
+
+def _hold_paused(
+    spec_dir: Path,
+    tree: Path,
+    branch: str,
+    base: str | None,
+    why: str = "The task is paused",
+) -> None:
+    """Keep the fix of a paused task, push nothing and say so on the task (#2579).
 
     With ``base`` the fix also leaves the branch; a Job's clone has none to keep.
     """
@@ -478,7 +511,7 @@ def _hold_paused(spec_dir: Path, tree: Path, branch: str, base: str | None) -> N
     except (OSError, RuntimeError, subprocess.TimeoutExpired):
         kept = False
     TaskLogger(spec_dir, emit_markers=False).log_info(
-        "The task is paused, so the correction's fix was not pushed. "
+        f"{why}, so the correction's fix was not pushed. "
         + (
             f"Any change it made is kept under {where}."
             if kept

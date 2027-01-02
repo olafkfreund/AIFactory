@@ -888,7 +888,10 @@ async def run_terminal_completion(
                                         import asyncio as _aio
 
                                         from qa.correction import (
+                                            _head,
+                                            _hold_paused,
                                             apply_correction,
+                                            environment_refused,
                                             land_correction,
                                         )
 
@@ -929,6 +932,7 @@ async def run_terminal_completion(
 
                                         # A commit a pause held back is only pushed.
                                         if not _pr_box.pop("unpushed", False):
+                                            before = _head(tree)[1]
                                             _aio.run(
                                                 apply_correction(
                                                     spec_dir,
@@ -942,6 +946,17 @@ async def run_terminal_completion(
                                             if not land_correction(
                                                 spec_dir, tree, push=False
                                             ):
+                                                return False
+                                            if why := environment_refused(
+                                                spec_dir, tree
+                                            ):
+                                                _hold_paused(
+                                                    spec_dir,
+                                                    tree,
+                                                    ctx["branch"],
+                                                    before,
+                                                    why,
+                                                )
                                                 return False
                                         _pr_box["unpushed"] = True
                                         push = pr_endgame.push_with_lfs(

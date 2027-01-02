@@ -74,8 +74,19 @@ Revert the commit.
 
 ## Deviations
 
-None yet.
+- `tests/test_watcher_fixer_worktree.py` was not in the file list: the watcher's test is there. `tests/test_committed_env.py`
+  did not need a change.
 
 ## Evidence
+
+- 1 red: `pytest tests/test_correction_locks.py` with the old `correction.py` → 8 failed, 1 passed
+- 1: the four test groups of CI → 10986, 44, 535 and 3157 passed
+- 2: `pytest tests/test_gate_runner_nix.py tests/test_committed_env.py` → passed
+- O1: tests/test_correction_locks.py
+- O1: tests/test_watcher_fixer_worktree.py
+- O2: tests/test_correction_locks.py
+- O3: `nix develop --no-update-lock-file` in a flake of ours with a new input and the old lock → exit 1, "requires lock file changes
+  but they're not allowed"; without the option exit 0 and "not writing modified lock file"
+- O4: tests/test_correction_locks.py
 
 ## Review triage

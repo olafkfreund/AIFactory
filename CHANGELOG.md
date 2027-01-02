@@ -1,5 +1,11 @@
 ## [Unreleased]
 
+### Fixed
+
+- A correction of an app with a committed environment is published with fresh lock files. A fix that added a dependency used
+  to go out with the old lock, which TFactory refuses. When the lock cannot be made, the fix is kept and not pushed, and the
+  task's log says why. The checks also refuse a `flake.lock` that does not fit its `flake.nix`. (#2692)
+
 ## 3.34.1 - 2027-01-02
 
 ### Fixed
