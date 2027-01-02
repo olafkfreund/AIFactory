@@ -1,9 +1,10 @@
 ---
-status: approved
+status: draft
 issue: olafkfreund/Factory#4091
 tiers:
   1: "standard, CI uses the existing lock as a limit, with the existing CI checks"
   2: "standard, the developer shell, with a check by hand in a real shell"
+  3: "light, two patterns of the secret scanner, with tests for both sides"
 files:
   - flake.nix
   - flake.lock
@@ -18,6 +19,8 @@ files:
   - CONTRIBUTING.md
   - CHANGELOG.md
   - tests/test_one_environment.py
+  - apps/backend/security/scan_secrets.py
+  - tests/test_scan_secrets.py
   - plan/2027-01-02-4091-one-environment.md
 dependencies:
   - flake.lock
@@ -38,6 +41,7 @@ pass with other packages than the ones that ship. `devenv.lock` is used by nothi
 - **O1.** The CI jobs on Python 3.15 test with the package versions of `requirements.lock`.
 - **O2.** `nix develop` gives the Python and Node versions of the image, with those packages, on every computer the same.
 - **O3.** `nix-shell` and an existing `.envrc` with `use nix` still work and give the same shell.
+- **O4.** An agent can commit a lock file with hashes, and a real key in such a file is still found.
 
 ## Design
 - `UV_CONSTRAINT: requirements.lock` for the whole workflow: every `uv pip install` keeps to the versions of the lock.
@@ -49,7 +53,10 @@ pass with other packages than the ones that ship. `devenv.lock` is used by nothi
 - A `flake.nix` with lock, as in the other portals. `bootstrap-venv` installs the packages. `shell.nix` becomes one line
   that gives the flake's shell. CodeQL, which is not free software, moves to `nix develop .#codeql`.
 
-Rejected: removing `shell.nix` as in PFactory (the example `.envrc` says `use nix`, so existing checkouts would break).
+- The secret scanner takes part of a package hash for a Twilio key (`AC` or `SK` and 32 hex digits) and refuses the
+  commit. Every Python lock with hashes has such places. A boundary on both sides ends that.
+
+Rejected: skipping lock files in the scanner (a key in one would pass). Removing `shell.nix` as in PFactory (the example `.envrc` says `use nix`, so existing checkouts would break).
 
 ## Done when
 
@@ -58,12 +65,16 @@ Rejected: removing `shell.nix` as in PFactory (the example `.envrc` says `use ni
 | O1 CI on the lock | a dry run that lists the same versions; the CI run | pre-merge |
 | O2 the shell | `nix develop` with both versions, `bootstrap-venv` and the suite in it | pre-merge |
 | O3 the old ways in | `nix-shell` gives the same versions | pre-merge |
+| O4 lock files pass the scanner, keys in them do not | `tests/test_scan_secrets.py` | pre-merge |
 
 ## Steps
 1. CI and lock, test. Check: `tests/test_one_environment.py`, dry run.
    Deps: none
 2. Flake, `shell.nix`, documents. Check: the shell by hand.
    Deps: 1
+3. `apps/backend/security/scan_secrets.py`: a Twilio key only counts when no letter or digit touches it.
+   Check: `tests/test_scan_secrets.py`, red first.
+   Deps: none
 
 ## Tests
 The suites in the new shell, and CI with the image check.
