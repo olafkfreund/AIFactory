@@ -181,16 +181,15 @@ async def publish_correction(  # noqa: PLR0911, PLR0912, PLR0915 - distinct refu
                 *spec,
             )
         head = git("rev-parse", "HEAD").stdout.strip()
-        if not paused:
-            why = await asyncio.to_thread(environment_refused, spec_dir, project_dir)
-            if why:
-                _hold_paused(spec_dir, project_dir, branch, keep_from, why)
-                return False
-            head = git("rev-parse", "HEAD").stdout.strip()
-        # #2579: asked again right before the push; the pause may be newer.
-        if paused or _paused(spec_dir):
-            _hold_paused(spec_dir, project_dir, branch, keep_from)
+        why = (
+            _IS_PAUSED
+            if paused
+            else await asyncio.to_thread(_not_pushed, spec_dir, project_dir)
+        )
+        if why:
+            _hold_paused(spec_dir, project_dir, branch, keep_from, why)
             return False
+        head = git("rev-parse", "HEAD").stdout.strip()
         url = git("remote", "get-url", "origin").stdout.strip()
         with authed_push_url(url) as (push_url, env):
             git("push", push_url, f"{head}:refs/heads/{branch}", env=env)
@@ -350,6 +349,9 @@ def is_human_note(spec_dir: Path | str) -> bool:
         return False
 
 
+_IS_PAUSED = "The task is paused"
+
+
 def _paused(spec_dir: Path) -> bool:
     """Whether a person holds the task: nothing is published then (#2385)."""
     try:
@@ -424,18 +426,12 @@ def land_correction(
                 "fix: apply requested changes",
                 *(spec if paths is not None else []),
             )
-        if push and not _paused(spec_dir):
-            why = environment_refused(spec_dir, tree)
-            if why:
-                if keep_from:
-                    _hold_paused(spec_dir, tree, branch, keep_from, why)
-                return False
         # #2515: without ``push`` the PR watcher pushes itself.
-        if push and _paused(spec_dir):
+        if push and (why := _not_pushed(spec_dir, tree)):
             if keep_from:
-                _hold_paused(spec_dir, tree, branch, keep_from)
+                _hold_paused(spec_dir, tree, branch, keep_from, why)
             else:
-                _log.warning("task is paused; the fix stays unpushed in %s", tree)
+                _log.warning("held back; the fix stays unpushed in %s", tree)
             return False
         if push and "origin" in git("remote").split():
             with authed_push_url(git("remote", "get-url", "origin")) as (url, env):
@@ -478,12 +474,23 @@ def environment_refused(spec_dir: Path, tree: Path) -> str | None:
     return f"The app's environment cannot be committed ({refused})"
 
 
+def _not_pushed(spec_dir: Path, tree: Path) -> str | None:
+    """Why a finished fix may not be pushed, or None.
+
+    The pause is asked last again: making the locks takes time (#2579).
+    """
+    if _paused(spec_dir):
+        return _IS_PAUSED
+    why = environment_refused(spec_dir, tree)
+    return why or (_IS_PAUSED if _paused(spec_dir) else None)
+
+
 def _hold_paused(
     spec_dir: Path,
     tree: Path,
     branch: str,
     base: str | None,
-    why: str = "The task is paused",
+    why: str = _IS_PAUSED,
 ) -> None:
     """Keep the fix of a paused task, push nothing and say so on the task (#2579).
 
