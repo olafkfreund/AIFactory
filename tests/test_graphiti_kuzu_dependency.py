@@ -24,6 +24,7 @@ No network / API key required: `GraphitiConfig.is_valid()` needs only
 from __future__ import annotations
 
 import importlib
+import importlib.util
 import sys
 from pathlib import Path
 
@@ -33,6 +34,12 @@ _BACKEND = Path(__file__).resolve().parents[1] / "apps" / "backend"
 if str(_BACKEND) not in sys.path:
     sys.path.insert(0, str(_BACKEND))
 
+# CI leaves the package out on 3.15 (.github/uv-overrides.txt); its 3.12 job runs these.
+needs_ladybug = pytest.mark.skipif(
+    sys.version_info >= (3, 15) and importlib.util.find_spec("real_ladybug") is None,
+    reason="real_ladybug has no wheel for Python 3.15 (Factory#4000)",
+)
+
 
 def test_native_kuzu_is_genuinely_absent() -> None:
     """Confirms the issue's premise — not installed, not a stale assumption."""
@@ -40,11 +47,13 @@ def test_native_kuzu_is_genuinely_absent() -> None:
         importlib.import_module("kuzu")
 
 
+@needs_ladybug
 def test_real_ladybug_is_installed() -> None:
     """The dependency the monkeypatch needs is present (has been since #796)."""
     importlib.import_module("real_ladybug")  # raises if missing
 
 
+@needs_ladybug
 def test_graphiti_reaches_an_enabled_instance_via_real_ladybug(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
