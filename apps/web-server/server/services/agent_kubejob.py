@@ -372,7 +372,6 @@ async def _finish_build(
     # evidence gate downgrades "completed" to "failed" when the build wrote
     # nothing, and recording the optimistic value would put "completed" in
     # the plan for a build that function already ruled failed (#1430).
-    effective = "completed"
     try:
         effective = await service._emit_kubejob_terminal_completion(job_id)
     except Exception:  # noqa: BLE001

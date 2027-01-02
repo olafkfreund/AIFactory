@@ -222,6 +222,8 @@ started again.
   delivery of a kept branch takes the file lock, not the whole request. This race is older than this change.
 - Limit, not changed here: the end event has no stable id and is not stored before it is sent. A crash at the wrong
   moment can send it twice, or an unreachable CFactory can miss it until the next try. CFactory also polls.
+- After the pull request's code scan: the file lock is opened and closed without `ExitStack`, and the rollback of a Job
+  catches `Exception` and a cancelled request instead of every `BaseException`.
 
 ## Evidence
 

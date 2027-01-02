@@ -123,7 +123,7 @@ def read(spec_dir: Path) -> dict[str, Any] | None:
     except FileNotFoundError:
         return None
     except (OSError, ValueError, RecursionError):
-        pass
+        pass  # damaged: logged and treated as unsettled below
     _log.error("unreadable %s in %s", RECORD, sanitize_log(spec_dir.name))
     return {"state": "settling", "run_id": _run_id(spec_dir)}
 
@@ -236,22 +236,28 @@ def claim(spec_dir: Path) -> Iterator[bool]:
     if not spec_dir.is_dir():  # no folder: no run to protect
         yield True
         return
-    with contextlib.ExitStack() as stack:
+    try:
+        lock = os.open(
+            spec_dir / ".build_delivery.lock",
+            os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC,
+            0o600,
+        )
+    except OSError:
+        _log.exception("no file lock for %s", sanitize_log(spec_dir.name))
+        yield False
+        return
+    try:
         mine = False
         try:
-            lock = os.open(
-                spec_dir / ".build_delivery.lock",
-                os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC,
-                0o600,
-            )
-            stack.callback(os.close, lock)
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             mine = True
         except BlockingIOError:
-            pass
+            pass  # another server or request has it
         except OSError:
             _log.exception("no file lock for %s", sanitize_log(spec_dir.name))
         yield mine
+    finally:
+        os.close(lock)
 
 
 def finish(spec_dir: Path, run_id: str) -> None:
