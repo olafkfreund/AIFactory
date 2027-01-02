@@ -1,5 +1,5 @@
 ---
-status: approved
+status: draft
 issue: 2692
 tiers:
   1: "standard — run the build's environment step before a correction is published, with regression tests"
@@ -9,6 +9,7 @@ files:
   - apps/backend/qa/correction.py
   - apps/backend/agents/gate_runner.py
   - apps/web-server/server/services/completion_orchestration.py
+  - apps/web-server/server/services/agent_job_backend.py
   - tests/test_correction_locks.py
   - tests/test_committed_env.py
   - tests/test_gate_runner_nix.py
@@ -38,10 +39,12 @@ keeps the old one.
 
 ## Design
 
-`_environment_refused(spec_dir, tree)` in `qa/correction.py` calls the build's own step (`coder._gate_environment`) when
-the environment is a committed one, and returns why it failed, or None. `publish_correction` and `land_correction` (when it
-pushes) call it after the fix is committed and before the pause check that stands right before the push. The PR watcher pushes
-by itself, so it calls it after it landed the fix. `land_correction(push=False)` does not: it also sets failed work aside.
+`environment_refused(spec_dir, tree)` in `qa/correction.py` makes the locks with the build's own `commit_environment` and returns
+why it failed, or None. It works in a separate checkout of the fix's commit, because the worktree can hold a person's unsaved
+edits, and then moves the branch forward to the new commit. `publish_correction` and `land_correction` (when it pushes) call it
+after the fix is committed and before the pause check that stands right before the push. The PR watcher pushes by itself, so it
+calls it before each push. `land_correction(push=False)` does not: it also sets failed work aside. A fixer that is cancelled
+ends only after this step, so its claim lasts as long as the step can write.
 
 A refused fix is kept the way a paused one is (`_hold_paused`), with its own reason.
 
@@ -90,3 +93,12 @@ Revert the commit.
 - O4: tests/test_correction_locks.py
 
 ## Review triage
+
+- codex-diff r1: 7 findings
+- codex-diff r1 F1 [blocker] without a Nix job backend no lock is made, and the fix is still pushed => rejected: the build follows the same rule and made no locks either, so TFactory has refused this app before any hand-back
+- codex-diff r1 F2 [blocker] the lock came from unsaved edits in the worktree => fixed (apps/backend/qa/correction.py)
+- codex-diff r1 F3 [blocker] setting a refused fix aside takes unrelated edits with it => rejected: the rule of a paused task since #2579; the work is kept under the ref that the log names
+- codex-diff r1 F4 [blocker] a cancelled fixer left the lock step running => fixed (apps/backend/qa/correction.py)
+- codex-diff r1 F5 the watcher pushed a newer commit unchecked after a pause => fixed (apps/web-server/server/services/completion_orchestration.py)
+- codex-diff r1 F6 a correction could add a Dockerfile => fixed (apps/backend/qa/correction.py)
+- codex-diff r1 F7 setting aside blocked the event loop => fixed (apps/backend/qa/correction.py)
