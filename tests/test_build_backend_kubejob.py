@@ -508,6 +508,17 @@ def test_build_job_env_forwards_commit_trailers_flag(
     assert bb.build_job_env("t")["AIFACTORY_AGENT_COMMIT_TRAILERS"] == "1"
 
 
+def test_build_job_env_forwards_the_app_workflow_setting(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Factory#4091: the build in the Job decides on the app's workflow file."""
+    for var in bb._PASSTHROUGH_BUILD_ENV:
+        monkeypatch.delenv(var, raising=False)
+    assert "AIFACTORY_APP_CI" not in bb.build_job_env("t")
+    monkeypatch.setenv("AIFACTORY_APP_CI", "1")
+    assert bb.build_job_env("t")["AIFACTORY_APP_CI"] == "1"
+
+
 def test_build_job_env_propagates_non_claude_provider_env(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

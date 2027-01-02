@@ -58,7 +58,7 @@ On GitHub, create an App with these repository permissions and no others:
 - Issues: read and write
 - Checks: read
 - Metadata: read
-- Workflows: read and write, only if your PRs touch `.github/workflows`
+- Workflows: read and write, only if your PRs touch `.github/workflows`. Needed for `AIFACTORY_APP_CI=1`
 - Actions: read, only if the PR endgame has to read workflow runs
 
 Do not grant Administration, Secrets, Organization or Members permissions. Generate a private key (PEM).

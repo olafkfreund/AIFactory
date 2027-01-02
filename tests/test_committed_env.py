@@ -122,7 +122,11 @@ def test_the_branch_gets_flake_and_locks(language, repo, job, spec):
     assert coder._gate_environment(path, repo) == (None, None)
 
     names = ["flake.nix", "flake.lock", *locks]
-    assert _git(repo, "show", "--name-only", "--format=").split() == sorted(names)
+    # The last commit has the app's container, the one before the environment.
+    changed = _git(repo, "show", "--name-only", "--format=", "HEAD~1").split()
+    assert changed == sorted(names)
+    last = _git(repo, "show", "--name-only", "--format=").split()
+    assert last == [".dockerignore", "Dockerfile"]
     assert _git(repo, "show", "HEAD:flake.lock") == generate_lock()
     if language == "python":
         assert _git(repo, "show", "HEAD:uv.lock") == BIG
@@ -314,7 +318,7 @@ def _printed(name: str, text: bytes, digest: str | None = None) -> str:
     import hashlib
 
     digest = digest or hashlib.sha256(text).hexdigest()
-    body = base64.encodebytes(gzip.compress(text)).decode()
+    body = base64.encodebytes(gzip.compress(text, mtime=0)).decode()
     return f"noise\n@@lock-{NONCE} {name} {digest}\n{body}@@end\nmore\n"
 
 

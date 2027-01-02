@@ -725,6 +725,31 @@ def _locked_groups(root: Path) -> str:
     return "".join(f" --group {g}" for g in _TEST_GROUPS if g in groups)
 
 
+def locked_steps(command: list[str], root: Path) -> tuple[str, list[str]] | None:
+    """What installs from the committed lock, and *command* as it then runs.
+
+    None for a command that needs no packages of the app.
+    """
+    tool = command[0]
+    if tool in _PYTHON_GATES or tool in _PYTHON_LINTERS:
+        module = tool in ("pytest", "mypy")
+        return (
+            f"uv sync --locked --all-extras{_locked_groups(root)}"
+            " && . .venv/bin/activate",
+            ["python", "-m", *command] if module else command,
+        )
+    if tool in _NODE_GATES and (root / "package.json").is_file():
+        return "npm ci --no-audit --no-fund --loglevel=error", command
+    if tool == "go":
+        return (
+            "go mod tidy -diff && go mod verify",
+            ["env", "GOFLAGS=-mod=readonly", *command],
+        )
+    if tool == "cargo" and len(command) > 1 and command[1] in _CARGO_LOCKED:
+        return "cargo fetch --locked", [*command[:2], "--locked", *command[2:]]
+    return None
+
+
 def _with_locked_packages(
     command: list[str], root: Path, tree: Path | None = None
 ) -> list[str]:
@@ -732,23 +757,12 @@ def _with_locked_packages(
 
     *tree* is the whole checkout: a module may need files beside its own folder.
     """
-    tool = command[0]
-    if tool in _PYTHON_GATES or tool in _PYTHON_LINTERS:
-        module = tool in ("pytest", "mypy")
-        run = ["python", "-m", *command] if module else command
-        setup = (
-            f"uv sync --locked --all-extras{_locked_groups(root)}"
-            " && . .venv/bin/activate"
-        )
-    elif tool in _NODE_GATES and (root / "package.json").is_file():
-        run, setup = command, "npm ci --no-audit --no-fund --loglevel=error"
-    elif tool == "go":
-        run = ["env", "GOFLAGS=-mod=readonly", *command]
-        setup = "go mod tidy -diff && go mod verify"
-    elif tool == "cargo" and len(command) > 1 and command[1] in _CARGO_LOCKED:
-        return [*command[:2], "--locked", *command[2:]]
-    else:
+    steps = locked_steps(command, root)
+    if steps is None:
         return command
+    setup, run = steps
+    if command[0] == "cargo":  # it fetches what the lock names by itself
+        return run
     up = shlex.quote(os.path.relpath(tree or root, root))
     inside = shlex.quote(os.path.relpath(root, tree or root))
     script = (
