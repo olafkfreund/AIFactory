@@ -1,5 +1,7 @@
 ## [Unreleased]
 
+## 3.34.2 - 2027-01-02
+
 ### Fixed
 
 - A correction of an app with a committed environment is published with fresh lock files. A fix that added a dependency used
