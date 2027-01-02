@@ -63,16 +63,26 @@ Revert the commit.
 ## Deviations
 
 - `tests/test_gate_runner_nix.py` was not in the file list: its example of an owner's flake now has a lock.
+- From the review: a contract that the server holds does not choose the environment; a flake beside a dangling lock link
+  stays; recorded checks no longer count for a newer commit when QA works in the task's own checkout.
 
 ## Evidence
 
 - 1 red: `pytest tests/test_committed_env.py` → 1 failed, `flake.lock` is not in the commit
-- 1: the four test groups of CI → 10974, 44, 535 and 3157 passed
+- 1: the four test groups of CI → 10976, 44, 535 and 3157 passed. One test with a limit of 4 seconds failed
+  under load (`test_a_detached_child_does_not_hang_a_command_timeout`) and passed three times alone; this change does not touch it
 - O1: tests/test_committed_env.py
 - O1, the repository, contract and plan of run 16 with a real `nix develop` → `flake.nix`, `flake.lock`, `uv.lock`, `Dockerfile`,
   `.dockerignore` and the workflow are committed; TFactory's `verify_files` accepts the commit; 220 of the app's tests pass in
-  the container
+  the container. The workflow passes on GitHub on x86, ARM and macOS (e2e-20270102-locked-env, pull request 5)
 - O2: tests/test_committed_env.py
 - O3: tests/test_committed_env.py
 
 ## Review triage
+
+- codex-diff r1: 5 findings
+- codex-diff r1 F1 [blocker] a held contract could still choose the environment => fixed (apps/backend/agents/gate_runner.py)
+- codex-diff r1 F2 [blocker] recorded checks of an older commit could count after a QA fix => fixed (apps/backend/agents/gate_runner.py)
+- codex-diff r1 F3 a correction after a hand-back does not renew the lock => deferred: #2692
+- codex-diff r1 F4 a kept flake with an outdated lock => deferred: #2692
+- codex-diff r1 F5 a dangling lock link gave up the app's own flake => fixed (apps/backend/core/nix_env.py)

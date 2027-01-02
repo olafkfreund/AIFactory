@@ -36,6 +36,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from core.child_env import child_env
+from core.contract_trust import ENV, trusted_contract
 from core.nix_env import _PY_PROJECT_MARKERS, nix_in_image
 from core.nix_provisioner import DEFAULT_NIXPKGS, Manifest, python_version_note
 
@@ -1177,14 +1178,7 @@ def _task_branch_shas(project_dir: Path, spec_name: str) -> set[str]:
     return shas
 
 
-def plan_environment(spec_dir: Path) -> dict[str, Any] | None:
-    """The `environment` block that the gates use.
-
-    The contract's when it is to be committed: AIFactory's own planner leaves it out of
-    the plan (#2691). Else the plan's. Not the contract's: it is always ``generated``,
-    which would replace a repository's own flake.
-    """
-
+def _read_environment(spec_dir: Path, *, held: bool) -> dict[str, Any] | None:
     def read(name: str) -> dict[str, Any] | None:
         try:
             env = json.loads((spec_dir / name).read_text("utf-8")).get("environment")
@@ -1192,12 +1186,25 @@ def plan_environment(spec_dir: Path) -> dict[str, Any] | None:
             return None
         return env if isinstance(env, dict) else None
 
-    asked = read("context/task_contract.json")
+    asked = None if held else read("context/task_contract.json")
     return asked if is_committed(asked) else read("implementation_plan.json")
 
 
+def plan_environment(spec_dir: Path) -> dict[str, Any] | None:
+    """The `environment` block that the gates use.
+
+    The contract's when it is to be committed: AIFactory's own planner leaves it out of
+    the plan (#2691). Else the plan's. Not the contract's: it is always ``generated``,
+    which would replace a repository's own flake. A contract that the server holds is not
+    used; a process without the server's verdict cannot tell (see worktree.py).
+    """
+    held = ENV in os.environ and trusted_contract(spec_dir)[0] == "hold"
+    return _read_environment(spec_dir, held=held)
+
+
 def _environment_digest(spec_dir: Path) -> str:
-    env = plan_environment(spec_dir)
+    # Not the verdict: the web server compares this, and has none in its environment.
+    env = _read_environment(spec_dir, held=False)
     if env is None:
         return "-"
     text = json.dumps(env, sort_keys=True)
@@ -1211,6 +1218,23 @@ def _effective_runner() -> str:
 def marker_stamp(spec_dir: Path) -> str:
     """What a gate run is judged by; take it when the run is dispatched."""
     return f"{_environment_digest(spec_dir)} {_effective_runner()}"
+
+
+def _on_task_branch(project_dir: Path, spec_name: str) -> bool:
+    """`project_dir` is itself the task's checkout, as QA gets it (#2691)."""
+    try:
+        head = subprocess.run(
+            ["git", "symbolic-ref", "--quiet", "--short", "HEAD"],  # noqa: S607
+            cwd=project_dir,
+            env=child_env(),
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return head.stdout.strip() == f"aifactory/{spec_name}"
 
 
 def write_trailing_gate_marker(
@@ -1281,6 +1305,7 @@ def trailing_gate_marker_is_current(
     if (
         project_dir is not None
         and gate_dir == project_dir
+        and not _on_task_branch(project_dir, spec_dir.name)
         and recorded_sha in _task_branch_shas(project_dir, spec_dir.name)
     ):
         return True

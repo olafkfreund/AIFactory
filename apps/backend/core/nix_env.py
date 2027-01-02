@@ -122,8 +122,9 @@ def keeps_repo_flake(project_dir: Path, m: Manifest) -> bool:
     if m.provisioning_committed:
         # Ours is tracked too, but from an earlier build: the environment may have changed.
         # One without a lock is the coder's, who has no Nix to lock it (#2691).
-        flake = project_dir / _FLAKE
-        usable = flake.is_symlink() or (project_dir / "flake.lock").exists()
+        flake, lock = project_dir / _FLAKE, project_dir / "flake.lock"
+        # A link is refused later, where the build can say so.
+        usable = flake.is_symlink() or lock.is_symlink() or lock.exists()
         return usable and not is_ours(flake) and repo_owns_flake(project_dir)
     return not m.provisioning_generated and repo_owns_flake(project_dir)
 

@@ -249,6 +249,37 @@ def test_a_contract_without_a_committed_one_changes_nothing(repo, spec):
     assert gate_runner.plan_environment(path) is None
 
 
+def test_a_held_contract_does_not_choose_the_environment(repo, spec, monkeypatch):
+    """The coder can edit its copy of the contract; the server's verdict decides."""
+    path = spec(None)
+    _planned_here(path, _env())
+    stamp = gate_runner.marker_stamp(path)
+    monkeypatch.setenv("AIFACTORY_TRUSTED_CONTRACT", "hold")
+    assert gate_runner.plan_environment(path) is None
+    # The web server reads the evidence without the variable.
+    assert gate_runner.marker_stamp(path) == stamp
+
+
+def test_a_dangling_lock_link_does_not_give_up_the_apps_flake(repo):
+    (repo / "flake.nix").write_text("{ outputs = _: { }; }\n")
+    (repo / "flake.lock").symlink_to("gone")
+    assert materialize_flake_into(repo, _env())
+    assert (repo / "flake.nix").read_text() == "{ outputs = _: { }; }\n"
+
+
+def test_old_evidence_does_not_cover_a_fix_on_the_task_branch(repo, spec):
+    """QA works in the task worktree, where origin may still have the older commit."""
+    path = spec(_env())
+    _git(repo, "checkout", "-qb", f"aifactory/{path.name}")
+    old = _git(repo, "rev-parse", "HEAD").strip()
+    _git(repo, "update-ref", f"refs/remotes/origin/aifactory/{path.name}", old)
+    gate_runner.write_trailing_gate_marker(path, repo, "tests:passed")
+    current = gate_runner.trailing_gate_marker_is_current
+    assert current(path, repo, project_dir=repo)
+    _git(repo, "commit", "-q", "--allow-empty", "-m", "fix")
+    assert not current(path, repo, project_dir=repo)
+
+
 def test_host_checks_get_no_files(repo, spec, monkeypatch):
     path = spec(_env())
     monkeypatch.delenv("AIFACTORY_SANDBOX_GATES")
