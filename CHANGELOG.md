@@ -1,5 +1,7 @@
 ## [Unreleased]
 
+## 3.33.0 - 2027-01-02
+
 ### Added
 
 - `nix develop` has the Python and Node versions of the image, the same on every computer, and `bootstrap-venv` installs
