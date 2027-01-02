@@ -78,6 +78,13 @@ from ui import (
 from .act_loop_hooks import charge_tokens, start_run
 from .base import AUTO_CONTINUE_DELAY_SECONDS, HUMAN_INTERVENTION_FILE
 from .build_report import write_build_report
+from .committed_env import (
+    FLAKE_FILES,
+    LockError,
+    commit_files,
+    is_committed,
+    write_locks,
+)
 from .compaction_recovery import CompactionDetector, build_operational_context
 from .dependency_pins import dependency_pin_gate
 from .deploy_scaffold import scaffold_deploy_for_spec
@@ -1808,8 +1815,7 @@ def _gate_environment(spec_dir: Path, gate_dir: Path) -> tuple[str | None, str |
     build runs in the SAME env TFactory verifies in (no drift). No-op for any
     other backend or when there's no nix env.
     """
-    from .committed_env import FLAKE_FILES, LockError, commit_files, is_committed
-    from .gate_runner import plan_environment, sandbox_backend
+    from .gate_runner import _nix_kube_runner, plan_environment, sandbox_backend
 
     if sandbox_backend() != "nixjob" and is_committed(plan_environment(spec_dir)):
         print_status(
@@ -1858,9 +1864,6 @@ def _gate_environment(spec_dir: Path, gate_dir: Path) -> tuple[str | None, str |
                 "warning",
             )
         if sandbox_backend() == "nixjob" and env and is_committed(env):
-            from .committed_env import write_locks
-            from .gate_runner import _nix_kube_runner
-
             run = _nix_kube_runner(os.environ["AIFACTORY_SANDBOX_IMAGE"], tail=0)
             names = [*FLAKE_FILES, *write_locks(env, gate_dir, run)]
             commit_files(gate_dir, names)
@@ -1889,7 +1892,6 @@ async def _run_trailing_gates_if_build_complete(
     never fails the build — a clean run simply removes any stale marker.
     """
     try:
-        from .committed_env import is_committed
         from .gate_runner import (
             GateResult,
             _select_runner,

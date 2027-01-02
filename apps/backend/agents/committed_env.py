@@ -50,12 +50,12 @@ class LockError(RuntimeError):
 
 
 def is_committed(env: dict[str, Any] | None) -> bool:
-    return bool(env) and (env.get("provisioning") or {}).get("committed") is True
+    return ((env or {}).get("provisioning") or {}).get("committed") is True
 
 
 def _language(env: dict[str, Any]) -> str:
-    declared = (env.get("language") or "python").lower()
-    return _COMMITTED_ALIASES.get(declared, declared)
+    declared = str(env.get("language") or "python").lower()
+    return str(_COMMITTED_ALIASES.get(declared, declared))
 
 
 def _lock_command(language: str) -> list[str]:
