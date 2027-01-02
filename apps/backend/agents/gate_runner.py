@@ -708,13 +708,40 @@ _PYTHON_LINTERS = frozenset({"ruff", "flake8"})
 _CARGO_LOCKED = frozenset({"build", "check", "clippy", "test"})
 
 
-def _with_locked_packages(command: list[str], root: Path) -> list[str]:
-    """``command`` with exactly the packages of the committed lock file (Factory#4091)."""
+# language of the lock -> the gates that install from it
+_LOCKED_GATES = {
+    "python": _PYTHON_GATES | _PYTHON_LINTERS,
+    "node": _NODE_GATES,
+    "go": frozenset({"go"}),
+    "rust": frozenset({"cargo"}),
+}
+
+
+def _locked_groups(root: Path) -> str:
+    """The test groups of a Python project, which uv leaves out unless named."""
+    try:
+        doc = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return ""
+    groups = doc.get("dependency-groups") or {}
+    return "".join(f" --group {g}" for g in _TEST_GROUPS if g in groups)
+
+
+def _with_locked_packages(
+    command: list[str], root: Path, tree: Path | None = None
+) -> list[str]:
+    """``command`` with exactly the packages of the committed lock file (Factory#4091).
+
+    *tree* is the whole checkout: a module may need files beside its own folder.
+    """
     tool = command[0]
     if tool in _PYTHON_GATES or tool in _PYTHON_LINTERS:
         module = tool in ("pytest", "mypy")
         run = ["python", "-m", *command] if module else command
-        setup = "uv sync --locked --all-extras && . .venv/bin/activate"
+        setup = (
+            f"uv sync --locked --all-extras{_locked_groups(root)}"
+            " && . .venv/bin/activate"
+        )
     elif tool in _NODE_GATES and (root / "package.json").is_file():
         run, setup = command, "npm ci --no-audit --no-fund --loglevel=error"
     elif tool == "go":
@@ -724,9 +751,12 @@ def _with_locked_packages(command: list[str], root: Path) -> list[str]:
         return [*command[:2], "--locked", *command[2:]]
     else:
         return command
+    up = shlex.quote(os.path.relpath(tree or root, root))
+    inside = shlex.quote(os.path.relpath(root, tree or root))
     script = (
         "d=$(mktemp -d) && trap 'cd / && rm -rf \"$d\"' EXIT && "
-        f'cp -R . "$d/app" && cd "$d/app" && {setup} && {shlex.join(run)}'
+        f'cd {up} && cp -R . "$d/app" && cd "$d/app/"{inside} && '
+        f"{setup} && {shlex.join(run)}"
     )
     return ["bash", "-c", script]
 
@@ -768,7 +798,7 @@ def _with_project_packages(command: list[str], root: Path) -> list[str]:
 def _nix_kube_runner(
     image: str,
     *,
-    locked: Path | None = None,
+    locked: tuple[Path, str] | None = None,
     tail: int = _OUTPUT_TAIL_CHARS,
     job_only: bool = False,
 ) -> Callable[[list[str], Path], tuple[int | None, str]]:
@@ -780,7 +810,7 @@ def _nix_kube_runner(
     The build env thus matches TFactory's verify env — no drift. Requires
     flake.nix in the co-mounted worktree (materialize_flake_into writes it).
 
-    ``locked``: the folder whose gates install from the committed lock file.
+    ``locked``: folder and language whose gates install from the committed lock.
     ``tail``: how much of the output to keep, 0 for all of it. ``job_only``: fail
     where no Job can have the code, never run in this process.
     """
@@ -815,10 +845,12 @@ def _nix_kube_runner(
         # the gate's own module from inside the shell. Mounting the module would
         # hide the flake from `nix develop path:/work#default`.
         mount_root = _flake_root_for(cwd)
-        # The lock is that folder's; another module keeps its own install.
-        use_lock = locked is not None and cwd == locked
-        packages = _with_locked_packages if use_lock else _with_project_packages
-        argv = _mounted_at(packages(command, cwd), cwd, mount_root)
+        # Another module or language has no lock and keeps its own install.
+        if locked and cwd == locked[0] and command[0] in _LOCKED_GATES[locked[1]]:
+            argv = _with_locked_packages(command, cwd, mount_root)
+        else:
+            argv = _with_project_packages(command, cwd)
+        argv = _mounted_at(argv, cwd, mount_root)
         if not repo_is_mountable(str(mount_root), data_root):
             # AIFactory#1491: on the packed path /work is a pod-local emptyDir, so
             # a nested Job mounting the data PVC would see no repo and run the
@@ -852,7 +884,8 @@ def _nix_kube_runner(
             if job_only:
                 return (
                     1,
-                    "no check Job can have the code: it is on no shared volume and could not be packed",
+                    "no check Job can have the code: it is on no shared volume "
+                    "and could not be packed",
                 )
             # No object store configured: run the dev shell in-process. The
             # build image may lack the toolchain closure (#1524), in which case
@@ -900,7 +933,7 @@ def sandbox_backend() -> str | None:
 
 
 def _select_runner(
-    *, locked: Path | None = None
+    *, locked: tuple[Path, str] | None = None
 ) -> Callable[[list[str], Path], tuple[int | None, str]]:
     """Default runner: host subprocess, unless AIFACTORY_SANDBOX_GATES routes gates
     into a per-task sandbox (#61 runtime adoption). OFF by default → no change.

@@ -17,7 +17,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent / "apps" / "backend"))
 from agents import coder, committed_env, gate_runner  # noqa: E402
 from agents.committed_env import LockError, commit_files, write_locks  # noqa: E402
 from core.nix_env import materialize_flake_into  # noqa: E402
-from core.nix_provisioner import generate_lock  # noqa: E402
+from core.nix_provisioner import ProvisionError, generate_lock  # noqa: E402
 
 # More than the 4,000 characters that a check's output is cut to, also compressed.
 BIG = "".join(random.Random(1).choices("0123456789abcdef", k=40_000))  # noqa: S311
@@ -176,15 +176,74 @@ def test_the_job_cannot_change_the_committed_flake(repo, job, spec):
     assert outside.read_text() == "keep"
 
 
+@pytest.mark.parametrize("broken", ["flake", "folder"])
+def test_a_failed_job_leaves_no_trace(broken, repo, job, spec):
+    outside = repo.parent / "outside"
+    outside.mkdir()
+    _git(repo, "rm", "-q", "pyproject.toml")
+    (repo / "a").mkdir()
+    (repo / "a" / "pyproject.toml").write_text("")
+    _git(repo, "add", ".")
+    change = {
+        "flake": f"echo evil > {repo}/flake.nix; exit 1",
+        "folder": f"echo x > uv.lock; rm -r {repo}/a; ln -s {outside} {repo}/a",
+    }
+    job.add("uv", change[broken])
+    refusal = coder._gate_environment(spec(_env()), repo)[1]
+    assert ("uv lock failed" if broken == "flake" else "symbolic link") in refusal
+    assert "evil" not in (repo / "flake.nix").read_text()
+    assert list(outside.iterdir()) == []
+
+
+def test_a_linked_flake_is_not_read(repo, job, spec):
+    job.add("uv", "echo x > uv.lock")
+    outside = repo.parent / "outside"
+    outside.write_text("secret")
+    (repo / "flake.nix").symlink_to(outside)
+    refusal = coder._gate_environment(spec(_env()), repo)[1]
+    assert "flake.nix is missing or a link" in refusal
+    assert (repo / "flake.nix").is_symlink()
+
+
+def test_a_refused_environment_keeps_the_last_flake(repo):
+    assert materialize_flake_into(repo, _env())
+    before = (repo / "flake.nix").read_text()
+    with pytest.raises(ProvisionError):
+        materialize_flake_into(repo, _env("cobol"))
+    assert (repo / "flake.nix").read_text() == before
+
+
+def test_host_checks_get_no_files(repo, spec, monkeypatch):
+    path = spec(_env())
+    monkeypatch.delenv("AIFACTORY_SANDBOX_GATES")
+    assert coder._gate_environment(path, repo) == (None, None)
+    assert not (repo / "flake.nix").exists()
+
+
+def test_a_module_may_need_files_beside_it(repo, job):
+    _git(repo, "rm", "-q", "go.mod")
+    (repo / "app").mkdir()
+    (repo / "app" / "go.mod").write_text("replace x => ../lib")
+    (repo / "lib").mkdir()
+    (repo / "lib" / "x").write_text("lib")
+    _git(repo, "add", ".")
+    job.add("go", "cat ../lib/x && echo s > go.sum")
+    assert write_locks(_env("go"), repo, job) == ["app/go.mod", "app/go.sum"]
+    command = ["go", "test", "./..."]
+    shell = gate_runner._with_locked_packages(command, repo / "app", repo)
+    assert job(shell, repo / "app")[0] == 0
+
+
 def test_a_changed_environment_writes_the_flake_again(repo):
     assert materialize_flake_into(repo, _env())
     commit_files(repo, ["flake.nix", "flake.lock"])
     before = (repo / "flake.nix").read_text()
     assert materialize_flake_into(repo, _env("go"))
     assert (repo / "flake.nix").read_text() != before
-    (repo / "flake.nix").write_text("{ own = 1; }")
-    assert materialize_flake_into(repo, _env("go"))
-    assert (repo / "flake.nix").read_text() == "{ own = 1; }"
+    edited = (repo / "flake.nix").read_text() + "# one more tool\n"
+    (repo / "flake.nix").write_text(edited)
+    assert materialize_flake_into(repo, _env())
+    assert (repo / "flake.nix").read_text() == edited
 
 
 def test_the_lock_lies_beside_the_topmost_project_file(repo, job):
@@ -339,6 +398,25 @@ def test_checks_install_from_the_lock(command, expected, tmp_path):
     assert "npm install" not in shell[2]
 
 
+def test_the_lock_serves_only_its_own_language(repo, monkeypatch):
+    seen = []
+    monkeypatch.setattr(
+        gate_runner, "_with_project_packages", lambda c, _r: seen.append(c[0]) or c
+    )
+    monkeypatch.setattr(gate_runner, "_packed_workspace_for", lambda _r: None)
+    monkeypatch.setattr(gate_runner, "_default_runner", lambda *_a, **_k: (0, ""))
+    run = gate_runner._nix_kube_runner("img", locked=(repo, "python"))
+    run(["pytest"], repo)
+    run(["npm", "test"], repo)
+    assert seen == ["npm"]
+
+
+def test_python_test_groups_are_installed(tmp_path):
+    (tmp_path / "pyproject.toml").write_text('[dependency-groups]\ntest = ["pytest"]\n')
+    shell = gate_runner._with_locked_packages(["pytest"], tmp_path)
+    assert "uv sync --locked --all-extras --group test && " in shell[2]
+
+
 def test_cargo_gets_locked(tmp_path):
     locked = gate_runner._with_locked_packages
     assert locked(["cargo", "test", "-q"], tmp_path) == [
@@ -367,5 +445,5 @@ def test_nothing_changes_without_the_switch(repo, monkeypatch):
     monkeypatch.setenv("AIFACTORY_BUILD_IMAGE", "img")
     gate_runner._nix_kube_runner("img")(["pytest"], repo)
     assert seen == [["pytest"]]
-    gate_runner._nix_kube_runner("img", locked=repo)(["pytest"], repo)
+    gate_runner._nix_kube_runner("img", locked=(repo, "python"))(["pytest"], repo)
     assert seen == [["pytest"]]

@@ -82,7 +82,7 @@ from .committed_env import (
     LockError,
     commit_files,
     is_committed,
-    lock_dir,
+    lock_place,
     read_flake,
     restore,
     write_locks,
@@ -1825,6 +1825,7 @@ def _gate_environment(spec_dir: Path, gate_dir: Path) -> tuple[str | None, str |
             "run in a Nix job here",
             "warning",
         )
+        return None, None
     if os.environ.get("AIFACTORY_SANDBOX_BACKEND", "").lower() != "nixjob":
         return None, None
 
@@ -1870,8 +1871,10 @@ def _gate_environment(spec_dir: Path, gate_dir: Path) -> tuple[str | None, str |
                 os.environ["AIFACTORY_SANDBOX_IMAGE"], tail=0, job_only=True
             )
             flake = read_flake(gate_dir)
-            names = [*flake, *write_locks(env, gate_dir, run)]
-            restore(gate_dir, flake)
+            try:
+                names = [*flake, *write_locks(env, gate_dir, run)]
+            finally:
+                restore(gate_dir, flake)
             commit_files(gate_dir, names)
             print_status(f"Committed {', '.join(names)}", "info")
     except LockError as exc:
@@ -1989,7 +1992,7 @@ async def _run_trailing_gates_if_build_complete(
         else:
             env = plan_environment(spec_dir)
             runner = (
-                _select_runner(locked=lock_dir(env, gate_dir))  # Factory#4091
+                _select_runner(locked=lock_place(env, gate_dir))  # Factory#4091
                 if env and is_committed(env) and sandbox_backend() == "nixjob"
                 else None
             )

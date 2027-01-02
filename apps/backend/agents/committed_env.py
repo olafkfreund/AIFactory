@@ -82,10 +82,11 @@ def _git(cwd: Path, *args: str) -> subprocess.CompletedProcess[str]:
         raise LockError(f"git {args[0]} failed: {exc}") from exc
 
 
-def lock_dir(env: dict[str, Any], root: Path) -> Path:
-    """The folder of the topmost project file; TFactory finds the lock by this rule.
+def lock_place(env: dict[str, Any], root: Path) -> tuple[Path, str]:
+    """The folder of the topmost project file, and its language.
 
     Of the files that git tracks: the fewest folders, then the first by name.
+    TFactory finds the lock by the same rule.
     """
     language = _language(env, root)
     if language not in _LOCKS:
@@ -102,10 +103,11 @@ def lock_dir(env: dict[str, Any], root: Path) -> Path:
     ]
     if not found:
         raise LockError(f"the app has no {project_file}, so no lock can be made")
-    return root / min(found, key=lambda p: (len(p.parts), str(p))).parent
+    top = min(found, key=lambda p: (len(p.parts), str(p)))
+    return root / top.parent, language
 
 
-def _lock_command(language: str, nonce: str) -> list[str]:
+def _lock_command(language: str, nonce: str, folder: str) -> list[str]:
     """Make the lock in a copy of the code and print each file with its hash.
 
     The package manager's own output goes to a file: it can hold the app's text.
@@ -113,7 +115,7 @@ def _lock_command(language: str, nonce: str) -> list[str]:
     command, files, _ = _LOCKS[language]
     script = (
         "d=$(mktemp -d) && trap 'cd / && rm -rf \"$d\"' EXIT && "
-        'cp -R . "$d/app" && cd "$d/app" || exit 1; '
+        f'cp -R . "$d/app" && cd "$d/app/"{shlex.quote(folder)} || exit 1; '
         f'({command}) >"$d/log" 2>&1 || {{ tail -c {_ERROR_CHARS} "$d/log"; exit 1; }}; '
         f"for f in {shlex.join(files)}; do "
         '[ -f "$f" ] && [ ! -L "$f" ] || continue; '
@@ -166,11 +168,11 @@ def _playwright_versions(name: str, data: bytes) -> set[str]:
 
 def write_locks(env: dict[str, Any], project_dir: Path, run: Runner) -> list[str]:
     """Make and write the language's lock files; returns their paths."""
-    folder = lock_dir(env, project_dir)
-    language = _language(env, project_dir)
+    folder, language = lock_place(env, project_dir)
+    inside = folder.relative_to(project_dir)
     command, allowed, _ = _LOCKS[language]
     nonce = secrets.token_hex(16)
-    code, output = run(_lock_command(language, nonce), folder)
+    code, output = run(_lock_command(language, nonce, str(inside)), project_dir)
     if code != 0:
         raise LockError(f"{command} failed:\n{output[-_ERROR_CHARS:]}")
     locks = _read_locks(output, allowed, nonce)
@@ -185,17 +187,20 @@ def write_locks(env: dict[str, Any], project_dir: Path, run: Runner) -> list[str
                     f"environment's browsers need exactly {COMMITTED_PLAYWRIGHT}"
                 )
     for name, data in locks.items():
+        # The Job could write here: neither the folder nor the file may be a link.
+        if folder.resolve() != project_dir.resolve() / inside:
+            raise LockError(f"{inside} is a symbolic link")
         target = folder / name
         if target.is_symlink():
             raise LockError(f"{name} is a symbolic link")
         target.write_bytes(data)
-    return [str((folder / name).relative_to(project_dir)) for name in locks]
+    return [str(inside / name) for name in locks]
 
 
 def read_flake(project_dir: Path) -> dict[str, bytes]:
-    missing = [n for n in FLAKE_FILES if not (project_dir / n).is_file()]
-    if missing:
-        raise LockError(f"the app's own flake has no {missing[0]}")
+    for path in (project_dir / name for name in FLAKE_FILES):
+        if path.is_symlink() or not path.is_file():
+            raise LockError(f"the app's own {path.name} is missing or a link")
     return {name: (project_dir / name).read_bytes() for name in FLAKE_FILES}
 
 
