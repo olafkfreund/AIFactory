@@ -962,6 +962,24 @@ def test_a_flake_the_repository_owns_stays(tmp_path: Path, monkeypatch, ours: bo
     assert python_stand_in(_plan_env("3.9"), tmp_path) is None
 
 
+def test_a_committed_environment_keeps_the_owners_flake(tmp_path: Path, monkeypatch):
+    """Also when the plan says `generated`, and the check before the build agrees."""
+    from agents.gate_runner import python_stand_in
+    from core.nix_env import materialize_flake_into
+    from core.nix_provisioner import ProvisionError
+
+    _nix_gates(monkeypatch)
+    _git(tmp_path, "init", "-q")
+    env = _plan_env("3.9")
+    env["provisioning"].update(generated=True, committed=True)
+    with pytest.raises(ProvisionError):  # no flake yet: ours would be made
+        python_stand_in(env, tmp_path)
+    (tmp_path / "flake.nix").write_text("{ outputs = _: { }; }\n")
+    assert python_stand_in(env, tmp_path) is None
+    assert materialize_flake_into(tmp_path, env)
+    assert (tmp_path / "flake.nix").read_text() == "{ outputs = _: { }; }\n"
+
+
 @pytest.mark.asyncio
 async def test_a_version_planned_in_the_only_session_still_fails_the_run(
     tmp_path: Path, monkeypatch

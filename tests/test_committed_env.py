@@ -234,16 +234,22 @@ def test_a_module_may_need_files_beside_it(repo, job):
     assert job(shell, repo / "app")[0] == 0
 
 
-def test_a_changed_environment_writes_the_flake_again(repo):
-    assert materialize_flake_into(repo, _env())
+@pytest.mark.parametrize("generated", [False, True])
+def test_a_changed_environment_writes_the_flake_again(repo, generated):
+    assert materialize_flake_into(repo, _env(generated=generated))
     commit_files(repo, ["flake.nix", "flake.lock"])
     before = (repo / "flake.nix").read_text()
-    assert materialize_flake_into(repo, _env("go"))
+    assert materialize_flake_into(repo, _env("go", generated=generated))
     assert (repo / "flake.nix").read_text() != before
     edited = (repo / "flake.nix").read_text() + "# one more tool\n"
     (repo / "flake.nix").write_text(edited)
-    assert materialize_flake_into(repo, _env())
+    assert materialize_flake_into(repo, _env(generated=generated))
     assert (repo / "flake.nix").read_text() == edited
+    (repo / "flake.nix").write_text(
+        "{ outputs = _: { }; }\n"
+    )  # the owner's from the start
+    assert materialize_flake_into(repo, _env(generated=generated))
+    assert (repo / "flake.nix").read_text() == "{ outputs = _: { }; }\n"
 
 
 def test_the_lock_lies_beside_the_topmost_project_file(repo, job):
