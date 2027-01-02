@@ -1,5 +1,13 @@
 ## [Unreleased]
 
+## 3.34.1 - 2027-01-02
+
+### Fixed
+
+- A new app gets its committed environment also when AIFactory plans the build itself. The request of the contract used to
+  be lost, and TFactory then stopped because `flake.lock` was missing. A `flake.nix` that the coder wrote without a lock is
+  replaced. (#2691)
+
 ## 3.34.0 - 2027-01-02
 
 ### Added

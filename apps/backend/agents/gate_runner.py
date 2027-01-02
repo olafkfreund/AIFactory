@@ -36,8 +36,11 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from core.child_env import child_env
+from core.contract_trust import ENV, HOLD_KEY, trusted_contract
 from core.nix_env import _PY_PROJECT_MARKERS, nix_in_image
 from core.nix_provisioner import DEFAULT_NIXPKGS, Manifest, python_version_note
+
+from .committed_env import is_committed
 
 if TYPE_CHECKING:
     from core.factory_sandbox import RunResult
@@ -1176,12 +1179,25 @@ def _task_branch_shas(project_dir: Path, spec_name: str) -> set[str]:
 
 
 def plan_environment(spec_dir: Path) -> dict[str, Any] | None:
-    """The plan's `environment` block, as the gates read it."""
+    """The `environment` block that the gates use.
+
+    The contract's when it is to be committed: AIFactory's own planner leaves it out of
+    the plan (#2691). Else the plan's. Not the contract's: it is always ``generated``,
+    which would replace a repository's own flake. Never that of a held contract: the
+    build notes the hold in the plan, for processes without the server's verdict.
+    """
     try:
-        text = (spec_dir / "implementation_plan.json").read_text(encoding="utf-8")
-        env = json.loads(text).get("environment")
-    except (OSError, ValueError, AttributeError):
-        return None
+        plan = json.loads((spec_dir / "implementation_plan.json").read_text("utf-8"))
+    except (OSError, ValueError):
+        plan = None
+    plan = plan if isinstance(plan, dict) else {}
+    state, contract, _ = trusted_contract(spec_dir)
+    held = plan.get(HOLD_KEY) or (ENV in os.environ and state == "hold")
+    if isinstance(contract, dict) and not held:
+        asked = contract.get("environment")
+        if isinstance(asked, dict) and is_committed(asked):
+            return asked
+    env = plan.get("environment")
     return env if isinstance(env, dict) else None
 
 
@@ -1200,6 +1216,34 @@ def _effective_runner() -> str:
 def marker_stamp(spec_dir: Path) -> str:
     """What a gate run is judged by; take it when the run is dispatched."""
     return f"{_environment_digest(spec_dir)} {_effective_runner()}"
+
+
+def _task_branch_moved_on(project_dir: Path, spec_name: str, recorded: str) -> bool:
+    """`project_dir` has the task branch, with commits after `recorded` (#2691).
+
+    QA gets the task's own checkout. Origin may still have the older commit there.
+    """
+
+    def git(*args: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(  # noqa: S603 - fixed arguments, a branch and a sha
+            ["git", *args],  # noqa: S607
+            cwd=project_dir,
+            env=child_env(),
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+
+    try:
+        branch = git("symbolic-ref", "--quiet", "--short", "HEAD").stdout.strip()
+        return (
+            branch == f"aifactory/{spec_name}"
+            and _current_head_sha(project_dir) != recorded
+            and git("merge-base", "--is-ancestor", recorded, "HEAD").returncode == 0
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
 
 
 def write_trailing_gate_marker(
@@ -1271,6 +1315,7 @@ def trailing_gate_marker_is_current(
         project_dir is not None
         and gate_dir == project_dir
         and recorded_sha in _task_branch_shas(project_dir, spec_dir.name)
+        and not _task_branch_moved_on(project_dir, spec_dir.name, recorded_sha)
     ):
         return True
     current_sha = _current_head_sha(gate_dir)
