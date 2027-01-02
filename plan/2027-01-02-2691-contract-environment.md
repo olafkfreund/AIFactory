@@ -64,7 +64,7 @@ Revert the commit.
 
 - `tests/test_gate_runner_nix.py` was not in the file list: its example of an owner's flake now has a lock.
 - From the review: a contract that the server holds does not choose the environment; a flake beside a dangling lock link
-  stays; recorded checks no longer count for a newer commit when QA works in the task's own checkout.
+  stays; recorded checks no longer count for a newer commit when the task branch moved on.
 
 ## Evidence
 
@@ -86,3 +86,8 @@ Revert the commit.
 - codex-diff r1 F3 a correction after a hand-back does not renew the lock => deferred: #2692
 - codex-diff r1 F4 a kept flake with an outdated lock => deferred: #2692
 - codex-diff r1 F5 a dangling lock link gave up the app's own flake => fixed (apps/backend/core/nix_env.py)
+- codex-diff r2: 4 findings
+- codex-diff r2 F1 [blocker] a process without the verdict used a held contract => fixed (apps/backend/agents/gate_runner.py)
+- codex-diff r2 F2 [blocker] the recorded checks named another environment than the one used => fixed (apps/backend/agents/gate_runner.py)
+- codex-diff r2 F3 [blocker] the contract was read again after its check => fixed (apps/backend/agents/gate_runner.py)
+- codex-diff r2 F4 a merger behind origin lost valid evidence => fixed (apps/backend/agents/gate_runner.py)

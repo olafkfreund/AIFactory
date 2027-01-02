@@ -16,6 +16,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent / "apps" / "backend"))
 
 from agents import coder, committed_env, gate_runner  # noqa: E402
 from agents.committed_env import LockError, commit_files, write_locks  # noqa: E402
+from core.contract_trust import record_hold
 from core.nix_env import materialize_flake_into  # noqa: E402
 from core.nix_provisioner import ProvisionError, generate_lock  # noqa: E402
 
@@ -253,11 +254,14 @@ def test_a_held_contract_does_not_choose_the_environment(repo, spec, monkeypatch
     """The coder can edit its copy of the contract; the server's verdict decides."""
     path = spec(None)
     _planned_here(path, _env())
-    stamp = gate_runner.marker_stamp(path)
-    monkeypatch.setenv("AIFACTORY_TRUSTED_CONTRACT", "hold")
+    with monkeypatch.context() as verdict:
+        verdict.setenv("AIFACTORY_TRUSTED_CONTRACT", "hold")
+        assert gate_runner.plan_environment(path) is None
+        held = gate_runner.marker_stamp(path)
+    # Other processes have no verdict; the build noted the hold in the plan.
+    record_hold(path, "contract held")
     assert gate_runner.plan_environment(path) is None
-    # The web server reads the evidence without the variable.
-    assert gate_runner.marker_stamp(path) == stamp
+    assert gate_runner.marker_stamp(path) == held
 
 
 def test_a_dangling_lock_link_does_not_give_up_the_apps_flake(repo):
@@ -278,6 +282,12 @@ def test_old_evidence_does_not_cover_a_fix_on_the_task_branch(repo, spec):
     assert current(path, repo, project_dir=repo)
     _git(repo, "commit", "-q", "--allow-empty", "-m", "fix")
     assert not current(path, repo, project_dir=repo)
+    # A merger whose checkout is behind origin: the evidence is about the newer commit.
+    gate_runner.write_trailing_gate_marker(path, repo, "tests:passed")
+    new = _git(repo, "rev-parse", "HEAD").strip()
+    _git(repo, "update-ref", f"refs/remotes/origin/aifactory/{path.name}", new)
+    _git(repo, "reset", "-q", "--hard", old)
+    assert current(path, repo, project_dir=repo)
 
 
 def test_host_checks_get_no_files(repo, spec, monkeypatch):
