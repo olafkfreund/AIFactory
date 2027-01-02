@@ -18,11 +18,11 @@ CodeQL is unfree, so it has a developer shell of its own:
 
 ```bash
 nix develop .#codeql
-codeql version --format=terse     # expect 2.25.6
+codeql version --format=terse     # 2.27.4 with the flake.lock of 2027-01-02
 ```
 
-Pin to the same version the fleet validated against (TFactory used 2.25.6), or
-the numbers are not comparable.
+The numbers in this file come from 2.25.6 and 2.26.3. Counts of different versions are
+not comparable: measure the old and the new state with the same one.
 
 **Better: pin to the bundle this repo's own code scanning runs, and check it
 rather than assuming.**

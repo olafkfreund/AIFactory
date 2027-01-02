@@ -84,6 +84,10 @@ Revert the commit.
 
 ## Deviations
 
+- `xmlsec` in the lock moves from 1.3.17 to 1.3.18, like `lxml`: the version CI tests with today, and the first with a
+  package for Python 3.15.
+- The boundary in the scanner is only for hex digits before and after an account number (`AC`): `SK` cannot be part of a
+  hash, and `curl -uAC…` must still be found.
 - `tests/secrets/test_p2_rotation_all_places.py` has 3 failures in the Nix shell on NixOS: it starts Python with an empty
   environment, so the shell's path to the C++ library is missing. It passes in CI.
 - `ladybug-install` was not run with docker. The package it copies was taken from the running image by hand and worked in
@@ -93,7 +97,9 @@ Revert the commit.
 
 - 1 red: `pytest tests/test_one_environment.py` → 2 failed
 - 1: `uv pip install --dry-run` of both requirements with the limit, on 3.15 → exactly the lock, without real-ladybug
-- 2: `nix develop`, `bootstrap-venv` in a fresh copy → 3.15.3, v24.24.0, `import xmlsec` works, 3 min (builds lxml, xmlsec and tree-sitter)
+- 2: `nix develop`, `bootstrap-venv` in a fresh copy → 3.15.3, v24.24.0, `import xmlsec` and the SAML package work, 2 s with a filled uv cache
+- 2: a `.venv` of Python 3.12 → refused with what to do, on entry and in `bootstrap-venv`
+- 2: the suites in the shell → 10926, 44, 535 and 3157 passed; failures see Deviations
 - 3 red: `pytest tests/test_scan_secrets.py` → test_part_of_a_hash_is_no_twilio_key failed
 - 3: `pytest tests/test_scan_secrets.py` → passed
 - O1: tests/test_one_environment.py
@@ -102,3 +108,13 @@ Revert the commit.
 - O4: tests/test_scan_secrets.py
 
 ## Review triage
+
+- codex-diff r1: 8 findings
+- codex-diff r1 F1 [blocker] the lock's `xmlsec` has no package for 3.15 and would be built against another libxml2 => fixed (requirements.lock)
+- codex-diff r1 F2 [blocker] a key right after `curl -u` was no longer found => fixed (apps/backend/security/scan_secrets.py)
+- codex-diff r1 F3 three tests fail in the shell on NixOS => rejected: so did the old shell, which set the same search path; they pass in CI
+- codex-diff r1 F4 `ladybug-install` takes any version => fixed (flake.nix)
+- codex-diff r1 F5 `python` is not the new environment after `bootstrap-venv` => fixed (flake.nix)
+- codex-diff r1 F6 an old `.venv` of Python 3.12 is activated => fixed (flake.nix)
+- codex-diff r1 F7 the two commands are missing in a direnv shell => fixed (flake.nix)
+- codex-diff r1 F8 the CodeQL guide names another version => fixed (.github/codeql/VALIDATION.md)

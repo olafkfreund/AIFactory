@@ -13,79 +13,68 @@
     }:
     let
       forEachSystem = nixpkgs.lib.genAttrs (import systems);
+      # Makes .venv with the package versions of requirements.lock. Run it again after the lock changed.
+      bootstrapVenv = pkgs: pkgs.writeShellScriptBin "bootstrap-venv" ''
+        set -e
+        cd "$(git rev-parse --show-toplevel)"
+        if [ ! -d .venv ]; then
+          uv venv .venv --python ${pkgs.python315}/bin/python3.15
+        elif ! grep -qs '^version.* = 3[.]15' .venv/pyvenv.cfg; then
+          echo ".venv is not Python 3.15: remove it, then run bootstrap-venv again." >&2
+          exit 1
+        fi
+        # The override leaves out real_ladybug, which takes 20 minutes to build (Factory#4000).
+        export UV_OVERRIDE=.github/uv-overrides.txt UV_CONSTRAINT=requirements.lock
+        uv pip install --python .venv/bin/python -r apps/backend/requirements.txt \
+          -r apps/web-server/requirements.txt -r tests/requirements-test.txt
+        .venv/bin/python -c 'import real_ladybug' 2>/dev/null ||
+          echo "The graph memory needs one more package: run ladybug-install."
+      '';
+
+      # real_ladybug has no ready-made Python 3.15 package: takes the built one out of the released
+      # image (x86-64 Linux). Fails when the image has another version than the lock.
+      ladybugInstall = pkgs: pkgs.writeShellScriptBin "ladybug-install" ''
+        set -e
+        cd "$(git rev-parse --show-toplevel)"
+        version=$(sed -n 's/^real-ladybug==\([^ ]*\).*/\1/p' requirements.lock)
+        packages=lib/python3.15/site-packages
+        id=$(docker create --pull always ghcr.io/olafkfreund/aifactory:latest)
+        trap 'docker rm "$id" >/dev/null' EXIT
+        for part in "real_ladybug-$version.dist-info" real_ladybug; do
+          docker cp -q "$id:/home/projects/MagesticAI/.venv/$packages/$part" ".venv/$packages/"
+        done
+      '';
+
       mkDevShell = pkgs: extra:
         pkgs.mkShell {
           name = "aifactory-dev";
 
-          packages = extra ++ (with pkgs; [
+          packages = extra ++ [ (bootstrapVenv pkgs) (ladybugInstall pkgs) ] ++ (with pkgs; [
             python315
             nodejs_24
             uv
             just
             git
             gh
-
-            # lxml and xmlsec are built from source, against one libxml2 (as in the image)
-            pkg-config
-            libxml2
-            libxslt
-            xmlsec
-            libtool
-            openssl
-            zlib
-            libffi
           ]);
 
+          # .venv comes first on PATH, also before bootstrap-venv has made it.
           shellHook = ''
-            export AIFACTORY_ROOT="$PWD"
             export LD_LIBRARY_PATH="${pkgs.lib.makeLibraryPath (with pkgs; [
               stdenv.cc.cc.lib
               zlib
               libffi
               openssl
-              libxml2
-              libxslt
-              xmlsec
-              libtool
             ])}:''${LD_LIBRARY_PATH:-}"
-
-            # bootstrap-venv: .venv with the packages of requirements.lock. Run it again after the
-            # lock changed.
-            bootstrap-venv() (
-              set -e
-              cd "$AIFACTORY_ROOT"
-              if [ ! -d .venv ]; then
-                uv venv .venv --python python3.15
-              elif ! .venv/bin/python -c 'import sys; sys.exit(sys.version_info[:2] != (3, 15))'; then
-                echo ".venv is not Python 3.15: remove it, then run bootstrap-venv again."
-                exit 1
-              fi
-              # The override leaves out real_ladybug, which takes 20 minutes to build (Factory#4000).
-              export UV_OVERRIDE=.github/uv-overrides.txt UV_CONSTRAINT=requirements.lock
-              uv pip install --python .venv/bin/python --no-binary lxml --no-binary xmlsec \
-                -r apps/backend/requirements.txt -r apps/web-server/requirements.txt \
-                -r tests/requirements-test.txt
-              .venv/bin/python -c 'import real_ladybug' 2>/dev/null ||
-                echo "The graph memory needs one more package: run ladybug-install."
-            )
-
-            # ladybug-install: real_ladybug has no ready-made Python 3.15 package. Takes the built
-            # one out of the released image (x86-64 Linux).
-            ladybug-install() (
-              set -e
-              cd "$AIFACTORY_ROOT"
-              site=$(.venv/bin/python -c 'import site; print(site.getsitepackages()[0])')
-              id=$(docker create ghcr.io/olafkfreund/aifactory:latest)
-              docker cp -q "$id:/home/projects/MagesticAI/.venv/lib/python3.15/site-packages/real_ladybug" "$site/"
-              docker rm "$id" >/dev/null
-            )
-            export -f bootstrap-venv ladybug-install
-
-            if [ -d .venv ]; then
-              source .venv/bin/activate
+            root=$(git rev-parse --show-toplevel)
+            if [ -d "$root/.venv" ] && ! grep -qs '^version.* = 3[.]15' "$root/.venv/pyvenv.cfg"; then
+              echo "$root/.venv is not Python 3.15: remove it, then run bootstrap-venv." >&2
             else
-              echo "AIFactory shell: run bootstrap-venv (Python packages) and npm ci (front end)."
+              export VIRTUAL_ENV="$root/.venv" PATH="$root/.venv/bin:$PATH"
+              [ -d "$root/.venv" ] ||
+                echo "AIFactory shell: run bootstrap-venv (Python packages) and npm ci (front end)." >&2
             fi
+            unset root
           '';
         };
     in
