@@ -159,8 +159,8 @@ file in a check Job (`uv.lock`, `package-lock.json`, `go.mod` with `go.sum`, or 
 then install exactly what the lock file names. If the lock cannot be made, the checks fail with the package manager's
 message.
 
-Only for Python, JavaScript and TypeScript, Go and Rust, with the project file in the repository's root, and only where
-the checks run as Nix Jobs. Without the switch nothing changes.
+Only for Python, JavaScript and TypeScript, Go and Rust, and only where the checks run as Nix Jobs. The lock lies
+beside the topmost project file of the plan's language. Without the switch nothing changes.
 
 ## Where it lives
 

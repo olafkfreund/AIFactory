@@ -703,14 +703,17 @@ def _python_install(root: Path) -> str | None:
     return " && ".join(steps) or None
 
 
+# The app's own version when its lock has one, else the shell's.
+_PYTHON_LINTERS = frozenset({"ruff", "flake8"})
 _CARGO_LOCKED = frozenset({"build", "check", "clippy", "test"})
 
 
 def _with_locked_packages(command: list[str], root: Path) -> list[str]:
     """``command`` with exactly the packages of the committed lock file (Factory#4091)."""
     tool = command[0]
-    if tool in _PYTHON_GATES:
-        run = command if tool == "python3" else ["python", "-m", *command]
+    if tool in _PYTHON_GATES or tool in _PYTHON_LINTERS:
+        module = tool in ("pytest", "mypy")
+        run = ["python", "-m", *command] if module else command
         setup = "uv sync --locked --all-extras && . .venv/bin/activate"
     elif tool in _NODE_GATES and (root / "package.json").is_file():
         run, setup = command, "npm ci --no-audit --no-fund --loglevel=error"
@@ -763,7 +766,11 @@ def _with_project_packages(command: list[str], root: Path) -> list[str]:
 
 
 def _nix_kube_runner(
-    image: str, *, locked: bool = False, tail: int = _OUTPUT_TAIL_CHARS
+    image: str,
+    *,
+    locked: Path | None = None,
+    tail: int = _OUTPUT_TAIL_CHARS,
+    job_only: bool = False,
 ) -> Callable[[list[str], Path], tuple[int | None, str]]:
     """k8s-Job gate runner that runs each gate inside the per-task Nix dev shell.
 
@@ -773,8 +780,9 @@ def _nix_kube_runner(
     The build env thus matches TFactory's verify env — no drift. Requires
     flake.nix in the co-mounted worktree (materialize_flake_into writes it).
 
-    ``locked``: install from the app's committed lock file. ``tail``: how much of
-    the output to keep, 0 for all of it.
+    ``locked``: the folder whose gates install from the committed lock file.
+    ``tail``: how much of the output to keep, 0 for all of it. ``job_only``: fail
+    where no Job can have the code, never run in this process.
     """
     from core.kube_sandbox import KubeJobSandbox, repo_is_mountable
 
@@ -807,9 +815,9 @@ def _nix_kube_runner(
         # the gate's own module from inside the shell. Mounting the module would
         # hide the flake from `nix develop path:/work#default`.
         mount_root = _flake_root_for(cwd)
-        # The lock files are the root project's; a module keeps its own install.
-        at_root = locked and cwd == mount_root
-        packages = _with_locked_packages if at_root else _with_project_packages
+        # The lock is that folder's; another module keeps its own install.
+        use_lock = locked is not None and cwd == locked
+        packages = _with_locked_packages if use_lock else _with_project_packages
         argv = _mounted_at(packages(command, cwd), cwd, mount_root)
         if not repo_is_mountable(str(mount_root), data_root):
             # AIFactory#1491: on the packed path /work is a pod-local emptyDir, so
@@ -841,6 +849,11 @@ def _nix_kube_runner(
                 except Exception as exc:  # noqa: BLE001 - sandbox issues are gate failures
                     return 1, f"nix-kube-sandbox error: {exc}"
                 return _job_code(res), res.output[-tail:]
+            if job_only:
+                return (
+                    1,
+                    "no check Job can have the code: it is on no shared volume and could not be packed",
+                )
             # No object store configured: run the dev shell in-process. The
             # build image may lack the toolchain closure (#1524), in which case
             # this fails with a readable reason rather than a bare exit 1.
@@ -887,7 +900,7 @@ def sandbox_backend() -> str | None:
 
 
 def _select_runner(
-    *, locked: bool = False
+    *, locked: Path | None = None
 ) -> Callable[[list[str], Path], tuple[int | None, str]]:
     """Default runner: host subprocess, unless AIFACTORY_SANDBOX_GATES routes gates
     into a per-task sandbox (#61 runtime adoption). OFF by default → no change.

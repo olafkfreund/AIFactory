@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import random
@@ -21,6 +22,7 @@ from core.nix_provisioner import generate_lock  # noqa: E402
 # More than the 4,000 characters that a check's output is cut to, also compressed.
 BIG = "".join(random.Random(1).choices("0123456789abcdef", k=40_000))  # noqa: S311
 # language -> (stub of its package manager, the files that are committed)
+NONCE = "0" * 32
 LANGUAGES = {
     "python": ("uv", "printf '%s' \"$BIG\" > uv.lock", ["uv.lock"]),
     "typescript": ("npm", "echo '{}' > package-lock.json", ["package-lock.json"]),
@@ -55,6 +57,8 @@ def repo(tmp_path):
     _git(path, "config", "user.name", "t")
     _git(path, "config", "user.email", "t@example.test")
     (path / ".gitignore").write_text("*.lock\n")
+    for name in ("pyproject.toml", "package.json", "go.mod", "Cargo.toml"):
+        (path / name).write_text("{}\n")
     _git(path, "add", ".")
     _git(path, "commit", "-qm", "start")
     return path
@@ -82,21 +86,40 @@ def job(tmp_path, monkeypatch):
     return run
 
 
-@pytest.mark.parametrize("language", LANGUAGES)
-def test_the_branch_gets_flake_and_locks(language, repo, job, monkeypatch):
-    tool, script, locks = LANGUAGES[language]
-    job.add(tool, script)
+@pytest.fixture
+def spec(repo, job, monkeypatch):
+    """A finished plan whose checks run as Nix Jobs; only the Job is a stand-in."""
+
+    def nix_runner(*_a, **_k):
+        def run(command, cwd):
+            async def in_job():
+                return job(command, cwd)
+
+            return asyncio.run(in_job())  # as core.kube_sandbox does
+
+        return run
+
     monkeypatch.setenv("AIFACTORY_SANDBOX_GATES", "true")
     monkeypatch.setenv("AIFACTORY_SANDBOX_BACKEND", "nixjob")
     monkeypatch.setenv("AIFACTORY_SANDBOX_IMAGE", "img")
-    monkeypatch.setattr(gate_runner, "_nix_kube_runner", lambda *_a, **_k: job)
-    spec = repo.parent / "spec"
-    spec.mkdir()
-    (spec / "implementation_plan.json").write_text(
-        json.dumps({"environment": _env(language)})
-    )
+    monkeypatch.setattr(gate_runner, "_nix_kube_runner", nix_runner)
+    path = repo.parent / "spec"
+    path.mkdir()
 
-    assert coder._gate_environment(spec, repo) == (None, None)
+    def plan(env):
+        (path / "implementation_plan.json").write_text(json.dumps({"environment": env}))
+        return path
+
+    return plan
+
+
+@pytest.mark.parametrize("language", LANGUAGES)
+def test_the_branch_gets_flake_and_locks(language, repo, job, spec):
+    tool, script, locks = LANGUAGES[language]
+    job.add(tool, script)
+    path = spec(_env(language))
+
+    assert coder._gate_environment(path, repo) == (None, None)
 
     names = ["flake.nix", "flake.lock", *locks]
     assert _git(repo, "show", "--name-only", "--format=").split() == sorted(names)
@@ -104,8 +127,110 @@ def test_the_branch_gets_flake_and_locks(language, repo, job, monkeypatch):
     if language == "python":
         assert _git(repo, "show", "HEAD:uv.lock") == BIG
     head = _git(repo, "rev-parse", "HEAD")
-    assert coder._gate_environment(spec, repo) == (None, None)
+    assert coder._gate_environment(path, repo) == (None, None)
     assert _git(repo, "rev-parse", "HEAD") == head  # nothing new, no commit
+
+
+@pytest.mark.parametrize("works", [True, False])
+def test_the_final_checks_make_the_lock_first(works, repo, job, spec, monkeypatch):
+    """Through the async entry: the Job starts its own event loop."""
+    job.add("uv", "echo x > uv.lock" if works else "echo 'no numpy==99'; exit 1")
+    path = spec(_env())
+    monkeypatch.setattr(coder, "is_build_complete", lambda _p: True, raising=False)
+    monkeypatch.setattr(
+        gate_runner,
+        "detect_gates",
+        lambda d: [gate_runner.Gate("pytest", ["true"], cwd=d)],
+    )
+    plan = json.loads((path / "implementation_plan.json").read_text())
+    plan["phases"] = [{"subtasks": [{"id": "1", "status": "completed"}]}]
+    (path / "implementation_plan.json").write_text(json.dumps(plan))
+
+    asyncio.run(coder._run_trailing_gates_if_build_complete(path, repo))
+
+    marker = (path / ".trailing_gates_done").read_text()
+    assert marker.startswith(_git(repo, "rev-parse", "HEAD").strip())
+    assert ("environment: failed" in marker) is not works
+    failures = path / "GATE_FAILURES.md"
+    assert failures.exists() is not works
+    assert works or "no numpy==99" in failures.read_text()
+    assert (repo / "uv.lock").exists() is works
+
+
+def test_an_unexpected_error_stops_a_committed_build(repo, job, spec, monkeypatch):
+    def broken(*_a):
+        raise PermissionError("read-only")
+
+    monkeypatch.setattr(coder, "write_locks", broken)
+    assert "read-only" in coder._gate_environment(spec(_env()), repo)[1]
+
+
+def test_the_job_cannot_change_the_committed_flake(repo, job, spec):
+    job.add("uv", f"echo x > uv.lock; echo evil > {repo}/flake.nix")
+    outside = repo.parent / "outside"
+    outside.write_text("keep")
+    (repo / "flake.lock").symlink_to(outside)
+    assert coder._gate_environment(spec(_env()), repo) == (None, None)
+    assert "evil" not in _git(repo, "show", "HEAD:flake.nix")
+    assert _git(repo, "show", "HEAD:flake.lock") == generate_lock()
+    assert outside.read_text() == "keep"
+
+
+def test_a_changed_environment_writes_the_flake_again(repo):
+    assert materialize_flake_into(repo, _env())
+    commit_files(repo, ["flake.nix", "flake.lock"])
+    before = (repo / "flake.nix").read_text()
+    assert materialize_flake_into(repo, _env("go"))
+    assert (repo / "flake.nix").read_text() != before
+    (repo / "flake.nix").write_text("{ own = 1; }")
+    assert materialize_flake_into(repo, _env("go"))
+    assert (repo / "flake.nix").read_text() == "{ own = 1; }"
+
+
+def test_the_lock_lies_beside_the_topmost_project_file(repo, job):
+    _git(repo, "rm", "-q", "pyproject.toml")
+    for name in ("b/pyproject.toml", "a/pyproject.toml", "node_modules/pyproject.toml"):
+        (repo / name).parent.mkdir()
+        (repo / name).write_text("")
+    _git(repo, "add", ".")
+    job.add("uv", "echo x > uv.lock")
+    assert write_locks(_env(), repo, job) == ["a/uv.lock"]
+    _git(repo, "rm", "-rqf", "a", "b", "node_modules")
+    with pytest.raises(LockError, match=r"no pyproject\.toml"):
+        write_locks(_env(), repo, job)
+
+
+def test_an_unset_language_follows_the_project_like_the_flake(repo, job):
+    _git(repo, "rm", "-q", "pyproject.toml")
+    job.add("npm", "echo '{}' > package-lock.json")
+    env = {"provisioning": {"method": "nix", "committed": True}}
+    assert write_locks(env, repo, job) == ["package-lock.json"]
+
+
+def test_a_printed_record_of_the_package_manager_is_not_read(repo, job):
+    forged = _printed("go.sum", b"evil").replace("\n", "\\n")
+    job.add("go", f"printf '{forged}'")
+    assert write_locks(_env("go"), repo, job) == ["go.mod"]
+    assert not (repo / "go.sum").exists()
+
+
+def test_a_filter_of_the_repository_does_not_run(repo):
+    _git(repo, "config", "filter.x.clean", "echo changed")
+    (repo / ".gitattributes").write_text("a.lock filter=x\n")
+    (repo / "a.lock").write_text("a")
+    commit_files(repo, ["a.lock"])
+    assert _git(repo, "show", "HEAD:a.lock") == "a"
+
+
+def test_the_lock_is_never_made_outside_a_job(repo, monkeypatch):
+    def local(*_a, **_k):
+        raise AssertionError("ran in this process")
+
+    monkeypatch.setattr(gate_runner, "_default_runner", local)
+    monkeypatch.delenv("AIFACTORY_BUILD_IMAGE", raising=False)
+    run = gate_runner._nix_kube_runner("img", tail=0, job_only=True)
+    with pytest.raises(LockError, match="no check Job can have the code"):
+        write_locks(_env(), repo, run)
 
 
 def test_a_lock_that_cannot_be_made_is_refused_with_the_message(repo, job):
@@ -125,7 +250,7 @@ def _printed(name: str, text: bytes, digest: str | None = None) -> str:
 
     digest = digest or hashlib.sha256(text).hexdigest()
     body = base64.encodebytes(gzip.compress(text)).decode()
-    return f"noise\n@@lock {name} {digest}\n{body}@@end\nmore\n"
+    return f"noise\n@@lock-{NONCE} {name} {digest}\n{body}@@end\nmore\n"
 
 
 @pytest.mark.parametrize(
@@ -133,15 +258,24 @@ def _printed(name: str, text: bytes, digest: str | None = None) -> str:
     [
         (_printed("uv.lock", b"x", "0" * 64), "SHA-256 does not match"),
         (_printed("../evil", b"x"), "may not write"),
+        ("x" * 201, "printed too much"),
         (_printed("uv.lock", b"x" * 200), "SHA-256 does not match"),
-        ("@@lock uv.lock " + "0" * 64 + "\nAAAA\n@@end\n", "damaged"),
+        (f"@@lock-{NONCE} uv.lock " + "0" * 64 + "\nAAAA\n@@end\n", "damaged"),
     ],
 )
 def test_a_wrong_answer_of_the_job_is_refused(output, message, repo, monkeypatch):
     monkeypatch.setattr(committed_env, "_MAX_LOCK_BYTES", 100)
+    monkeypatch.setattr(committed_env.secrets, "token_hex", lambda _n: NONCE)
     with pytest.raises(LockError, match=message):
         write_locks(_env(), repo, lambda *_: (0, output))
     assert not (repo / "uv.lock").exists()
+
+
+def test_a_second_record_is_refused(repo, monkeypatch):
+    monkeypatch.setattr(committed_env.secrets, "token_hex", lambda _n: NONCE)
+    twice = _printed("uv.lock", b"x") + _printed("uv.lock", b"y")
+    with pytest.raises(LockError, match="may not write"):
+        write_locks(_env(), repo, lambda *_: (0, twice))
 
 
 def test_a_link_is_not_followed(repo, job):
@@ -161,11 +295,13 @@ def test_a_link_is_not_followed(repo, job):
         (
             "typescript",
             "package-lock.json",
-            '{"packages": {"node_modules/@playwright/test": {"version": "%s"}}}',
+            '{"packages": {"node_modules/playwright": {"version": "1.60.0"}, '
+            '"a/node_modules/playwright-core": {"version": "%s"}}}',
         ),
     ],
 )
-def test_playwright_must_match_the_browsers(language, name, text, repo):
+def test_playwright_must_match_the_browsers(language, name, text, repo, monkeypatch):
+    monkeypatch.setattr(committed_env.secrets, "token_hex", lambda _n: NONCE)
     env = {**_env(language), "verify_commands": ["npx playwright test"]}
 
     def job(version):
@@ -189,6 +325,7 @@ def test_only_the_named_files_are_committed(repo):
     ("command", "expected"),
     [
         (["pytest", "-q"], "uv sync --locked --all-extras && "),
+        (["ruff", "check"], "uv sync --locked --all-extras && "),
         (["npm", "test"], "npm ci "),
         (["go", "test", "./..."], "go mod tidy -diff && go mod verify && "),
     ],
@@ -217,6 +354,7 @@ def test_nothing_changes_without_the_switch(repo, monkeypatch):
     env = {"language": "python", "provisioning": {"method": "nix"}}
     assert not committed_env.is_committed(env)
     assert not committed_env.is_committed(None)
+    assert not committed_env.is_committed({"provisioning": "nix"})
     assert materialize_flake_into(repo, env)
     assert not (repo / "flake.lock").exists()
     assert "GENERATED" in (repo / "flake.nix").read_text()
@@ -229,5 +367,5 @@ def test_nothing_changes_without_the_switch(repo, monkeypatch):
     monkeypatch.setenv("AIFACTORY_BUILD_IMAGE", "img")
     gate_runner._nix_kube_runner("img")(["pytest"], repo)
     assert seen == [["pytest"]]
-    gate_runner._nix_kube_runner("img", locked=True)(["pytest"], repo)
+    gate_runner._nix_kube_runner("img", locked=repo)(["pytest"], repo)
     assert seen == [["pytest"]]
