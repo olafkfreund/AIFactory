@@ -294,7 +294,7 @@ def test_unmountable_repo_runs_the_nix_shell_locally(monkeypatch, tmp_path):
     )
     seen: dict[str, object] = {}
 
-    def fake_default(command, cwd):
+    def fake_default(command, cwd, **_):
         seen["command"], seen["cwd"] = command, cwd
         return 0, "BUILD SUCCESSFUL"
 
@@ -332,7 +332,7 @@ def test_mountable_repo_still_dispatches_a_job(monkeypatch, tmp_path):
     monkeypatch.setattr(
         gr,
         "_default_runner",
-        lambda *a: (_ for _ in ()).throw(AssertionError("ran locally")),
+        lambda *a, **_: (_ for _ in ()).throw(AssertionError("ran locally")),
     )
 
     assert gr._nix_kube_runner("img")(["gradle", "test"], work) == (0, "ran in a Job")
@@ -382,7 +382,7 @@ def test_unmountable_repo_with_a_store_dispatches_a_gate_job(monkeypatch, tmp_pa
     monkeypatch.setattr(
         gr,
         "_default_runner",
-        lambda *a: (_ for _ in ()).throw(AssertionError("ran in-process")),
+        lambda *a, **_: (_ for _ in ()).throw(AssertionError("ran in-process")),
     )
 
     seen: dict = {}
@@ -450,7 +450,7 @@ def test_no_build_image_falls_back_instead_of_dispatching(monkeypatch, tmp_path)
         "KubeJobSandbox",
         lambda *a, **k: (_ for _ in ()).throw(AssertionError("dispatched")),
     )
-    monkeypatch.setattr(gr, "_default_runner", lambda *a: (0, "ran in-process"))
+    monkeypatch.setattr(gr, "_default_runner", lambda *a, **_: (0, "ran in-process"))
 
     assert gr._nix_kube_runner("gate-image")(["gradle", "test"], tmp_path) == (
         0,
@@ -960,6 +960,24 @@ def test_a_flake_the_repository_owns_stays(tmp_path: Path, monkeypatch, ours: bo
 
     assert flake.read_text() == text
     assert python_stand_in(_plan_env("3.9"), tmp_path) is None
+
+
+def test_a_committed_environment_keeps_the_owners_flake(tmp_path: Path, monkeypatch):
+    """Also when the plan says `generated`, and the check before the build agrees."""
+    from agents.gate_runner import python_stand_in
+    from core.nix_env import materialize_flake_into
+    from core.nix_provisioner import ProvisionError
+
+    _nix_gates(monkeypatch)
+    _git(tmp_path, "init", "-q")
+    env = _plan_env("3.9")
+    env["provisioning"].update(generated=True, committed=True)
+    with pytest.raises(ProvisionError):  # no flake yet: ours would be made
+        python_stand_in(env, tmp_path)
+    (tmp_path / "flake.nix").write_text("{ outputs = _: { }; }\n")
+    assert python_stand_in(env, tmp_path) is None
+    assert materialize_flake_into(tmp_path, env)
+    assert (tmp_path / "flake.nix").read_text() == "{ outputs = _: { }; }\n"
 
 
 @pytest.mark.asyncio

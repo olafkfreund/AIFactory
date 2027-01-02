@@ -13,7 +13,7 @@
 #      `git add -f` or a tooling change can't promote live secrets into this
 #      public repo. `.envrc` sources that file; the keys never touch the tree.
 
-use nix
+use flake
 
 # Keep real keys here (0600), outside the repo. Override the path with
 # AIFACTORY_SECRETS_ENV if you use e.g. an agenix-decrypted location.
