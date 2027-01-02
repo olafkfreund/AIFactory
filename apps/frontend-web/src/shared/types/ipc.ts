@@ -623,7 +623,7 @@ export interface API {
   // Insights operations
   getInsightsSession: (projectId: string) => Promise<IPCResult<InsightsSession | null>>;
   detectInsightsProviders: (projectId: string) => Promise<IPCResult<InsightsProviderInfo[]>>;
-  sendInsightsMessage: (projectId: string, message: string, modelConfig?: InsightsModelConfig) => Promise<IPCResult>;
+  sendInsightsMessage: (projectId: string, message: string, modelConfig?: InsightsModelConfig, sessionId?: string) => Promise<IPCResult>;
   stopInsightsMessage: (projectId: string) => Promise<IPCResult>;
   clearInsightsSession: (projectId: string) => Promise<IPCResult>;
   createTaskFromInsights: (
@@ -634,7 +634,8 @@ export interface API {
   ) => Promise<IPCResult<Task>>;
   generateTaskFromChat: (
     projectId: string,
-    modelConfig?: InsightsModelConfig
+    modelConfig?: InsightsModelConfig,
+    sessionId?: string
   ) => Promise<IPCResult<{ title: string; description: string }>>;
   listInsightsSessions: (projectId: string) => Promise<IPCResult<InsightsSessionSummary[]>>;
   newInsightsSession: (projectId: string) => Promise<IPCResult<InsightsSession>>;

@@ -323,7 +323,14 @@ export async function loadInsightsSession(projectId: string): Promise<void> {
   await loadInsightsSessions(projectId);
 }
 
-export function sendMessage(projectId: string, message: string, modelConfig?: InsightsModelConfig): void {
+// `session-…` is addMessage's local placeholder, not a server id.
+const serverId = (id?: string) => (id?.startsWith('session-') ? undefined : id);
+
+/**
+ * Resolves false when a conversation's first message was refused and taken back
+ * while that conversation is still shown, so its composer can have the text.
+ */
+export function sendMessage(projectId: string, message: string, modelConfig?: InsightsModelConfig): Promise<boolean> {
   const store = useInsightsStore.getState();
   const session = store.session;
 
@@ -334,6 +341,8 @@ export function sendMessage(projectId: string, message: string, modelConfig?: In
     content: message,
     timestamp: new Date()
   };
+  const first = !session?.messages.length;
+  const rowBefore = store.sessions.find((s) => s.id === session?.id);
   store.addMessage(userMessage);
   // Taken after addMessage, which creates a session when there was none.
   const sentIn = useInsightsStore.getState().session?.id;
@@ -359,18 +368,33 @@ export function sendMessage(projectId: string, message: string, modelConfig?: In
   };
 
   // Send to main process
-  void window.API.sendInsightsMessage(projectId, message, configWithProvider as InsightsModelConfig)
+  return window.API.sendInsightsMessage(projectId, message, configWithProvider as InsightsModelConfig, serverId(session?.id))
     .then((result) => {
-      if (result.success) return;
+      if (result.success) return true;
+      if (first && sentIn) {
+        // Nothing was saved: take back the history row and the shown message.
+        useInsightsStore.setState((state) => {
+          const localSummaries = { ...state.localSummaries };
+          delete localSummaries[sentIn];
+          return {
+            localSummaries,
+            sessions: rowBefore
+              ? state.sessions.map((s) => (s.id === sentIn ? rowBefore : s))
+              : state.sessions.filter((s) => s.id !== sentIn),
+            session: state.session?.id === sentIn ? { ...state.session, messages: [] } : state.session,
+          };
+        });
+      }
       // Refused: no stream will follow. The status is shared, so after a project
       // or session change only clear "thinking" and toast the reason.
       const now = useInsightsStore.getState();
       if (useProjectStore.getState().selectedProjectId !== projectId || now.session?.id !== sentIn) {
         now.setStatus({ phase: 'idle', message: '' });
         toast({ variant: 'destructive', title: i18n.t('common:errors.requestRefused'), description: result.error });
-        return;
+        return true; // another conversation's composer must not get this text
       }
       now.setStatus({ phase: 'error', error: result.error });
+      return !first;
     });
 }
 
@@ -452,6 +476,12 @@ export async function renameSession(projectId: string, sessionId: string, newTit
 }
 
 export async function updateModelConfig(projectId: string, sessionId: string, modelConfig: InsightsModelConfig): Promise<boolean> {
+  const { session, sessions, setSession } = useInsightsStore.getState();
+  // An unsaved session has nothing to patch: the first message carries the config.
+  if (session?.id === sessionId && !session.messages.length && !sessions.some((s) => s.id === sessionId)) {
+    setSession({ ...session, modelConfig });
+    return true;
+  }
   const result = await window.API.updateInsightsModelConfig(projectId, sessionId, modelConfig);
   if (result.success) {
     // Update local session state
@@ -491,9 +521,10 @@ export async function createTaskFromSuggestion(
 
 export async function generateTaskFromChat(
   projectId: string,
-  modelConfig?: InsightsModelConfig
+  modelConfig?: InsightsModelConfig,
+  sessionId?: string
 ): Promise<{ title: string; description: string } | null> {
-  const result = await window.API.generateTaskFromChat(projectId, modelConfig);
+  const result = await window.API.generateTaskFromChat(projectId, modelConfig, serverId(sessionId));
   if (result.success && result.data) {
     return result.data;
   }

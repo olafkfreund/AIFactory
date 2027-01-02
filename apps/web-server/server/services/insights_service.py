@@ -119,8 +119,8 @@ class InsightsService:
         self._running_tasks: dict[
             str, asyncio.Task
         ] = {}  # projectId -> running asyncio task
-        self._sessions: dict[str, InsightsSession] = {}  # Cache
-        self._drafts: dict[Path, InsightsSession] = {}  # shown, not saved yet
+        # Keyed by folder and id: a legacy file has no projectId to check.
+        self._sessions: dict[tuple[str, str], InsightsSession] = {}  # Cache
 
     def _get_sessions_dir(self, project_path: Path) -> Path:
         """Get the directory for storing insight sessions."""
@@ -166,14 +166,15 @@ class InsightsService:
         with open(session_file, "w") as f:
             json.dump(data, f, indent=2)
 
-        self._sessions[session.id] = session
+        self._sessions[(str(project_path), session.id)] = session
 
     def _load_session(
         self, project_path: Path, session_id: str
     ) -> InsightsSession | None:
         """Load a session from disk."""
-        if session_id in self._sessions:
-            return self._sessions[session_id]
+        key = (str(project_path), session_id)
+        if key in self._sessions:
+            return self._sessions[key]
 
         session_file = self._get_session_file(project_path, session_id)
         if not session_file.exists():
@@ -205,7 +206,7 @@ class InsightsService:
                 updated_at=data.get("updatedAt", datetime.now(UTC).isoformat()),
             )
 
-            self._sessions[session_id] = session
+            self._sessions[key] = session
             return session
         except (json.JSONDecodeError, KeyError) as e:
             logger.warning(
@@ -216,7 +217,7 @@ class InsightsService:
     def get_current_session(
         self, project_path: Path, project_id: str
     ) -> InsightsSession:
-        """The current session, or an unsaved draft the first message will save."""
+        """The current session, or an unsaved one the first message will save."""
         current_file = self._get_current_session_file(project_path)
 
         if current_file.exists():
@@ -225,9 +226,8 @@ class InsightsService:
             if session:
                 return session
 
-        if project_path not in self._drafts:
-            self._drafts[project_path] = self._new_session(project_id)
-        return self._drafts[project_path]
+        # Not kept: the client sends its id back with the first message.
+        return self._new_session(project_id)
 
     # Default model config for new sessions
     DEFAULT_MODEL_CONFIG = {
@@ -236,9 +236,11 @@ class InsightsService:
         "thinkingLevel": "medium",
     }
 
-    def _new_session(self, project_id: str) -> InsightsSession:
+    def _new_session(
+        self, project_id: str, session_id: str | None = None
+    ) -> InsightsSession:
         return InsightsSession(
-            id=str(uuid.uuid4()),
+            id=session_id or str(uuid.uuid4()),
             project_id=project_id,
             title="New Session",
             model_config=dict(self.DEFAULT_MODEL_CONFIG),
@@ -253,6 +255,13 @@ class InsightsService:
         current_file.write_text(session.id)
 
         return session
+
+    def is_other_projects_session(
+        self, project_path: Path, project_id: str, session_id: str
+    ) -> bool:
+        """True when this id is already a session of a different project."""
+        session = self._load_session(project_path, session_id)
+        return bool(session and session.project_id not in ("", project_id))
 
     def switch_session(
         self, project_path: Path, session_id: str
@@ -298,8 +307,7 @@ class InsightsService:
 
         session_file.unlink()
 
-        if session_id in self._sessions:
-            del self._sessions[session_id]
+        self._sessions.pop((str(project_path), session_id), None)
 
         was_current = False
         current_file = self._get_current_session_file(project_path)
@@ -334,10 +342,6 @@ class InsightsService:
         self, project_path: Path, session_id: str, model_config: dict
     ) -> bool:
         """Update model config for a session."""
-        draft = self._drafts.get(project_path)
-        if draft and draft.id == session_id:
-            draft.model_config = model_config
-            return True
         session = self._load_session(project_path, session_id)
         if session:
             session.model_config = model_config
@@ -351,6 +355,7 @@ class InsightsService:
         project_id: str,
         message: str,
         model_config: dict[str, Any] | None = None,
+        session_id: str | None = None,
     ) -> None:
         """Refuse under FORBID (every provider is a CLI), else run the chat turn."""
         if problem := inpod_agent_refusal():  # #2095 slice D: every provider is a CLI
@@ -360,7 +365,9 @@ class InsightsService:
                 {"projectId": project_id, "type": "error", "error": problem},
             )
             return
-        await self._send_message(project_path, project_id, message, model_config)
+        await self._send_message(
+            project_path, project_id, message, model_config, session_id
+        )
 
     async def _send_message(
         self,
@@ -368,10 +375,17 @@ class InsightsService:
         project_id: str,
         message: str,
         model_config: dict | None = None,
+        session_id: str | None = None,
     ) -> None:
         """Send a message and stream the response via the appropriate provider."""
-        # Get current session
-        session = self.get_current_session(project_path, project_id)
+        # The session the client shows, which another tab or replica may not
+        # have as current; without an id, the current one.
+        if session_id:
+            session = self._load_session(project_path, session_id)
+            session = session or self._new_session(project_id, session_id)
+        else:
+            session = self.get_current_session(project_path, project_id)
+        is_new = not self._get_session_file(project_path, session.id).exists()
 
         # Merge session config with message-level config (message takes precedence)
         effective_config = dict(self.DEFAULT_MODEL_CONFIG)
@@ -402,9 +416,10 @@ class InsightsService:
         if session.title == "New Session" and len(session.messages) == 1:
             session.title = message[:50] + ("..." if len(message) > 50 else "")
 
+        if is_new:
+            session.model_config = model_config
         self._save_session(project_path, session)
-        if self._drafts.get(project_path) is session:
-            del self._drafts[project_path]
+        if is_new:
             self._get_current_session_file(project_path).write_text(session.id)
 
         # Build conversation history for stateless providers
@@ -475,13 +490,16 @@ class InsightsService:
         project_id: str,
         message: str,
         model_config: dict | None = None,
+        session_id: str | None = None,
     ) -> None:
         """Start send_message as a tracked background task."""
         # Cancel any existing running task for this project
         self.stop_message(project_id)
 
         task = asyncio.create_task(
-            self.send_message(project_path, project_id, message, model_config)
+            self.send_message(
+                project_path, project_id, message, model_config, session_id
+            )
         )
         self._running_tasks[project_id] = task
 
@@ -501,15 +519,20 @@ class InsightsService:
         project_path: Path,
         project_id: str,
         model_config: dict | None = None,
+        session_id: str | None = None,
     ) -> dict:
-        """Summarize the current chat session into a structured task.
+        """Summarize the shown chat session (else the current one) into a task.
 
         Runs a lightweight ``claude --print`` call (no tool use,
         no streaming) to produce a JSON ``{title, description}`` object.
         """
         import shutil
 
-        session = self.get_current_session(project_path, project_id)
+        session = (
+            self._load_session(project_path, session_id)
+            if session_id
+            else self.get_current_session(project_path, project_id)
+        )
         if not session or not session.messages:
             return {"title": "", "description": ""}
 

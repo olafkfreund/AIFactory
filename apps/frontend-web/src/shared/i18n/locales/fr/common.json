@@ -240,6 +240,10 @@
     "connectingTo": "Connexion à {{provider}}..."
   },
   "insights": {
+    "conversationActions": "Actions de la conversation",
+    "saveTitle": "Enregistrer le titre",
+    "cancelRename": "Annuler le renommage",
+    "sendMessage": "Envoyer le message",
     "modelSelector": {
       "quickProfiles": "Profils rapides",
       "providers": "Fournisseurs",

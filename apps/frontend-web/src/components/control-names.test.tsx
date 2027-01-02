@@ -2,7 +2,7 @@
 // Every switch and button on these pages has an accessible name.
 import { expect, it, vi } from 'vitest';
 import '@testing-library/jest-dom/vitest';
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
 import { AgentTools } from './AgentTools';
 import { GeneralSettings } from './project-settings/GeneralSettings';
 import { ChatHistorySidebar } from './ChatHistorySidebar';
@@ -70,6 +70,27 @@ it('names every button in the chat history list', () => {
       onRenameSession={vi.fn()}
     />,
   );
+  expectNamed('button');
+});
+
+it('names Save and Cancel while a chat is renamed', async () => {
+  const now = new Date();
+  render(
+    <ChatHistorySidebar
+      sessions={[{ id: 's', projectId: '1', title: 'Chat', messageCount: 1, createdAt: now, updatedAt: now }]}
+      currentSessionId="s"
+      isLoading={false}
+      onNewSession={vi.fn()}
+      onSelectSession={vi.fn()}
+      onDeleteSession={vi.fn()}
+      onRenameSession={vi.fn()}
+    />,
+  );
+  fireEvent.keyDown(screen.getByRole('button', { name: 'insights.conversationActions' }), { key: 'Enter' });
+  fireEvent.click(await screen.findByRole('menuitem', { name: /rename/i }));
+
+  expect(screen.getByRole('button', { name: 'insights.saveTitle' })).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'insights.cancelRename' })).toBeInTheDocument();
   expectNamed('button');
 });
 

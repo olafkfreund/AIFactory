@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import importlib
 import sys
+from collections.abc import Iterator
 from pathlib import Path
 
 sys.path.append(str(Path(__file__).resolve().parents[3] / "scripts"))
@@ -45,6 +46,16 @@ if str(TESTS_DIR) not in sys.path:
     sys.path.insert(0, str(TESTS_DIR))
 
 import pytest  # noqa: E402
+
+
+@pytest.fixture(autouse=True, scope="session")
+def _no_built_frontend() -> Iterator[None]:
+    """A local frontend build adds a "/" route; the tests see an unbuilt one."""
+    from server import main
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(main, "STATIC_DIR", WEB_SERVER / "no-static")
+        yield
 
 
 @pytest.fixture(autouse=True)

@@ -10,6 +10,7 @@ import logging
 import re
 from pathlib import Path as FilePath
 from typing import Any
+from uuid import UUID
 
 from factory_common.logsafe import sanitize_log
 from fastapi import APIRouter, Depends, HTTPException, Path, Request
@@ -917,6 +918,7 @@ def _get_project_path(project_id: str) -> FilePath:
 class InsightsMessageRequest(BaseModel):
     message: str
     modelConfig: dict | None = None
+    sessionId: UUID | None = None  # the shown session; it becomes a file name
 
 
 @insights_router.get(
@@ -936,6 +938,7 @@ async def detect_insights_providers(projectId: str = Path(...)):
 
 class GenerateTaskRequest(BaseModel):
     modelConfig: dict | None = None
+    sessionId: UUID | None = None  # the shown session
 
 
 class CreateTaskRequest(BaseModel):
@@ -991,12 +994,22 @@ async def get_insights_session(projectId: str = Path(...)):
     "/message",
     dependencies=[Depends(require_project_access("member"))],
 )
+@honest_status
 async def send_insights_message(
     projectId: str = Path(...), request: InsightsMessageRequest = ...
 ):
     """Send a message to insights AI."""
+    # Refused before it is accepted, so the client takes the message back.
+    if problem := inpod_agent_refusal():
+        return {"success": False, "error": problem}
     project_path = _get_project_path(projectId)
     service = get_insights_service()
+
+    session_id = str(request.sessionId) if request.sessionId else None
+    if session_id and service.is_other_projects_session(
+        project_path, projectId, session_id
+    ):
+        raise HTTPException(status_code=404, detail="Session not found")
 
     # Start message processing in background (non-blocking, tracked for cancellation)
     service.start_message(
@@ -1004,6 +1017,7 @@ async def send_insights_message(
         project_id=projectId,
         message=request.message,
         model_config=request.modelConfig,
+        session_id=session_id,
     )
 
     return {"success": True}
@@ -1115,17 +1129,23 @@ async def create_task_from_insights(
 async def generate_task_from_chat(
     projectId: str = Path(...), request: GenerateTaskRequest = ...
 ):
-    """Generate a structured task (title + description) from the current chat session."""
+    """Generate a structured task (title + description) from the shown chat session."""
     project_path = _get_project_path(projectId)
     service = get_insights_service()
 
     if problem := inpod_agent_refusal():  # #2095 slice D: say why, not a log reference
         return {"success": False, "error": problem}
+    session_id = str(request.sessionId) if request.sessionId else None
+    if session_id and service.is_other_projects_session(
+        project_path, projectId, session_id
+    ):
+        raise HTTPException(status_code=404, detail="Session not found")
     try:
         result = await service.generate_task_from_chat(
             project_path=project_path,
             project_id=projectId,
             model_config=request.modelConfig,
+            session_id=session_id,
         )
         return {"success": True, "data": result}
     except Exception as e:
