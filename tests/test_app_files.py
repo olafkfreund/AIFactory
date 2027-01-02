@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+import shlex
 import subprocess
 import sys
 from pathlib import Path
@@ -79,7 +81,7 @@ def test_container_and_workflow_install_the_lock_and_test(
     tmp_path, ci, language, folder
 ):
     root = _app(tmp_path, language, folder)
-    assert write_app_files(_env(language), root) == [DOCKERFILE, IGNORE, CI]
+    assert write_app_files(_env(language), root) == [IGNORE, DOCKERFILE, CI]
     docker = (root / DOCKERFILE).read_text()
     _, _, install, test = APPS[language]
     assert "FROM nixos/nix:" in docker
@@ -115,7 +117,7 @@ def test_python_packages_are_active_for_every_command(tmp_path):
 
 def test_without_the_setting_there_is_no_workflow(tmp_path):
     root = _app(tmp_path)
-    assert write_app_files(_env("python"), root) == [DOCKERFILE, IGNORE]
+    assert write_app_files(_env("python"), root) == [IGNORE, DOCKERFILE]
     assert not (root / ".github").exists()
 
 
@@ -128,7 +130,7 @@ def test_another_host_gets_no_workflow(tmp_path, ci):
 def test_an_app_without_tests_gets_the_container_only(tmp_path, ci, capsys):
     root = _app(tmp_path, "typescript")
     (root / "package.json").write_text("{}")
-    assert write_app_files(_env("typescript"), root) == [DOCKERFILE, IGNORE]
+    assert write_app_files(_env("typescript"), root) == [IGNORE, DOCKERFILE]
     assert "npm test" not in (root / DOCKERFILE).read_text()
     assert "no test command" in capsys.readouterr().out
 
@@ -142,7 +144,7 @@ def test_one_own_docker_file_keeps_both_out(tmp_path, own):
     assert (root / DOCKERFILE).exists() + (root / IGNORE).exists() == 1
 
 
-@pytest.mark.parametrize("name", [DOCKERFILE, IGNORE, CI])
+@pytest.mark.parametrize("name", [IGNORE, DOCKERFILE, CI])
 def test_a_changed_file_is_kept_at_the_next_build(tmp_path, ci, name):
     root = _app(tmp_path)
     write_app_files(_env("python"), root)
@@ -159,7 +161,7 @@ def test_a_second_build_updates_our_files(tmp_path, ci):
     (root / "pyproject.toml").write_text(
         APPS["python"][1] + "[dependency-groups]\ntest = []\n"
     )
-    assert write_app_files(_env("python"), root) == [DOCKERFILE, IGNORE, CI]
+    assert write_app_files(_env("python"), root) == [IGNORE, DOCKERFILE, CI]
     assert "--group test" in (root / CI).read_text()
 
 
@@ -208,7 +210,7 @@ def _commit(root: Path, monkeypatch) -> list[str]:
 def test_the_build_commits_them(tmp_path, ci, monkeypatch):
     root = _app(tmp_path)
     names = _commit(root, monkeypatch)
-    assert names == ["flake.nix", "flake.lock", "uv.lock", DOCKERFILE, IGNORE, CI]
+    assert names == ["flake.nix", "flake.lock", "uv.lock", IGNORE, DOCKERFILE, CI]
     assert set(names) <= set(_git(root, "ls-files").split())
     assert _git(root, "status", "--porcelain") == ""
 
@@ -223,3 +225,54 @@ def test_an_error_here_never_loses_the_locks(tmp_path, monkeypatch, capsys):
     assert _commit(root, monkeypatch) == ["flake.nix", "flake.lock", "uv.lock"]
     assert "uv.lock" in _git(root, "ls-files")
     assert "disk full" in capsys.readouterr().out
+
+
+def test_secrets_of_the_computer_stay_out_and_tracked_examples_in(tmp_path):
+    root = _app(tmp_path)
+    (root / "services").mkdir()
+    (root / "services" / ".env.example").write_text("A=\n")
+    _git(root, "add", "-A")
+    write_app_files(_env("python"), root)
+    rules = (root / IGNORE).read_text().splitlines()
+    assert rules.index("**/.env*") < rules.index("!services/.env.example")
+
+
+def test_ignore_rules_for_the_dockerfile_alone_are_the_apps_too(tmp_path):
+    root = _app(tmp_path)
+    (root / "Dockerfile.dockerignore").write_text("dist\n")
+    assert write_app_files(_env("python"), root) == []
+
+
+def test_the_mark_is_not_looked_for_behind_a_link_or_in_a_pipe(tmp_path):
+    root = _app(tmp_path)
+    (tmp_path / "ours").write_text((root / "flake.nix").read_text())
+    (root / "link").symlink_to(tmp_path / "ours")
+    os.mkfifo(root / "pipe")
+    assert not is_ours(root / "link")
+    assert not is_ours(root / "pipe")  # reading it would wait forever
+
+
+def test_no_dockerfile_without_its_ignore_rules(tmp_path, monkeypatch):
+    root = _app(tmp_path)
+    write = Path.write_text
+
+    def full(self, *args, **kwargs):
+        if self.name == IGNORE:
+            raise OSError("disk full")
+        return write(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "write_text", full)
+    with pytest.raises(OSError, match="disk full"):
+        write_app_files(_env("python"), root)
+    assert not (root / DOCKERFILE).exists()
+
+
+def test_a_folder_with_a_space(tmp_path, ci):
+    root = _app(tmp_path, folder="services/My App")
+    assert write_app_files(_env("python"), root) == [IGNORE, DOCKERFILE, CI]
+    docker = (root / DOCKERFILE).read_text()
+    assert "WORKDIR /app/services/My App\n" in docker
+    assert ". '/app/services/My App/.venv/bin/activate'" in docker
+    run = yaml.safe_load((root / CI).read_text())["jobs"]["tests"]["steps"][-1]["run"]
+    words = shlex.split(run)
+    assert shlex.split(words[-1])[:2] == ["cd", "services/My App"]

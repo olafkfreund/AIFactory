@@ -35,7 +35,7 @@ _INSTALL = {
     "go": ["go", "test"],
     "rust": ["cargo", "test"],
 }
-_PLAIN_PATH = re.compile(r"[\w./-]+", re.ASCII)
+_PLAIN_PATH = re.compile(r"[\w./ -]+", re.ASCII)
 
 _IGNORED = """\
 .git
@@ -43,15 +43,14 @@ _IGNORED = """\
 **/.venv
 **/node_modules
 **/target
-**/.env
-**/.env.local
-**/.env.*.local
+**/.env*
 """
 
 
 def _dockerfile(folder: str, install: str, test: str, python: bool) -> str:
     place = "/app" if folder == "." else f"/app/{folder}"
-    enter = f'. {place}/.venv/bin/activate && exec "$@"' if python else 'exec "$@"'
+    activate = shlex.quote(f"{place}/.venv/bin/activate")
+    enter = f'. {activate} && exec "$@"' if python else 'exec "$@"'
     entry = json.dumps(
         ["nix", "develop", "path:/env", "-c", "bash", "-c", enter, "bash"]
     )
@@ -118,15 +117,21 @@ def _texts(env: dict[str, Any], root: Path) -> dict[str, str]:
         if gate.name == _TESTS[language]:
             install, command = locked_steps(gate.command, place) or (install, [])
             test = shlex.join(command)
-    files = {
+    files = {  # the ignore rules first: no moment with a Dockerfile that copies all
+        IGNORE: _IGNORED + _tracked_env_files(root),
         DOCKERFILE: _dockerfile(folder, install, test, language == "python"),
-        IGNORE: _IGNORED,
     }
     if not test:
         print_status("The app has no test command: its container has none", "warning")
     elif _wants_workflow(root):
         files[CI] = _workflow(folder, install, test)
     return files
+
+
+def _tracked_env_files(root: Path) -> str:
+    """Rules that let in the .env files of the repository, such as an example."""
+    names = _git(root, "ls-files", "-z", "--", ":(glob)**/.env*").stdout.split("\0")
+    return "".join(f"!{name}\n" for name in names if _PLAIN_PATH.fullmatch(name))
 
 
 def _wants_workflow(root: Path) -> bool:
@@ -153,8 +158,13 @@ def write_app_files(env: dict[str, Any], root: Path) -> list[str]:
         return []
     files = _texts(env, root)
     kept = {name for name in files if not _free(root, name)}
-    if kept & {DOCKERFILE, IGNORE}:
-        kept |= {DOCKERFILE, IGNORE}  # foreign ignore rules could let secrets in
+    # Docker prefers the second name to .dockerignore.
+    own_rules = os.path.lexists(root / f"{DOCKERFILE}{IGNORE}")
+    if own_rules or kept & {DOCKERFILE, IGNORE}:
+        kept |= files.keys() & {
+            DOCKERFILE,
+            IGNORE,
+        }  # foreign rules could let secrets in
     written = [name for name in files if name not in kept]
     for name in written:
         (root / name).parent.mkdir(parents=True, exist_ok=True)

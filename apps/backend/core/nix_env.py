@@ -85,10 +85,10 @@ def with_mark(text: str) -> str:
 def is_ours(path: Path) -> bool:
     """True for a file that we put in the app and nobody changed since."""
     try:
-        rest = path.read_text(encoding="utf-8").partition("\n")[2]
-        return not path.is_symlink() and path.read_text(encoding="utf-8") == with_mark(
-            rest
-        )
+        if path.is_symlink() or not path.is_file():
+            return False
+        text = path.read_text(encoding="utf-8")
+        return text == with_mark(text.partition("\n")[2])
     except (OSError, ValueError):
         return False
 
