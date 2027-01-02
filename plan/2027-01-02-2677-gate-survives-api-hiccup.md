@@ -54,4 +54,7 @@ Revert the commit.
 
 ## Evidence
 
+- 1 red: `pytest tests/test_kube_sandbox.py` → 15 failed, 24 passed in 2.38s
+- 1: `pytest tests/test_kube_sandbox.py` → 39 passed
+
 ## Review triage

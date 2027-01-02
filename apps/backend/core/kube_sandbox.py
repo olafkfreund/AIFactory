@@ -16,6 +16,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import uuid
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 from core.factory_sandbox import RunResult  # reuse the shared result shape
@@ -383,6 +384,55 @@ def _pod_state_summary(pod: Any) -> str:
         return ""
 
 
+# Seconds to wait before each new try of an API server call (#2677).
+_API_WAITS = (1, 2, 4, 8, 15)
+_HTTP_CONFLICT = 409
+_HTTP_TOO_MANY = 429
+_HTTP_SERVER_ERROR = 500
+
+
+def _api_outage(exc: Exception) -> bool:
+    """True when the API server failed or was not reached, not when it refused."""
+    import aiohttp  # noqa: PLC0415 - comes with the client below
+
+    status: int | None = getattr(exc, "status", None)
+    if status:
+        return status == _HTTP_TOO_MANY or status >= _HTTP_SERVER_ERROR
+    lost = (OSError, aiohttp.ClientConnectionError, aiohttp.ClientPayloadError)
+    return isinstance(exc, lost) and not isinstance(exc, aiohttp.ClientSSLError)
+
+
+async def _through_outage(call: Callable[[], Awaitable[Any]]) -> Any:
+    """``call`` the API server, again after a short outage (#2677)."""
+    for wait in _API_WAITS:
+        try:
+            return await call()
+        except Exception as exc:
+            if not _api_outage(exc):
+                raise
+            logger.warning(
+                "[kube-sandbox] API server call failed, trying again: %s", exc
+            )
+        await asyncio.sleep(wait)
+    return await call()
+
+
+async def _create_job(batch: Any, namespace: str, manifest: dict[str, Any]) -> None:
+    tries = 0
+
+    async def create() -> None:
+        nonlocal tries
+        tries += 1
+        try:
+            await batch.create_namespaced_job(namespace, manifest)
+        except Exception as exc:
+            # The name is random: an earlier try got through after all.
+            if tries == 1 or getattr(exc, "status", None) != _HTTP_CONFLICT:
+                raise
+
+    await _through_outage(create)
+
+
 class KubeJobSandbox:
     def __init__(
         self,
@@ -412,12 +462,16 @@ class KubeJobSandbox:
         `break`) is one more read taken specifically to still catch that,
         otherwise the `[job ...]` reason silently disappears (#1545).
         """
+
+        def read() -> Awaitable[Any]:
+            return batch.read_namespaced_job(name, namespace)
+
         succeeded = False
         failure_reason = ""
         for _ in range(max(1, budget_seconds // 3)):
             # read the Job object (needs only `get jobs`), not the jobs/status
             # subresource — keeps the sandbox Role least-privilege.
-            st = (await batch.read_namespaced_job(name, namespace)).status
+            st = (await _through_outage(read)).status
             if st and st.succeeded:
                 succeeded = True
                 break
@@ -426,7 +480,7 @@ class KubeJobSandbox:
                 break
             await asyncio.sleep(3)
         else:
-            st = (await batch.read_namespaced_job(name, namespace)).status
+            st = (await _through_outage(read)).status
             if st and st.succeeded:
                 succeeded = True
             elif st and st.failed:
@@ -468,12 +522,14 @@ class KubeJobSandbox:
         api = client.ApiClient()
         batch, core = client.BatchV1Api(api), client.CoreV1Api(api)
         try:
-            await batch.create_namespaced_job(self.namespace, manifest)
+            await _create_job(batch, self.namespace, manifest)
             succeeded, failure_reason = await self._poll_job(
                 batch, name, self.namespace, timeout
             )
-            pods = await core.list_namespaced_pod(
-                self.namespace, label_selector=f"job-name={name}"
+            pods = await _through_outage(
+                lambda: core.list_namespaced_pod(
+                    self.namespace, label_selector=f"job-name={name}"
+                )
             )
             output = ""
             succeeded, exit_code = succeeded, (0 if succeeded else 1)
@@ -481,8 +537,10 @@ class KubeJobSandbox:
             if pods.items:
                 pod = pods.items[0]
                 try:
-                    output = await core.read_namespaced_pod_log(
-                        pod.metadata.name, self.namespace
+                    output = await _through_outage(
+                        lambda: core.read_namespaced_pod_log(
+                            pod.metadata.name, self.namespace
+                        )
                     )
                 except Exception as exc:  # noqa: BLE001
                     output = f"(log unavailable: {exc})"
