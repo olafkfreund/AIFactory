@@ -2700,7 +2700,7 @@ paths:
       - Projects
       - Insights
       summary: Generate Task From Chat
-      description: Generate a structured task (title + description) from the current chat session.
+      description: Generate a structured task (title + description) from the shown chat session.
       operationId: generate_task_from_chat_api_projects__projectId__insights_generate_task_post
       parameters:
       - name: projectId
@@ -12883,6 +12883,12 @@ components:
             type: object
           - type: 'null'
           title: Modelconfig
+        sessionId:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Sessionid
       type: object
       title: GenerateTaskRequest
     GitCredentialResponse:
@@ -13080,6 +13086,12 @@ components:
             type: object
           - type: 'null'
           title: Modelconfig
+        sessionId:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Sessionid
       type: object
       required:
       - message
