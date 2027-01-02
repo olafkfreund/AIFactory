@@ -80,12 +80,9 @@ from .base import AUTO_CONTINUE_DELAY_SECONDS, HUMAN_INTERVENTION_FILE
 from .build_report import write_build_report
 from .committed_env import (
     LockError,
-    commit_files,
+    commit_environment,
     is_committed,
     lock_place,
-    read_flake,
-    restore,
-    write_locks,
 )
 from .compaction_recovery import CompactionDetector, build_operational_context
 from .dependency_pins import dependency_pin_gate
@@ -1870,12 +1867,7 @@ def _gate_environment(spec_dir: Path, gate_dir: Path) -> tuple[str | None, str |
             run = _nix_kube_runner(
                 os.environ["AIFACTORY_SANDBOX_IMAGE"], tail=0, job_only=True
             )
-            flake = read_flake(gate_dir)
-            try:
-                names = [*flake, *write_locks(env, gate_dir, run)]
-            finally:
-                restore(gate_dir, flake)
-            commit_files(gate_dir, names)
+            names = commit_environment(env, gate_dir, run)
             print_status(f"Committed {', '.join(names)}", "info")
     except LockError as exc:
         return None, str(exc)

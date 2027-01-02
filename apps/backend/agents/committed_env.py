@@ -197,14 +197,14 @@ def write_locks(env: dict[str, Any], project_dir: Path, run: Runner) -> list[str
     return [str(inside / name) for name in locks]
 
 
-def read_flake(project_dir: Path) -> dict[str, bytes]:
+def _read_flake(project_dir: Path) -> dict[str, bytes]:
     for path in (project_dir / name for name in FLAKE_FILES):
         if path.is_symlink() or not path.is_file():
             raise LockError(f"the app's own {path.name} is missing or a link")
     return {name: (project_dir / name).read_bytes() for name in FLAKE_FILES}
 
 
-def restore(project_dir: Path, files: dict[str, bytes]) -> None:
+def _restore(project_dir: Path, files: dict[str, bytes]) -> None:
     """Undo what the lock Job did to these files: it can write to the folder."""
     for name, data in files.items():
         (project_dir / name).unlink(missing_ok=True)
@@ -228,3 +228,14 @@ def commit_files(project_dir: Path, names: list[str]) -> None:
             raise LockError(
                 f"git {args[0]} failed: {(done.stderr or done.stdout).strip()}"
             )
+
+
+def commit_environment(env: dict[str, Any], root: Path, run: Runner) -> list[str]:
+    """Make the locks beside the flake that is there, commit both, return the names."""
+    flake = _read_flake(root)
+    try:
+        names = [*flake, *write_locks(env, root, run)]
+    finally:
+        _restore(root, flake)
+    commit_files(root, names)
+    return names

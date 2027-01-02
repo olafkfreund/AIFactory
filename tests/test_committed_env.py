@@ -161,7 +161,7 @@ def test_an_unexpected_error_stops_a_committed_build(repo, job, spec, monkeypatc
     def broken(*_a):
         raise PermissionError("read-only")
 
-    monkeypatch.setattr(coder, "write_locks", broken)
+    monkeypatch.setattr(committed_env, "write_locks", broken)
     assert "read-only" in coder._gate_environment(spec(_env()), repo)[1]
 
 
