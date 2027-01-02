@@ -1,0 +1,78 @@
+---
+status: draft
+issue: olafkfreund/Factory#4091
+tiers:
+  1: "standard, CI uses the existing lock as a limit, with the existing CI checks"
+  2: "standard, the developer shell, with a check by hand in a real shell"
+files:
+  - flake.nix
+  - flake.lock
+  - shell.nix
+  - devenv.lock    # removed
+  - .envrc.example
+  - .gitignore
+  - .github/codeql/VALIDATION.md
+  - .github/workflows/ci.yml
+  - .github/workflows/runtime-image.yml
+  - requirements.lock
+  - CONTRIBUTING.md
+  - CHANGELOG.md
+  - tests/test_one_environment.py
+  - plan/2027-01-02-4091-one-environment.md
+dependencies:
+  - flake.lock
+  - requirements.lock
+  - devenv.lock
+reviewers:
+  - codex   # diff review, default of agent-team mode
+---
+
+# One Python, one Node and one package list for shell, CI and image
+
+## Why
+Part B of Factory#4091. AIFactory's image already installs `requirements.lock`. But CI tests with the newest packages of
+the day, and the developer shell takes whatever nixpkgs the computer has, with Python 3.12 instead of 3.15. So a test can
+pass with other packages than the ones that ship. `devenv.lock` is used by nothing.
+
+## Proposed outcome
+- **O1.** The CI jobs on Python 3.15 test with the package versions of `requirements.lock`.
+- **O2.** `nix develop` gives the Python and Node versions of the image, with those packages, on every computer the same.
+- **O3.** `nix-shell` and an existing `.envrc` with `use nix` still work and give the same shell.
+
+## Design
+- `UV_CONSTRAINT: requirements.lock` for the whole workflow: every `uv pip install` keeps to the versions of the lock.
+  Installing the lock itself is not possible in CI: `xmlsec` and `real_ladybug` have no package for Python 3.15.
+- `lxml` in the lock moves from 6.1.1 to 6.2.1, the version CI tests with today, because 6.1.1 has no package for 3.15
+  either. The image builds it from source as before.
+- The job on Python 3.12 stays without the limit: it proves the oldest version a user can run. The job that compares the
+  lock with the requirements is without it too, or it would compare the lock with itself.
+- A `flake.nix` with lock, as in the other portals. `bootstrap-venv` installs the packages. `shell.nix` becomes one line
+  that gives the flake's shell. CodeQL, which is not free software, moves to `nix develop .#codeql`.
+
+Rejected: removing `shell.nix` as in PFactory (the example `.envrc` says `use nix`, so existing checkouts would break).
+
+## Done when
+
+| Outcome | Proven by | When |
+|---|---|---|
+| O1 CI on the lock | a dry run that lists the same versions; the CI run | pre-merge |
+| O2 the shell | `nix develop` with both versions, `bootstrap-venv` and the suite in it | pre-merge |
+| O3 the old ways in | `nix-shell` gives the same versions | pre-merge |
+
+## Steps
+1. CI and lock, test. Check: `tests/test_one_environment.py`, dry run.
+   Deps: none
+2. Flake, `shell.nix`, documents. Check: the shell by hand.
+   Deps: 1
+
+## Tests
+The suites in the new shell, and CI with the image check.
+
+## Rollback
+Revert the commit.
+
+## Deviations
+
+## Evidence
+
+## Review triage
