@@ -103,3 +103,19 @@ def _isolated_project_registry(tmp_path_factory, monkeypatch):
     store = sys.modules.get("server.project_store")
     if store is not None:
         store.configure()
+
+
+@pytest.fixture(autouse=True)
+def _fresh_agent_service():
+    """Each test gets its own ``AgentService``, built before the test fakes anything.
+
+    The service is cached and reads ``store_enabled()`` once: built under a test
+    that fakes it True, it uses a database with no tables, for that test and every
+    later one (#2671).
+    """
+    from server.services.agent_service import get_agent_service  # noqa: PLC0415
+
+    get_agent_service.cache_clear()
+    get_agent_service()
+    yield
+    get_agent_service.cache_clear()

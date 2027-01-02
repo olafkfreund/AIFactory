@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 from agents.coder import _checkpoint_question_branch
+from core import artifact_store, workspace_fetch
 
 SPEC = "001-checkpoint"
 BRANCH = f"aifactory/{SPEC}"
@@ -245,3 +246,81 @@ def test_secret_prevents_checkpoint_and_push(repos: tuple[Path, Path]) -> None:
         ).returncode
         == 1
     )
+
+
+@pytest.fixture
+def store(monkeypatch: pytest.MonkeyPatch) -> artifact_store.ArtifactStore:
+    fake = artifact_store._fake_store()
+    monkeypatch.setattr(artifact_store, "ArtifactStore", lambda *_a, **_k: fake)
+    monkeypatch.setenv("WORKSPACE_URI", "s3://bucket/key")
+    monkeypatch.setenv("AIFACTORY_QA_RUN_ID", "a" * 32)
+    return fake
+
+
+def _refuse_pushes(origin: Path) -> None:
+    hook = origin / "hooks" / "pre-receive"
+    hook.write_text("#!/bin/sh\necho 'Invalid username or token' >&2\nexit 1\n")
+    hook.chmod(0o755)
+
+
+@pytest.mark.usefixtures("store")
+def test_checkpoint_with_an_expired_token_is_kept(repos: tuple[Path, Path]) -> None:
+    """#2666: the pause goes on, and the server has what it must deliver."""
+    repo, origin = repos
+    _refuse_pushes(origin)
+    (repo / "specs" / "tracked.py").write_text("changed = True\n")
+    _checkpoint_question_branch(repo, SPEC, QID)
+    report = workspace_fetch.fetch_push_report(SPEC, "a" * 32)
+    head = _git(repo, "rev-parse", "HEAD").stdout.strip()
+    assert (report["kept"], report["kind"], report["sha"]) == (True, "expired", head)
+
+
+@pytest.mark.usefixtures("store")
+def test_pushed_checkpoint_is_reported(repos: tuple[Path, Path]) -> None:
+    repo, _ = repos
+    _checkpoint_question_branch(repo, SPEC, QID)
+    head = _git(repo, "rev-parse", "HEAD").stdout.strip()
+    assert workspace_fetch.fetch_push_report(SPEC, "a" * 32) == {"pushed": head}
+
+
+def test_checkpoint_that_cannot_be_kept_fails_with_the_reason(
+    repos: tuple[Path, Path],
+    store: artifact_store.ArtifactStore,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    repo, origin = repos
+    _refuse_pushes(origin)
+
+    def down(*_a: object, **_k: object) -> None:
+        raise TimeoutError
+
+    monkeypatch.setattr(store, "put_bytes", down)
+    with pytest.raises(RuntimeError, match="Invalid username or token"):
+        _checkpoint_question_branch(repo, SPEC, QID)
+
+
+@pytest.mark.parametrize("refused", [False, True])
+def test_checkpoint_without_its_report_still_asks_the_question(
+    repos: tuple[Path, Path],
+    store: artifact_store.ArtifactStore,
+    monkeypatch: pytest.MonkeyPatch,
+    refused: bool,
+) -> None:
+    """The commit is on origin, or its bundle is stored: no work is lost."""
+    repo, origin = repos
+    if refused:
+        _refuse_pushes(origin)
+    real = store.put_bytes
+
+    def no_reports(key: str, *args: object, **kwargs: object) -> object:
+        if "build-push-failed" in key:
+            raise TimeoutError
+        return real(key, *args, **kwargs)
+
+    monkeypatch.setattr(store, "put_bytes", no_reports)
+    _checkpoint_question_branch(repo, SPEC, QID)
+    head = _git(repo, "rev-parse", "HEAD").stdout.strip()
+    if refused:
+        assert store.get_bytes(workspace_fetch.bundle_key(SPEC, "a" * 32))
+    else:
+        assert _git(origin, "rev-parse", BRANCH).stdout.strip() == head

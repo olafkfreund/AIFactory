@@ -48,6 +48,7 @@ export const REVIEW_REASON_BADGES: Record<
   handback_refused: { label: 'TFactory refused', labelKey: 'reviewReason.handbackRefused', variant: 'destructive' },
   handed_to_tfactory: { label: 'Sent to TFactory', labelKey: 'reviewReason.handedToTfactory', variant: 'default' },
   review_stalled: { label: 'Review stalled', labelKey: 'reviewReason.reviewStalled', variant: 'warning' },
+  branch_push_failed: { label: 'Push failed', labelKey: 'reviewReason.branchPushFailed', variant: 'destructive' },
 };
 
 // The badge for a reason, or null for one this build does not know. Runtime
@@ -78,6 +79,7 @@ export function showsMergeReview(reason: ReviewReason | null | undefined): boole
 export const REVIEW_REASONS_WITH_DETAIL: ReadonlySet<ReviewReason> = new Set([
   'handback_refused',
   'review_stalled',
+  'branch_push_failed', // #2666
   'handed_to_tfactory', // set when TFactory already had the spec (#2497)
   'errors', // a damaged task control file (#2376)
 ]);

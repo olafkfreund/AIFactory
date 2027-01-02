@@ -23,6 +23,7 @@ from factory_common.logsafe import sanitize_log
 
 from server.project_registry import resolve_project_path
 from server.services import (
+    branch_delivery,
     question_guards,
     question_pause,
     review_redrive_service,
@@ -271,6 +272,29 @@ def _park_planning_only(spec_dir: Path) -> bool:
     return True
 
 
+def _job_spec_dir(job_id: str) -> Path | None:
+    project_id, _, spec_id = job_id.partition(":")
+    try:
+        return spec_dir_for(resolve_project_path(project_id), spec_id)
+    except Exception:  # noqa: BLE001 - unknown project: nothing is recorded
+        return None
+
+
+async def _settle_pause(job_id: str, pause: tuple[Path, str]) -> None:
+    """Deliver a question's checkpoint before the question is announced (#2666)."""
+    spec_dir, reason = pause
+    try:
+        await asyncio.to_thread(
+            branch_delivery.settle_pause,
+            resolve_project_path(job_id.partition(":")[0]),
+            spec_dir,
+            spec_dir.name,
+            reason,
+        )
+    except Exception:  # noqa: BLE001 - the resume tries again, or refuses
+        _log.exception("checkpoint delivery failed for %s", sanitize_log(job_id))
+
+
 @contextlib.contextmanager
 def _best_effort(step: str, job_id: str) -> Iterator[None]:
     """Log a failed bookkeeping step and go on to the next one."""
@@ -282,6 +306,106 @@ def _best_effort(step: str, job_id: str) -> Iterator[None]:
             step,
             sanitize_log(job_id),
         )
+
+
+async def _finish_build(
+    service: KubejobMixin, job_id: str, spec_dir: Path | None, run_id: str
+) -> str:
+    """A kubejob build reached ``done`` (#852): finish it like a real build.
+
+    Returns how it ended: ``done``, ``paused``, ``planned``, or ``pending`` when
+    the loop must come back (#2666). With a ``run_id`` the run is marked finished
+    here, after the task's own state is written.
+
+    The reaper's ``_done`` only writes the job-state row. Everything the
+    in-pod path does on completion is missing here, so without this a green
+    packed build (a) leaks its pooled Claude credential, (b) never drains the
+    FIFO queue (a queued build waits for an unrelated event), and (c) never
+    emits the completion event or fires the TFactory handoff — leaving
+    CFactory blind and the independent verifier un-run (Factory#253 "output
+    propagation"). ``job_id`` is ``<project_id>:<spec_id>`` (== task_id).
+    Best-effort throughout: a build already marked ``done`` must never be
+    undone by a bookkeeping failure here.
+    """
+    service._release_task_credential(job_id)
+    # #2408: read before any await. The row is already ``done``, so a new
+    # start can be admitted and rewrite the record while we wait.
+    planned = _planning_only_spec_dir(job_id)
+    # #1633: a Job that stopped for review exits 0 but built nothing. Record
+    # the pause and report its spend; it is not a completion (no handoff,
+    # endgame or #1407 marker).
+    pause = await _kubejob_review_reason(job_id)
+    if pause is None:  # before the planning-only finish: that is held too
+        pause = await asyncio.to_thread(_kubejob_scan_hold, job_id)
+    if pause is not None:
+        # Any pause: nothing is posted, Start retries. Before the pause is
+        # recorded, so an answer's new mark is never the one dropped (#2422).
+        drop_delegation(job_id)
+        await _settle_pause(job_id, pause)
+        announce = written = True
+        try:
+            task_control.write_control(
+                pause[0],
+                status="human_review",
+                review_reason=pause[1],
+                updated_by="kubejob_review_pause",
+            )
+        except task_control.ControlUnreadableError as e:
+            _log.error("kubejob review pause not recorded: %s", e.detail)
+            announce = written = False  # never saved, so never announced
+        except Exception:  # noqa: BLE001
+            _log.exception(
+                "[AgentService] kubejob review-pause record failed for %s (ignored)",
+                sanitize_log(job_id),
+            )
+            written = False
+        # The board must leave running/planning now, not at the next poll.
+        if announce:
+            await service._safe_emit_task_status(job_id, "human_review", pause[1])
+        if announce and pause[1] == "needs_input":
+            question_pause.on_question_open(job_id)
+        return _close_run(spec_dir, run_id, "paused", written=written)
+    if planned is not None:
+        await service._finish_planning_only_job(job_id, planned)
+        return "planned"
+    # The status the COMPLETION decided, not the one we asked for: its
+    # evidence gate downgrades "completed" to "failed" when the build wrote
+    # nothing, and recording the optimistic value would put "completed" in
+    # the plan for a build that function already ruled failed (#1430).
+    try:
+        effective = await service._emit_kubejob_terminal_completion(job_id)
+    except Exception:  # noqa: BLE001
+        _log.exception("[AgentService] kubejob completion emit failed for %s", job_id)
+        # #2666: an unexpected error is never a completed build.
+        effective = "failed"
+        if spec_dir and branch_delivery.postpone(spec_dir, run_id):
+            effective = "in_progress"
+    if effective == "in_progress":  # #2666: settle_builds comes back to it
+        return "pending"
+    written = True
+    try:
+        await service._record_kubejob_terminal(job_id, effective)
+    except Exception:  # noqa: BLE001
+        _log.exception(
+            "[AgentService] kubejob terminal-status record failed for %s (ignored)",
+            job_id,
+        )
+        written = False
+    return _close_run(spec_dir, run_id, "done", written=written)
+
+
+def _close_run(spec_dir: Path | None, run_id: str, end: str, *, written: bool) -> str:
+    """Mark the run finished, once the task itself shows its end (#2666)."""
+    if spec_dir is None:
+        return end
+    with contextlib.suppress(task_control.ControlUnreadableError):
+        shown = task_control.read_control(spec_dir).get("status")
+        if written and shown not in ("in_progress", "queued"):
+            branch_delivery.finish(spec_dir, run_id)
+            return end
+    _log.error("the end of %s is not recorded yet", sanitize_log(spec_dir.name))
+    branch_delivery.postpone(spec_dir, run_id)
+    return "pending"
 
 
 class KubejobMixin:
@@ -454,83 +578,51 @@ class KubejobMixin:
                 exc_info=True,
             )
 
-    async def _on_kubejob_build_done(self, job_id: str) -> None:
-        """A kubejob build reached ``done`` (#852): finish it like a real build.
+    async def _on_kubejob_build_done(self, job_id: str, ended: str = "") -> None:
+        """Finish a build once at a time, and record that it is finished (#2666).
 
-        The reaper's ``_done`` only writes the job-state row. Everything the
-        in-pod path does on completion is missing here, so without this a green
-        packed build (a) leaks its pooled Claude credential, (b) never drains the
-        FIFO queue (a queued build waits for an unrelated event), and (c) never
-        emits the completion event or fires the TFactory handoff — leaving
-        CFactory blind and the independent verifier un-run (Factory#253 "output
-        propagation"). ``job_id`` is ``<project_id>:<spec_id>`` (== task_id).
-        Best-effort throughout: a build already marked ``done`` must never be
-        undone by a bookkeeping failure here.
+        ``ended`` is the run of the Job that ended; a newer run is left alone.
         """
-        self._release_task_credential(job_id)
-        # #2408: read before any await. The row is already ``done``, so a new
-        # start can be admitted and rewrite the record while we wait.
-        planned = _planning_only_spec_dir(job_id)
-        # #1633: a Job that stopped for review exits 0 but built nothing. Record
-        # the pause and report its spend; it is not a completion (no handoff,
-        # endgame or #1407 marker).
-        pause = await _kubejob_review_reason(job_id)
-        if pause is None:  # before the planning-only finish: that is held too
-            pause = await asyncio.to_thread(_kubejob_scan_hold, job_id)
-        if pause is not None:
-            # Any pause: nothing is posted, Start retries. Before the pause is
-            # recorded, so an answer's new mark is never the one dropped (#2422).
-            drop_delegation(job_id)
-            announce = True
-            try:
-                task_control.write_control(
-                    pause[0],
-                    status="human_review",
-                    review_reason=pause[1],
-                    updated_by="kubejob_review_pause",
-                )
-            except task_control.ControlUnreadableError as e:
-                _log.error("kubejob review pause not recorded: %s", e.detail)
-                announce = False  # never saved, so never announced
-            except Exception:  # noqa: BLE001
-                _log.exception(
-                    "[AgentService] kubejob review-pause record failed for %s (ignored)",
-                    sanitize_log(job_id),
-                )
-            # The board must leave running/planning now, not at the next poll.
-            if announce:
-                await self._safe_emit_task_status(job_id, "human_review", pause[1])
-            if announce and pause[1] == "needs_input":
-                question_pause.on_question_open(job_id)
+        spec_dir = _job_spec_dir(job_id)
+        run_id = branch_delivery.current_run(spec_dir) if spec_dir else ""
+        if ended and run_id not in ("", ended):
+            return
+        if not spec_dir or not run_id:  # nothing recorded: as before
+            end = await _finish_build(self, job_id, None, "")
+        else:
+            with branch_delivery.claim(spec_dir) as mine:
+                # Asked again under the lock: another server may have finished it.
+                if (
+                    not mine
+                    or branch_delivery.is_finished(spec_dir)
+                    or branch_delivery.current_run(spec_dir) != run_id
+                ):
+                    return
+                end = await _finish_build(self, job_id, spec_dir, run_id)
+        # After the lock: the queue may start this very task again.
+        if end == "planned":
+            return
+        if end != "pending":
             await _report_orphaned_worktrees(job_id, await self._active_job_ids())
-            await self._drain_queue()
-            await self._report_kubejob_usage(job_id, "human_review")
-            return
-        if planned is not None:
-            await self._finish_planning_only_job(job_id, planned)
-            return
-        # The status the COMPLETION decided, not the one we asked for: its
-        # evidence gate downgrades "completed" to "failed" when the build wrote
-        # nothing, and recording the optimistic value would put "completed" in
-        # the plan for a build that function already ruled failed (#1430).
-        effective = "completed"
-        try:
-            effective = await self._emit_kubejob_terminal_completion(job_id)
-        except Exception:  # noqa: BLE001
-            _log.exception(
-                "[AgentService] kubejob completion emit failed for %s (ignored)",
-                job_id,
-            )
-        try:
-            await self._record_kubejob_terminal(job_id, effective)
-        except Exception:  # noqa: BLE001
-            _log.exception(
-                "[AgentService] kubejob terminal-status record failed for %s (ignored)",
-                job_id,
-            )
-        await _report_orphaned_worktrees(job_id, await self._active_job_ids())
         await self._drain_queue()
-        await continue_delegation(job_id, await self._active_job_ids())
+        if end == "paused":
+            await self._report_kubejob_usage(job_id, "human_review")
+        elif end == "done":
+            await continue_delegation(job_id, await self._active_job_ids())
+
+    async def settle_builds(self) -> None:
+        """Finish builds whose push is not settled, or that a restart cut off (#2666)."""
+        from server.project_registry import load_projects  # noqa: PLC0415
+
+        active = await self._active_job_ids()
+        if active is None:
+            return
+        for project_id, data in load_projects().items():
+            specs = Path(data.get("path", "")) / ".aifactory" / "specs"
+            for record in sorted(specs.glob(f"*/{branch_delivery.RECORD}")):
+                job_id = f"{project_id}:{record.parent.name}"
+                if job_id not in active and branch_delivery.due(record.parent):
+                    await self._on_kubejob_build_done(job_id)
 
     async def _finish_planning_only_job(self, job_id: str, spec_dir: Path) -> None:
         """A planning-only Job is not a build (#2408): no completion, no handoff.
@@ -769,6 +861,8 @@ class KubejobMixin:
         spec_dir = spec_dir_for(project_path, spec_id)
         if question_guards.approval_blocked(spec_dir):
             raise GatedTaskRefusedError(question_guards.APPROVAL_PENDING)
+        if branch_delivery.unfinished(spec_dir):  # #2666: a drain, or a late race
+            raise GatedTaskRefusedError(branch_delivery.STILL_DELIVERING)
         try:  # the drains come here without passing start_task_execution (#2474)
             refuse_tfactory_spec(spec_dir)
             # #2533: again, admitted: a hand-over may have ended meanwhile.
@@ -783,22 +877,26 @@ class KubejobMixin:
         if problem := backend_config_error(self._store_enabled):
             raise BuildBackendUnavailableError(f"Builds refused: {problem}")
         if self._kubejob_backend_enabled():
-            # #2408: read again when the Job ends.
-            task_control.record_planning_only(
-                spec_dir_for(project_path, spec_id), stop_after_planning
-            )
-            await self._dispatch_build_job(
-                task_id=task_id,
-                project_path=project_path,
-                spec_id=spec_id,
-                correlation_key=correlation_key,
-                stop_after_planning=stop_after_planning,
-                parallel=parallel,
-                workers=workers,
-                force=force,
-                base_branch=base_branch,
-                mode=mode,
-            )
+            with branch_delivery.claim(spec_dir) as mine:
+                # #2666: asked again under the lock that the last run's end holds.
+                if not mine or branch_delivery.unfinished(spec_dir):
+                    raise GatedTaskRefusedError(branch_delivery.STILL_DELIVERING)
+                # #2408: read again when the Job ends.
+                task_control.record_planning_only(
+                    spec_dir_for(project_path, spec_id), stop_after_planning
+                )
+                await self._dispatch_build_job(
+                    task_id=task_id,
+                    project_path=project_path,
+                    spec_id=spec_id,
+                    correlation_key=correlation_key,
+                    stop_after_planning=stop_after_planning,
+                    parallel=parallel,
+                    workers=workers,
+                    force=force,
+                    base_branch=base_branch,
+                    mode=mode,
+                )
             if stop_after_planning:  # dispatched: the planner's time limit starts
                 with _best_effort("planner clock", task_id):
                     task_control.start_planner_clock(
@@ -1188,6 +1286,7 @@ class KubejobMixin:
                 # so every ~4th tick (~60s at the default interval) is plenty.
                 tick += 1
                 if tick % 4 == 0 and kubejob_enabled():
+                    await self.settle_builds()
                     await self.reap_abandoned_tasks()
             except Exception:  # noqa: BLE001 - loop must survive a bad tick
                 _log.exception("[AgentService] kubejob reconcile tick failed")

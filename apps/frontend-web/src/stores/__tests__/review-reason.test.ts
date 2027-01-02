@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import { isIncompleteHumanReview } from '../task-store';
-import { REVIEW_REASON_BADGES, reviewReasonBadge, showsMergeReview } from '../../shared/constants';
+import {
+  REVIEW_REASON_BADGES,
+  REVIEW_REASONS_WITH_DETAIL,
+  reviewReasonBadge,
+  showsMergeReview,
+} from '../../shared/constants';
 import type { ReviewReason, Task } from '../../shared/types';
 
 // Factory#2586: the merger records a task's PR state as a review reason.
@@ -47,6 +52,17 @@ describe('merge review visibility', () => {
     expect(reviewReasonBadge('review_stalled')).toMatchObject({
       label: 'Review stalled',
       variant: 'warning',
+    });
+  });
+});
+
+describe('a failed push (#2666)', () => {
+  it('shows why, and keeps Create pull request, which delivers the kept branch', () => {
+    expect(showsMergeReview('branch_push_failed')).toBe(true);
+    expect(REVIEW_REASONS_WITH_DETAIL.has('branch_push_failed')).toBe(true);
+    expect(reviewReasonBadge('branch_push_failed')).toMatchObject({
+      label: 'Push failed',
+      variant: 'destructive',
     });
   });
 });

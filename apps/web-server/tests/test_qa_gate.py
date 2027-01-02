@@ -581,8 +581,10 @@ async def test_push_failure_marker_parks_task_for_review(
             terminal_status="completed",
             logger=_LOG,
         )
-    assert status == "human_review"
-    assert read_control(spec_dir)["reviewReason"] == "branch_push_failed"
+    assert status == "failed"  # #2666: human_review became "approve the plan"
+    control = read_control(spec_dir)
+    assert control["reviewReason"] == "branch_push_failed"
+    assert "workflows permission denied" in control["reviewDetail"]
 
 
 @pytest.mark.asyncio
