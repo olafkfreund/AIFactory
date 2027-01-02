@@ -1,5 +1,7 @@
 ## [Unreleased]
 
+## 3.32.0 - 2027-01-02
+
 ### Fixed
 
 - Web-server tests pass when a file runs alone and in any order: each test gets its own agent service. (#2671)
