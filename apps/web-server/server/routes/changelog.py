@@ -918,7 +918,8 @@ def _get_project_path(project_id: str) -> FilePath:
 class InsightsMessageRequest(BaseModel):
     message: str
     modelConfig: dict | None = None
-    sessionId: UUID | None = None  # the shown session; it becomes a file name
+    # The shown session; it becomes a file name.
+    sessionId: UUID | None = None  # noqa: N815 - frontend field name
 
 
 @insights_router.get(
@@ -938,7 +939,7 @@ async def detect_insights_providers(projectId: str = Path(...)):
 
 class GenerateTaskRequest(BaseModel):
     modelConfig: dict | None = None
-    sessionId: UUID | None = None  # the shown session
+    sessionId: UUID | None = None  # noqa: N815 - frontend field name
 
 
 class CreateTaskRequest(BaseModel):
