@@ -1635,7 +1635,7 @@ async def _roll_back_job(  # noqa: PLR0913 - one Job's facts
             job_name, namespace, propagation_policy="Background"
         )
         undo()
-    except (Exception, asyncio.CancelledError) as gone:  # noqa: BLE001
+    except (Exception, asyncio.CancelledError) as gone:
         # #2496: only a 404 proves the Job is gone.
         if getattr(gone, "status", None) != HTTPStatus.NOT_FOUND:
             _park_unsure_job(project_path, spec_id)
