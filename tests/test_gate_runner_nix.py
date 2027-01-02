@@ -294,7 +294,7 @@ def test_unmountable_repo_runs_the_nix_shell_locally(monkeypatch, tmp_path):
     )
     seen: dict[str, object] = {}
 
-    def fake_default(command, cwd):
+    def fake_default(command, cwd, **_):
         seen["command"], seen["cwd"] = command, cwd
         return 0, "BUILD SUCCESSFUL"
 
@@ -332,7 +332,7 @@ def test_mountable_repo_still_dispatches_a_job(monkeypatch, tmp_path):
     monkeypatch.setattr(
         gr,
         "_default_runner",
-        lambda *a: (_ for _ in ()).throw(AssertionError("ran locally")),
+        lambda *a, **_: (_ for _ in ()).throw(AssertionError("ran locally")),
     )
 
     assert gr._nix_kube_runner("img")(["gradle", "test"], work) == (0, "ran in a Job")
@@ -382,7 +382,7 @@ def test_unmountable_repo_with_a_store_dispatches_a_gate_job(monkeypatch, tmp_pa
     monkeypatch.setattr(
         gr,
         "_default_runner",
-        lambda *a: (_ for _ in ()).throw(AssertionError("ran in-process")),
+        lambda *a, **_: (_ for _ in ()).throw(AssertionError("ran in-process")),
     )
 
     seen: dict = {}
@@ -450,7 +450,7 @@ def test_no_build_image_falls_back_instead_of_dispatching(monkeypatch, tmp_path)
         "KubeJobSandbox",
         lambda *a, **k: (_ for _ in ()).throw(AssertionError("dispatched")),
     )
-    monkeypatch.setattr(gr, "_default_runner", lambda *a: (0, "ran in-process"))
+    monkeypatch.setattr(gr, "_default_runner", lambda *a, **_: (0, "ran in-process"))
 
     assert gr._nix_kube_runner("gate-image")(["gradle", "test"], tmp_path) == (
         0,
