@@ -51,7 +51,7 @@ import pytest  # noqa: E402
 @pytest.fixture(autouse=True, scope="session")
 def _no_built_frontend() -> Iterator[None]:
     """A local frontend build adds a "/" route; the tests see an unbuilt one."""
-    from server import main
+    from server import main  # noqa: PLC0415
 
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(main, "STATIC_DIR", WEB_SERVER / "no-static")
