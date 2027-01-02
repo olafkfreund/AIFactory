@@ -26,6 +26,8 @@ permissions:
 env:
   # Leaves real_ladybug out on Python 3.15 (reason in the file, Factory#4000).
   UV_OVERRIDE: ${{ github.workspace }}/.github/uv-overrides.txt
+  # The package versions of the image, for every install below (Factory#4091).
+  UV_CONSTRAINT: ${{ github.workspace }}/requirements.lock
   UV_HTTP_TIMEOUT: "120"
 
 jobs:
@@ -332,6 +334,8 @@ jobs:
 
       - name: Install deps
         working-directory: apps/backend
+        env:
+          UV_CONSTRAINT: ""
         run: |
           uv venv
           uv pip install -r requirements.txt
@@ -711,8 +715,8 @@ jobs:
       # 3.15, and every image build is platforms: linux/amd64).
       - name: Recompile the lock from the requirements files
         run: |
-          # The image installs the whole lock; the override is for the test jobs only.
-          unset UV_OVERRIDE
+          # The image installs the whole lock; both settings are for the test jobs only.
+          unset UV_OVERRIDE UV_CONSTRAINT
           # uv takes preferences from the file named by -o, so the committed
           # lock has to BE that file before the compile or there are no
           # preferences at all and every run resolves to newest-available.

@@ -2,6 +2,9 @@
 
 ### Added
 
+- `nix develop` has the Python and Node versions of the image, the same on every computer, and `bootstrap-venv` installs
+  the package versions of `requirements.lock`. CI tests with those versions too. `nix-shell` gives the same shell.
+  (Factory#4091)
 - A build can commit the app's environment: `flake.nix`, `flake.lock` and the language's lock file, and its final checks
   install from them. Only when the plan asks for it with `environment.provisioning.committed`, which no plan does yet.
   (Factory#4091)

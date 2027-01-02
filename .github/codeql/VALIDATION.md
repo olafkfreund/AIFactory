@@ -14,10 +14,10 @@ count moves either way, so the count alone cannot tell you which happened.
 
 ## Get the CLI
 
-CodeQL is unfree, so it is an opt-in input to `shell.nix`:
+CodeQL is unfree, so it has a developer shell of its own:
 
 ```bash
-NIXPKGS_ALLOW_UNFREE=1 nix-shell --impure
+nix develop .#codeql
 codeql version --format=terse     # expect 2.25.6
 ```
 
