@@ -497,6 +497,7 @@ async def _apply_in_tree(
         _paused,
         check_note_assertions,
         has_task_worktree,
+        in_thread,
         land_correction,
     )
 
@@ -516,9 +517,7 @@ async def _apply_in_tree(
         await asyncio.to_thread(_hold_paused, spec, tree, branch, base)
         return False
     return passed and bool(
-        await asyncio.to_thread(
-            land_correction, spec, tree, applied_paths, keep_from=base
-        )
+        await in_thread(land_correction, spec, tree, applied_paths, keep_from=base)
     )
 
 

@@ -32,7 +32,8 @@ from collections.abc import Awaitable, Callable
 from contextvars import ContextVar
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeVar
+from uuid import uuid4
 
 from core.child_env import child_env, lfs_upload
 from core.git_credentials import authed_push_url
@@ -40,6 +41,8 @@ from factory_common.logsafe import sanitize_log
 from trusted_plan import _safe_branch
 
 from .assertion_guard import count_assertions, snapshot_test_assertions
+
+_T = TypeVar("_T")
 
 __all__ = [
     "apply_correction",
@@ -76,6 +79,17 @@ def _mark_superseded(
         with contextlib.suppress(OSError):
             (spec_dir / _SUPERSEDED_DIR).mkdir(exist_ok=True)
             (spec_dir / _SUPERSEDED_DIR / pre_fix).touch()
+
+
+async def in_thread(fn: Callable[..., _T], *args: Any, **kwargs: Any) -> _T:
+    """Run ``fn`` in a thread. A cancellation waits for it: it still writes to the
+    task branch, and the caller's claim must last that long (#2692)."""
+    work = asyncio.ensure_future(asyncio.to_thread(fn, *args, **kwargs))
+    try:
+        return await asyncio.shield(work)
+    except asyncio.CancelledError:
+        await asyncio.wait([work])
+        raise
 
 
 async def publish_correction(  # noqa: PLR0911, PLR0912, PLR0915 - distinct refusal and retry outcomes
@@ -183,10 +197,10 @@ async def publish_correction(  # noqa: PLR0911, PLR0912, PLR0915 - distinct refu
         why = (
             _IS_PAUSED
             if paused
-            else await asyncio.to_thread(_not_pushed, spec_dir, project_dir)
+            else await in_thread(_not_pushed, spec_dir, project_dir)
         )
         if why:
-            _hold_paused(spec_dir, project_dir, branch, keep_from, why)
+            await in_thread(_hold_paused, spec_dir, project_dir, branch, keep_from, why)
             return False
         head = git("rev-parse", "HEAD").stdout.strip()
         url = git("remote", "get-url", "origin").stdout.strip()
@@ -459,18 +473,54 @@ def land_correction(
 
 
 def environment_refused(spec_dir: Path, tree: Path) -> str | None:
-    """Make the app's committed locks fit the fix; why it must be held back, or None (#2692)."""
-    from agents.coder import _gate_environment  # noqa: PLC0415 - heavy import
-    from agents.committed_env import is_committed  # noqa: PLC0415
-    from agents.gate_runner import plan_environment  # noqa: PLC0415
+    """Make the app's committed locks fit the fix; why it must be held back, or None (#2692).
 
-    if not is_committed(plan_environment(spec_dir)):
+    In a checkout of the fix's commit: the tree can hold a person's unsaved edits.
+    """
+    from agents.committed_env import (  # noqa: PLC0415 - heavy imports
+        LockError,
+        commit_environment,
+        is_committed,
+    )
+    from agents.gate_runner import (  # noqa: PLC0415
+        _nix_kube_runner,
+        plan_environment,
+        sandbox_backend,
+    )
+    from core.nix_env import materialize_flake_into  # noqa: PLC0415
+
+    env = plan_environment(spec_dir)
+    if env is None or not is_committed(env):
         return None
-    _, refused = _gate_environment(spec_dir, tree)
-    if refused is None:
+    if sandbox_backend() != "nixjob":  # the build made none either
+        _log.warning("no lock files are made: the checks do not run in a Nix job")
         return None
-    _log.warning("a correction is held back: its lock files cannot be made")
-    return f"The app's environment cannot be committed ({refused})"
+
+    def git(cwd: Path, *args: str) -> str:
+        done = _git_run(cwd, "-c", "core.hooksPath=/dev/null", *args)
+        if done.returncode:
+            raise LockError(f"git {args[0]} failed: {done.stderr.strip()}")
+        return done.stdout.strip()
+
+    folder = Path(".aifactory/worktrees/corrections")
+    project = _project_dir_for(spec_dir)
+    copy = project / folder / f"env-{uuid4().hex[:8]}"
+    try:
+        copy.parent.mkdir(parents=True, exist_ok=True)
+        if copy.parent.resolve() != project.resolve() / folder:
+            raise LockError(f"{folder} is a symbolic link")
+        git(tree, "worktree", "add", "-q", "--detach", str(copy), "HEAD")
+        materialize_flake_into(copy, env)
+        image = os.environ["AIFACTORY_SANDBOX_IMAGE"]
+        commit_environment(env, copy, _nix_kube_runner(image, tail=0, job_only=True))
+        git(tree, "merge", "-q", "--ff-only", git(copy, "rev-parse", "HEAD"))
+    except Exception as exc:  # noqa: BLE001 - any doubt holds the fix back
+        _log.warning("a correction is held back: its lock files cannot be made")
+        return f"The app's environment cannot be committed ({exc})"
+    finally:
+        if copy.exists():
+            _git_run(tree, "worktree", "remove", "--force", str(copy))
+    return None
 
 
 def _not_pushed(spec_dir: Path, tree: Path) -> str | None:
@@ -930,7 +980,7 @@ async def _run_fixer_bg(  # noqa: PLR0912, PLR0915
                 before[1] if before else None,
             )
         elif fixed and before:
-            fixed = await asyncio.to_thread(
+            fixed = await in_thread(
                 land_correction, spec_dir, project_dir, keep_from=before[1]
             )
     except Exception:  # noqa: BLE001 — background best-effort

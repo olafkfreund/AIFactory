@@ -194,21 +194,19 @@ def test_a_review_fix_goes_out_with_its_lock_or_not_at_all(
     project: Path, monkeypatch: pytest.MonkeyPatch, works: bool
 ) -> None:
     """#2692: the watcher pushes by itself, so it renews the locks by itself."""
-    from agents import coder, gate_runner  # noqa: PLC0415
+    from qa import correction  # noqa: PLC0415
 
     tree = task_tree(project)
     head = git(tree, "rev-parse", "HEAD")
     origin = project.parent / "origin.git"
 
-    def lock(_spec: Path, cwd: Path) -> tuple[None, str | None]:
+    def lock(_spec: Path, cwd: Path) -> str | None:
         if works:
             commit(cwd, "uv.lock", git(cwd, "show", "HEAD:fix.txt"))
-        return None, None if works else "no httpx==99"
+        return None if works else "no httpx==99"
 
     fix_fn = fixers(project, tree)["fix_fn"]
-    committed = {"provisioning": {"committed": True}}
-    monkeypatch.setattr(gate_runner, "plan_environment", lambda _s: committed)
-    monkeypatch.setattr(coder, "_gate_environment", lock)
+    monkeypatch.setattr(correction, "environment_refused", lock)
     agent = fake_agent(lambda cwd: (cwd / "fix.txt").write_text("fix\n"))
 
     assert run_with(agent, fix_fn, []) is works

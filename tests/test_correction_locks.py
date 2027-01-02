@@ -5,8 +5,10 @@ Real git against a local bare repository; the agent, the Nix Job and TFactory ar
 
 from __future__ import annotations
 
+import asyncio
 import json
 import sys
+import threading
 from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock
@@ -144,6 +146,42 @@ async def test_a_fix_without_a_lock_is_held_back(
     assert _git(tree, "rev-parse", "HEAD") == base
     assert _git(tree, "show", f"{_kept(spec.parents[2])}:pyproject.toml") == FIX
     assert "no httpx==99" in _log_text(spec)
+
+
+@pytest.mark.asyncio
+async def test_unsaved_edits_stay_out_of_the_lock(
+    app: tuple[Path, Path, Path, Any], tmp_path: Path
+) -> None:
+    spec, tree, remote, nix_job = app
+    nix_job.add("uv", LOCK)
+    (tree / "pyproject.toml").write_text("unsaved")
+    (tree / "fix.txt").write_text("x")
+
+    assert correction.land_correction(spec, tree, ["fix.txt"])
+
+    assert _git(remote, "show", f"{BRANCH}:fix.txt") == "x"
+    assert _git(remote, "show", f"{BRANCH}:uv.lock") == ""
+    assert (tree / "pyproject.toml").read_text() == "unsaved"
+    assert str(tmp_path) in _git(tree, "worktree", "list")
+    assert "env-" not in _git(tree, "worktree", "list")  # the checkout is gone
+
+
+@pytest.mark.asyncio
+async def test_a_cancelled_fixer_ends_after_its_lock_step() -> None:
+    started, release = threading.Event(), threading.Event()
+
+    def step() -> None:
+        started.set()
+        release.wait(5)
+
+    task = asyncio.create_task(correction.in_thread(step))
+    await asyncio.to_thread(started.wait, 5)
+    task.cancel()
+    await asyncio.sleep(0.05)
+    assert not task.done()
+    release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await task
 
 
 @pytest.mark.asyncio

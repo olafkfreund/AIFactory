@@ -931,8 +931,8 @@ async def run_terminal_completion(
                                             }
 
                                         # A commit a pause held back is only pushed.
+                                        before = _head(tree)[1]
                                         if not _pr_box.pop("unpushed", False):
-                                            before = _head(tree)[1]
                                             _aio.run(
                                                 apply_correction(
                                                     spec_dir,
@@ -947,17 +947,16 @@ async def run_terminal_completion(
                                                 spec_dir, tree, push=False
                                             ):
                                                 return False
-                                            if why := environment_refused(
-                                                spec_dir, tree
-                                            ):
-                                                _hold_paused(
-                                                    spec_dir,
-                                                    tree,
-                                                    ctx["branch"],
-                                                    before,
-                                                    why,
-                                                )
-                                                return False
+                                        # Also after a pause: the branch may have moved on.
+                                        if why := environment_refused(spec_dir, tree):
+                                            _hold_paused(
+                                                spec_dir,
+                                                tree,
+                                                ctx["branch"],
+                                                before,
+                                                why,
+                                            )
+                                            return False
                                         _pr_box["unpushed"] = True
                                         push = pr_endgame.push_with_lfs(
                                             ["git", "push", "origin", "HEAD"],
