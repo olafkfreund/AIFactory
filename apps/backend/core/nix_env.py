@@ -115,7 +115,7 @@ def materialize_flake_into(project_dir: Path, env: dict | None) -> bool:
     """Write ``flake.nix`` into ``project_dir`` from the contract environment.
 
     Returns True when a flake was written (nix env present), else False. Respects
-    a repo-owned flake unless the manifest is ``generated``.
+    a repo-owned flake unless the manifest is ``generated`` and not ``committed``.
     """
     if not is_nix_environment(env):
         return False
@@ -124,7 +124,8 @@ def materialize_flake_into(project_dir: Path, env: dict | None) -> bool:
     flake_path = Path(project_dir) / _FLAKE
     # Tracked, but from an earlier build: the environment may have changed.
     ours = m.provisioning_committed and _is_committed_flake(flake_path)
-    if not m.provisioning_generated and not ours and repo_owns_flake(Path(project_dir)):
+    may_replace = m.provisioning_generated and not m.provisioning_committed
+    if not may_replace and not ours and repo_owns_flake(Path(project_dir)):
         logger.info("nix_env: respecting repo-owned %s", _FLAKE)
         return True
     text = generate_flake(_with_language_from_project(env, Path(project_dir)))
