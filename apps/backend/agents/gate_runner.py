@@ -641,16 +641,14 @@ def python_stand_in(env: dict[str, Any] | None, project_dir: Path) -> str | None
     from core.nix_env import (  # noqa: PLC0415
         _with_language_from_project,
         is_nix_environment,
-        repo_owns_flake,
+        keeps_repo_flake,
     )
 
     if sandbox_backend() != "nixjob":
         return None
     if env is None or not is_nix_environment(env):
         return None
-    if repo_owns_flake(project_dir) and not (
-        Manifest.from_contract(env).provisioning_generated
-    ):
+    if keeps_repo_flake(project_dir, Manifest.from_contract(env)):
         return None
     note: str | None = python_version_note(
         _with_language_from_project(env, project_dir)
