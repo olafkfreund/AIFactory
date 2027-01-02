@@ -116,6 +116,7 @@ from typing import Any
 from factory_common.logsafe import sanitize_log
 
 from server.error_ref import InputRejectedError
+from server.project_registry import resolve_project_path
 from server.services.task_branch import record_branch
 from server.specpath import safe_spec_component, spec_dir_for
 from server.utils.subprocess_env import (
@@ -126,7 +127,7 @@ from server.utils.subprocess_env import (
     runner_github_env,
 )
 
-from . import task_control
+from . import branch_delivery, task_control
 from .task_phase import (
     _append_parallel_flags,
     _append_quick_mode_flag,
@@ -1594,12 +1595,13 @@ def _park_unsure_job(project_path: Path, spec_id: str) -> None:
         )
 
 
-async def _create_job(
+async def _create_job(  # noqa: PLR0913 - one Job's facts
     batch: Any,
     namespace: str,
     manifest: dict[str, Any],
     project_path: Path,
     spec_id: str,
+    undo: Callable[[], None],
 ) -> None:
     """Create the run.py Job; park the card when it may exist anyway (#2496)."""
     try:
@@ -1614,7 +1616,127 @@ async def _create_job(
             and code != HTTPStatus.CONFLICT
         ):
             _park_unsure_job(project_path, spec_id)
+        else:
+            undo()  # no Job: the previous run's kept branch stays reachable
         raise
+
+
+async def _roll_back_job(  # noqa: PLR0913 - one Job's facts
+    batch: Any,
+    namespace: str,
+    job_name: str,
+    project_path: Path,
+    spec_id: str,
+    undo: Callable[[], None],
+) -> None:
+    """#1677: a raise from dispatch must mean nothing is running."""
+    try:
+        await batch.delete_namespaced_job(
+            job_name, namespace, propagation_policy="Background"
+        )
+        undo()
+    except (Exception, asyncio.CancelledError) as gone:
+        # #2496: only a 404 proves the Job is gone.
+        if getattr(gone, "status", None) != HTTPStatus.NOT_FOUND:
+            _park_unsure_job(project_path, spec_id)
+        else:
+            undo()
+        if not isinstance(gone, Exception):
+            raise
+        # Logged; the original error wins.
+        _log.exception(
+            "[build_backend] could not roll back k8s Job %s/%s for %s "
+            "after the worker_ref write failed",
+            sanitize_log(namespace),
+            sanitize_log(job_name),
+            sanitize_log(spec_id),
+        )
+
+
+def _record_run(
+    project_path: Path, spec_id: str, worktree_path: str | None, run_id: str | None
+) -> Callable[[], None]:
+    """Record the run whose branch the server may have to deliver (#2666)."""
+    spec_dir = spec_dir_for(project_path, spec_id)
+    if not run_id:
+        return branch_delivery.begin(spec_dir, None)
+    return branch_delivery.begin(
+        spec_dir,
+        run_id,
+        _start_sha(worktree_path, project_path, spec_id),
+        branch_delivery.origin_tip(project_path, spec_dir, spec_id),
+    )
+
+
+def _job_ref(namespace: str, job_name: str, run_id: str | None) -> dict[str, str]:
+    """The row's reference to a Job, with its run when it has one (#2666)."""
+    ref = {"kind": "k8s-job", "namespace": namespace, "job_name": job_name}
+    return {**ref, "run_id": run_id} if run_id else ref
+
+
+def _job_run_id(job: Any) -> str:
+    """The run a Job was made for, from its own environment; "" when unknown."""
+    try:
+        env = job.spec.template.spec.containers[0].env or []
+    except (AttributeError, IndexError, TypeError):
+        return ""
+    return next((str(e.value) for e in env if e.name == "AIFACTORY_QA_RUN_ID"), "")
+
+
+def _mark_settling(job_id: str, run_id: str) -> bool:
+    """Before the row is ``done``: a restart then finishes the completion (#2666).
+
+    False when the Job that ended is not the run the row now stands for.
+    """
+    project_id, _, spec_id = job_id.partition(":")
+    try:
+        spec_dir = spec_dir_for(resolve_project_path(project_id), spec_id)
+    except Exception:  # noqa: BLE001 - unknown project: nothing to settle
+        return True
+    return branch_delivery.mark_settling(spec_dir, run_id)
+
+
+def _require_checkpoint(project_path: Path, spec_dir: Path, spec_id: str) -> str:
+    """The paused build's last commit, on origin; "" without a paused build."""
+    try:
+        return branch_delivery.require_checkpoint(project_path, spec_dir, spec_id)
+    except branch_delivery.DeliveryRefusedError as exc:
+        raise BuildBackendUnavailableError(
+            f"The paused build's work is not on GitHub yet: {exc}"
+        ) from exc
+
+
+def _require_contains(worktree_path: str | None, spec_id: str, sha: str) -> None:
+    """The fetched checkpoint must hold the paused build's last commit (#2666)."""
+    if not sha:
+        return
+    ref = f"refs/remotes/origin/aifactory/{spec_id}"
+    try:
+        _git(["-C", str(worktree_path), "merge-base", "--is-ancestor", sha, ref])
+    except subprocess.CalledProcessError as exc:
+        raise BuildBackendUnavailableError(
+            f"The branch on GitHub lacks the paused build's last commit {sha[:12]}"
+        ) from exc
+
+
+def _start_sha(worktree_path: str | None, project_path: Path, spec_id: str) -> str:
+    """The commit the Job's task branch starts from (#2666); "" when unknown."""
+    from .question_pause import _question_files  # noqa: PLC0415
+
+    source = spec_dir_for(project_path, spec_id)
+    try:
+        meta = json.loads((source / "task_metadata.json").read_text())
+    except (OSError, ValueError):
+        meta = {}
+    existing = meta.get("source_branch") if isinstance(meta, dict) else None
+    if not existing and _question_files(source):
+        existing = f"aifactory/{spec_id}"
+    ref = f"refs/remotes/origin/{existing}" if existing else "HEAD"
+    try:
+        return _git_out(["-C", str(worktree_path), "rev-parse", "--verify", ref]) or ""
+    except (OSError, subprocess.SubprocessError):
+        _log.warning("no start commit recorded for %s", sanitize_log(spec_id))
+        return ""
 
 
 class KubeJobBuildBackend:
@@ -1714,7 +1836,12 @@ class KubeJobBuildBackend:
             adopted = adopted_handoff(source_spec, await lookup(source_spec))
         except ValueError as exc:
             raise BuildBackendUnavailableError("Unverified adopted branch") from exc
+        # #2666: a paused build's work must be on origin before the clone is made.
+        checkpoint = await asyncio.to_thread(
+            _require_checkpoint, project_path, source_spec, spec_id
+        )
         worktree_path = populate_build_worktree(project_path, spec_id, adopted)
+        _require_contains(worktree_path, spec_id, checkpoint)
 
         # RFC-0017 #190: when the producer is ON (AIFACTORY_PACK_WORKSPACE), pack
         # the populated worktree to object storage and hand the Job its
@@ -1779,32 +1906,22 @@ class KubeJobBuildBackend:
         if owns_client:
             batch = await self._batch_api()
         try:
-            await _create_job(batch, namespace, manifest, project_path, spec_id)
+            undo = await asyncio.to_thread(
+                _record_run,
+                project_path,
+                spec_id,
+                worktree_path,
+                None if stop_after_planning else qa_run_id,
+            )
+            await _create_job(batch, namespace, manifest, project_path, spec_id, undo)
             try:
                 await self._store.set_worker_ref(
-                    task_id,
-                    {"kind": "k8s-job", "namespace": namespace, "job_name": job_name},
+                    task_id, _job_ref(namespace, job_name, qa_run_id)
                 )
             except BaseException:
-                # #1677: a raise from dispatch must mean nothing is running.
-                try:
-                    await batch.delete_namespaced_job(
-                        job_name, namespace, propagation_policy="Background"
-                    )
-                except BaseException as gone:
-                    # #2496: only a 404 proves the Job is gone.
-                    if getattr(gone, "status", None) != HTTPStatus.NOT_FOUND:
-                        _park_unsure_job(project_path, spec_id)
-                    if not isinstance(gone, Exception):
-                        raise
-                    # Logged; the original error wins.
-                    _log.exception(
-                        "[build_backend] could not roll back k8s Job %s/%s for task %s "
-                        "after the worker_ref write failed",
-                        sanitize_log(namespace),
-                        sanitize_log(job_name),
-                        sanitize_log(task_id),
-                    )
+                await _roll_back_job(
+                    batch, namespace, job_name, project_path, spec_id, undo
+                )
                 raise
         finally:
             if owns_client:
@@ -1936,15 +2053,14 @@ class KubeJobBuildBackend:
     # -- reaper -------------------------------------------------------------
 
     async def _repair_worker_ref(
-        self, job_id: str, job_name: str, namespace: str
+        self, job_id: str, job_name: str, namespace: str, run_id: str
     ) -> None:
         """Persist a verified reconstructed reference so later ticks take the
         ordinary path (#1606). Best-effort: reconciliation already works without
         it, so a failed write must not abort this pass."""
         try:
             await self._store.set_worker_ref(
-                job_id,
-                {"kind": "k8s-job", "job_name": job_name, "namespace": namespace},
+                job_id, _job_ref(namespace, job_name, run_id)
             )
         except Exception:  # noqa: BLE001 - never crash the reaper
             _log.exception(
@@ -1962,8 +2078,8 @@ class KubeJobBuildBackend:
 
     async def _resolve_row_ref(
         self, batch: Any, row: dict[str, Any], *, now: float | None = None
-    ) -> tuple[str, str, str, bool] | None:
-        """``(job_name, namespace, outcome, reconstructed)`` for one active row.
+    ) -> tuple[str, str, str, bool, str] | None:
+        """``(job_name, namespace, outcome, reconstructed, run_id)`` for one row.
 
         Returns ``None`` when the row must be left alone this pass.
 
@@ -2007,8 +2123,10 @@ class KubeJobBuildBackend:
             if ts is not None and (clock - ts) < _DISPATCH_GRACE_SECONDS:
                 return None
         if reconstructed and job is not None:
-            await self._repair_worker_ref(row["job_id"], job_name, namespace)
-        return job_name, namespace, outcome, reconstructed
+            await self._repair_worker_ref(
+                row["job_id"], job_name, namespace, _job_run_id(job)
+            )
+        return job_name, namespace, outcome, reconstructed, _job_run_id(job)
 
     async def reap_vanished_jobs(
         self,
@@ -2046,7 +2164,7 @@ class KubeJobBuildBackend:
                 resolved = await self._resolve_row_ref(batch, row, now=now)
                 if resolved is None:
                     continue
-                job_name, namespace, outcome, reconstructed = resolved
+                job_name, namespace, outcome, reconstructed, run_id = resolved
 
                 # #857: reconcile from the Job's OWN status. The Job cannot write
                 # its job-state row (mark_terminal lives only in the control
@@ -2055,7 +2173,7 @@ class KubeJobBuildBackend:
                 # GC'd the Job and the branch below marked it failed. The kubelet
                 # already told us the answer; take it.
                 if outcome == "succeeded":
-                    await self._done(job_id)
+                    await self._done(job_id, run_id)
                     continue
                 if outcome == "failed":
                     await self._fail(
@@ -2181,7 +2299,7 @@ class KubeJobBuildBackend:
                 if api is not None:
                     await api.close()
 
-    async def _done(self, job_id: str) -> None:
+    async def _done(self, job_id: str, run_id: str = "") -> None:
         """Mark a build done from the Job's own success (#857).
 
         The counterpart to :meth:`_fail`. Idempotent via the store, so observing
@@ -2189,7 +2307,12 @@ class KubeJobBuildBackend:
         harmless no-op after the first.
         """
         try:
-            await self._store.mark_terminal(job_id, "done")
+            if not _mark_settling(job_id, run_id):
+                return  # the row stays; the next tick looks again
+            if not run_id:
+                await self._store.mark_terminal(job_id, "done")
+            elif not await self._store.mark_terminal(job_id, "done", run_id=run_id):
+                return  # another server ended this run, and finishes it
             _log.info(
                 "[build_backend] build %s done (k8s Job reported succeeded)", job_id
             )
@@ -2201,7 +2324,7 @@ class KubeJobBuildBackend:
         # reconcile loop or re-strand the (already ``done``) build.
         if self._on_done is not None:
             try:
-                await self._on_done(job_id)
+                await self._on_done(*((job_id, run_id) if run_id else (job_id,)))
             except Exception:  # noqa: BLE001
                 _log.exception(
                     "[build_backend] on_done hook raised for %s (ignored)", job_id

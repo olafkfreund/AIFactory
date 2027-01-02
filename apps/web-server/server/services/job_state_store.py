@@ -451,8 +451,13 @@ class JobStateStore:
         error: str | None = None,
         usage: dict[str, Any] | None = None,
         service_status: str | None = None,
-    ) -> None:
+        run_id: str | None = None,
+    ) -> bool:
         """Record a terminal transition (done/failed/stuck/review).
+
+        With ``run_id`` only a row that still runs that run's Job is changed
+        (#2666): another server may have ended it, and a new start taken the row.
+        False when nothing was written.
 
         Frees the slot by moving the row out of ``running``. Idempotent: a
         second terminal write for the same job_id is harmless. Enforces the
@@ -468,7 +473,14 @@ class JobStateStore:
                 # Row lock: remove_finished may delete it under us (#2500).
                 row = await session.get(JobState, job_id, with_for_update=True)
                 if row is None:
-                    return
+                    return False
+                ref = row.worker_ref or {}
+                if run_id and (
+                    row.lifecycle_state != "running"
+                    or ref.get("kind") != "k8s-job"
+                    or ref.get("run_id", run_id) != run_id
+                ):
+                    return False
                 row.lifecycle_state = lifecycle_state
                 if result is not None:
                     row.result = result
@@ -480,6 +492,7 @@ class JobStateStore:
                     row.service_status = service_status
                 if lifecycle_state in ("done", "failed", "stuck"):
                     row.ended_at = _now()
+                return True
 
     async def set_worker_ref(self, job_id: str, worker_ref: dict[str, Any]) -> None:
         """Record the execution-unit reference for a job (RFC-0016 #671).

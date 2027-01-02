@@ -354,8 +354,8 @@ def start() -> None:
 
 
 # ponytail: process-wide token, 1h TTL, refreshed every 30 min; a build/Job snapshots it
-# at spawn and gets >=30 min. Longer packed builds fail their final push quietly
-# (core/workspace_fetch.py:91-108). Upgrade: per-call tokens with #1688.
+# at spawn and gets >=30 min. A longer packed build cannot push: it keeps a bundle and
+# the server delivers that (branch_delivery.py, #2666).
 async def refresh_loop(stop: asyncio.Event) -> None:
     if multi_installation():
         return

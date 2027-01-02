@@ -51,7 +51,8 @@
     "noWork": "Aucun travail produit",
     "handbackRefused": "Refusé par TFactory",
     "handedToTfactory": "Envoyé à TFactory",
-    "reviewStalled": "Revue bloquée"
+    "reviewStalled": "Revue bloquée",
+    "branchPushFailed": "Échec du push"
   },
   "needsInput": {
     "title": "Réponse requise",

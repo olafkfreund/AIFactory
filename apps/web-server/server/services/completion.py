@@ -1237,6 +1237,7 @@ def emit_terminal_completion(  # noqa: PLR0913 - event fields
     spec_id: str,
     status: str,
     published: dict[str, Any] | None = None,
+    halt_reason: str | None = None,
 ) -> dict:
     """Build + emit the completion event for a task that reached ``status``.
     Returns the event (for callers/tests). Best-effort; never raises."""
@@ -1298,7 +1299,7 @@ def emit_terminal_completion(  # noqa: PLR0913 - event fields
         contract_key=read_contract_key(spec_dir),
         project_id=project_id,
         usage=usage,
-        halt_reason=_read_halt_reason(spec_dir),
+        halt_reason=halt_reason or _read_halt_reason(spec_dir),
         injection_scan=_read_injection_scan(spec_dir),
         tenant_id=_read_tenant_id(spec_dir),
         transcript_uri=transcript_uris[-1] if transcript_uris else None,
