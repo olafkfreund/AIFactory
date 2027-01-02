@@ -151,6 +151,17 @@ and the toolchain resolves from the baked store. What is not yet demonstrated is
 landing on a *different* node, because the live cluster is single-node today; that proof is
 gated on a second node, not on more code.
 
+## An environment that the app keeps
+
+With `environment.provisioning.committed: true` in the contract, a build commits the environment to the app's own
+repository (Factory #4091). Just before the final checks it writes `flake.nix` and `flake.lock`, makes the language's lock
+file in a check Job (`uv.lock`, `package-lock.json`, `go.mod` with `go.sum`, or `Cargo.lock`) and commits them. The checks
+then install exactly what the lock file names. If the lock cannot be made, the checks fail with the package manager's
+message.
+
+Only for Python, JavaScript and TypeScript, Go and Rust, and only where the checks run as Nix Jobs. The lock lies
+beside the topmost project file of the plan's language. Without the switch nothing changes.
+
 ## Where it lives
 
 | Concern | Module |
@@ -159,5 +170,6 @@ gated on a second node, not on more code.
 | Backend selection + Nix gate wrapper | `agents/gate_runner.py` (`nixjob`, `_nix_wrap`, `_nix_kube_runner`) |
 | Materialize flake from the contract | `core/nix_env.py` (`materialize_flake_into`) |
 | Flake generator (vendored from the hub) | `core/nix_provisioner.py` |
+| Lock files of the app | `agents/committed_env.py` |
 | Coder hook (materialize before gates) | `agents/coder.py` |
 | Build-Job backend + image resolution + nix-in-image depin | `services/build_backend.py` (`_resolve_build_image`, `AIFACTORY_PACKED_NIX_IN_IMAGE`) |

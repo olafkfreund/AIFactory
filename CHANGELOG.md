@@ -1,5 +1,11 @@
 ## [Unreleased]
 
+### Added
+
+- A build can commit the app's environment: `flake.nix`, `flake.lock` and the language's lock file, and its final checks
+  install from them. Only when the plan asks for it with `environment.provisioning.committed`, which no plan does yet.
+  (Factory#4091)
+
 ### Fixed
 
 - A gate that runs as a Job survives a short outage of the cluster's API server: failed calls are tried again for about

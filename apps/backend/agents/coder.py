@@ -78,6 +78,12 @@ from ui import (
 from .act_loop_hooks import charge_tokens, start_run
 from .base import AUTO_CONTINUE_DELAY_SECONDS, HUMAN_INTERVENTION_FILE
 from .build_report import write_build_report
+from .committed_env import (
+    LockError,
+    commit_environment,
+    is_committed,
+    lock_place,
+)
 from .compaction_recovery import CompactionDetector, build_operational_context
 from .dependency_pins import dependency_pin_gate
 from .deploy_scaffold import scaffold_deploy_for_spec
@@ -1808,9 +1814,17 @@ def _gate_environment(spec_dir: Path, gate_dir: Path) -> tuple[str | None, str |
     build runs in the SAME env TFactory verifies in (no drift). No-op for any
     other backend or when there's no nix env.
     """
+    from .gate_runner import _nix_kube_runner, plan_environment, sandbox_backend
+
+    if sandbox_backend() != "nixjob" and is_committed(plan_environment(spec_dir)):
+        print_status(
+            "The app's environment and lock files are not made: the checks do not "
+            "run in a Nix job here",
+            "warning",
+        )
+        return None, None
     if os.environ.get("AIFACTORY_SANDBOX_BACKEND", "").lower() != "nixjob":
         return None, None
-    from .gate_runner import sandbox_backend
 
     note = None
     try:
@@ -1849,11 +1863,21 @@ def _gate_environment(spec_dir: Path, gate_dir: Path) -> tuple[str | None, str |
                 "provisioned toolchain",
                 "warning",
             )
+        if sandbox_backend() == "nixjob" and env and is_committed(env):
+            run = _nix_kube_runner(
+                os.environ["AIFACTORY_SANDBOX_IMAGE"], tail=0, job_only=True
+            )
+            names = commit_environment(env, gate_dir, run)
+            print_status(f"Committed {', '.join(names)}", "info")
+    except LockError as exc:
+        return None, str(exc)
     except ProvisionError as exc:
         if sandbox_backend() == "nixjob":  # else host gates: no Nix to refuse
             return None, str(exc)  # a failed check: never run on another toolchain
         print_status(f"Nix env materialize skipped: {exc}", "info")
     except Exception as exc:  # noqa: BLE001 - best-effort; gates still run
+        if sandbox_backend() == "nixjob" and is_committed(plan_environment(spec_dir)):
+            return None, f"the app's environment could not be committed: {exc}"
         print_status(f"Nix env materialize skipped: {exc}", "info")
     if note:
         print_status(note, "warning")
@@ -1873,12 +1897,15 @@ async def _run_trailing_gates_if_build_complete(
     try:
         from .gate_runner import (
             GateResult,
+            _select_runner,
             detect_gates,
             failing_gates,
             gate_dir_for,
             lint_gates,
             marker_stamp,
+            plan_environment,
             run_gates,
+            sandbox_backend,
             summarize_gates,
             trailing_gate_marker_is_current,
             write_trailing_gate_marker,
@@ -1911,7 +1938,8 @@ async def _run_trailing_gates_if_build_complete(
             return
 
         stamp = marker_stamp(spec_dir)  # before the plan can change
-        note, refusal = _gate_environment(spec_dir, gate_dir)
+        # In a thread: the lock Job starts an event loop of its own.
+        note, refusal = await asyncio.to_thread(_gate_environment, spec_dir, gate_dir)
 
         gates = detect_gates(gate_dir)
         # #1123: the only point in a build where the tree is the tree that ships
@@ -1954,7 +1982,13 @@ async def _run_trailing_gates_if_build_complete(
                 )
             ]
         else:
-            results = await run_gates(gate_dir, gates)
+            env = plan_environment(spec_dir)
+            runner = (
+                _select_runner(locked=lock_place(env, gate_dir))  # Factory#4091
+                if env and is_committed(env) and sandbox_backend() == "nixjob"
+                else None
+            )
+            results = await run_gates(gate_dir, gates, runner=runner)
         # A CI linter no gate covered is recorded `skipped`, never silently absent (#1627).
         # Covered = any result with that name, so a lint gate that was skipped is not listed twice.
         ran = {r.name for r in results}
