@@ -90,9 +90,7 @@ async def test_the_message_goes_to_the_shown_session_not_the_current_one(
 
     await service._send_message(tmp_path, "p", "hi", None, shown.id)
 
-    assert [m.content for m in service._load_session(tmp_path, shown.id).messages][
-        0
-    ] == "hi"
+    assert service._load_session(tmp_path, shown.id).messages[0].content == "hi"
     assert service._load_session(tmp_path, other.id).messages == []
 
 
