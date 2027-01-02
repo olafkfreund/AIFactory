@@ -8,6 +8,8 @@
 
 ### Fixed
 
+- A gate that runs as a Job survives a short outage of the cluster's API server: failed calls are tried again for about
+  half a minute. One server error used to fail the gate. (#2677)
 - CI tests the service on Python 3.15, the version the image ships; one job stays on 3.12 (Factory#4000).
 - UI: the Settings header shows the project name, not the pod path; opening Chat no longer saves an empty session; small badges use the caption size; toggles and chat buttons have names; board card titles and Preferences descriptions wrap. (#2198)
 
