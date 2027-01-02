@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: olafkfreund/Factory#4091
 tiers:
   1: "standard, CI uses the existing lock as a limit, with the existing CI checks"
