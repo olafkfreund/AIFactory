@@ -40,6 +40,9 @@ def test_nix_wrap_uses_path_ref():
     assert argv[:3] == ["nix", "develop", "path:/work#default"], argv
     assert argv[-3:] == ["bash", "-c", "pytest -q"], argv  # no user switch on a host
     assert _nix_wrap(["pytest", "-q"], in_job=True)[-2:] == ["pytest -q", "/work"]
+    # #2692: only a delivered lock must fit; a generated flake may have none
+    assert "--no-update-lock-file" not in argv
+    assert "--no-update-lock-file" in _nix_wrap(["pytest"], frozen=True)
 
 
 def _run_as_user_script(

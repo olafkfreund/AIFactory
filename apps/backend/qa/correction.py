@@ -32,7 +32,8 @@ from collections.abc import Awaitable, Callable
 from contextvars import ContextVar
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeVar
+from uuid import uuid4
 
 from core.child_env import child_env, lfs_upload
 from core.git_credentials import authed_push_url
@@ -40,6 +41,8 @@ from factory_common.logsafe import sanitize_log
 from trusted_plan import _safe_branch
 
 from .assertion_guard import count_assertions, snapshot_test_assertions
+
+_T = TypeVar("_T")
 
 __all__ = [
     "apply_correction",
@@ -76,6 +79,24 @@ def _mark_superseded(
         with contextlib.suppress(OSError):
             (spec_dir / _SUPERSEDED_DIR).mkdir(exist_ok=True)
             (spec_dir / _SUPERSEDED_DIR / pre_fix).touch()
+
+
+async def in_thread(fn: Callable[..., _T], *args: Any, **kwargs: Any) -> _T:
+    """Run ``fn`` in a thread. A cancellation waits for it: it still writes to the
+    task branch, and the caller's claim must last that long (#2692)."""
+    work = asyncio.ensure_future(asyncio.to_thread(fn, *args, **kwargs))
+    cancelled = None
+    while True:
+        try:
+            result = await asyncio.shield(work)
+            break
+        except asyncio.CancelledError as exc:
+            if work.done():  # the event loop itself ends
+                raise
+            cancelled = exc
+    if cancelled:
+        raise cancelled
+    return result
 
 
 async def publish_correction(  # noqa: PLR0911, PLR0912, PLR0915 - distinct refusal and retry outcomes
@@ -180,11 +201,11 @@ async def publish_correction(  # noqa: PLR0911, PLR0912, PLR0915 - distinct refu
                 "fix: apply TFactory correction",
                 *spec,
             )
-        head = git("rev-parse", "HEAD").stdout.strip()
-        # #2579: asked again right before the push; the pause may be newer.
-        if paused or _paused(spec_dir):
-            _hold_paused(spec_dir, project_dir, branch, keep_from)
+        if await in_thread(
+            _held_back, spec_dir, project_dir, branch, keep_from, paused=paused
+        ):
             return False
+        head = git("rev-parse", "HEAD").stdout.strip()
         url = git("remote", "get-url", "origin").stdout.strip()
         with authed_push_url(url) as (push_url, env):
             git("push", push_url, f"{head}:refs/heads/{branch}", env=env)
@@ -344,6 +365,9 @@ def is_human_note(spec_dir: Path | str) -> bool:
         return False
 
 
+_IS_PAUSED = "The task is paused"
+
+
 def _paused(spec_dir: Path) -> bool:
     """Whether a person holds the task: nothing is published then (#2385)."""
     try:
@@ -419,11 +443,7 @@ def land_correction(
                 *(spec if paths is not None else []),
             )
         # #2515: without ``push`` the PR watcher pushes itself.
-        if push and _paused(spec_dir):
-            if keep_from:
-                _hold_paused(spec_dir, tree, branch, keep_from)
-            else:
-                _log.warning("task is paused; the fix stays unpushed in %s", tree)
+        if push and _held_back(spec_dir, tree, branch, keep_from, in_clone=False):
             return False
         if push and "origin" in git("remote").split():
             with authed_push_url(git("remote", "get-url", "origin")) as (url, env):
@@ -451,8 +471,99 @@ def land_correction(
         return False
 
 
-def _hold_paused(spec_dir: Path, tree: Path, branch: str, base: str | None) -> None:
-    """Keep a paused task's fix, push nothing and say so on the task (#2579).
+def environment_refused(spec_dir: Path, tree: Path) -> str | None:
+    """Make the app's committed locks fit the fix; why it must be held back, or None (#2692).
+
+    In a checkout of the fix's commit: the tree can hold a person's unsaved edits.
+    """
+    from agents.committed_env import (  # noqa: PLC0415 - heavy imports
+        LockError,
+        _git,
+        commit_environment,
+        is_committed,
+    )
+    from agents.gate_runner import (  # noqa: PLC0415
+        _nix_kube_runner,
+        plan_environment,
+        sandbox_backend,
+    )
+    from core.nix_env import materialize_flake_into  # noqa: PLC0415
+
+    env = plan_environment(spec_dir)
+    if env is None or not is_committed(env):
+        return None
+    if sandbox_backend() != "nixjob":  # the build made none either
+        _log.warning("no lock files are made: the checks do not run in a Nix job")
+        return None
+
+    def git(cwd: Path, *args: str) -> str:
+        # With the pins: a filter of the repository must not run here.
+        done = _git(cwd, "-c", "core.hooksPath=/dev/null", *args)
+        if done.returncode:
+            raise LockError(f"git {args[0]} failed: {done.stderr.strip()}")
+        return str(done.stdout).strip()
+
+    folder = Path(".aifactory/worktrees/corrections")
+    project = _project_dir_for(spec_dir)
+    copy = project / folder / f"env-{uuid4().hex[:8]}"
+    try:
+        if copy.parent.resolve() != project.resolve() / folder:
+            raise LockError(f"{folder} is a symbolic link")
+        copy.parent.mkdir(parents=True, exist_ok=True)
+        fix = git(tree, "rev-parse", "HEAD")
+        git(tree, "worktree", "add", "-q", "--detach", str(copy), fix)
+        materialize_flake_into(copy, env)
+        image = os.environ["AIFACTORY_SANDBOX_IMAGE"]
+        commit_environment(env, copy, _nix_kube_runner(image, tail=0, job_only=True))
+        if git(tree, "rev-parse", "HEAD") != fix:
+            raise LockError("the task branch got another commit in the meantime")
+        git(tree, "merge", "-q", "--ff-only", git(copy, "rev-parse", "HEAD"))
+    except Exception as exc:  # noqa: BLE001 - any doubt holds the fix back
+        _log.warning("a correction is held back: its lock files cannot be made")
+        return f"The app's environment cannot be committed ({exc})"
+    finally:
+        if copy.exists():
+            _git_run(tree, "worktree", "remove", "--force", str(copy))
+    return None
+
+
+def _not_pushed(spec_dir: Path, tree: Path) -> str | None:
+    """Why a finished fix may not be pushed, or None.
+
+    The pause is asked last again: making the locks takes time (#2579).
+    """
+    if _paused(spec_dir):
+        return _IS_PAUSED
+    why = environment_refused(spec_dir, tree)
+    return why or (_IS_PAUSED if _paused(spec_dir) else None)
+
+
+def _held_back(  # noqa: PLR0913 - one call with the refusal
+    spec_dir: Path,
+    tree: Path,
+    branch: str,
+    base: str | None,
+    *,
+    paused: bool = False,
+    in_clone: bool = True,
+) -> bool:
+    """Set a fix aside that may not be pushed. One step: a cancellation never parts it."""
+    why = _IS_PAUSED if paused else _not_pushed(spec_dir, tree)
+    if why and (base or in_clone):
+        _hold_paused(spec_dir, tree, branch, base, why)
+    elif why:
+        _log.warning("held back; the fix stays unpushed in %s", tree)
+    return why is not None
+
+
+def _hold_paused(
+    spec_dir: Path,
+    tree: Path,
+    branch: str,
+    base: str | None,
+    why: str = _IS_PAUSED,
+) -> None:
+    """Keep the fix of a paused task, push nothing and say so on the task (#2579).
 
     With ``base`` the fix also leaves the branch; a Job's clone has none to keep.
     """
@@ -478,7 +589,7 @@ def _hold_paused(spec_dir: Path, tree: Path, branch: str, base: str | None) -> N
     except (OSError, RuntimeError, subprocess.TimeoutExpired):
         kept = False
     TaskLogger(spec_dir, emit_markers=False).log_info(
-        "The task is paused, so the correction's fix was not pushed. "
+        f"{why}, so the correction's fix was not pushed. "
         + (
             f"Any change it made is kept under {where}."
             if kept
@@ -891,7 +1002,7 @@ async def _run_fixer_bg(  # noqa: PLR0912, PLR0915
                 before[1] if before else None,
             )
         elif fixed and before:
-            fixed = await asyncio.to_thread(
+            fixed = await in_thread(
                 land_correction, spec_dir, project_dir, keep_from=before[1]
             )
     except Exception:  # noqa: BLE001 — background best-effort
