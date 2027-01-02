@@ -1,5 +1,7 @@
 ## [Unreleased]
 
+## 3.34.1 - 2027-01-02
+
 ### Fixed
 
 - A new app gets its committed environment also when AIFactory plans the build itself. The request of the contract used to
