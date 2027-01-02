@@ -111,20 +111,28 @@ def repo_owns_flake(project_dir: Path) -> bool:
     return tracked.returncode != 1  # 1: untracked; 128: not a repository
 
 
+def keeps_repo_flake(project_dir: Path, m: Manifest) -> bool:
+    """True when this build uses the repository's own flake and writes none."""
+    if m.provisioning_committed:
+        # Ours is tracked too, but from an earlier build: the environment may have changed.
+        return not _is_committed_flake(project_dir / _FLAKE) and repo_owns_flake(
+            project_dir
+        )
+    return not m.provisioning_generated and repo_owns_flake(project_dir)
+
+
 def materialize_flake_into(project_dir: Path, env: dict | None) -> bool:
     """Write ``flake.nix`` into ``project_dir`` from the contract environment.
 
     Returns True when a flake was written (nix env present), else False. Respects
-    a repo-owned flake unless the manifest is ``generated``.
+    a repo-owned flake unless the manifest is ``generated`` and not ``committed``.
     """
     if not is_nix_environment(env):
         return False
     assert env is not None
     m = Manifest.from_contract(env)
     flake_path = Path(project_dir) / _FLAKE
-    # Tracked, but from an earlier build: the environment may have changed.
-    ours = m.provisioning_committed and _is_committed_flake(flake_path)
-    if not m.provisioning_generated and not ours and repo_owns_flake(Path(project_dir)):
+    if keeps_repo_flake(Path(project_dir), m):
         logger.info("nix_env: respecting repo-owned %s", _FLAKE)
         return True
     text = generate_flake(_with_language_from_project(env, Path(project_dir)))
