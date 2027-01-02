@@ -31,6 +31,9 @@ cp apps/web-server/.env.example apps/web-server/.env # optional overrides
 claude setup-token                                    # OAuth token for Claude SDK
 ```
 
+With Nix, `nix develop` gives the Python and Node versions of the released image, and `bootstrap-venv` in it installs
+the package versions of `requirements.lock` into `.venv`.
+
 Run the stack:
 
 ```bash

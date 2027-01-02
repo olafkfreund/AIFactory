@@ -166,6 +166,27 @@ class TestFalsePositiveFiltering:
         )
 
 
+class TestPackageHashes:
+    """A Python lock with hashes can be committed; a key in it is still found (Factory#4091)."""
+
+    def test_part_of_a_hash_is_no_twilio_account(self):
+        digits = "1a2b3c4d" * 8
+        for digest in (
+            "ac" + digits[2:],
+            digits[:20] + "ac" + digits[22:],
+            digits[:30] + "ac" + digits[32:],
+        ):
+            assert (
+                scan_content(f"    --hash=sha256:{digest}", "requirements.lock") == []
+            )
+
+    def test_a_twilio_key_is_still_found(self):
+        for prefix in ("AC", "SK"):
+            key = prefix + "1a2b3c4d" * 4
+            for line in (key, f"https://api.twilio.com/{key}/calls", f"curl -u{key}:x"):
+                assert scan_content(line, "requirements.lock"), line
+
+
 class TestFileSkipping:
     """Tests for file skip patterns."""
 
