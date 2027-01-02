@@ -62,8 +62,17 @@ Revert the commit.
 
 ## Deviations
 
-None yet.
+- `tests/test_gate_runner_nix.py` was not in the file list: its example of an owner's flake now has a lock.
 
 ## Evidence
+
+- 1 red: `pytest tests/test_committed_env.py` → 1 failed, `flake.lock` is not in the commit
+- 1: the four test groups of CI → 10974, 44, 535 and 3157 passed
+- O1: tests/test_committed_env.py
+- O1, the repository, contract and plan of run 16 with a real `nix develop` → `flake.nix`, `flake.lock`, `uv.lock`, `Dockerfile`,
+  `.dockerignore` and the workflow are committed; TFactory's `verify_files` accepts the commit; 220 of the app's tests pass in
+  the container
+- O2: tests/test_committed_env.py
+- O3: tests/test_committed_env.py
 
 ## Review triage

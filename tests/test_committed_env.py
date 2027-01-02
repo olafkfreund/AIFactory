@@ -217,6 +217,38 @@ def test_a_refused_environment_keeps_the_last_flake(repo):
     assert (repo / "flake.nix").read_text() == before
 
 
+def _planned_here(path: Path, env: dict) -> None:
+    """AIFactory planned it: the contract has the environment, its own plan has none."""
+    (path / "context").mkdir()
+    contract = {"contract_version": "2", "environment": env}
+    (path / "context" / "task_contract.json").write_text(json.dumps(contract))
+    (path / "implementation_plan.json").write_text(json.dumps({"feature": "x"}))
+
+
+def test_the_contract_asks_also_when_the_plan_is_our_own(repo, job, spec):
+    """Proof run 16: the coder's own flake, no lock, and nothing committed (#2691)."""
+    job.add("uv", "echo x > uv.lock")
+    path = spec(None)
+    _planned_here(path, _env())
+    (repo / "flake.nix").write_text("{ outputs = _: { }; }\n")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-qm", "the coder's flake")
+
+    assert coder._gate_environment(path, repo) == (None, None)
+
+    assert _git(repo, "show", "HEAD:flake.lock") == generate_lock()
+    assert "Made by Factory" in _git(repo, "show", "HEAD:flake.nix")
+    assert _git(repo, "status", "--porcelain") == ""
+
+
+def test_a_contract_without_a_committed_one_changes_nothing(repo, spec):
+    path = spec(None)
+    env = _env()
+    env["provisioning"] = {"method": "nix", "generated": True}
+    _planned_here(path, env)
+    assert gate_runner.plan_environment(path) is None
+
+
 def test_host_checks_get_no_files(repo, spec, monkeypatch):
     path = spec(_env())
     monkeypatch.delenv("AIFACTORY_SANDBOX_GATES")

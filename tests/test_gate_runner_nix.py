@@ -975,6 +975,7 @@ def test_a_committed_environment_keeps_the_owners_flake(tmp_path: Path, monkeypa
     with pytest.raises(ProvisionError):  # no flake yet: ours would be made
         python_stand_in(env, tmp_path)
     (tmp_path / "flake.nix").write_text("{ outputs = _: { }; }\n")
+    (tmp_path / "flake.lock").write_text("{}")
     assert python_stand_in(env, tmp_path) is None
     assert materialize_flake_into(tmp_path, env)
     assert (tmp_path / "flake.nix").read_text() == "{ outputs = _: { }; }\n"

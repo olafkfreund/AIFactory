@@ -39,6 +39,8 @@ from core.child_env import child_env
 from core.nix_env import _PY_PROJECT_MARKERS, nix_in_image
 from core.nix_provisioner import DEFAULT_NIXPKGS, Manifest, python_version_note
 
+from .committed_env import is_committed
+
 if TYPE_CHECKING:
     from core.factory_sandbox import RunResult
 
@@ -1176,13 +1178,22 @@ def _task_branch_shas(project_dir: Path, spec_name: str) -> set[str]:
 
 
 def plan_environment(spec_dir: Path) -> dict[str, Any] | None:
-    """The plan's `environment` block, as the gates read it."""
-    try:
-        text = (spec_dir / "implementation_plan.json").read_text(encoding="utf-8")
-        env = json.loads(text).get("environment")
-    except (OSError, ValueError, AttributeError):
-        return None
-    return env if isinstance(env, dict) else None
+    """The `environment` block that the gates use.
+
+    The contract's when it is to be committed: AIFactory's own planner leaves it out of
+    the plan (#2691). Else the plan's. Not the contract's: it is always ``generated``,
+    which would replace a repository's own flake.
+    """
+
+    def read(name: str) -> dict[str, Any] | None:
+        try:
+            env = json.loads((spec_dir / name).read_text("utf-8")).get("environment")
+        except (OSError, ValueError, AttributeError):
+            return None
+        return env if isinstance(env, dict) else None
+
+    asked = read("context/task_contract.json")
+    return asked if is_committed(asked) else read("implementation_plan.json")
 
 
 def _environment_digest(spec_dir: Path) -> str:
