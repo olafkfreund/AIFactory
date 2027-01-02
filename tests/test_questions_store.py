@@ -13,11 +13,14 @@ from agents.questions import (
     QuestionBudgetExhausted,
     clear_question_request,
     collect_question_request,
+    create_question,
     list_questions,
     read_question,
+    stamp_question,
     start_question_run,
     update_question,
     valid_qid,
+    validate_question,
     write_question,
 )
 
@@ -353,3 +356,27 @@ def test_request_needs_plain_question_files(tmp_path, no_hang, name, kind):
     assert reason == f"{path.name} must not be a link or a special file"
     assert not request.exists()
     assert not outside.is_dir() or list(outside.iterdir()) == []
+
+
+def test_only_a_valid_step_id_is_stamped_and_copied(tmp_path):
+    record = _ask(tmp_path / "work", run_id="a" * 32)
+    for bad in (None, "", 7, "a\nb", "x" * 201):
+        stamp_question(tmp_path / "work", record["id"], bad)
+        with pytest.raises(ValueError, match="subtask id"):
+            validate_question({**record, "subtask_id": bad})
+    assert "subtask_id" not in read_question(tmp_path / "work", record["id"])
+    stamp_question(tmp_path / "work", record["id"], "1.2")
+    stamped = read_question(tmp_path / "work", record["id"])
+    assert stamped["subtask_id"] == "1.2"
+    assert create_question(tmp_path / "source", stamped)
+    assert read_question(tmp_path / "source", record["id"]) == stamped
+
+
+def test_request_file_cannot_name_its_step(tmp_path):
+    spec_dir = tmp_path / "001-x"
+    start_question_run(spec_dir)
+    (spec_dir / "ask_human.json").write_text(
+        '{"question": "Ok?", "subtask_id": "another"}'
+    )
+    assert "only these keys" in collect_question_request(spec_dir, tmp_path, model="m")
+    assert list_questions(spec_dir) == []

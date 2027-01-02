@@ -673,7 +673,7 @@ def test_push_failed_completion_finishes(
             logger=logging.getLogger(__name__),
         )
     )
-    assert result == "human_review"
+    assert result == "failed"
     assert path.read_bytes() == DAMAGE["bad_json"]
 
 

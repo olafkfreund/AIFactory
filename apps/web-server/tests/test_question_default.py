@@ -10,16 +10,23 @@ from typing import Any
 from unittest.mock import AsyncMock, Mock
 
 import pytest
-from agents.questions import ASKED_AT_FORMAT, update_question, write_question
+from agents.questions import (
+    ASKED_AT_FORMAT,
+    create_question,
+    update_question,
+    write_question,
+)
 from fastapi import HTTPException
 from pfactory.tfactory_client import _answered_questions
 from server.routes import execution, questions
+from server.routes.task_service import sync_worktree_to_main_spec
 from server.services import (
     inbox_service,
     question_answers,
     question_checker,
     task_control,
 )
+from server.services.agent_worktree_sync import WorktreeSyncMixin
 
 NOW = datetime(2026, 12, 31, tzinfo=UTC)
 TASK_ID = "p:001-task"
@@ -272,3 +279,28 @@ async def test_tfactory_is_told_who_answered(spec: Path) -> None:
     text = _answered_questions(spec)
     assert "\nA: Skip" in text
     assert "\nA (nobody answered in time, the coder's own suggestion): Fix it" in text
+
+
+async def test_a_worktree_sync_never_puts_an_open_record_over_an_answer(
+    spec: Path,
+) -> None:
+    """The next run reads answers from these records (#2624)."""
+    qid = _ask(spec)
+    source = spec / "questions" / f"{qid}.json"
+    stale = json.loads(source.read_text())
+    worktree = spec.parents[1] / "worktrees/tasks/001-task/.aifactory/specs/001-task"
+    (worktree / "questions").mkdir(parents=True)
+    (worktree / "questions" / f"{qid}.json").write_text(source.read_text())
+    (worktree / "implementation_plan.json").write_text(
+        '{"phases": [{"subtasks": [{"id": "1", "status": "completed"}]}]}'
+    )
+    question_answers.record_answer(spec, qid, {"answer": "Skip"}, PERSON)
+    answered = source.read_bytes()
+    project = spec.parents[2]
+
+    await WorktreeSyncMixin()._sync_worktree_files(project, "001-task")
+    sync_worktree_to_main_spec(project, "001-task")
+    # The packed Job sends its open records back through this one function.
+    assert create_question(spec, stale) is False
+
+    assert source.read_bytes() == answered

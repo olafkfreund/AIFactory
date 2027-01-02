@@ -350,9 +350,9 @@ async def test_branch_push_failure_wins_over_the_qa_rejection(tmp_path: Path) ->
             tmp_path, "001", effective, "proj:001", emit_events=False
         )
 
-    assert effective == "human_review"
+    assert effective == "failed"
     merge.assert_not_called()
-    assert emit.call_args_list[-1].kwargs.get("status") == "human_review"
+    assert emit.call_args_list[-1].kwargs.get("status") == "failed"
     assert task_control.read_control(spec).get("reviewReason") == "branch_push_failed"
 
 

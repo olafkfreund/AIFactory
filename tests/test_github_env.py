@@ -396,6 +396,10 @@ def test_web_server_has_no_env_token_path() -> None:
             "apps/web-server/server/services/build_backend.py",
             "github = runner_github_env(project_path)",
         ),
+        (  # #2666: the server pushes a Job's kept branch with a Job's token
+            "apps/web-server/server/services/branch_delivery.py",
+            "env = runner_github_env(project_path)",
+        ),
         (
             "apps/backend/core/git_credentials.py",
             '_STRIPPED = ("GITHUB_TOKEN", "GH_TOKEN", "GIT_PASS")',

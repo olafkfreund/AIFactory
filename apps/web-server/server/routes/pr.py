@@ -34,7 +34,7 @@ from pydantic import BaseModel
 
 from server.error_ref import client_error
 from server.project_registry import load_projects, org_id_for_path
-from server.services import github_app, merger, qa_gate
+from server.services import branch_delivery, github_app, merger, qa_gate
 from server.services.approval import find_pr, merged_pr_gap
 from server.services.audit_service import ACTION_TASK_CREATE_PR, audit_task_route
 from server.services.build_backend import task_repo_dir
@@ -207,6 +207,23 @@ async def create_pr_from_task(
     require_unpaused(spec_dir)
     if github_app.multi_installation():  # fill the token cache off the loop (#1700)
         await github_app.warm_org_token(org_id_for_path(project_path))
+
+    # #2666: a build that could not push left its branch with the server. It goes
+    # to GitHub first, after the same two checks as any push here.
+    def refused(sha: str) -> str | None:
+        require_unpaused(spec_dir)
+        reason = qa_gate.check(spec_dir, sha)
+        return f"Independent QA review gate failed ({reason})" if reason else None
+
+    problem = await asyncio.to_thread(
+        branch_delivery.deliver_kept, project_path, spec_dir, spec_id, refused
+    )
+    if problem:
+        return {
+            "success": False,
+            "error": problem,
+            "reason": "branch_push_failed",
+        }
 
     # The repo to push from: the linked task worktree when the in-pod backend
     # built there, else the kubejob build clone (#1467 moved it to

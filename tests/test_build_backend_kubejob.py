@@ -42,6 +42,7 @@ from server.services.job_state_store import (  # noqa: E402
     JobStateStore,
     SpawnArgs,
 )
+from server.services.task_branch import record_branch  # noqa: E402
 
 
 @pytest.fixture(autouse=True)
@@ -839,6 +840,198 @@ async def test_packed_dispatch_shares_qa_run_id(tmp_path, monkeypatch):
     run_id = {entry["name"]: entry["value"] for entry in env}["AIFACTORY_QA_RUN_ID"]
     assert len(run_id) == 32
     assert (spec / ".qa_evidence_run").read_text() == run_id
+
+
+async def _packed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> tuple[Path, Path, bb.KubeJobBuildBackend, JobStateStore]:
+    """A project with a spec whose work folder is packed for the Job."""
+    project = _git_init_project(tmp_path)
+    origin = tmp_path / "origin.git"
+    _sp.run(["git", "init", "-q", "--bare", str(origin)], check=True)  # noqa: S603, S607
+    _sp.run(  # noqa: S603
+        ["git", "remote", "set-url", "origin", str(origin)],  # noqa: S607
+        cwd=project,
+        check=True,
+    )
+    spec = project / ".aifactory" / "specs" / "s1"
+    spec.mkdir(parents=True)
+    record_branch(project, "s1", "aifactory/s1")
+    monkeypatch.setattr(bb, "populate_build_worktree", lambda *_a, **_k: str(project))
+    monkeypatch.setattr(bb, "_maybe_pack_workspace", lambda *_a, **_k: "s3://b/k")
+    monkeypatch.setattr(bb, "resolve_project_path", lambda _id: project)
+    store = await _make_store(tmp_path / "packed.db")
+    await store.admit("p:s1", _spawn_args("s1"), cap=2)
+    return project, spec, bb.KubeJobBuildBackend(store), store
+
+
+async def test_dispatch_records_the_run_to_deliver(tmp_path, monkeypatch):
+    """#2666: the run id and start commit, and no reason of an earlier run."""
+    project, spec, backend, _ = await _packed(tmp_path, monkeypatch)
+    (spec / "build_push_failed.json").write_text("{}")
+    await backend.dispatch(
+        task_id="p:s1", project_path=project, spec_id="s1", batch=_FakeBatch()
+    )
+    head = _sp.check_output(["git", "rev-parse", "HEAD"], cwd=project, text=True)  # noqa: S607
+    assert json.loads((spec / "build_delivery.json").read_text()) == {
+        "state": "building",
+        "run_id": (spec / ".qa_evidence_run").read_text(),
+        "start_sha": head.strip(),
+        "origin_tip": "",
+    }
+    assert not (spec / "build_push_failed.json").exists()
+
+
+async def test_planning_only_dispatch_records_no_run(tmp_path, monkeypatch):
+    project, spec, backend, _ = await _packed(tmp_path, monkeypatch)
+    (spec / "build_delivery.json").write_text('{"state": "failed"}')
+    await backend.dispatch(
+        task_id="p:s1",
+        project_path=project,
+        spec_id="s1",
+        batch=_FakeBatch(),
+        stop_after_planning=True,
+    )
+    assert not (spec / "build_delivery.json").exists()
+
+
+@pytest.mark.parametrize("planning", [False, True])
+@pytest.mark.parametrize(("status", "kept"), [(403, True), (500, False)])
+async def test_refused_job_keeps_the_previous_run(
+    tmp_path, monkeypatch, status, kept, planning
+):
+    """No Job for sure (403): the earlier build's kept branch stays reachable."""
+    project, spec, backend, _ = await _packed(tmp_path, monkeypatch)
+    old = '{"state": "failed", "run_id": "old"}'
+    (spec / "build_delivery.json").write_text(old)
+    batch = _FakeBatch()
+
+    async def refuse(*_a: Any) -> None:
+        raise _ApiError(status)
+
+    monkeypatch.setattr(batch, "create_namespaced_job", refuse)
+    with pytest.raises(_ApiError):
+        await backend.dispatch(
+            task_id="p:s1",
+            project_path=project,
+            spec_id="s1",
+            batch=batch,
+            stop_after_planning=planning,
+        )
+    record = spec / "build_delivery.json"
+    assert (record.is_file() and record.read_text() == old) is kept
+
+
+async def test_done_is_settling_before_the_row_is_done(tmp_path, monkeypatch):
+    """#2666: a server that stops between the two still has the build to finish."""
+    _, spec, backend, store = await _packed(tmp_path, monkeypatch)
+    (spec / "build_delivery.json").write_text('{"state": "building", "run_id": "r"}')
+    seen: list[str] = []
+    real = store.mark_terminal
+
+    async def mark(*a: Any, **k: Any) -> None:
+        seen.append(json.loads((spec / "build_delivery.json").read_text())["state"])
+        await real(*a, **k)
+
+    monkeypatch.setattr(store, "mark_terminal", mark)
+    await backend._done("p:s1")
+    assert seen == ["settling"]
+
+
+async def test_rolled_back_job_keeps_the_previous_run(tmp_path, monkeypatch):
+    project, spec, backend, store = await _packed(tmp_path, monkeypatch)
+    old = '{"state": "failed", "run_id": "old"}'
+    (spec / "build_delivery.json").write_text(old)
+
+    async def down(*_a: Any) -> None:
+        raise RuntimeError("database is down")
+
+    monkeypatch.setattr(store, "set_worker_ref", down)
+    batch = _FakeBatch()
+    with pytest.raises(RuntimeError, match="database is down"):
+        await backend.dispatch(
+            task_id="p:s1", project_path=project, spec_id="s1", batch=batch
+        )
+    assert batch.deleted
+    assert (spec / "build_delivery.json").read_text() == old
+
+
+async def test_slow_server_does_not_end_the_next_run(tmp_path, monkeypatch):
+    """#2666: another server ended the run, and a new start took the row."""
+    _, spec, backend, store = await _packed(tmp_path, monkeypatch)
+    (spec / "build_delivery.json").write_text('{"state": "building", "run_id": "old"}')
+    done: list[tuple[str, ...]] = []
+
+    async def on_done(*args: str) -> None:
+        done.append(args)
+
+    backend._on_done = on_done
+    ref = {"kind": "k8s-job", "namespace": "factory", "job_name": "j"}
+    await store.set_worker_ref("p:s1", {**ref, "run_id": "new"})
+    await backend._done("p:s1", "old")
+    assert (await store.get_state("p:s1"))["lifecycle_state"] == "running"
+    assert done == []
+    await store.set_worker_ref("p:s1", {**ref, "run_id": "old"})
+    await backend._done("p:s1", "old")
+    assert (await store.get_state("p:s1"))["lifecycle_state"] == "done"
+    await backend._done("p:s1", "old")  # a second server, a moment later
+    assert done == [("p:s1", "old")]
+
+
+async def test_end_of_another_runs_job_leaves_the_row(tmp_path, monkeypatch):
+    """#2666: an earlier Job of this task, seen after a new start was recorded."""
+    _, spec, backend, store = await _packed(tmp_path, monkeypatch)
+    (spec / "build_delivery.json").write_text('{"state": "building", "run_id": "new"}')
+    name = bb._reconstructed_ref("p:s1")[0]
+    batch = _FakeBatch(existing={name}, statuses={name: (1, 0)}, owners={name: "p:s1"})
+    read = batch.read_namespaced_job
+    run = ["old"]
+
+    async def with_env(job_name: str, namespace: str) -> Any:
+        job = await read(job_name, namespace)
+        env = [SimpleNamespace(name="AIFACTORY_QA_RUN_ID", value=run[0])]
+        pod = SimpleNamespace(containers=[SimpleNamespace(env=env)])
+        job.spec = SimpleNamespace(template=SimpleNamespace(spec=pod))
+        return job
+
+    monkeypatch.setattr(batch, "read_namespaced_job", with_env)
+    await store.set_worker_ref(
+        "p:s1", {"kind": "k8s-job", "namespace": "factory", "job_name": name}
+    )
+    for run[0], state, recorded in (
+        ("old", "running", "building"),
+        ("new", "done", "settling"),
+    ):
+        await backend.reap_vanished_jobs(batch=batch)
+        assert (await store.get_state("p:s1"))["lifecycle_state"] == state
+        rec = json.loads((spec / "build_delivery.json").read_text())
+        assert rec["state"] == recorded
+
+
+async def test_resume_refuses_a_branch_without_the_checkpoint(tmp_path, monkeypatch):
+    project, spec, backend, _ = await _packed(tmp_path, monkeypatch)
+
+    def git(*args: str) -> str:
+        return _sp.check_output(["git", *args], cwd=project, text=True).strip()  # noqa: S603, S607
+
+    old = git("rev-parse", "HEAD")
+    git("commit", "--allow-empty", "-m", "checkpoint")
+    record = {
+        "state": "delivered",
+        "run_id": "r",
+        "checkpoint": True,
+        "sha": git("rev-parse", "HEAD"),
+    }
+    (spec / "build_delivery.json").write_text(json.dumps(record))
+    git("update-ref", "refs/remotes/origin/aifactory/s1", old)
+    batch = _FakeBatch()
+    args = {"task_id": "p:s1", "project_path": project, "spec_id": "s1"}
+    with pytest.raises(bb.BuildBackendUnavailableError, match="lacks the paused"):
+        await backend.dispatch(**args, batch=batch)
+    assert not batch.created
+    git("update-ref", "refs/remotes/origin/aifactory/s1", record["sha"])
+    await backend.dispatch(**args, batch=batch)
+    assert batch.created
 
 
 async def test_dispatch_records_worker_ref(

@@ -22,6 +22,7 @@ export type TaskStatus =
 // - 'handback_refused': TFactory refused the pushed fix; reviewDetail says why (#2341)
 // - 'handed_to_tfactory': Start sent the spec to TFactory; no AIFactory build runs (#2497)
 // - 'review_stalled': the peer review never started and was escalated; reviewDetail says why (#2343)
+// - 'branch_push_failed': the build finished but its branch is not on GitHub; reviewDetail says why (#2666)
 export type ReviewReason =
   | 'completed'
   | 'errors'
@@ -35,7 +36,8 @@ export type ReviewReason =
   | 'no_work'
   | 'handback_refused'
   | 'handed_to_tfactory'
-  | 'review_stalled';
+  | 'review_stalled'
+  | 'branch_push_failed';
 
 export type SubtaskStatus = 'pending' | 'in_progress' | 'completed' | 'failed';
 

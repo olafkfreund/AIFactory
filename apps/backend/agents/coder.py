@@ -27,6 +27,7 @@ from core.file_utils import write_json_atomic
 from core.git_credentials import authed_push_url
 from core.git_metadata import GitMetadataChangedError, check_git_metadata
 from core.git_retry import retry_network
+from core.nix_provisioner import ProvisionError
 from core.process_hardening import in_build_job
 from core.progress import requeue_unfinished_subtasks
 from phase_config import (
@@ -90,10 +91,13 @@ from .questions import (
     REQUEST_FILE,
     QuestionCheckpointError,
     QuestionPause,
+    StepAnswers,
+    answered_by_step,
     clear_question_request,
     collect_question_request,
     create_question,
     question_run_id,
+    stamp_question,
     start_question_run,
 )
 from .route_wiring import route_wiring_gate
@@ -243,9 +247,11 @@ def _write_question_review(spec_dir: Path, qid: str) -> None:
 def _write_question_pause(spec_dir: Path, target: Path, qid: str) -> None:
     plan_file = spec_dir / "implementation_plan.json"
     plan = json.loads(plan_file.read_text()) if plan_file.exists() else {"phases": []}
+    # A step that asked is not done, whatever its session marked: it gets the answer.
+    asked = {q.get("subtask_id") for q in _open_run_questions(spec_dir)} - {None}
     for phase in plan.get("phases", []):
-        for subtask in phase.get("subtasks", []):
-            if subtask.get("status") == "in_progress":
+        for subtask in phase.get("subtasks", phase.get("chunks", [])):
+            if subtask.get("status") == "in_progress" or subtask.get("id") in asked:
                 subtask["status"] = "pending"
     plan["status"] = "human_review"
     plan["reviewReason"] = "needs_input"
@@ -413,11 +419,46 @@ def _checkpoint_question_branch(
         error = lfs_upload(push_run, "HEAD")
         if error:
             raise RuntimeError(f"question checkpoint LFS upload failed: {error}")
-        result = retry_network(
-            lambda: git(["push", push_url, f"HEAD:{branch}"], 180, env=git_env)
-        )
-        if result.returncode:
-            raise RuntimeError("question checkpoint push failed")
+        try:
+            result = retry_network(
+                lambda: git(["push", push_url, f"HEAD:{branch}"], 180, env=git_env)
+            )
+            failure = (
+                f"{result.stdout}\n{result.stderr}".strip() or "git push failed"
+                if result.returncode
+                else ""
+            )
+        except subprocess.TimeoutExpired as exc:
+            failure = str(exc)
+    _report_checkpoint(project_dir, spec_id, branch, failure)
+
+
+def _report_checkpoint(
+    project_dir: Path, spec_id: str, branch: str, failure: str
+) -> None:
+    """Report the checkpoint's push to the server, or raise when its work is lost."""
+    packed = bool(os.environ.get("WORKSPACE_URI", "").strip())
+    if failure:
+        # #2666: on the packed path the branch is kept and the server delivers it.
+        if not packed or not workspace_fetch.keep_branch(
+            project_dir, spec_id, branch, failure
+        ):
+            raise RuntimeError(f"question checkpoint push failed: {failure}")
+        return
+    if not packed:
+        return
+    head = subprocess.run(
+        ["git", "rev-parse", "HEAD"],  # noqa: S607
+        cwd=project_dir,
+        env=child_env(),
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=True,
+    ).stdout.strip()
+    if not workspace_fetch.report_push(spec_id, {"pushed": head}):
+        # The commit is on origin: the server looks there before the resume.
+        logger.warning("question checkpoint was pushed but not reported")
 
 
 def solo_session_plans_inline(solo: bool, parallel: bool) -> bool:
@@ -557,6 +598,8 @@ async def run_autonomous_agent(  # noqa: PLR0911 - distinct terminal states exit
     require_review = not solo and gates.requires_review
     # #1940: grants come only from the plan the start gate saw, not the live file.
     approved_plan = gates.approved_plan
+    if _environment_refused(spec_dir, project_dir, status_manager):
+        return "environment_refused"
 
     # #389: solo collapses plan+implement into one session, which bypasses the
     # wave dispatch. Under --parallel, author the plan first (planner session)
@@ -584,6 +627,10 @@ async def run_autonomous_agent(  # noqa: PLR0911 - distinct terminal states exit
     ask_human_enabled = is_tools_available() and _can_ask_human(
         project_dir, spec_dir.name
     )
+    # Read before any session runs: a coder can write its spec dir (#2624).
+    answers = answered_by_step(spec_dir)
+    # Those answers are in the prompts: take them out of the inbox, unseen.
+    answers.take_late(spec_dir, source_spec_dir)
     prior_task_count = (
         None
         if os.environ.get(workspace_fetch.WORKSPACE_URI_ENV, "").strip()
@@ -938,6 +985,9 @@ async def run_autonomous_agent(  # noqa: PLR0911 - distinct terminal states exit
             # Switch to coding phase after planning
             if is_planning_phase:
                 is_planning_phase = False
+                # A fresh build has its environment only now.
+                if _environment_refused(spec_dir, project_dir, status_manager):
+                    return "environment_refused"
 
                 # Copilot delegation: planner is done — return so
                 # auto_fix_service can post the enriched plan as a
@@ -1064,6 +1114,7 @@ async def run_autonomous_agent(  # noqa: PLR0911 - distinct terminal states exit
                         gates=gates,
                         prior_task_count=prior_task_count,
                         ask_human_enabled=ask_human_enabled,
+                        answers=answers,
                     )
                 except QuestionPause:
                     question_pause = True
@@ -1165,7 +1216,13 @@ async def run_autonomous_agent(  # noqa: PLR0911 - distinct terminal states exit
         # Between-turn inbox check (#264): deliver any user messages that
         # arrived while the previous turn was running. Drained exactly-once
         # and folded into this turn's prompt as high-priority directives.
-        inbox_messages = drain_inbox(spec_dir, source_spec_dir=source_spec_dir)
+        # An answer that arrives during the run still goes only to its step.
+        inbox_messages = answers.route(
+            drain_inbox(spec_dir, source_spec_dir=source_spec_dir)
+        )
+        answers_block = answers.blocks.get(subtask_id or "", "")
+        prompt += answers_block
+        seg_coordination += answers_block
         if inbox_messages:
             _inbox_block = format_inbox_for_prompt(inbox_messages)
             prompt += "\n\n" + _inbox_block
@@ -1338,7 +1395,9 @@ async def run_autonomous_agent(  # noqa: PLR0911 - distinct terminal states exit
         if question_refusal is not None:
             print_status(f"Question not recorded: {question_refusal}", "warning")
 
-        if _open_run_questions(spec_dir):
+        if asked := _open_run_questions(spec_dir):
+            for question in asked:
+                stamp_question(spec_dir, question["id"], subtask_id)
             _pause_for_question(project_dir, spec_dir, source_spec_dir, status_manager)
             return "needs_input"
 
@@ -1524,6 +1583,10 @@ async def run_autonomous_agent(  # noqa: PLR0911 - distinct terminal states exit
     # also calls this after the final wave; the run-once marker dedupes, and this
     # post-loop call is what reaches the SERIAL path (which has no wave). (#597)
     await _run_trailing_gates_if_build_complete(spec_dir, project_dir)
+    # A fresh solo build plans and codes in one session: too late to stop it,
+    # but not to fail the build (#2649).
+    if _environment_refused(spec_dir, project_dir, status_manager):
+        return "environment_refused"
 
     # Final summary
     content = [
@@ -1716,6 +1779,87 @@ def _should_require_human_review(spec_dir: Path) -> bool:
 _GATE_FAILURE_LOG_CHARS = 1200
 
 
+def _environment_refused(
+    spec_dir: Path, project_dir: Path, status_manager: StatusManager
+) -> bool:
+    """End the run before any coding when its checks could never run (#2649).
+
+    From the live plan: the approval snapshot exists only when review is on.
+    """
+    from .gate_runner import plan_environment, python_stand_in  # noqa: PLC0415
+
+    try:
+        note = python_stand_in(plan_environment(spec_dir), project_dir)
+    except ProvisionError as exc:
+        print_status(f"The environment cannot be provided: {exc}", "error")
+        status_manager.update(state=BuildState.ERROR)
+        emit_phase(ExecutionPhase.FAILED, f"Environment refused: {exc}")
+        return True
+    if note:
+        print_status(note, "warning")
+    return False
+
+
+def _gate_environment(spec_dir: Path, gate_dir: Path) -> tuple[str | None, str | None]:
+    """Write the gates' flake; returns (Python note, why it cannot be written).
+
+    RFC-0005 Tier A: when gates route through the Nix Job backend, materialize
+    the per-task flake from the contract `environment` into the worktree so the
+    build runs in the SAME env TFactory verifies in (no drift). No-op for any
+    other backend or when there's no nix env.
+    """
+    if os.environ.get("AIFACTORY_SANDBOX_BACKEND", "").lower() != "nixjob":
+        return None, None
+    from .gate_runner import sandbox_backend
+
+    note = None
+    try:
+        from core.nix_env import infer_environment, materialize_flake_into
+
+        from .gate_runner import python_stand_in
+
+        cpath = spec_dir / "implementation_plan.json"
+        env = (
+            (json.loads(cpath.read_text()) or {}).get("environment")
+            if cpath.exists()
+            else None
+        )
+        # A task with no contract carries no environment, and then this
+        # wrote nothing and said nothing: no flake, so `nix develop` has
+        # nothing to enter, so the gate lane cannot supply a toolchain
+        # and the build falls back to bare shell. Infer one from the
+        # detected stack instead (#1491, #1496).
+        if not env:
+            env = infer_environment(gate_dir)
+        note = python_stand_in(env, gate_dir)  # before our own flake is there
+        if materialize_flake_into(gate_dir, env):
+            origin = (
+                "inferred from the detected stack"
+                if (env or {}).get("inferred")
+                else "from the contract"
+            )
+            print_status(
+                f"Nix env: materialized flake.nix for gates ({origin})", "info"
+            )
+        else:
+            # The silence here is what made #1491 hard to see: a build
+            # with no toolchain looked identical to one that needed none.
+            print_status(
+                "Nix env: no flake materialized — gates run without a "
+                "provisioned toolchain",
+                "warning",
+            )
+    except ProvisionError as exc:
+        if sandbox_backend() == "nixjob":  # else host gates: no Nix to refuse
+            return None, str(exc)  # a failed check: never run on another toolchain
+        print_status(f"Nix env materialize skipped: {exc}", "info")
+    except Exception as exc:  # noqa: BLE001 - best-effort; gates still run
+        print_status(f"Nix env materialize skipped: {exc}", "info")
+    if note:
+        print_status(note, "warning")
+    return note, None
+
+
 async def _run_trailing_gates_if_build_complete(
     spec_dir: Path, project_dir: Path
 ) -> None:
@@ -1733,6 +1877,7 @@ async def _run_trailing_gates_if_build_complete(
             failing_gates,
             gate_dir_for,
             lint_gates,
+            marker_stamp,
             run_gates,
             summarize_gates,
             trailing_gate_marker_is_current,
@@ -1761,54 +1906,12 @@ async def _run_trailing_gates_if_build_complete(
         # pass (#1545).
         done_marker = spec_dir / ".trailing_gates_done"
         if done_marker.exists() and trailing_gate_marker_is_current(
-            spec_dir, gate_dir, project_dir=project_dir
+            spec_dir, gate_dir, project_dir=project_dir, same_runner=True
         ):
             return
 
-        # RFC-0005 Tier A: when gates route through the Nix Job backend,
-        # materialize the per-task flake from the contract `environment` into the
-        # worktree so the build runs in the SAME env TFactory verifies in (no
-        # drift). No-op for any other backend or when there's no nix env.
-        import os as _os
-
-        if _os.environ.get("AIFACTORY_SANDBOX_BACKEND", "").lower() == "nixjob":
-            try:
-                import json as _json
-
-                from core.nix_env import infer_environment, materialize_flake_into
-
-                cpath = spec_dir / "implementation_plan.json"
-                env = (
-                    (_json.loads(cpath.read_text()) or {}).get("environment")
-                    if cpath.exists()
-                    else None
-                )
-                # A task with no contract carries no environment, and then this
-                # wrote nothing and said nothing: no flake, so `nix develop` has
-                # nothing to enter, so the gate lane cannot supply a toolchain
-                # and the build falls back to bare shell. Infer one from the
-                # detected stack instead (#1491, #1496).
-                if not env:
-                    env = infer_environment(gate_dir)
-                if materialize_flake_into(gate_dir, env):
-                    origin = (
-                        "inferred from the detected stack"
-                        if (env or {}).get("inferred")
-                        else "from the contract"
-                    )
-                    print_status(
-                        f"Nix env: materialized flake.nix for gates ({origin})", "info"
-                    )
-                else:
-                    # The silence here is what made #1491 hard to see: a build
-                    # with no toolchain looked identical to one that needed none.
-                    print_status(
-                        "Nix env: no flake materialized — gates run without a "
-                        "provisioned toolchain",
-                        "warning",
-                    )
-            except Exception as exc:  # noqa: BLE001 - best-effort; gates still run
-                print_status(f"Nix env materialize skipped: {exc}", "info")
+        stamp = marker_stamp(spec_dir)  # before the plan can change
+        note, refusal = _gate_environment(spec_dir, gate_dir)
 
         gates = detect_gates(gate_dir)
         # #1123: the only point in a build where the tree is the tree that ships
@@ -1830,10 +1933,13 @@ async def _run_trailing_gates_if_build_complete(
         gates.extend(lint_gates(linters))  # opt-in repo lint (#1742)
 
         # Lint gates (#1742, opt-in) count here: a lint-only repo still runs.
-        if not gates:
+        if not gates and not refusal:
             # A skipped gate must be VISIBLE, never silently treated as green. (#597)
             write_trailing_gate_marker(
-                spec_dir, gate_dir, f"no gates detected in {gate_dir}"
+                spec_dir,
+                gate_dir,
+                f"no gates detected in {gate_dir}",
+                stamp=stamp,
             )
             print_status(f"Trailing gates: none detected in {gate_dir}", "info")
             return
@@ -1841,7 +1947,14 @@ async def _run_trailing_gates_if_build_complete(
             f"Running trailing gates once in {gate_dir}: {', '.join(g.name for g in gates)}",
             "info",
         )
-        results = await run_gates(gate_dir, gates)
+        if refusal:
+            results = [
+                GateResult(
+                    name="environment", passed=False, exit_code=1, output_tail=refusal
+                )
+            ]
+        else:
+            results = await run_gates(gate_dir, gates)
         # A CI linter no gate covered is recorded `skipped`, never silently absent (#1627).
         # Covered = any result with that name, so a lint gate that was skipped is not listed twice.
         ran = {r.name for r in results}
@@ -1913,7 +2026,7 @@ async def _run_trailing_gates_if_build_complete(
             if marker.exists():
                 marker.unlink()  # clear any stale failures from a prior run
             print_status(f"Trailing gates passed: {summary}", "success")
-        write_trailing_gate_marker(spec_dir, gate_dir, summary)  # ran once (#597)
+        write_trailing_gate_marker(spec_dir, gate_dir, summary, note, stamp)  # (#597)
     except Exception as exc:  # noqa: BLE001 - never break a build; QA refuses it instead
         logger.warning("Trailing gates did not run", exc_info=True)
         print_status(f"Trailing gates did not run: {exc}", "error")
@@ -1942,6 +2055,7 @@ async def _maybe_run_parallel_phase(
     gates: RunGates | None = None,
     prior_task_count: int | None = None,
     ask_human_enabled: bool = False,
+    answers: StepAnswers | None = None,
 ) -> bool:
     """Run the subtask's phase as parallel waves if it is eligible (#376).
 
@@ -1992,6 +2106,7 @@ async def _maybe_run_parallel_phase(
             gates=gates,
             prior_task_count=prior_task_count,
             ask_human_enabled=ask_human_enabled,
+            answers=answers,
         )
 
         # A stalled phase (cycle / unresolved deps / merge failures) drops to the

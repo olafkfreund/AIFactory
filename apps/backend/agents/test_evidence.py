@@ -273,6 +273,7 @@ _RUNNERS = "|".join(
 )
 _RUNNER_MISSING = re.compile(
     rf"\b(?:ba|da)?sh: (?:(?:line )?\d+: )?(?:{_RUNNERS}): (?:command )?not found"
+    rf"|\bzsh:(?:\d+:)? command not found: (?:{_RUNNERS})(?![\w.-])"
     rf"|\benv: \W?(?:{_RUNNERS})\W?: No such file"
 )
 # Proof that tests did run, so a "not found" line is something a test printed.
@@ -292,6 +293,16 @@ def _runner_missing(command: str, text: str) -> bool:
     return bool(_RUNNER_MISSING.search(text)) or any(
         re.search(rf"No module named '?{re.escape(m)}(?![\w.])", text) for m in modules
     )
+
+
+def _left_in_background(command: str) -> bool:
+    """True when the shell did not wait for a test run (``pytest &``)."""
+    bare = re.sub(r"'[^']*'|\"[^\"]*\"", "Q", command)
+    if re.search(r"\bwait\b", bare):
+        return False
+    # A lone "&", not "&&", "|&", "&>", ">&" or "2>&1".
+    started = re.split(r"(?<![&>|])&(?![&>\d])", bare)[:-1]
+    return any(is_test_command(re.split(r"[;\n]", part)[-1]) for part in started)
 
 
 def _output_text(output: Any) -> str:
@@ -338,19 +349,26 @@ def _append(spec_dir: Path | str, entry: dict[str, Any]) -> None:
         )
 
 
-def record_test_run(spec_dir: Path | str, command: str, output: Any) -> None:
+def record_test_run(
+    spec_dir: Path | str, command: str, output: Any, exit_code: int | None = None
+) -> None:
     """Append one recorded test-command execution. Best-effort; never raises.
 
     A runner that was not found ran no test, so nothing is recorded.
+    A non-zero ``exit_code`` is a failure whatever was printed (#2644). Exit 0
+    still reads the text: ``pytest | tail`` and ``|| true`` exit 0 over a red run.
     """
     if _runner_missing(command, _output_text(output)):
+        return
+    failed = exit_code not in (None, 0) or looks_failed(output)
+    if not failed and _left_in_background(command):
         return
     _append(
         spec_dir,
         {
             "ts": round(time.time(), 3),
             "command": command[:500],
-            "failed": looks_failed(output),
+            "failed": failed,
         },
     )
 
