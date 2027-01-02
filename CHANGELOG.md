@@ -1,5 +1,11 @@
 ## [Unreleased]
 
+### Added
+
+- A build can commit the app's environment: `flake.nix`, `flake.lock` and the language's lock file, and its final checks
+  install from them. Only when the plan asks for it with `environment.provisioning.committed`, which no plan does yet.
+  (Factory#4091)
+
 ### Fixed
 
 - CI tests the service on Python 3.15, the version the image ships; one job stays on 3.12 (Factory#4000).

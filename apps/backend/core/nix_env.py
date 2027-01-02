@@ -18,7 +18,7 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
-from core.nix_provisioner import Manifest, generate_flake
+from core.nix_provisioner import Manifest, generate_flake, generate_lock
 
 logger = logging.getLogger(__name__)
 
@@ -116,6 +116,9 @@ def materialize_flake_into(project_dir: Path, env: dict | None) -> bool:
         generate_flake(_with_language_from_project(env, Path(project_dir))),
         encoding="utf-8",
     )
+    lock = generate_lock() if m.provisioning_committed else None
+    if lock:  # the app's repository gets both (Factory#4091)
+        (Path(project_dir) / "flake.lock").write_text(lock, encoding="utf-8")
     logger.info("nix_env: wrote generated %s into %s", _FLAKE, project_dir)
     return True
 

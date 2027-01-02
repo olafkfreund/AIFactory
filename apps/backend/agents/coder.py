@@ -1808,9 +1808,17 @@ def _gate_environment(spec_dir: Path, gate_dir: Path) -> tuple[str | None, str |
     build runs in the SAME env TFactory verifies in (no drift). No-op for any
     other backend or when there's no nix env.
     """
+    from .committed_env import FLAKE_FILES, LockError, commit_files, is_committed
+    from .gate_runner import plan_environment, sandbox_backend
+
+    if sandbox_backend() != "nixjob" and is_committed(plan_environment(spec_dir)):
+        print_status(
+            "The app's environment and lock files are not made: the checks do not "
+            "run in a Nix job here",
+            "warning",
+        )
     if os.environ.get("AIFACTORY_SANDBOX_BACKEND", "").lower() != "nixjob":
         return None, None
-    from .gate_runner import sandbox_backend
 
     note = None
     try:
@@ -1849,6 +1857,16 @@ def _gate_environment(spec_dir: Path, gate_dir: Path) -> tuple[str | None, str |
                 "provisioned toolchain",
                 "warning",
             )
+        if sandbox_backend() == "nixjob" and env and is_committed(env):
+            from .committed_env import write_locks
+            from .gate_runner import _nix_kube_runner
+
+            run = _nix_kube_runner(os.environ["AIFACTORY_SANDBOX_IMAGE"], tail=0)
+            names = [*FLAKE_FILES, *write_locks(env, gate_dir, run)]
+            commit_files(gate_dir, names)
+            print_status(f"Committed {', '.join(names)}", "info")
+    except LockError as exc:
+        return None, str(exc)
     except ProvisionError as exc:
         if sandbox_backend() == "nixjob":  # else host gates: no Nix to refuse
             return None, str(exc)  # a failed check: never run on another toolchain
@@ -1871,13 +1889,16 @@ async def _run_trailing_gates_if_build_complete(
     never fails the build — a clean run simply removes any stale marker.
     """
     try:
+        from .committed_env import is_committed
         from .gate_runner import (
             GateResult,
+            _select_runner,
             detect_gates,
             failing_gates,
             gate_dir_for,
             lint_gates,
             marker_stamp,
+            plan_environment,
             run_gates,
             summarize_gates,
             trailing_gate_marker_is_current,
@@ -1954,7 +1975,12 @@ async def _run_trailing_gates_if_build_complete(
                 )
             ]
         else:
-            results = await run_gates(gate_dir, gates)
+            locked = is_committed(plan_environment(spec_dir))  # Factory#4091
+            results = await (
+                run_gates(gate_dir, gates, runner=_select_runner(locked=True))
+                if locked
+                else run_gates(gate_dir, gates)
+            )
         # A CI linter no gate covered is recorded `skipped`, never silently absent (#1627).
         # Covered = any result with that name, so a lint gate that was skipped is not listed twice.
         ran = {r.name for r in results}
