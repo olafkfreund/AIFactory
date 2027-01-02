@@ -309,7 +309,7 @@ async def test_startup_reaps_previous_boot_before_counting(replicas, monkeypatch
     assert state["error"] == "control plane restarted under the build (#1705)"
 
 
-@pytest.mark.parametrize("boot", [job_state_store.BOOT_ID, None])
+@pytest.mark.parametrize("boot", [job_state_store.BOOT_ID, None], ids=["own", "none"])
 async def test_startup_leaves_current_or_unstamped_row(replicas, monkeypatch, boot):
     a, b, _ = replicas
     monkeypatch.setattr(agent_service, "_own_namespace", lambda: None)
