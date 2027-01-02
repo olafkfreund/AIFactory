@@ -501,7 +501,7 @@ def environment_refused(spec_dir: Path, tree: Path) -> str | None:
         done = _git(cwd, "-c", "core.hooksPath=/dev/null", *args)
         if done.returncode:
             raise LockError(f"git {args[0]} failed: {done.stderr.strip()}")
-        return done.stdout.strip()
+        return str(done.stdout).strip()
 
     folder = Path(".aifactory/worktrees/corrections")
     project = _project_dir_for(spec_dir)
