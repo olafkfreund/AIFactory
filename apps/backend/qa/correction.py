@@ -180,7 +180,6 @@ async def publish_correction(  # noqa: PLR0911, PLR0912, PLR0915 - distinct refu
                 "fix: apply TFactory correction",
                 *spec,
             )
-        head = git("rev-parse", "HEAD").stdout.strip()
         why = (
             _IS_PAUSED
             if paused
