@@ -102,7 +102,7 @@ def _fresh_agent_service():
     that fakes it True, it uses a database with no tables, for that test and every
     later one (#2671).
     """
-    from server.services.agent_service import get_agent_service  # noqa: PLC0415 - after the test paths are set
+    from server.services.agent_service import get_agent_service  # noqa: PLC0415
 
     get_agent_service.cache_clear()
     get_agent_service()
