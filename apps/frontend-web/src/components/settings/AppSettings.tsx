@@ -123,7 +123,7 @@ export function ProjectSettingsPage({ projectId, initialSection = 'general' }: P
           <h1 className="f-page-head__title">{t('settings:tabs.project', 'Project Settings')}</h1>
           {selectedProject && (
             <p className="f-page-head__desc" title={selectedProject.path}>
-              {selectedProject.name} — {selectedProject.path}
+              {selectedProject.name}
             </p>
           )}
         </div>
@@ -300,7 +300,7 @@ export function PreferencesPage({ initialSection = 'agent', onRerunWizard }: Pre
                 <Icon className="h-5 w-5 mt-0.5 shrink-0" />
                 <div className="min-w-0">
                   <div className="font-medium text-sm">{t(`settings:sections.${item.id}.title`)}</div>
-                  <div className={cn('text-xs truncate', isActive ? 'text-white/80' : 'text-muted-foreground')}>
+                  <div className="text-xs text-muted-foreground">
                     {t(`settings:sections.${item.id}.description`)}
                   </div>
                 </div>
@@ -320,7 +320,7 @@ export function PreferencesPage({ initialSection = 'agent', onRerunWizard }: Pre
               <Sparkles className="h-5 w-5 mt-0.5 shrink-0" />
               <div className="min-w-0">
                 <div className="font-medium text-sm">{t('settings:actions.rerunWizard')}</div>
-                <div className="text-xs text-muted-foreground truncate">{t('settings:actions.rerunWizardDescription')}</div>
+                <div className="text-xs text-muted-foreground">{t('settings:actions.rerunWizardDescription')}</div>
               </div>
             </button>
           )}

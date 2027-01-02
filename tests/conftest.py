@@ -1345,6 +1345,12 @@ def _git_baseline_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
+def _no_provider_login(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The client code exports the login token; an earlier test's must not reach this one."""
+    monkeypatch.delenv("CLAUDE_CODE_OAUTH_TOKEN", raising=False)
+
+
+@pytest.fixture(autouse=True)
 def _reset_memory_trust_window():
     """The untrusted-content window is process state; never leak it across tests."""
     try:

@@ -473,6 +473,10 @@ async def _link_refused(request: Request, exc: Exception) -> JSONResponse:  # no
     return JSONResponse({"detail": "A link leads out of the project"}, status_code=403)
 
 
+# Where `npm run build` puts the frontend; the tests point it at nothing.
+STATIC_DIR = Path(__file__).parent.parent / "static"
+
+
 def create_app() -> FastAPI:  # noqa: PLR0915 - router and middleware wiring
     """Create and configure the FastAPI application."""
     settings = get_settings()
@@ -814,10 +818,9 @@ def create_app() -> FastAPI:  # noqa: PLR0915 - router and middleware wiring
     # Cache-Control, which triggers browser heuristic caching of the shell.
     # So: HTML responses → `no-cache` (store but always revalidate; cheap 304s);
     # content-hashed assets under /assets/ → long-lived immutable cache.
-    static_dir = Path(__file__).parent.parent / "static"
-    if static_dir.exists():
+    if STATIC_DIR.exists():
         app.mount(
-            "/", SPAStaticFiles(directory=str(static_dir), html=True), name="static"
+            "/", SPAStaticFiles(directory=str(STATIC_DIR), html=True), name="static"
         )
     else:
         # Placeholder for development

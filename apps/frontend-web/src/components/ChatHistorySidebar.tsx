@@ -1,3 +1,4 @@
+import { useTranslation } from 'react-i18next';
 import { useState } from 'react';
 import {
   Plus,
@@ -141,7 +142,7 @@ export function ChatHistorySidebar({
           <div className="py-2">
             {Object.entries(groupedSessions).map(([dateLabel, dateSessions]) => (
               <div key={dateLabel} className="mb-2">
-                <div className="px-3 py-1 text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
+                <div className="px-3 py-1 text-xs font-medium uppercase tracking-wide text-muted-foreground">
                   {dateLabel}
                 </div>
                 {dateSessions.map((session) => (
@@ -210,6 +211,7 @@ function SessionItem({
   onEditTitleChange,
   onDelete
 }: SessionItemProps) {
+  const { t } = useTranslation(['common']);
   const handleKeyDown = (e: React.KeyboardEvent) => {
     if (e.key === 'Enter') {
       e.preventDefault();
@@ -234,6 +236,7 @@ function SessionItem({
           size="icon"
           className="h-7 w-7 shrink-0"
           onClick={onSaveEdit}
+          aria-label={t('insights.saveTitle')}
         >
           <Check className="h-3.5 w-3.5 text-success" />
         </Button>
@@ -242,6 +245,7 @@ function SessionItem({
           size="icon"
           className="h-7 w-7 shrink-0"
           onClick={onCancelEdit}
+          aria-label={t('insights.cancelRename')}
         >
           <X className="h-3.5 w-3.5 text-muted-foreground" />
         </Button>
@@ -274,7 +278,7 @@ function SessionItem({
           >
             {session.title}
           </p>
-          <p className="text-[11px] text-muted-foreground mt-0.5">
+          <p className="text-xs text-muted-foreground mt-0.5">
             {session.messageCount} message{session.messageCount !== 1 ? 's' : ''}
           </p>
         </div>
@@ -286,6 +290,7 @@ function SessionItem({
           <Button
             variant="ghost"
             size="icon"
+            aria-label={t('insights.conversationActions')}
             className="absolute right-1 top-1/2 -translate-y-1/2 h-6 w-6 opacity-0 group-hover:opacity-100 data-[state=open]:opacity-100 hover:bg-muted-foreground/20 transition-opacity"
           >
             <MoreVertical className="h-3.5 w-3.5" />

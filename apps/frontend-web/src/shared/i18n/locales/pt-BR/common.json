@@ -236,6 +236,10 @@
     "connectingTo": "Conectando ao {{provider}}..."
   },
   "insights": {
+    "conversationActions": "Ações da conversa",
+    "saveTitle": "Salvar título",
+    "cancelRename": "Cancelar renomeação",
+    "sendMessage": "Enviar mensagem",
     "modelSelector": {
       "quickProfiles": "Perfis Rápidos",
       "providers": "Provedores",

@@ -119,7 +119,7 @@ export function GeneralSettings({
             </h3>
             <div className="flex items-center justify-between">
               <div className="space-y-0.5">
-                <Label className="font-normal text-foreground">
+                <Label htmlFor="project-useClaudeMd" className="font-normal text-foreground">
                   {t("projectSections.general.useClaudeMd")}
                 </Label>
                 <p className="text-xs text-muted-foreground">
@@ -127,6 +127,7 @@ export function GeneralSettings({
                 </p>
               </div>
               <Switch
+                id="project-useClaudeMd"
                 checked={settings.useClaudeMd ?? true}
                 onCheckedChange={(checked) => {
                   setSettings({ ...settings, useClaudeMd: checked });
@@ -138,7 +139,7 @@ export function GeneralSettings({
                 enableRemoteControl: true unless the wizard overrides */}
             <div className="flex items-center justify-between gap-4">
               <div className="space-y-0.5">
-                <Label className="font-normal text-foreground">
+                <Label htmlFor="project-remoteControlByDefault" className="font-normal text-foreground">
                   Enable Remote Control by default
                 </Label>
                 <p className="text-xs text-muted-foreground">
@@ -173,6 +174,7 @@ export function GeneralSettings({
                 </details>
               </div>
               <Switch
+                id="project-remoteControlByDefault"
                 checked={settings.remoteControlByDefault ?? false}
                 onCheckedChange={(checked) => {
                   setSettings({ ...settings, remoteControlByDefault: checked });
@@ -184,7 +186,7 @@ export function GeneralSettings({
                 enableDelegation: true (only effective on GitHub projects) */}
             <div className="flex items-center justify-between gap-4">
               <div className="space-y-0.5">
-                <Label className="font-normal text-foreground">
+                <Label htmlFor="project-delegateByDefault" className="font-normal text-foreground">
                   Delegate coding to Copilot for new tasks by default
                 </Label>
                 <p className="text-xs text-muted-foreground">
@@ -207,6 +209,7 @@ export function GeneralSettings({
                 </details>
               </div>
               <Switch
+                id="project-delegateByDefault"
                 checked={settings.delegateByDefault ?? false}
                 onCheckedChange={(checked) => {
                   setSettings({ ...settings, delegateByDefault: checked });
@@ -225,7 +228,7 @@ export function GeneralSettings({
             </h3>
             <div className="flex items-center justify-between gap-4">
               <div className="space-y-0.5">
-                <Label className="font-normal text-foreground">
+                <Label htmlFor="project-autoPr" className="font-normal text-foreground">
                   Auto-open a PR when a build finishes cleanly
                 </Label>
                 <p className="text-xs text-muted-foreground">
@@ -245,6 +248,7 @@ export function GeneralSettings({
                 </details>
               </div>
               <Switch
+                id="project-autoPr"
                 checked={settings.autoPr ?? false}
                 onCheckedChange={(checked) => {
                   setSettings({ ...settings, autoPr: checked });
@@ -253,7 +257,7 @@ export function GeneralSettings({
             </div>
             <div className="flex items-center justify-between gap-4">
               <div className="space-y-0.5">
-                <Label className="font-normal text-foreground">
+                <Label htmlFor="project-autoMerge" className="font-normal text-foreground">
                   Auto-merge after Copilot approves
                 </Label>
                 <p className="text-xs text-muted-foreground">
@@ -276,6 +280,7 @@ export function GeneralSettings({
                 </details>
               </div>
               <Switch
+                id="project-autoMerge"
                 checked={settings.autoMerge ?? false}
                 disabled={!(settings.autoPr ?? false)}
                 onCheckedChange={(checked) => {
