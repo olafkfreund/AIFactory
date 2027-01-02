@@ -88,9 +88,9 @@ SERVICE_PATTERNS = [
     # Discord
     (r"[MN][A-Za-z\d]{23,}\.[\w-]{6}\.[\w-]{27}", "Discord Bot Token"),
     (r"https://discord(?:app)?\.com/api/webhooks/\d+/[\w-]+", "Discord Webhook URL"),
-    # Twilio
-    (r"SK[a-f0-9]{32}", "Twilio API Key"),
-    (r"AC[a-f0-9]{32}", "Twilio Account SID"),
+    # Twilio; no letter or digit next to it, or it is a part of a package hash
+    (r"(?<![a-zA-Z0-9])SK[a-f0-9]{32}(?![a-zA-Z0-9])", "Twilio API Key"),
+    (r"(?<![a-zA-Z0-9])AC[a-f0-9]{32}(?![a-zA-Z0-9])", "Twilio Account SID"),
     # SendGrid
     (r"SG\.[a-zA-Z0-9_-]{22}\.[a-zA-Z0-9_-]{43}", "SendGrid API Key"),
     # Mailchimp

@@ -84,6 +84,21 @@ Revert the commit.
 
 ## Deviations
 
+- `tests/secrets/test_p2_rotation_all_places.py` has 3 failures in the Nix shell on NixOS: it starts Python with an empty
+  environment, so the shell's path to the C++ library is missing. It passes in CI.
+- `ladybug-install` was not run with docker. The package it copies was taken from the running image by hand and worked in
+  the shell (database opened, query answered).
+
 ## Evidence
+
+- 1 red: `pytest tests/test_one_environment.py` → 2 failed
+- 1: `uv pip install --dry-run` of both requirements with the limit, on 3.15 → exactly the lock, without real-ladybug
+- 2: `nix develop`, `bootstrap-venv` in a fresh copy → 3.15.3, v24.24.0, `import xmlsec` works, 3 min (builds lxml, xmlsec and tree-sitter)
+- 3 red: `pytest tests/test_scan_secrets.py` → test_part_of_a_hash_is_no_twilio_key failed
+- 3: `pytest tests/test_scan_secrets.py` → passed
+- O1: tests/test_one_environment.py
+- O2: `bootstrap-venv`, then the suites in the shell → see Deviations
+- O3: `nix-shell --run 'python --version; node --version'` → the same versions
+- O4: tests/test_scan_secrets.py
 
 ## Review triage
