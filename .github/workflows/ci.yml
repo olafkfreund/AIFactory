@@ -711,6 +711,8 @@ jobs:
       # 3.15, and every image build is platforms: linux/amd64).
       - name: Recompile the lock from the requirements files
         run: |
+          # The image installs the whole lock; the override is for the test jobs only.
+          unset UV_OVERRIDE
           # uv takes preferences from the file named by -o, so the committed
           # lock has to BE that file before the compile or there are no
           # preferences at all and every run resolves to newest-available.
