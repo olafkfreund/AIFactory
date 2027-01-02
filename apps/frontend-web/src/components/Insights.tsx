@@ -127,7 +127,8 @@ export function Insights({ projectId, onNavigate }: InsightsProps) {
   const [inputValue, setInputValue] = useState('');
   const [creatingTask, setCreatingTask] = useState<string | null>(null);
   const [taskCreated, setTaskCreated] = useState<Set<string>>(new Set());
-  const [showSidebar, setShowSidebar] = useState(true);
+  // Closed on a phone: the history column would leave the chat no width.
+  const [showSidebar, setShowSidebar] = useState(() => window.innerWidth >= 640);
 
   // Create Task from Chat state
   const [showCreateTaskDialog, setShowCreateTaskDialog] = useState(false);
@@ -166,7 +167,9 @@ export function Insights({ projectId, onNavigate }: InsightsProps) {
     if (!message || status.phase === 'thinking' || status.phase === 'streaming') return;
 
     setInputValue('');
-    sendMessage(projectId, message, session?.modelConfig);
+    void sendMessage(projectId, message, session?.modelConfig).then((kept) => {
+      if (!kept) setInputValue((typed) => typed || message);
+    });
   };
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
@@ -232,7 +235,7 @@ export function Insights({ projectId, onNavigate }: InsightsProps) {
     setGeneratedDescription('');
 
     try {
-      const result = await generateTaskFromChat(projectId, session?.modelConfig);
+      const result = await generateTaskFromChat(projectId, session?.modelConfig, session?.id);
       if (result) {
         setGeneratedTitle(result.title);
         setGeneratedDescription(result.description);
@@ -275,9 +278,9 @@ export function Insights({ projectId, onNavigate }: InsightsProps) {
       )}
 
       {/* Main Chat Area */}
-      <div className="flex flex-1 flex-col">
+      <div className="flex min-w-0 flex-1 flex-col">
         {/* Header */}
-        <div className="flex items-center justify-between border-b border-border px-6 py-4">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-6 py-4">
           <div className="flex items-center gap-3">
             <Button
               variant="ghost"
@@ -332,7 +335,7 @@ export function Insights({ projectId, onNavigate }: InsightsProps) {
 
       {/* Messages */}
       <ScrollArea className="flex-1 px-6 py-4">
-        {messages.length === 0 && !streamingContent ? (
+        {messages.length === 0 && !streamingContent && status.phase !== 'error' ? (
           <div className="flex h-full flex-col items-center justify-center text-center">
             <div className="mb-4 flex h-16 w-16 items-center justify-center rounded-full bg-muted">
               <MessageSquare className="h-8 w-8 text-muted-foreground" />
@@ -422,7 +425,7 @@ export function Insights({ projectId, onNavigate }: InsightsProps) {
             {/* Metrics badge — shown after response completes */}
             {lastMetrics && status.phase === 'complete' && (
               <div className="flex justify-end">
-                <span className="inline-flex items-center gap-1.5 rounded-full bg-muted/50 px-2.5 py-1 text-[11px] text-muted-foreground">
+                <span className="inline-flex items-center gap-1.5 rounded-full bg-muted/50 px-2.5 py-1 text-xs text-muted-foreground">
                   {lastMetrics.tokensPerSecond > 0 && (
                     <span className="font-medium">{lastMetrics.tokensPerSecond} tok/s</span>
                   )}
@@ -486,6 +489,7 @@ export function Insights({ projectId, onNavigate }: InsightsProps) {
               onClick={handleSend}
               disabled={!inputValue.trim()}
               className="self-end"
+              aria-label={t('common:insights.sendMessage')}
             >
               <Send className="h-4 w-4" />
             </Button>
@@ -697,7 +701,7 @@ function ToolUsageHistory({ tools }: ToolUsageHistoryProps) {
           })}
         </span>
         <span>{tools.length} tool{tools.length !== 1 ? 's' : ''} used</span>
-        <span className="text-[10px]">{expanded ? '▲' : '▼'}</span>
+        <span className="text-xs">{expanded ? '▲' : '▼'}</span>
       </button>
 
       {expanded && (

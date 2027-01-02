@@ -910,15 +910,15 @@ export const webAPI: API & { _isWebMode: boolean } = {
   // ========== Insights Operations ==========
   getInsightsSession: (projectId: string) => get(`/projects/${projectId}/insights`),
   detectInsightsProviders: (projectId: string) => get(`/projects/${projectId}/insights/providers`),
-  sendInsightsMessage: (projectId: string, message: string, modelConfig?: InsightsModelConfig) =>
-    post(`/projects/${projectId}/insights/message`, { message, modelConfig }),
+  sendInsightsMessage: (projectId: string, message: string, modelConfig?: InsightsModelConfig, sessionId?: string) =>
+    post(`/projects/${projectId}/insights/message`, { message, modelConfig, sessionId }),
   stopInsightsMessage: (projectId: string) =>
     post(`/projects/${projectId}/insights/stop`),
   clearInsightsSession: (projectId: string) => del(`/projects/${projectId}/insights`),
   createTaskFromInsights: (projectId: string, title: string, description: string, metadata?: TaskMetadata) =>
     post(`/projects/${projectId}/insights/create-task`, { title, description, metadata }),
-  generateTaskFromChat: (projectId: string, modelConfig?: InsightsModelConfig) =>
-    post(`/projects/${projectId}/insights/generate-task`, { modelConfig }),
+  generateTaskFromChat: (projectId: string, modelConfig?: InsightsModelConfig, sessionId?: string) =>
+    post(`/projects/${projectId}/insights/generate-task`, { modelConfig, sessionId }),
   listInsightsSessions: (projectId: string) => get(`/projects/${projectId}/insights/sessions`),
   newInsightsSession: (projectId: string) => post(`/projects/${projectId}/insights/sessions`),
   switchInsightsSession: (projectId: string, sessionId: string) =>

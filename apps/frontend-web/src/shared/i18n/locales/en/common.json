@@ -240,6 +240,10 @@
     "connectingTo": "Connecting to {{provider}}..."
   },
   "insights": {
+    "conversationActions": "Conversation actions",
+    "saveTitle": "Save title",
+    "cancelRename": "Cancel rename",
+    "sendMessage": "Send message",
     "modelSelector": {
       "quickProfiles": "Quick Profiles",
       "providers": "Providers",

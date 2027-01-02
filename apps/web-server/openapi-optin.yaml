@@ -2832,6 +2832,12 @@ components:
             type: object
           - type: 'null'
           title: Modelconfig
+        sessionId:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Sessionid
       type: object
       title: GenerateTaskRequest
     GitCredentialResponse:
@@ -3029,6 +3035,12 @@ components:
             type: object
           - type: 'null'
           title: Modelconfig
+        sessionId:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Sessionid
       type: object
       required:
       - message
