@@ -1,5 +1,7 @@
 ## [Unreleased]
 
+## 3.34.0 - 2027-01-02
+
 ### Added
 
 - An app with a committed environment also gets a `Dockerfile` and a `.dockerignore`, so its tests run the same way in a
