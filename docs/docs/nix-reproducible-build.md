@@ -162,6 +162,18 @@ message.
 Only for Python, JavaScript and TypeScript, Go and Rust, and only where the checks run as Nix Jobs. The lock lies
 beside the topmost project file of the plan's language. Without the switch nothing changes.
 
+The same build also writes files that run the app's tests elsewhere, with the same commands as its own checks:
+
+- `Dockerfile` and `.dockerignore`, for a computer without Nix. The first lines of the `Dockerfile` name the commands. The
+  image holds Nix and all tools, about 2.5 GB, and is for repeating results, not for production.
+- `.github/workflows/locked-environment.yml`, only with `AIFACTORY_APP_CI=1` on the AIFactory deployment. It runs the
+  tests on Linux x64, Linux ARM64 and macOS for each pull request, and is skipped in a private repository, where these
+  computers cost money. GitHub refuses a push with this file when the token or App has no right for workflows, so the
+  setting is off by default.
+
+A file that the app already has, or that somebody changed, is never written over. The two Docker files are a pair: with one
+of them the app's own, neither is written. An app with its own `flake.nix` gets none of the three.
+
 ## Where it lives
 
 | Concern | Module |
@@ -171,5 +183,6 @@ beside the topmost project file of the plan's language. Without the switch nothi
 | Materialize flake from the contract | `core/nix_env.py` (`materialize_flake_into`) |
 | Flake generator (vendored from the hub) | `core/nix_provisioner.py` |
 | Lock files of the app | `agents/committed_env.py` |
+| Container and workflow of the app | `agents/app_files.py` |
 | Coder hook (materialize before gates) | `agents/coder.py` |
 | Build-Job backend + image resolution + nix-in-image depin | `services/build_backend.py` (`_resolve_build_image`, `AIFACTORY_PACKED_NIX_IN_IMAGE`) |

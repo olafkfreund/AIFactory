@@ -1,5 +1,13 @@
 ## [Unreleased]
 
+## 3.34.0 - 2027-01-02
+
+### Added
+
+- An app with a committed environment also gets a `Dockerfile` and a `.dockerignore`, so its tests run the same way in a
+  container. With `AIFACTORY_APP_CI=1` it gets a GitHub workflow too, which runs them on Linux (x86 and ARM) and macOS. Files
+  that the app already has are never changed. The setting is off by default. (Factory#4091)
+
 ## 3.33.0 - 2027-01-02
 
 ### Added
