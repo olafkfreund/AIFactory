@@ -27,6 +27,7 @@ from core.nix_provisioner import (
     Manifest,
     _needs_browser,
 )
+from ui import print_status
 
 Runner = Callable[[list[str], Path], tuple[int | None, str]]
 
@@ -231,11 +232,23 @@ def commit_files(project_dir: Path, names: list[str]) -> None:
 
 
 def commit_environment(env: dict[str, Any], root: Path, run: Runner) -> list[str]:
-    """Make the locks beside the flake that is there, commit both, return the names."""
+    """Make the locks beside the flake that is there, commit both, return the names.
+
+    Then the container and the workflow: an error there never fails the build.
+    """
     flake = _read_flake(root)
     try:
         names = [*flake, *write_locks(env, root, run)]
     finally:
         _restore(root, flake)
     commit_files(root, names)
-    return names
+    from .app_files import write_app_files  # noqa: PLC0415 - it imports this module
+
+    try:
+        extra = write_app_files(env, root)
+        if extra:
+            commit_files(root, extra)
+    except (LockError, OSError, ValueError) as exc:
+        print_status(f"No container for the app: {exc}", "warning")
+        return names
+    return names + extra

@@ -397,6 +397,8 @@ _FIXED_BUILD_ENV: dict[str, str] = {
 _PASSTHROUGH_BUILD_ENV: tuple[str, ...] = (
     # #2059: bound on the Job's SIGTERM transcript upload (build and spec Jobs).
     "AIFACTORY_TRANSCRIPT_SIGTERM_SECONDS",
+    # Factory#4091: the build writes the app's workflow file, and runs in the Job.
+    "AIFACTORY_APP_CI",
     # The build Job runs the trailing gates itself, and
     # `gate_runner._select_runner` reads these to decide whether a gate goes to a
     # per-task Nix sandbox or to a plain host subprocess. Unset in the Job, it
