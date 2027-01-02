@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 issue: 2692
 tiers:
   1: "standard — run the build's environment step before a correction is published, with regression tests"
